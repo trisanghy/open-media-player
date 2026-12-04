@@ -3590,7 +3590,8 @@ private enum OMPLyricsCommunity {
         let syncedLyrics:String
     }
     struct Challenge:Decodable {let prefix:String;let target:String}
-    struct Existing:Decodable {let syncedLyrics:String?}
+    struct Existing:Decodable {let id:Int;let plainLyrics:String?;let syncedLyrics:String?}
+    struct Receipt {let published:Bool;let url:URL;let verifiedID:Bool}
     static func issue(_ message:String)->NSError {NSError(domain:"LRCLIB",code:1,userInfo:[NSLocalizedDescriptionKey:message])}
     static func request(_ url:URL,method:String="GET")->URLRequest {
         var req=URLRequest(url:url,timeoutInterval:30)
@@ -3604,13 +3605,15 @@ private enum OMPLyricsCommunity {
         if http.statusCode==429 || http.statusCode==503 {throw issue("LRCLIB is busy. Retry later.")}
         return (data,http)
     }
-    static func publish(_ payload:Payload) async throws -> Bool {
+    static func publish(_ payload:Payload) async throws -> Receipt {
         var lookup=URLComponents(string:"https://lrclib.net/api/get")!
         lookup.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName),.init(name:"album_name",value:payload.albumName),.init(name:"duration",value:String(Int(payload.duration.rounded())))]
         let (existing,status)=try await send(request(lookup.url!))
         if status.statusCode==200 {
             let row=try JSONDecoder().decode(Existing.self,from:existing)
-            if let lyrics=row.syncedLyrics,!lyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return false}
+            let hasSynced = !(row.syncedLyrics ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            let hasPlain = !(row.plainLyrics ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            if hasSynced || (payload.syncedLyrics.isEmpty && hasPlain){return Receipt(published:false,url:URL(string:"https://lrclib.net/api/get/\(row.id)")!,verifiedID:true)}
         }else if status.statusCode != 404{throw issue("LRCLIB lookup: HTTP \(status.statusCode)")}
         let (data,challengeStatus)=try await send(request(URL(string:"https://lrclib.net/api/request-challenge")!,method:"POST"))
         guard challengeStatus.statusCode==200 else{throw issue("LRCLIB challenge: HTTP \(challengeStatus.statusCode)")}
@@ -3644,7 +3647,19 @@ private enum OMPLyricsCommunity {
         upload.httpBody=try JSONEncoder().encode(payload)
         let (_,result)=try await send(upload)
         guard result.statusCode==201 else{throw issue("LRCLIB publish: HTTP \(result.statusCode)")}
-        return true
+        // A successful POST is independent of the follow-up lookup. Never re-publish just because indexing is delayed.
+        for attempt in 0..<3{
+            if attempt>0{try? await Task.sleep(nanoseconds:1_000_000_000)}
+            if let (data,http)=try? await send(request(lookup.url!)),http.statusCode==200,
+               let row=try? JSONDecoder().decode(Existing.self,from:data){
+                let actual=payload.syncedLyrics.isEmpty ? row.plainLyrics:row.syncedLyrics
+                let expected=payload.syncedLyrics.isEmpty ? payload.plainLyrics:payload.syncedLyrics
+                if actual?.trimmingCharacters(in:.whitespacesAndNewlines)==expected.trimmingCharacters(in:.whitespacesAndNewlines){
+                    return Receipt(published:true,url:URL(string:"https://lrclib.net/api/get/\(row.id)")!,verifiedID:true)
+                }
+            }
+        }
+        return Receipt(published:true,url:lookup.url!,verifiedID:false)
     }
 }
 
@@ -7509,21 +7524,35 @@ struct PlayerView: View {
         }.buttonStyle(OMPPressFadeStyle())
     }
 
-    private func shareCommunityLyrics(imported:Bool){
+    private func chooseCommunityLyricsFile(){
+        let picker=NSOpenPanel()
+        picker.allowedContentTypes=["lrc","txt","srt"].compactMap{UTType(filenameExtension:$0)}+[.plainText]
+        picker.allowsMultipleSelection=false;picker.canChooseDirectories=false
+        guard picker.runModal() == .OK,let url=picker.url else{return}
+        do{
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+            guard size<=240*1024 else{throw OMPLyricsCommunity.issue(I18n.text("Lyrics file is too large"))}
+            let data=try Data(contentsOf:url)
+            guard let value=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16) else{throw CocoaError(.fileReadInapplicableStringEncoding)}
+            shareCommunityLyrics(imported:true,source:value)
+        }catch{NSAlert(error:error).runModal()}
+    }
+    private func shareCommunityLyrics(imported:Bool,source:String?=nil){
         guard !sharingLyrics,let item=editingSong,item.id==state.current?.id,state.duration.isFinite,state.duration>0,state.duration<86400 else{return}
         let vi=uiLanguage=="vi"
         let title=manualTitle.trimmingCharacters(in:.whitespacesAndNewlines)
         let artist=manualArtist.trimmingCharacters(in:.whitespacesAndNewlines)
-        let rows=imported ? EnrichmentTools.lrc(importedLyricResult(importedLyricText)?.synced ?? ""):state.lyrics
+        let parsed=imported ? importedLyricResult(source ?? importedLyricText):nil
+        let rows=imported ? EnrichmentTools.lrc(parsed?.synced ?? ""):state.lyrics
         let offset=imported ? 0:state.lyricOffset
         let synced=OMPLyricExport.lrc(rows,offset:offset)
-        let plain=OMPLyricExport.plain(rows,"")
-        guard !title.isEmpty,!artist.isEmpty,rows.count>=2,!plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}),synced.utf8.count<=240*1024 else{
-            let alert=NSAlert();alert.messageText=vi ? "Cần lời LRC hợp lệ, tên bài và ca sĩ":"Valid synced lyrics, title and artist required";alert.runModal();return
+        let plain=OMPLyricExport.plain(rows,rows.isEmpty ? (imported ? parsed?.plain ?? "":state.plainLyrics):"").trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !title.isEmpty,!artist.isEmpty,!plain.isEmpty,plain.utf8.count+synced.utf8.count<=480*1024,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}) else{
+            let alert=NSAlert();alert.messageText=vi ? "Cần lời hợp lệ, tên bài và ca sĩ":"Valid lyrics, title and artist required";alert.runModal();return
         }
         let confirm=NSAlert()
         confirm.messageText=vi ? "Chia sẻ lời lên LRCLIB?":"Share lyrics to LRCLIB?"
-        confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+"\n\n"+(vi ? "Chỉ xác nhận nếu bạn có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai. Nhập album chính xác (có thể để trống nếu không có).":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and song metadata will be public. Enter the correct album (blank if none).")
+        confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Chỉ xác nhận nếu bạn có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai. Nhập album chính xác (có thể để trống nếu không có).":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and song metadata will be public. Enter the correct album (blank if none).")
         let album=NSTextField(frame:NSRect(x:0,y:0,width:260,height:24))
         album.placeholderString=vi ? "Album (nếu có)":"Album (if any)"
         confirm.accessoryView=album
@@ -7536,8 +7565,19 @@ struct PlayerView: View {
             defer{sharingLyrics=false}
             let alert=NSAlert()
             do{
-                let published=try await OMPLyricsCommunity.publish(payload)
-                alert.messageText=published ? (vi ? "Đã chia sẻ lên LRCLIB":"Shared to LRCLIB"):(vi ? "LRCLIB đã có lời đồng bộ cho bản thu này":"Synced lyrics already exist for this recording")
+                let receipt=try await OMPLyricsCommunity.publish(payload)
+                alert.messageText=receipt.published ? (vi ? "Đã chia sẻ lên LRCLIB":"Shared to LRCLIB"):(vi ? "LRCLIB đã có lời cho bản thu này":"Lyrics already exist for this recording")
+                alert.informativeText=(receipt.verifiedID ? (vi ? "Liên kết bản ghi LRCLIB:":"LRCLIB record link:"):(vi ? "Đã đăng; ID chưa xác minh. Dùng liên kết tra cứu:":"Published; ID not yet verified. Use lookup link:"))
+                let link=NSTextField(frame:NSRect(x:0,y:0,width:340,height:24))
+                link.stringValue=receipt.url.absoluteString;link.isEditable=false;link.isSelectable=true
+                alert.accessoryView=link
+                alert.addButton(withTitle:vi ? "Mở liên kết":"Open link")
+                alert.addButton(withTitle:vi ? "Sao chép liên kết":"Copy link")
+                alert.addButton(withTitle:vi ? "Đóng":"Close")
+                let response=alert.runModal()
+                if response == .alertFirstButtonReturn{NSWorkspace.shared.open(receipt.url)}
+                else if response == .alertSecondButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(receipt.url.absoluteString,forType:.string)}
+                return
             }catch{alert.messageText=vi ? "Chia sẻ thất bại":"Sharing failed";alert.informativeText=error.localizedDescription}
             alert.runModal()
         }
@@ -7547,8 +7587,16 @@ struct PlayerView: View {
             Button(I18n.text("Cancel"),action:closeSongEditor)
             if editingSong?.id==state.current?.id{
                 lyricExportMenu
-                Button{shareCommunityLyrics(imported:editorTab=="import")}label:{Label(uiLanguage=="vi" ? "Chia sẻ lời":"Share lyrics",systemImage:"icloud.and.arrow.up")}
-                    .help("LRCLIB").disabled(sharingLyrics || (editorTab=="import" ? importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty:state.lyrics.isEmpty))
+                Menu{
+                    Button(uiLanguage=="vi" ? "Chia sẻ lời đang dùng":"Share current lyrics"){shareCommunityLyrics(imported:false)}
+                        .disabled(state.lyrics.isEmpty && state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    if editorTab=="import"{
+                        Button(uiLanguage=="vi" ? "Chia sẻ lời vừa nhập":"Share imported lyrics"){shareCommunityLyrics(imported:true)}
+                            .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                    Button(uiLanguage=="vi" ? "Chọn tệp LRC / TXT / SRT":"Choose LRC / TXT / SRT file",action:chooseCommunityLyricsFile)
+                }label:{Label(uiLanguage=="vi" ? "Chia sẻ lời":"Share lyrics",systemImage:"icloud.and.arrow.up")}
+                    .help("LRCLIB").disabled(sharingLyrics)
                 if sharingLyrics{ProgressView().controlSize(.small)}
             }
             Spacer(minLength:4)
