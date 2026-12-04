@@ -218,7 +218,17 @@ jobs:
             $proof = Get-Content $env:MEDIA_SMOKE_REPORT -Raw | ConvertFrom-Json
             if ($proof.videoSeekBefore -ge 8000 -or $proof.videoSeekActual -lt 11500 -or $proof.videoSeekActual -ge 16000 -or $proof.videoOutput -lt 1 -or !$proof.localSubtitleLoaded -or !$proof.videoLyricsEmpty -or !$proof.seekFadeCompleted -or $proof.seekFadeOutMs -ne 240 -or $proof.seekFadeInMs -ne 360) { throw "Video subtitle / seek regression failed" }
             Get-Content $env:MEDIA_SMOKE_REPORT
-          } finally { if (!$p.HasExited) { Stop-Process -Id $p.Id } }
+          } finally {
+            if ($p.HasExited -and $p.ExitCode -ne 0) {
+              try {
+                Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-5); Id=1000,1001,1026} -ErrorAction Stop |
+                  Where-Object { $_.Message -match 'OpenMediaPlayer|libvlc|wpfgfx|PresentationCore' } |
+                  Format-List TimeCreated,Id,ProviderName,Message | Out-String |
+                  Tee-Object -FilePath "$env:RUNNER_TEMP/windows-native-events.log"
+              } catch { Write-Warning "Native event diagnostics unavailable: $_" }
+            }
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -243,6 +253,7 @@ jobs:
             ${{ runner.temp }}/transport-modes-win.png
             ${{ runner.temp }}/photo-win.png
             ${{ runner.temp }}/library-ui-win.json
+            ${{ runner.temp }}/windows-native-events.log
             ${{ runner.temp }}/windows-crash.log
             ${{ runner.temp }}/windows-stderr.log
             ${{ runner.temp }}/windows-stdout.log
