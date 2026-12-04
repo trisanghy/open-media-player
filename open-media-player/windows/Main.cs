@@ -281,21 +281,22 @@ sealed class MainWindow:Window {
       }else throw new Exception("Photo fixture missing");
       File.WriteAllText(Path.Combine(Path.GetDirectoryName(layoutPath)!,"library-ui-win.json"),JsonSerializer.Serialize(new{initialSearch=true,typoSearch=true,unrelatedSearch=true,photoDecode=true,photoZoom=true,photoReset=true,deletedMediaCleanup=true,unavailableMediaPreserved=true}));
       if(library.FirstOrDefault(x=>x.Kind=="Music") is Entry sampleSong){
-       PlayNow(sampleSong);await Task.Delay(400);root.UpdateLayout();CaptureHome("music-win.png");
+       Console.WriteLine("SMOKE: music start");PlayNow(sampleSong);await Task.Delay(400);Console.WriteLine("SMOKE: music capture");root.UpdateLayout();CaptureHome("music-win.png");Console.WriteLine("SMOKE: music captured");
        bool originalEnabled=prefs.SpectrumEnabled,originalLyrics=lyricsShown;int originalStyle=prefs.SpectrumStyle;
        try{
         prefs.SpectrumEnabled=true;prefs.SpectrumStyle=0;lyricsShown=true;UpdateLyricsVisibility();
         if(compactSpectrum.Visibility!=Visibility.Visible||fullSpectrum.Visibility!=Visibility.Collapsed||rimSpectrum.Visibility!=Visibility.Collapsed)throw new Exception("Compact spectrum layout failed");
         lyricsShown=false;UpdateLyricsVisibility();
         if(compactSpectrum.Visibility!=Visibility.Collapsed)throw new Exception("Spectrum not hidden with lyrics");
-        lyricsShown=true;UpdateLyricsVisibility();FullScreen();root.UpdateLayout();
+        Console.WriteLine("SMOKE: music fullscreen enter");lyricsShown=true;UpdateLyricsVisibility();FullScreen();root.UpdateLayout();
         if(!fullscreen||fullSpectrum.Visibility!=Visibility.Visible||compactSpectrum.Visibility!=Visibility.Collapsed)throw new Exception("Fullscreen spectrum layout failed");
         SetMusicToolbar(false);if(mainTransport!.IsHitTestVisible)throw new Exception("Hidden toolbar remains interactive");
         SetMusicToolbar(true);if(!mainTransport.IsHitTestVisible)throw new Exception("Toolbar did not restore");
-        CaptureHome("music-fullscreen-win.png");FullScreen();
+        Console.WriteLine("SMOKE: music fullscreen capture");CaptureHome("music-fullscreen-win.png");Console.WriteLine("SMOKE: music fullscreen exit");FullScreen();
         if(fullscreen||compactSpectrum.Visibility!=Visibility.Visible)throw new Exception("Fullscreen restoration failed");
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(layoutPath)!,"music-ui-win.json"),JsonSerializer.Serialize(new{compactSpectrum=true,lyricsToggle=true,fullscreenSpectrum=true,toolbarHideRestore=true,fullscreenRestore=true}));
        }finally{if(fullscreen)ExitMusicFullscreen();prefs.SpectrumEnabled=originalEnabled;prefs.SpectrumStyle=originalStyle;lyricsShown=originalLyrics;UpdateLyricsVisibility();}
+       Console.WriteLine("SMOKE: music layout complete");
        // Exercise real VLC transport on two local tracks without transition delays.
        var tracks=library.Where(e=>e.Kind=="Music").Take(2).ToList();
        if(tracks.Count!=2)throw new Exception("Two music fixtures required");
