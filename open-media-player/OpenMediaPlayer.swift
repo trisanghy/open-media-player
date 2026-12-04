@@ -6562,7 +6562,7 @@ struct PlayerView: View {
     }
     private var fullscreenToolbar:some View{
         let buttonScale=fullscreenToolbarScale(photo:false)
-        return VStack(spacing:7){
+        return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*30){
             HStack(spacing:8){
                 Text(time(state.elapsed)).monospacedDigit()
                 Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
@@ -7083,7 +7083,7 @@ struct PlayerView: View {
                     }
             }
             if videoFullscreen{fullscreenToolbar}
-        }.background(.black).padding(videoFullscreen ? 0:6)
+        }.background(.black).clipped()
         .task(id:videoFullscreen){
             guard videoFullscreen else{return}
             refreshNotchInset()
@@ -9929,20 +9929,25 @@ struct PlayerView: View {
     }
 
     private func playbackControls(height:CGFloat)->some View {
-        HStack(spacing:12){
+        let innerHeight=max(82,height-16)
+        // Both columns share the same vertical row centres; the height slider
+        // distributes extra room between the rows instead of empty padding.
+        let rowGap=max(0,(innerHeight-80)*0.75)
+        let titleGap=4+max(0,height-106)*0.16
+        return HStack(spacing:12){
             HStack(spacing:9){
                 artwork(48)
-                VStack(alignment:.leading,spacing:4){Text(trackName).font(.system(size:12,weight:.semibold)).lineLimit(1);Text(state.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                VStack(alignment:.leading,spacing:titleGap){Text(trackName).font(.system(size:12,weight:.semibold)).lineLimit(1);Text(state.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
                 if let item=state.current{transportIcon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}}
             }.frame(minWidth:120,idealWidth:180,maxWidth:210,alignment:.leading)
-            VStack(spacing:4){
+            VStack(spacing:rowGap){
                 HStack(spacing:5){
                     transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
                     transportIcon("backward.end.fill","Previous",action:state.previous)
                     Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
                     transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
-                }
+                }.frame(height:48)
                 Group{
                     if state.current?.kind == .photos{
                         HStack(spacing:5){
@@ -9960,9 +9965,9 @@ struct PlayerView: View {
                             Text("-"+time(max(0,state.duration-state.elapsed))).monospacedDigit()
                         }
                     }
-                }.font(.caption2).foregroundStyle(.secondary).ompLayoutProbe("timeline")
+                }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
             }.frame(maxWidth:.infinity)
-            VStack(spacing:4){
+            VStack(spacing:rowGap){
                 HStack(spacing:2){
                     if state.current?.kind == .photos{
                         transportIcon(state.slideshowRunning ? "stop.fill":"play.rectangle",state.slideshowRunning ? "Stop slideshow":"Slideshow",action:slideshowAction)
@@ -10019,10 +10024,10 @@ struct PlayerView: View {
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
-                }
-                HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}
+                }.frame(height:48)
+                HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}.frame(height:32)
             }.frame(width:state.current?.kind == .photos ? 267:(isVideo ? 288:174))
-        }.padding(.horizontal,12).padding(.vertical,max(0,min(8,(height-90)/2))).frame(height:max(1,height-16)).ompLayoutProbe("transportContent")
+        }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
             .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
     }
