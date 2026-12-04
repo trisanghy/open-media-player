@@ -625,7 +625,9 @@
       "Module installation complete": "Module installation complete",
       "Module installation failed": "Module installation failed",
       "Installation log": "Installation log",
-      "Copy installation log": "Copy installation log"
+      "Copy installation log": "Copy installation log",
+      "Resume unfinished videos": "Resume unfinished videos",
+      "When opening a video again, continue from its saved position instead of the beginning.": "When opening a video again, continue from its saved position instead of the beginning."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1237,7 +1239,9 @@
       "Module installation complete": "Cài đặt module hoàn tất",
       "Module installation failed": "Cài đặt module thất bại",
       "Installation log": "Nhật ký cài đặt",
-      "Copy installation log": "Sao chép nhật ký cài đặt"
+      "Copy installation log": "Sao chép nhật ký cài đặt",
+      "Resume unfinished videos": "Xem tiếp video đang xem dở",
+      "When opening a video again, continue from its saved position instead of the beginning.": "Khi mở lại video, tiếp tục từ vị trí đã lưu thay vì phát từ đầu."
     },
     "es": {
       "Ready": "Listo",
@@ -1281,7 +1285,9 @@
       "Show recommendations button": "Mostrar botón de recomendaciones",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Modelo bayesiano local. El historial y las preferencias permanecen en este dispositivo; no se comparten datos.",
       "More recommendations": "Más recomendaciones",
-      "No recommendations yet. Add media to your library.": "Aún no hay recomendaciones. Añade contenido a tu biblioteca."
+      "No recommendations yet. Add media to your library.": "Aún no hay recomendaciones. Añade contenido a tu biblioteca.",
+      "Resume unfinished videos": "Reanudar vídeos sin terminar",
+      "When opening a video again, continue from its saved position instead of the beginning.": "Al volver a abrir un vídeo, continúa desde la posición guardada en vez de empezar desde el principio."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1325,7 +1331,9 @@
       "Show recommendations button": "Mostrar botão de recomendações",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Modelo bayesiano local. Histórico e preferências ficam neste dispositivo; nenhum dado é compartilhado.",
       "More recommendations": "Mais recomendações",
-      "No recommendations yet. Add media to your library.": "Ainda não há recomendações. Adicione mídia à biblioteca."
+      "No recommendations yet. Add media to your library.": "Ainda não há recomendações. Adicione mídia à biblioteca.",
+      "Resume unfinished videos": "Continuar vídeos não concluídos",
+      "When opening a video again, continue from its saved position instead of the beginning.": "Ao reabrir um vídeo, continue da posição salva em vez de começar do início."
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1369,7 +1377,9 @@
       "Show recommendations button": "显示推荐按钮",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "本地贝叶斯模型。历史记录和偏好仅保存在此设备上，不共享数据。",
       "More recommendations": "更多推荐",
-      "No recommendations yet. Add media to your library.": "暂无推荐。请向媒体库添加内容。"
+      "No recommendations yet. Add media to your library.": "暂无推荐。请向媒体库添加内容。",
+      "Resume unfinished videos": "继续播放未看完的视频",
+      "When opening a video again, continue from its saved position instead of the beginning.": "重新打开视频时，从已保存的位置继续播放，而不是从头开始。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1413,7 +1423,9 @@
       "Show recommendations button": "แสดงปุ่มแนะนำ",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "โมเดลเบย์ทำงานในเครื่อง ประวัติและความชอบอยู่ในอุปกรณ์นี้เท่านั้น ไม่แชร์ข้อมูล",
       "More recommendations": "คำแนะนำเพิ่มเติม",
-      "No recommendations yet. Add media to your library.": "ยังไม่มีคำแนะนำ เพิ่มสื่อในคลังของคุณ"
+      "No recommendations yet. Add media to your library.": "ยังไม่มีคำแนะนำ เพิ่มสื่อในคลังของคุณ",
+      "Resume unfinished videos": "เล่นวิดีโอที่ดูค้างไว้ต่อ",
+      "When opening a video again, continue from its saved position instead of the beginning.": "เมื่อเปิดวิดีโออีกครั้ง ให้เล่นต่อจากตำแหน่งที่บันทึกไว้แทนการเริ่มต้นใหม่"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1457,7 +1469,9 @@
       "Show recommendations button": "ສະແດງປຸ່ມແນະນຳ",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "ໂມເດລ Bayesian ເຮັດວຽກໃນເຄື່ອງ. ປະຫວັດ ແລະ ຄວາມມັກຢູ່ໃນອຸປະກອນນີ້ເທົ່ານັ້ນ; ບໍ່ແບ່ງປັນຂໍ້ມູນ.",
       "More recommendations": "ຄຳແນະນຳເພີ່ມເຕີມ",
-      "No recommendations yet. Add media to your library.": "ຍັງບໍ່ມີຄຳແນະນຳ. ເພີ່ມສື່ໃສ່ຄັງຂອງທ່ານ."
+      "No recommendations yet. Add media to your library.": "ຍັງບໍ່ມີຄຳແນະນຳ. ເພີ່ມສື່ໃສ່ຄັງຂອງທ່ານ.",
+      "Resume unfinished videos": "ສືບຕໍ່ຫຼິ້ນວິດີໂອທີ່ເບິ່ງຄ້າງໄວ້",
+      "When opening a video again, continue from its saved position instead of the beginning.": "ເມື່ອເປີດວິດີໂອອີກຄັ້ງ ໃຫ້ຫຼິ້ນຕໍ່ຈາກຕຳແໜ່ງທີ່ບັນທຶກໄວ້"
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1501,7 +1515,9 @@
       "Show recommendations button": "បង្ហាញប៊ូតុងណែនាំ",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "ម៉ូដែល Bayesian ដំណើរការក្នុងឧបករណ៍។ ប្រវត្តិ និងចំណូលចិត្តរក្សាទុកតែក្នុងឧបករណ៍នេះ មិនចែករំលែកទិន្នន័យទេ។",
       "More recommendations": "ការណែនាំបន្ថែម",
-      "No recommendations yet. Add media to your library.": "មិនទាន់មានការណែនាំទេ។ បន្ថែមមេឌៀទៅបណ្ណាល័យរបស់អ្នក។"
+      "No recommendations yet. Add media to your library.": "មិនទាន់មានការណែនាំទេ។ បន្ថែមមេឌៀទៅបណ្ណាល័យរបស់អ្នក។",
+      "Resume unfinished videos": "បន្តចាក់វីដេអូដែលមើលមិនទាន់ចប់",
+      "When opening a video again, continue from its saved position instead of the beginning.": "ពេលបើកវីដេអូម្តងទៀត បន្តពីទីតាំងដែលបានរក្សាទុក ជំនួសឱ្យការចាប់ផ្តើមពីដើម។"
     }
   }
 }
