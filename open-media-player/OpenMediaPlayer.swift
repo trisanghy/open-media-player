@@ -4328,10 +4328,11 @@ private final class OMPPiPRoot:NSView{
 }
 private struct OMPPiPControls:View{
     @ObservedObject var state:PlayerState
+    let dismiss:()->Void
     let restore:()->Void
     var body:some View{
         HStack(spacing:9){
-            Button(action:restore){Image(systemName:"xmark")}.help(I18n.text("Return to player"))
+            Button(action:dismiss){Image(systemName:"xmark")}.help(I18n.text("Close"))
             Button{state.previous()}label:{Image(systemName:"backward.end.fill")}
             Button{state.toggle()}label:{Image(systemName:state.playing ? "pause.fill":"play.fill")}
             Button{state.next()}label:{Image(systemName:"forward.end.fill")}
@@ -4385,7 +4386,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         floating.contentView=root
         host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=false
         root.addSubview(host)
-        let controls=NSHostingView(rootView:OMPPiPControls(state:state,restore:{[weak self] in self?.close(returnToMain:true)}))
+        let controls=NSHostingView(rootView:OMPPiPControls(state:state,dismiss:{[weak self] in self?.close(returnToMain:false)},restore:{[weak self] in self?.close(returnToMain:true)}))
         controls.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(controls)
         root.controls=controls;self.controls=controls;controls.isHidden=true
         NSLayoutConstraint.activate([
@@ -4425,7 +4426,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let callback=onClose
         // Clear ownership before any focus/window notification can re-enter.
         window.delegate=nil;panel=nil;controls=nil;host=nil;parent=nil;state=nil;mainWindow=nil;onClose=nil
-        owner?.debugEvent("PiP close")
+        owner?.debugEvent("PiP close returnToMain="+String(returnToMain))
         owner?.videoHostInPiP=false
         callback?()
         if let video{
