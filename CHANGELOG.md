@@ -1,5 +1,10 @@
 # Changelog / Nhật ký thay đổi
 
+## 2026-12-04 — LRCLIB search fallback (Lab)
+
+- macOS manual and automatic lyrics lookup now try structured title/artist queries, normalized spelling and shorter title fragments when full metadata misses indexed tracks. Manual results retain alternate artists and versions; automatic selection keeps its existing match and duration checks.
+- Regression case: `Chi Can Em Vui De Anh Duoc Vui` / `Ung Dai Ve` also tries `chi can em duoc vui`. Live API, native build and screenshots remain unverified; no Stable release.
+
 ## 2026-12-04 — Liquid glow without floating circles (Lab)
 
 - Removed the five bass-triggered floating droplets from the macOS Liquid glow spectrum, including its preset preview. Retained wave layers, color palette, mesh, reflection and edge fade. Windows Liquid glow already renders without these droplets; other presets are unchanged. Native build and screenshot verification pending.
