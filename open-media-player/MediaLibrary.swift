@@ -34,6 +34,26 @@ enum OMPExternalOpen{
             return file
         }
     }
+    // Read only immediate sibling media. No recursive library scan, metadata decode,
+    // or implicit playlist import; the original selection stays the playback target.
+    static func siblings(_ selected:[URL])->[URL]{
+        let originals=files(selected).filter{[MediaKind.photos,.music,.video].contains(MediaKind.classify($0) ?? .playlists)}
+        var folders=Set<String>(),rows=originals
+        let fm=FileManager.default
+        for file in originals{
+            let parent=file.deletingLastPathComponent()
+            guard folders.insert(parent.path).inserted else{continue}
+            let children=(try? fm.contentsOfDirectory(at:parent,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles])) ?? []
+            rows += children.filter{child in
+                guard [MediaKind.photos,.music,.video].contains(MediaKind.classify(child) ?? .playlists) else{return false}
+                return (try? child.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true
+            }
+        }
+        return files(rows).sorted{
+            let order=$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent)
+            return order == .orderedSame ? $0.path<$1.path : order == .orderedAscending
+        }
+    }
 }
 struct MediaEntry: Identifiable, Equatable, Codable {
     var id: String { url.absoluteString }
