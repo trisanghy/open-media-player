@@ -61,3 +61,5 @@ No Stable tag or release.
 
 - macOS and Windows: add Share lyrics to the song editor and lyric import flow for the currently playing recording. Confirm sharing rights and listening verification, validate timing and metadata, check LRCLIB for existing synchronized lyrics, and solve its publish challenge away from the UI thread.
 - Upload only lyric text and track metadata, not audio or file paths. No automatic uploads or Stable release. Native CI and live publishing verification pending.
+
+- Community share menu: choose current lyrics, imported lyrics or a local LRC/TXT/SRT file; TXT is submitted as plain lyrics, with existing synchronized lyrics protected. After publishing, re-query LRCLIB for a matching record ID and offer Open/Copy link; if indexing is delayed, label the fallback lookup URL explicitly. macOS and Windows native validation pending.
