@@ -1362,7 +1362,7 @@ final class PlayerState: ObservableObject {
         saveSession()
     }
     func saveSession(){
-        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.url.isFileURL,let data=try? JSONEncoder().encode(item) else{return}
+        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.kind != .photos,item.url.isFileURL,let data=try? JSONEncoder().encode(item) else{return}
         let time=max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
         UserDefaults.standard.set(data,forKey:"media.lastSession")
@@ -1438,6 +1438,66 @@ final class PlayerState: ObservableObject {
     func cycleRepeat(){repeatMode=repeatMode.next}
     @Published var shuffle = UserDefaults.standard.bool(forKey:"media.shuffle"){didSet{UserDefaults.standard.set(shuffle,forKey:"media.shuffle")}}
     @Published var photo: NSImage?
+    // Photo browsing must not serialize history or resume state on every frame.
+    private var photoHistoryTimer:Timer?
+    private var lastRecordedPhotoID:String?
+    private let photoDecodeCache:NSCache<NSString,NSImage> = {
+        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=128*1024*1024;cache.countLimit=8;return cache
+    }()
+    private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.userInitiated)
+    private var photoDecodePending=Set<String>()
+    func notePhotoInteraction(){
+        guard current?.kind == .photos else{return}
+        photoHistoryTimer?.invalidate();photoHistoryTimer=nil
+        guard let item=current,photo != nil,item.id != lastRecordedPhotoID else{return}
+        let timer=Timer(timeInterval:3,repeats:false){[weak self] _ in
+            guard let self,self.current?.id==item.id,self.photo != nil else{return}
+            self.photoHistoryTimer=nil
+            self.lastRecordedPhotoID=item.id
+            self.history.removeAll{$0.id==item.id};self.history.insert(item,at:0)
+            guard ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL else{return}
+            self.noteHabit(item)
+            self.savedHistory.removeAll{$0.id==item.id};self.savedHistory.insert(item,at:0)
+            self.savedHistory=Array(self.savedHistory.prefix(200))
+            if let data=try? JSONEncoder().encode(self.savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+            if let data=try? JSONEncoder().encode(item){UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(0,forKey:"media.lastSessionPosition")}
+        }
+        photoHistoryTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func cancelPhotoHistory(){
+        photoHistoryTimer?.invalidate();photoHistoryTimer=nil;lastRecordedPhotoID=nil
+    }
+    private func photoImage(_ item:MediaEntry)->NSImage?{
+        photoDecodeCache.object(forKey:item.id as NSString) ?? NSImage(contentsOf:item.url)
+    }
+    private func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
+        guard item.kind == .photos,!slideshowRunning else{return}
+        let rows=navigationList(item).filter{$0.kind == .photos}
+        guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
+        for offset in [direction,-direction,direction*2]{
+            var i=index+offset
+            if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
+            let target=rows[i],key=target.id
+            guard target.url.isFileURL,key != item.id,photoDecodeCache.object(forKey:key as NSString)==nil,
+                  photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{continue}
+            let url=target.url
+            photoDecodeQueue.async{[weak self] in
+                var decoded:CGImage?
+                if let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                   let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
+                   let width=props[kCGImagePropertyPixelWidth as String] as? Int,
+                   let height=props[kCGImagePropertyPixelHeight as String] as? Int,
+                   width>0,height>0,Double(width)*Double(height)<=24_000_000 {
+                    let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:max(width,height),kCGImageSourceShouldCacheImmediately:true]
+                    decoded=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
+                }
+                DispatchQueue.main.async{[weak self] in
+                    guard let self else{return};self.photoDecodePending.remove(key)
+                    if let image=decoded{self.photoDecodeCache.setObject(NSImage(cgImage:image,size:.zero),forKey:key as NSString,cost:image.bytesPerRow*image.height)}
+                }
+            }
+        }
+    }
     @Published private(set) var photoMusic:MediaEntry?
     @Published private(set) var photoMusicPlaying=false
     @Published private(set) var photoMusicElapsed=0.0
@@ -1952,7 +2012,7 @@ final class PlayerState: ObservableObject {
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
     }
-    deinit { sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         guard current != nil else{return}
@@ -2513,20 +2573,15 @@ final class PlayerState: ObservableObject {
             if current?.kind == .photos || photoMusic != nil{
                 // Viewing and advancing photos must never reset the audio decoder.
                 enrichmentTask?.cancel();subtitleTask?.cancel()
-                current=item;photo=NSImage(contentsOf:item.url)
+                let image=photoImage(item)
+                current=item;photo=image
                 playing=false;elapsed=0;duration=0;pendingResume=nil
                 status=photo == nil ? "Cannot open image":"Photo"
-                if photo != nil{noteHabit(item)}
-                history.removeAll{$0.id==item.id};history.insert(item,at:0)
-                if ProcessInfo.processInfo.environment["CI"] != "true"{
-                    savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0);savedHistory=Array(savedHistory.prefix(200))
-                    if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
-                    saveSession()
-                }
+                notePhotoInteraction()
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
             }
-        }else{stopSlideshow();clearPhotoMusic()}
+        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic()}
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
         cancelSeekFade()
@@ -2554,19 +2609,22 @@ final class PlayerState: ObservableObject {
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
         current = item
-        if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
-        noteHabit(item)
-        history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
-        if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
-            savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
-            savedHistory=Array(savedHistory.prefix(200))
-            if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+        if item.kind != .photos{
+            if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+            noteHabit(item)
+            history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
+            if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
+                savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
+                savedHistory=Array(savedHistory.prefix(200))
+                if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+            }
         }
         elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if item.kind == .photos {
-            photo=NSImage(contentsOf:item.url)
+            photo=photoImage(item)
             playing=false; status=photo == nil ? "Cannot open image" : "Photo"
             player.media=nil
+            notePhotoInteraction();warmPhotoNeighbors(item)
             return
         }
         if item.kind != .music && !casting {
@@ -2985,7 +3043,9 @@ final class PlayerState: ObservableObject {
         if !rows.indices.contains(next){guard repeatMode == .all else{return};next=direction<0 ? rows.count-1:0}
         let target=rows[next]
         guard target.id != current.id else{return}
-        enqueue([target]);load(target)
+        if !items.contains(where:{$0.id==target.id}){enqueue([target])}
+        load(target)
+        if self.current?.id==target.id{warmPhotoNeighbors(target,direction:direction<0 ? -1:1)}
     }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
@@ -3011,7 +3071,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -3655,6 +3715,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
     var handler: (NSEvent) -> Bool
     var fullscreen:Bool=false
     var playbackVisible:Bool=false
+    var photoActivity:(()->Void)?=nil
     final class Coordinator {
         weak var view: NSView?
         var handler: ((NSEvent)->Bool)?
@@ -3662,10 +3723,13 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         var playbackVisible=false
         var monitor: Any?
         var scrollMonitor:Any?
+        var activityMonitor:Any?
+        var photoActivity:(()->Void)?
         var heldArrows=Set<UInt16>()
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
             if let scrollMonitor{NSEvent.removeMonitor(scrollMonitor)}
+            if let activityMonitor{NSEvent.removeMonitor(activityMonitor)}
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -3676,6 +3740,11 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         c.handler = handler
         c.fullscreen = fullscreen
         c.playbackVisible = playbackVisible
+        c.photoActivity=photoActivity
+        c.activityMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp,.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp,.leftMouseDragged,.rightMouseDragged,.scrollWheel,.magnify,.rotate,.smartMagnify]){[weak c] event in
+            if let c,let window=c.view?.window,event.window === window || (event.window==nil && NSApp.keyWindow === window){c.photoActivity?()}
+            return event
+        }
         c.scrollMonitor=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel){[weak c] event in
             if let window=c?.view?.window,event.window === window{OMPScrollActivity.mark()}
             return event
@@ -3709,10 +3778,11 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         }
         return view
     }
-    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler;context.coordinator.fullscreen=fullscreen;context.coordinator.playbackVisible=playbackVisible }
+    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler;context.coordinator.fullscreen=fullscreen;context.coordinator.playbackVisible=playbackVisible;context.coordinator.photoActivity=photoActivity }
     static func dismantleNSView(_ view:NSView, coordinator:Coordinator) {
         if let monitor=coordinator.monitor { NSEvent.removeMonitor(monitor); coordinator.monitor=nil }
         if let monitor=coordinator.scrollMonitor{NSEvent.removeMonitor(monitor);coordinator.scrollMonitor=nil}
+        if let monitor=coordinator.activityMonitor{NSEvent.removeMonitor(monitor);coordinator.activityMonitor=nil}
     }
 }
 // Keep the native scroller's interaction and accessibility while drawing a quiet 3pt thumb.
@@ -7138,27 +7208,30 @@ struct PlayerView: View {
     }
     private func handlePlaybackArrow(_ event:NSEvent,direction:Int)->Bool{
         guard let item=state.current,!browsing else{return false}
-        if event.isARepeat{return true}
         let code=event.keyCode,session=arrowPlayback
         if item.kind == .photos{
             guard !viewportModalOpen,!showRecommendationsPanel else{return true}
+            state.notePhotoInteraction()
+            // Native repeats are a recovery path if a focus change ended our timer.
+            if event.isARepeat,session.presses[code] != nil{return true}
             session.cancel()
-            cancelMediaSwipe()
+            if swipeSession.active || swipeSession.settling || swipeHasOutgoing{cancelMediaSwipe()}
             session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime,repeated:true,photo:true)
             stepHeldPhoto(code,session:session)
             guard session.presses[code] != nil else{return true}
             // Fast photo browsing is independent of the system key-repeat delay.
-            let timer=Timer(timeInterval:0.10,repeats:true){[weak session] timer in
+            let timer=Timer(timeInterval:0.085,repeats:true){[weak session] timer in
                 guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
                 guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
                       !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos,
                       state.current?.id==press.mediaID else{_ = session.release(code);return}
                 stepHeldPhoto(code,session:session)
             }
-            timer.fireDate=Date().addingTimeInterval(0.25)
+            timer.fireDate=Date().addingTimeInterval(0.22)
             session.timers[code]=timer;RunLoop.main.add(timer,forMode:.common)
             return true
         }
+        if event.isARepeat{return true}
         _=session.release(code)
         session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime)
         // Use our own hold timer, independent of macOS keyboard repeat settings.
@@ -7178,6 +7251,7 @@ struct PlayerView: View {
     }
     private func stepHeldPhoto(_ code:UInt16,session:ArrowPlaybackSession){
         guard var press=session.presses[code],press.photo else{return}
+        state.notePhotoInteraction()
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){state.stepPhotoFromKeyboard(press.direction)}
         guard let item=state.current,item.kind == .photos else{_ = session.release(code);return}
@@ -7199,7 +7273,7 @@ struct PlayerView: View {
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
             guard let press=arrowPlayback.release(event.keyCode) else{return false}
-            if press.photo{return true}
+            if press.photo{state.notePhotoInteraction();return true}
             guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
             if !press.repeated{
                 if ProcessInfo.processInfo.systemUptime-press.started>=0.35{seekFromArrow(press.direction)}
@@ -9486,7 +9560,7 @@ struct PlayerView: View {
         }
         .frame(minWidth:820,minHeight:540)
         .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
-        .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil).allowsHitTesting(false))
+        .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
             if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
                 _ = navigateEscape()
