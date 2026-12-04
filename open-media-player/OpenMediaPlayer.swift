@@ -10683,6 +10683,33 @@ struct PlayerView: View {
         pipController.close(returnToMain:true)
         try? await Task.sleep(nanoseconds:650_000_000)
         let returned = !pipActive && !state.videoHostInPiP && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
+        // Repeat the exact PiP X / return-to-main path and also simulate
+        // selecting the existing main window while PiP is open.
+        let originalMain=playerHostWindow
+        let baselineWindows=NSApp.windows.filter{!($0 is NSPanel) && $0.title==originalMain?.title && $0.isVisible}.count
+        var repeatedPiPReturns=returned && baselineWindows==1
+        for cycle in 0..<4{
+            guard !Task.isCancelled else{return}
+            let frameBefore=state.frameOutput.frameCount
+            enterPiP()
+            let opened=pipActive && pipController.active && state.videoHostInPiP
+            try? await Task.sleep(nanoseconds:350_000_000)
+            if cycle==3,let main=originalMain{
+                main.makeKeyAndOrderFront(nil)
+                NotificationCenter.default.post(name:NSWindow.didBecomeKeyNotification,object:main)
+            }else{
+                pipController.close(returnToMain:true)
+                pipController.close(returnToMain:true)
+            }
+            try? await Task.sleep(nanoseconds:650_000_000)
+            let windows=NSApp.windows.filter{!($0 is NSPanel) && $0.title==originalMain?.title && $0.isVisible}.count
+            let valid=opened && !pipActive && !pipController.active && !state.videoHostInPiP &&
+                playerHostWindow === originalMain && state.videoHost?.window === originalMain &&
+                state.videoHost?.superview === state.mainVideoContainer && state.playing &&
+                state.frameOutput.frameCount>frameBefore && windows==baselineWindows
+            repeatedPiPReturns = repeatedPiPReturns && valid
+            if !valid{break}
+        }
         var switchesOK=true
         if let path=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"]{
             let original=URL(fileURLWithPath:path)
@@ -10701,7 +10728,7 @@ struct PlayerView: View {
                 if !ready{break}
             }
         }else{switchesOK=false}
-        let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK]
+        let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK,"repeatedPiPReturns":repeatedPiPReturns]
         if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:URL(fileURLWithPath:result),options:.atomic)}
     }
     // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
