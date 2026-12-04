@@ -40,16 +40,26 @@ static class Library {
   int index=rows.FindIndex(e=>e.Location==item.Location);
   return index<0?new[]{item}.Concat(rows).ToList():rows.Skip(index).Concat(rows.Take(index)).ToList();
  }
- public const string ExportCredit="Shared via Open Media Player — https://trisanghy.github.io/";
- public const string LrcCredit="[by:Open Media Player — https://trisanghy.github.io/]";
+ public const string ExportCredit="Shared via Open Media Player by trisanghy";
+ public const string LrcCredit="[by:Open Media Player by trisanghy]";
+ public static bool IsExportCredit(string text){
+  string line=System.Text.RegularExpressions.Regex.Replace(text,@"^\s*(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+\s*","").Trim();
+  return line==ExportCredit||line==LrcCredit||line=="Shared via Open Media Player — https://trisanghy.github.io/"||line=="[by:Open Media Player — https://trisanghy.github.io/]"||line=="credit: Open Media Player by trisanghy";
+ }
  public static string WithoutExportCredit(string text){
-  var lines=text.Replace("\r\n","\n").Replace("\r","\n").Split('\n').ToList();
-  while(lines.Count>0){var last=lines[^1].Trim();if(last.Length==0||last==ExportCredit||last==LrcCredit||last=="credit: Open Media Player by trisanghy"||last=="[by:Open Media Player by trisanghy]")lines.RemoveAt(lines.Count-1);else break;}
+  var lines=text.Replace("\r\n","\n").Replace("\r","\n").Split('\n').Where(l=>!IsExportCredit(l)).ToList();
+  while(lines.Count>0&&string.IsNullOrWhiteSpace(lines[^1]))lines.RemoveAt(lines.Count-1);
   return string.Join("\n",lines);
  }
- public static string CreditedLyrics(string text,bool timed){
+ public static string CreditedLyrics(string text,bool timed,double duration=0){
   string clean=WithoutExportCredit(text);
-  return clean.Length==0?"":clean+(timed?"\n"+LrcCredit:"\n\n"+ExportCredit)+"\n";
+  if(clean.Length==0)return "";
+  if(!timed)return clean+"\n\n"+ExportCredit+"\n";
+  var rows=Lrc(clean);var last=rows.LastOrDefault(l=>!string.IsNullOrEmpty(l.Text));
+  if(!double.IsFinite(duration)||duration<=1||last==null)return clean+"\n"+LrcCredit+"\n";
+  double end=Math.Floor((duration-1)*100)/100,creditAt=Math.Max(Math.Floor((duration-5)*100)/100,last.Seconds+.01);
+  if(end<=creditAt)return clean+"\n"+LrcCredit+"\n";
+  return ExportLyrics(rows.Where(l=>l.Text.Length>0||l.Seconds<creditAt).Concat(new[]{new Lyric(creditAt,ExportCredit),new Lyric(end,"")}),"",true)+"\n";
  }
  public static string ExportLyrics(IEnumerable<Lyric> lines,string plain,bool timed,double offset=0){
   if(!timed)return string.IsNullOrWhiteSpace(plain)?string.Join("\n",lines.Select(l=>l.Text)):plain;

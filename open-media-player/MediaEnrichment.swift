@@ -5,20 +5,28 @@ struct TimedLyric: Equatable {
     let text: String
 }
 enum OMPLyricExport {
-    static let credit="Shared via Open Media Player — https://trisanghy.github.io/"
-    static let lrcCredit="[by:Open Media Player — https://trisanghy.github.io/]"
+    static let credit="Shared via Open Media Player by trisanghy"
+    static let lrcCredit="[by:Open Media Player by trisanghy]"
+    static func isCredit(_ text:String)->Bool{
+        let line=text.replacingOccurrences(of:#"^\s*(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+\s*"#,with:"",options:.regularExpression).trimmingCharacters(in:.whitespacesAndNewlines)
+        return [credit,lrcCredit,"Shared via Open Media Player — https://trisanghy.github.io/","[by:Open Media Player — https://trisanghy.github.io/]","credit: Open Media Player by trisanghy"].contains(line)
+    }
     static func withoutCredit(_ text:String)->String {
-        var lines=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
-        while let last=lines.last {
-            let line=last.trimmingCharacters(in:.whitespacesAndNewlines)
-            if line.isEmpty || line==credit || line==lrcCredit || line=="credit: Open Media Player by trisanghy" || line=="[by:Open Media Player by trisanghy]"{lines.removeLast()}else{break}
-        }
+        var lines=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n").filter{!isCredit($0)}
+        while let last=lines.last,last.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{lines.removeLast()}
         return lines.joined(separator:"\n")
     }
-    static func credited(_ text:String,timed:Bool)->String {
+    static func credited(_ text:String,timed:Bool,duration:Double=0)->String {
         let clean=withoutCredit(text)
         guard !clean.isEmpty else{return ""}
-        return clean+(timed ? "\n"+lrcCredit:"\n\n"+credit)+"\n"
+        guard timed else{return clean+"\n\n"+credit+"\n"}
+        let rows=EnrichmentTools.lrc(clean)
+        guard duration.isFinite,duration>1,let last=rows.last(where:{!$0.text.isEmpty}) else{return clean+"\n"+lrcCredit+"\n"}
+        let end=floor((duration-1)*100)/100
+        let creditAt=max(floor((duration-5)*100)/100,last.seconds+0.01)
+        guard end>creditAt else{return clean+"\n"+lrcCredit+"\n"}
+        let kept=rows.filter{!$0.text.isEmpty || $0.seconds<creditAt}
+        return lrc(kept+[TimedLyric(seconds:creditAt,text:credit),TimedLyric(seconds:end,text:"")],offset:0)+"\n"
     }
     static func plain(_ lines:[TimedLyric],_ text:String)->String{
         text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? lines.map{$0.text}.joined(separator:"\n"):text
