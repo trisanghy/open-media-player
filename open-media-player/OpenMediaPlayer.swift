@@ -1597,7 +1597,12 @@ final class PlayerState: ObservableObject {
     private let photoDecodeCache:NSCache<NSString,NSImage> = {
         let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=128*1024*1024;cache.countLimit=8;return cache
     }()
-    private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.userInitiated)
+    private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.utility)
+    private let photoNativeCache:NSCache<NSString,NSImage> = {
+        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=192*1024*1024;cache.countLimit=5;return cache
+    }()
+    private var photoKeyHeld=false
+    private var photoRequestedAt=0.0
     private var photoDecodePending=Set<String>()
     private var photoKeyboardTarget:MediaEntry?
     private(set) var photoKeyboardPresentedID:String?
@@ -1608,24 +1613,33 @@ final class PlayerState: ObservableObject {
     private let photoFullQueue=DispatchQueue(label:"omp.photo.full",qos:.utility)
     private var photoFullTimer:Timer?
     private var photoFullBusy=false
+    private var photoFullInFlightID:String?
     private var photoFullPending:MediaEntry?
     private static func isHEICPhoto(_ url:URL)->Bool{
         ["heic","heif","heics","heifs","hif"].contains(url.pathExtension.lowercased())
     }
     private static func decodedPhoto(_ url:URL,maxPixel:Int?)->NSImage?{
         let heic=isHEICPhoto(url)
-        guard let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary) else{return heic ? nil:NSImage(contentsOf:url)}
-        if heic,let maxPixel{
-            let embedded:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageIfAbsent:false,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel,kCGImageSourceShouldCacheImmediately:true]
-            if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,embedded as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
-        }
-        let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any]
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return heic ? nil:NSImage(contentsOf:url)}
+        let index=heic ? CGImageSourceGetPrimaryImageIndex(source):0
+        let props=CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [String:Any]
         let width=props?[kCGImagePropertyPixelWidth as String] as? Int ?? 0
         let height=props?[kCGImagePropertyPixelHeight as String] as? Int ?? 0
-        let limit=maxPixel.map{heic ? min($0,960):$0} ?? max(width,height)
+        let orientation=props?[kCGImagePropertyOrientation as String] as? Int ?? 1
+        let largest=max(width,height)
+        let limit=maxPixel ?? largest
         guard limit>0 else{return heic ? nil:NSImage(contentsOf:url)}
-        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCacheImmediately:true]
-        if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
+        if maxPixel==nil,orientation==1{
+            let native:[CFString:Any]=[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true]
+            if let cg=CGImageSourceCreateImageAtIndex(source,index,native as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
+        }
+        var options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true]
+        if heic,maxPixel != nil,largest>0{
+            if largest/8>=limit{options[kCGImageSourceSubsampleFactor]=8}
+            else if largest/4>=limit{options[kCGImageSourceSubsampleFactor]=4}
+            else if largest/2>=limit{options[kCGImageSourceSubsampleFactor]=2}
+        }
+        if let cg=CGImageSourceCreateThumbnailAtIndex(source,index,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
         return heic ? nil:NSImage(contentsOf:url)
     }
     private func immediateHEICPreview(_ item:MediaEntry)->NSImage?{
@@ -1634,37 +1648,50 @@ final class PlayerState: ObservableObject {
     }
     private func openHEICPhotoProgressively(_ item:MediaEntry)->Bool{
         guard item.url.isFileURL,Self.isHEICPhoto(item.url),!slideshowRunning,!castPhotoMode else{return false}
-        photoKeyboardTarget=item
-        if let preview=immediateHEICPreview(item){
+        photoKeyboardTarget=item;photoRequestedAt=ProcessInfo.processInfo.systemUptime
+        if let native=photoNativeCache.object(forKey:item.id as NSString){
+            displayKeyboardPhoto(item,image:native,native:true)
+        }else if let preview=immediateHEICPreview(item){
             displayKeyboardPhoto(item,image:preview)
         }else{
-            photo=nil;photoKeyboardPending=item;runKeyboardPhotoDecode()
+            photo=nil;photoFullPending=item;runFullKeyboardPhoto()
         }
-        warmPhotoNeighbors(item)
         return true
     }
     private func cancelKeyboardPhotos(){
-        photoKeyboardEpoch=UUID();photoKeyboardTarget=nil;photoKeyboardPresentedID=nil;photoKeyboardPending=nil
+        photoKeyHeld=false;photoKeyboardEpoch=UUID();photoKeyboardTarget=nil;photoKeyboardPresentedID=nil;photoKeyboardPending=nil
         photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
     }
-    private func displayKeyboardPhoto(_ item:MediaEntry,image:NSImage){
+    private func displayKeyboardPhoto(_ item:MediaEntry,image:NSImage,native:Bool=false){
         guard current?.kind == .photos,photoKeyboardTarget?.id==item.id else{return}
         photoKeyboardPresentedID=item.id
         photo=image
         if current?.id != item.id{current=item}
         if status != "Photo"{status="Photo"}
         notePhotoInteraction()
-        scheduleFullKeyboardPhoto(item)
+        debugEvent("photo-present ext="+item.url.pathExtension.lowercased()+" stage="+(native ? "native-cache":"preview")+" request-ms="+String(Int(max(0,ProcessInfo.processInfo.systemUptime-photoRequestedAt)*1000)))
+        if !native{scheduleFullKeyboardPhoto(item)}
+    }
+    func setPhotoKeyHeld(_ held:Bool){
+        photoKeyHeld=held
+        if !held,let item=photoKeyboardTarget,item.kind == .photos{
+            if let native=photoNativeCache.object(forKey:item.id as NSString){
+                if current?.id != item.id || photo !== native{displayKeyboardPhoto(item,image:native,native:true)}
+            }else{scheduleFullKeyboardPhoto(item)}
+        }
     }
     private func runKeyboardPhotoDecode(){
         guard !photoKeyboardBusy,let item=photoKeyboardPending else{return}
         photoKeyboardPending=nil;photoKeyboardBusy=true
         let epoch=photoKeyboardEpoch
         photoForegroundQueue.async{[weak self] in
+            let start=ProcessInfo.processInfo.systemUptime
             let image=Self.decodedPhoto(item.url,maxPixel:1600)
+            let ms=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
             DispatchQueue.main.async{[weak self] in
                 guard let self else{return}
                 self.photoKeyboardBusy=false
+                self.debugEvent("photo-decode ext="+item.url.pathExtension.lowercased()+" stage=preview ms="+String(ms))
                 if let image{
                     self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:self.photoPreviewCost(image))
                     if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{self.displayKeyboardPhoto(item,image:image)}
@@ -1676,23 +1703,39 @@ final class PlayerState: ObservableObject {
         }
     }
     private func scheduleFullKeyboardPhoto(_ item:MediaEntry){
-        photoFullTimer?.invalidate();photoFullPending=nil
-        let timer=Timer(timeInterval:Self.isHEICPhoto(item.url) ? 0.65:0.30,repeats:false){[weak self] _ in
-            guard let self,self.current?.id==item.id,self.photoKeyboardTarget?.id==item.id else{return}
-            self.photoFullTimer=nil;self.photoFullPending=item;self.runFullKeyboardPhoto()
-        }
-        photoFullTimer=timer;RunLoop.main.add(timer,forMode:.common)
+        photoFullTimer?.invalidate();photoFullTimer=nil
+        guard !photoKeyHeld else{return}
+        guard photoFullInFlightID != item.id,photoNativeCache.object(forKey:item.id as NSString)==nil else{return}
+        photoFullPending=item;runFullKeyboardPhoto()
     }
     private func runFullKeyboardPhoto(){
         guard !photoFullBusy,let item=photoFullPending else{return}
-        photoFullPending=nil;photoFullBusy=true
+        photoFullPending=nil;photoFullBusy=true;photoFullInFlightID=item.id
         let epoch=photoKeyboardEpoch
         photoFullQueue.async{[weak self] in
+            let start=ProcessInfo.processInfo.systemUptime
             let full=Self.decodedPhoto(item.url,maxPixel:nil)
+            let ms=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
             DispatchQueue.main.async{[weak self] in
-                guard let self else{return};self.photoFullBusy=false
-                if self.photoKeyboardEpoch==epoch,self.current?.id==item.id,self.photoKeyboardTarget?.id==item.id,let full{self.photo=full}
-                self.runFullKeyboardPhoto()
+                guard let self else{return};self.photoFullBusy=false;self.photoFullInFlightID=nil
+                self.debugEvent("photo-decode ext="+item.url.pathExtension.lowercased()+" stage=native ms="+String(ms))
+                if let full{
+                    if self.photoKeyboardEpoch==epoch{
+                        let cost=self.photoPreviewCost(full)
+                        if cost<=96*1024*1024{self.photoNativeCache.setObject(full,forKey:item.id as NSString,cost:cost)}
+                    }
+                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,self.current?.kind == .photos{
+                        self.photoKeyboardPresentedID=item.id;self.photo=full
+                        if self.current?.id != item.id{self.current=item}
+                        if self.status != "Photo"{self.status="Photo"}
+                        self.notePhotoInteraction()
+                        self.debugEvent("photo-present ext="+item.url.pathExtension.lowercased()+" stage=native request-ms="+String(Int(max(0,ProcessInfo.processInfo.systemUptime-self.photoRequestedAt)*1000)))
+                        self.warmPhotoNeighbors(item)
+                    }
+                }else if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,self.photo==nil{
+                    self.status="Cannot open image"
+                }
+                if !self.photoKeyHeld{self.runFullKeyboardPhoto()}
             }
         }
     }
@@ -1724,10 +1767,10 @@ final class PlayerState: ObservableObject {
         image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
     }
     private func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
-        guard item.kind == .photos,!slideshowRunning else{return}
+        guard item.kind == .photos,!slideshowRunning,!photoFullBusy,!photoKeyboardBusy else{return}
         let rows=navigationList(item).filter{$0.kind == .photos}
         guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
-        for offset in [direction,direction*2,-direction,direction*3]{
+        for offset in [direction,-direction,direction*2]{
             var i=index+offset
             if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
             let target=rows[i],key=target.id
@@ -2602,6 +2645,7 @@ final class PlayerState: ObservableObject {
     }
     @MainActor func refreshEditedPhoto(_ item:MediaEntry){
         photoDecodeCache.removeObject(forKey:item.id as NSString)
+        photoNativeCache.removeObject(forKey:item.id as NSString)
         OMPMediaThumbnail.invalidate(item.id)
         artRevisions[item.id,default:0]+=1
         if current?.id==item.id{load(item)}
@@ -3352,8 +3396,13 @@ final class PlayerState: ObservableObject {
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil
         photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
         photoKeyboardEpoch=UUID();photoKeyboardTarget=target;photoKeyboardPending=nil
-        if let image=photoDecodeCache.object(forKey:target.id as NSString) ?? immediateHEICPreview(target){
+        photoRequestedAt=ProcessInfo.processInfo.systemUptime
+        if let native=photoNativeCache.object(forKey:target.id as NSString){
+            displayKeyboardPhoto(target,image:native,native:true)
+        }else if let image=photoDecodeCache.object(forKey:target.id as NSString) ?? OMPMediaThumbnail.cached(target.id){
             displayKeyboardPhoto(target,image:image)
+        }else if Self.isHEICPhoto(target.url),!photoKeyHeld{
+            photoFullPending=target;runFullKeyboardPhoto()
         }else{
             photoKeyboardPending=target;runKeyboardPhotoDecode()
         }
@@ -7423,6 +7472,7 @@ struct PlayerView: View {
     }
     private func openNativeFiles(){rememberLibraryReturn();let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
     private func openMediaSelection(_ single:MediaEntry? = nil){
+        let openedAt=ProcessInfo.processInfo.systemUptime
         let list=visible
         let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
         guard let first=chosen.first else{return}
@@ -7440,6 +7490,7 @@ struct PlayerView: View {
         state.select(first,context:context)
         query="";clearMediaSelection()
         expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
+        if first.kind == .photos{state.debugEvent("photo-open-selection ext="+first.url.pathExtension.lowercased()+" main-ms="+String(Int((ProcessInfo.processInfo.systemUptime-openedAt)*1000)))}
     }
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
     private func changeSection(_ value:String) {
@@ -7533,6 +7584,7 @@ struct PlayerView: View {
             // Native repeats are a recovery path if a focus change ended our timer.
             if event.isARepeat,session.presses[code] != nil{return true}
             session.cancel()
+            state.setPhotoKeyHeld(true)
             if swipeSession.active || swipeSession.settling || swipeHasOutgoing{cancelMediaSwipe()}
             session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime,repeated:true,photo:true)
             stepHeldPhoto(code,session:session)
@@ -7541,8 +7593,8 @@ struct PlayerView: View {
             let timer=Timer(timeInterval:0.085,repeats:true){[weak session] timer in
                 guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
                 guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
-                      !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos else{_ = session.release(code);return}
-                stepHeldPhoto(code,session:session)
+                      !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos else{_ = session.release(code);state.setPhotoKeyHeld(false);return}
+                state.setPhotoKeyHeld(true);stepHeldPhoto(code,session:session)
             }
             timer.fireDate=Date().addingTimeInterval(0.22)
             session.timers[code]=timer;RunLoop.main.add(timer,forMode:.common)
@@ -7590,7 +7642,7 @@ struct PlayerView: View {
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
             guard let press=arrowPlayback.release(event.keyCode) else{return false}
-            if press.photo{state.notePhotoInteraction();return true}
+            if press.photo{state.setPhotoKeyHeld(false);state.notePhotoInteraction();return true}
             guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
             if !press.repeated{
                 if ProcessInfo.processInfo.systemUptime-press.started>=0.35{seekFromArrow(press.direction)}
