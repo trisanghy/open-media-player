@@ -3587,6 +3587,24 @@ private struct OMPLyricTypography:Equatable {
     var alignment:Alignment{centered ? .center:.leading}
     var textAlignment:TextAlignment{centered ? .center:.leading}
 }
+// A transparent viewport mask hides clipped glyphs without covering the artwork.
+private struct OMPLyricViewportFade: ViewModifier {
+    func body(content:Content)->some View {
+        content.mask {
+            GeometryReader { geo in
+                let edge=min(0.22,56/max(1,geo.size.height))
+                LinearGradient(stops:[
+                    .init(color:.clear,location:0),
+                    .init(color:.white.opacity(0.45),location:edge*0.45),
+                    .init(color:.white,location:edge),
+                    .init(color:.white,location:1-edge),
+                    .init(color:.white.opacity(0.45),location:1-edge*0.45),
+                    .init(color:.clear,location:1)
+                ],startPoint:.top,endPoint:.bottom)
+            }
+        }
+    }
+}
 // Blur only the lyric rows approaching the viewport edges, not the whole panel.
 private struct OMPLyricEdgeBlur: ViewModifier {
     let enabled:Bool
@@ -3594,9 +3612,10 @@ private struct OMPLyricEdgeBlur: ViewModifier {
     @ViewBuilder func body(content:Content)->some View {
         if #available(macOS 14.0, *),enabled {
             content.visualEffect { effect, proxy in
-                let y=proxy.frame(in:.named("ompTimedLyricsViewport")).midY
-                let distance=min(y,viewportHeight-y)
-                let amount=max(0,min(1,1-distance/64))
+                let frame=proxy.frame(in:.named("ompTimedLyricsViewport"))
+                let distance=min(frame.minY,viewportHeight-frame.maxY)
+                let fadeDepth=min(64,max(1,viewportHeight*0.22))
+                let amount=max(0,min(1,1-distance/fadeDepth))
                 return effect.blur(radius:amount*3)
             }
         }else{content}
@@ -3643,11 +3662,12 @@ private struct OMPTimedLyricsView: View, Equatable {
                             }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
                              .onHover{hover=$0 ? i:nil}.id(i)
                              .help(I18n.text("Seek to lyric"))
-                             .modifier(OMPLyricEdgeBlur(enabled:hideScroller && !reduceMotion,viewportHeight:geo.size.height))
+                             .modifier(OMPLyricEdgeBlur(enabled:!reduceMotion,viewportHeight:geo.size.height))
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
+                .modifier(OMPLyricViewportFade())
                 .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
                 .onChange(of:songID){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
@@ -7548,6 +7568,7 @@ struct PlayerView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!musicFullscreen)
                 }
+                .modifier(OMPLyricViewportFade())
             }else if state.loadingSongInfo{
                 Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
             }else{
