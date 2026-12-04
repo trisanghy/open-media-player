@@ -103,11 +103,11 @@ repo=https://github.com/trisanghy/open-media-player.git
 branch=experiment/open-media-player-demo
 # Do not populate even the repository root until source-only exclusions are installed.
 /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$work/source"
-/usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
+/usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
 anchor=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 cd "$work/source"
 /usr/bin/git merge-base --is-ancestor "$anchor" HEAD || { echo "Version anchor missing." >&2; exit 1; }
-paths=(media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**')
+paths=(open-media-player .github/workflows/open-media-player.yml media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**' ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**')
 if [[ "$mode" == list ]]; then
   count="$(/usr/bin/git rev-list --first-parent --full-history --count "$anchor..HEAD" -- "${paths[@]}")"
   count=$((count+223))
@@ -132,7 +132,11 @@ fi
 
 sha="$(/usr/bin/git -C "$work/source" rev-parse HEAD)"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-cd "$work/source/media-player-demo"
+if [[ -d "$work/source/open-media-player" ]]; then
+  cd "$work/source/open-media-player"
+else
+  cd "$work/source/media-player-demo"
+fi
 test -f build.sh
 test ! -e dist
 printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."

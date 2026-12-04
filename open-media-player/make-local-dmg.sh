@@ -5,7 +5,7 @@ set -euo pipefail
 test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || { echo "Apple Silicon macOS required." >&2; exit 1; }
 SHA="${1:?Pass the full commit SHA of the archived local-test build}"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid commit SHA" >&2; exit 1; }
-ROOT="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/media-player-demo"
+ROOT="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player"
 BASE="$ROOT/previews-local/$SHA"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -36,7 +36,7 @@ ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
 codesign --force --deep --sign - "$APP/Contents/Frameworks/VLCKit.framework"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
-curl --proto '=https' -fL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/2d0d5bb23498161c961aba977e0991f6613684e3/media-player-demo/package-dmg.sh" -o "$WORK/package-dmg.sh"
+curl --proto '=https' -fL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/4434986c2956b3900e045d8e78b204429f5b28f5/media-player-demo/package-dmg.sh" -o "$WORK/package-dmg.sh"
 DEST="$HOME/Desktop/OpenMediaPlayer-local-test-${SHA:0:8}-arm64.dmg"
 /bin/bash "$WORK/package-dmg.sh" "$APP" "$WORK/OpenMediaPlayer-mac-arm64.dmg"
 mv -f "$WORK/OpenMediaPlayer-mac-arm64.dmg" "$DEST"

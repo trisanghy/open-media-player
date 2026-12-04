@@ -11,3 +11,8 @@
 **Evidence:** [Initial independent CI run](https://github.com/trisanghy/open-media-player/actions/runs/47273434295). Consult its job conclusions and artifact screenshots; migration itself does not certify playback or GUI parity.
 
 No Stable tag or release.
+
+## 2026-12-04 — Independent project naming
+
+- Renamed the active project directory to `open-media-player/` and CI workflow to `open-media-player.yml`; updated build, updater, archive and documentation paths.
+- Kept the existing development branch for compatibility; historical version calculation includes both directory names. No Stable release.

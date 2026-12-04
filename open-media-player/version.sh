@@ -11,7 +11,7 @@ if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
 fi
 git merge-base --is-ancestor "$base" "$ref" || { echo "Version anchor is not an ancestor of the selected source commit." >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
-patch="$(git rev-list --first-parent --full-history --count "$base..$ref" -- media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**')"
+patch="$(git rev-list --first-parent --full-history --count "$base..$ref" -- open-media-player .github/workflows/open-media-player.yml media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**' ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**')"
 [[ "$patch" =~ ^[0-9]+$ ]]
 patch=$((patch+223))
 printf '0.9.%s\n' "$patch"

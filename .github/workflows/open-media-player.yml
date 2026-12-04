@@ -1,13 +1,13 @@
-name: Open Media Player macOS preview
+name: Open Media Player — macOS and Windows preview
 on:
   workflow_dispatch:
   push:
     branches: [experiment/open-media-player-demo]
-    paths: ['media-player-demo/**', '.github/workflows/open-media-player-demo.yml']
+    paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write
 concurrency:
-  group: media-player-demo
+  group: open-media-player
   cancel-in-progress: false
 jobs:
   preview:
@@ -28,27 +28,27 @@ jobs:
           test "$(uname -m)" = arm64
       - name: Test local scanner and M3U parser
         run: |
-          cd media-player-demo
+          cd open-media-player
           xcrun swiftc -swift-version 5 MediaLibrary.swift LibraryTests.swift -o /tmp/media-library-tests
           /tmp/media-library-tests
           xcrun swiftc -swift-version 5 MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
           /tmp/media-enrichment-tests
       - name: Validate interface translation coverage
-        run: python3 media-player-demo/localization/check.py
+        run: python3 open-media-player/localization/check.py
       - name: Build native ARM64 preview (no release)
         id: native_build
-        run: OMP_SKIP_DMG=1 bash media-player-demo/build.sh
+        run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
       - name: Create and verify full DMG internally (not uploaded)
         id: dmg
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
-          cd media-player-demo
+          cd open-media-player
           bash package-dmg.sh "$PWD/dist/Open Media Player.app" "$PWD/dist/OpenMediaPlayer-mac-arm64.dmg"
           printf '%s\n' 'verified' > dist/DMG-VALIDATION.txt
       - name: Capture actual Mac home window
         id: home
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
-        run: bash media-player-demo/capture.sh home
+        run: bash open-media-player/capture.sh home
       - name: Prepare synthetic test clip tool
         id: fixture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -57,13 +57,13 @@ jobs:
         id: capture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
         continue-on-error: true
-        run: bash media-player-demo/capture.sh playback
+        run: bash open-media-player/capture.sh playback
       - name: Package first-party app for local assembly
         id: local_package
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
           set -euo pipefail
-          cd media-player-demo/dist
+          cd open-media-player/dist
           mkdir -p thin
           printf '%s\n' '${{ steps.dmg.outcome }}' > MAC-DMG-TEST-STATUS.txt
           printf '%s\n' '${{ steps.capture.outcome }}' > MAC-PLAYBACK-TEST-STATUS.txt
@@ -78,25 +78,25 @@ jobs:
         with:
           name: open-media-player-preview-${{ github.run_id }}-${{ steps.capture.outcome }}
           path: |
-            media-player-demo/dist/APP-SHA256.txt
-            media-player-demo/dist/MAC-PLAYBACK-TEST-STATUS.txt
-            media-player-demo/dist/MAC-DMG-TEST-STATUS.txt
-            media-player-demo/dist/MAC-HOME-TEST-STATUS.txt
-            media-player-demo/dist/playback-failed.png
-            media-player-demo/dist/playback-failure.txt
-            media-player-demo/dist/DMG-VALIDATION.txt
-            media-player-demo/dist/SHA256SUMS.txt
-            media-player-demo/dist/OpenMediaPlayer-mac-app.zip
-            media-player-demo/dist/playback.log
-            media-player-demo/dist/settings-real.png
-            media-player-demo/dist/home-real.png
-            media-player-demo/dist/home-small-real.png
-            media-player-demo/dist/layout-small.json
-            media-player-demo/dist/layout-small.log
-            media-player-demo/dist/launch.log
-            media-player-demo/dist/playback.json
-            media-player-demo/dist/playback-real.png
-            media-player-demo/dist/VLCKIT-ARCHIVE-SHA256.txt
+            open-media-player/dist/APP-SHA256.txt
+            open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt
+            open-media-player/dist/MAC-DMG-TEST-STATUS.txt
+            open-media-player/dist/MAC-HOME-TEST-STATUS.txt
+            open-media-player/dist/playback-failed.png
+            open-media-player/dist/playback-failure.txt
+            open-media-player/dist/DMG-VALIDATION.txt
+            open-media-player/dist/SHA256SUMS.txt
+            open-media-player/dist/OpenMediaPlayer-mac-app.zip
+            open-media-player/dist/playback.log
+            open-media-player/dist/settings-real.png
+            open-media-player/dist/home-real.png
+            open-media-player/dist/home-small-real.png
+            open-media-player/dist/layout-small.json
+            open-media-player/dist/layout-small.log
+            open-media-player/dist/launch.log
+            open-media-player/dist/playback.json
+            open-media-player/dist/playback-real.png
+            open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt
       - name: Archive first-party local-test package and evidence (no VLCKit binary)
         if: ${{ always() && !cancelled() && steps.local_package.outcome == 'success' }}
         env:
@@ -107,32 +107,32 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/experiment/open-media-player-demo
           git fetch origin experiment/open-media-player-demo
-          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-demo -- media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**'; then
+          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-demo -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
             echo "Superseded source build; preserving artifact but not changing preview pointers."
             exit 0
           fi
-          out="media-player-demo/previews-local/$GITHUB_SHA"
+          out="open-media-player/previews-local/$GITHUB_SHA"
           mkdir -p "$out"
-          cp media-player-demo/dist/APP-SHA256.txt media-player-demo/dist/OpenMediaPlayer-mac-app.zip media-player-demo/dist/VLCKIT-ARCHIVE-SHA256.txt media-player-demo/dist/MAC-PLAYBACK-TEST-STATUS.txt media-player-demo/dist/MAC-DMG-TEST-STATUS.txt media-player-demo/dist/MAC-HOME-TEST-STATUS.txt "$out/"
+          cp open-media-player/dist/APP-SHA256.txt open-media-player/dist/OpenMediaPlayer-mac-app.zip open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt open-media-player/dist/MAC-DMG-TEST-STATUS.txt open-media-player/dist/MAC-HOME-TEST-STATUS.txt "$out/"
           for file in settings-real.png home-real.png home-small-real.png layout-small.json layout-small.log playback-real.png playback-failed.png playback-failure.txt playback.json DMG-VALIDATION.txt SHA256SUMS.txt; do
-            if test -s "media-player-demo/dist/$file"; then cp "media-player-demo/dist/$file" "$out/"; fi
+            if test -s "open-media-player/dist/$file"; then cp "open-media-player/dist/$file" "$out/"; fi
           done
           printf '%s\n' "$GITHUB_SHA" > "$out/source-sha.txt"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f "$out"
           if test "$DMG_RESULT" = success; then
-            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "media-player-demo/dist/Open Media Player.app/Contents/Info.plist")
-            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > media-player-demo/previews-local/mac-local-current.txt
-            git add -f media-player-demo/previews-local/mac-local-current.txt
+            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "open-media-player/dist/Open Media Player.app/Contents/Info.plist")
+            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > open-media-player/previews-local/mac-local-current.txt
+            git add -f open-media-player/previews-local/mac-local-current.txt
           fi
           if test "$CAPTURE_RESULT" = success && test "$DMG_RESULT" = success && test "$HOME_RESULT" = success; then
-            verified="media-player-demo/previews/$GITHUB_SHA"
+            verified="open-media-player/previews/$GITHUB_SHA"
             mkdir -p "$verified"
             cp "$out/"* "$verified/"
-            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "media-player-demo/dist/Open Media Player.app/Contents/Info.plist")
-            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > media-player-demo/previews/mac-current.txt
-            git add -f "$verified" media-player-demo/previews/mac-current.txt
+            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "open-media-player/dist/Open Media Player.app/Contents/Info.plist")
+            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > open-media-player/previews/mac-current.txt
+            git add -f "$verified" open-media-player/previews/mac-current.txt
           fi
           git commit -m 'archive: Open Media Player test evidence [skip ci]'
           git rebase origin/experiment/open-media-player-demo
@@ -148,7 +148,7 @@ jobs:
       - name: Resolve shared source version
         shell: bash
         run: |
-          version=$(bash media-player-demo/version.sh "$GITHUB_SHA")
+          version=$(bash open-media-player/version.sh "$GITHUB_SHA")
           echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
           echo "Windows preview $version ($GITHUB_SHA)"
       - uses: actions/setup-dotnet@v4
@@ -157,7 +157,7 @@ jobs:
       - name: Build self-contained Windows x64 preview
         shell: pwsh
         run: |
-          dotnet publish media-player-demo/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
+          dotnet publish open-media-player/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
       - name: Run Windows library regression tests
@@ -241,7 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 media-player-demo/localization/check.py
+      - run: python3 open-media-player/localization/check.py
   parity-gate:
     if: ${{ always() && !cancelled() }}
     needs: [preview, windows-preview, localization-gate]

@@ -9,4 +9,4 @@
 - Do not overwrite verified preview pointers with failing or superseded builds.
 - Review the project license, third-party redistribution conditions and secrets before publishing any public release package.
 
-The current version calculators and CI are in `media-player-demo/` and `.github/workflows/open-media-player-demo.yml`.
+The current version calculators and CI are in `open-media-player/` and `.github/workflows/open-media-player.yml`.
