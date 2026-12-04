@@ -4578,10 +4578,11 @@ struct PlayerView: View {
     }
     private func transportModeIcon(_ name:String,_ label:String,active:Bool,action:@escaping()->Void)->some View{
         Button(action:action){
-            transportSymbol(name)
-                .foregroundStyle(active ? Color.primary:Color.secondary)
-                .background(RoundedRectangle(cornerRadius:9).fill(active ? accent.opacity(0.30):Color.clear))
-                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(active ? accent:Color.clear,lineWidth:1.4))
+            Image(systemName:name)
+                .font(.system(size:20,weight:active ? .medium:.regular))
+                .foregroundStyle(active ? accent:Color.secondary)
+                .frame(width:34,height:34)
+                .contentShape(Rectangle())
         }.buttonStyle(OMPPressFadeStyle())
             .help(I18n.text(label)).accessibilityLabel(I18n.text(label))
             .accessibilityAddTraits(active ? .isSelected:[])

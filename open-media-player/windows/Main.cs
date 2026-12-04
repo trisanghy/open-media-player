@@ -130,7 +130,7 @@ sealed class MainWindow:Window {
   surface.Color=bg;panel.Color=pane;accent.Color=a;ink.Color=fg;buttonFill.Color=Blend(pane,a,.10);softAccent.Color=Blend(bg,a,.10);selectionAccent.Color=Blend(pane,a,.19);outline.Color=Blend(pane,a,.19);sidebarFill.Color=Blend(bg,pane,.70);mutedInk.Color=Blend(pane,fg,.65);
   artworkGradient.StartPoint=new Point(0,0);artworkGradient.EndPoint=new Point(1,1);artworkGradient.GradientStops.Clear();artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.52),0));artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.14),1));
  }
- FrameworkElement Glyph(string name,Brush? brush=null,double size=18){
+ FrameworkElement Glyph(string name,Brush? brush=null,double size=18,double strokeWidth=1.65){
   var data=name switch{
    "home"=>"M2,10 L12,2 22,10 M5,9 V22 H10 V15 H14 V22 H19 V9",
    "playbox"=>"M2,5 H22 V19 H2 Z M10,8 L16,12 10,16 Z",
@@ -170,7 +170,7 @@ sealed class MainWindow:Window {
    "volume"=>"M3,9 H7 L13,4 V20 L7,15 H3 Z M16,8 Q20,12 16,16 M19,5 Q25,12 19,19",
    "cast"=>"M2,5 H22 V17 H16 M2,10 A12,12 0 0 1 14,22 M2,15 A7,7 0 0 1 9,22 M2,20 H3",
    _=>"M4,4 H20 V20 H4 Z"};
-  var p=new System.Windows.Shapes.Path{Data=Geometry.Parse(data),Stroke=brush??ink,StrokeThickness=1.65,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round,Stretch=Stretch.Uniform,Width=size,Height=size,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+  var p=new System.Windows.Shapes.Path{Data=Geometry.Parse(data),Stroke=brush??ink,StrokeThickness=strokeWidth,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round,Stretch=Stretch.Uniform,Width=size,Height=size,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
   if(name is "play" or "stop" or "heartfill")p.Fill=brush??ink;return p;
  }
  FrameworkElement IconLabel(string name,string label){var row=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};row.Children.Add(Glyph(name,null,15));row.Children.Add(new TextBlock{Text=I18n.T(label),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(7,0,0,0),TextTrimming=TextTrimming.CharacterEllipsis});return row;}
@@ -300,8 +300,8 @@ sealed class MainWindow:Window {
        bool previousEffects=prefs.DisableEffects,previousShuffle=shuffle;var previousRepeat=prefs.RepeatMode;
        try{
         prefs.DisableEffects=true;shuffle=false;prefs.RepeatMode=RepeatMode.Off;RefreshShuffleButtons();RefreshRepeatButtons();
-        bool ModeActive(Button button)=>button.Content is Grid g&&g.Children[0] is Border b&&ReferenceEquals(b.BorderBrush,accent);
-        bool ModeOne(Button button)=>button.Content is Grid g&&g.Children.Count==3;
+        bool ModeActive(Button button)=>button.Content is Grid g&&g.Children[0] is System.Windows.Shapes.Path p&&ReferenceEquals(p.Stroke,accent)&&Math.Abs(p.StrokeThickness-1.98)<.001&&ReferenceEquals(button.Background,Brushes.Transparent);
+        bool ModeOne(Button button)=>button.Content is Grid g&&g.Children.Count==2&&g.Children[1] is TextBlock t&&t.Text=="1";
         if(shuffleButtons.Count==0||repeatButtons.Count==0||shuffleButtons.Any(ModeActive)||repeatButtons.Any(ModeActive))throw new Exception("Mode off appearance");
         shuffleButtons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if(!shuffle||shuffleButtons.Any(b=>!ModeActive(b)))throw new Exception("Shuffle selected appearance");
@@ -871,9 +871,8 @@ sealed class MainWindow:Window {
  Button MakeRepeatButton(){var button=IconButton("repeat",RepeatLabel(),()=>{prefs.RepeatMode=(RepeatMode)(((int)prefs.RepeatMode+1)%3);prefs.Save();RefreshRepeatButtons();});repeatButtons.Add(button);RefreshRepeatButtons();return button;}
  void SetModeAppearance(Button button,string glyph,string label,bool active,bool single=false){
   var box=new Grid{Width=34,Height=34,IsHitTestVisible=false};
-  box.Children.Add(new Border{CornerRadius=new CornerRadius(9),Background=active?selectionAccent:Brushes.Transparent,BorderBrush=active?accent:Brushes.Transparent,BorderThickness=new Thickness(1.4)});
-  box.Children.Add(Glyph(glyph,active?ink:mutedInk,20));
-  if(single){box.Children.Add(new Border{Background=accent,CornerRadius=new CornerRadius(6),Width=13,Height=13,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,1,1,0),Child=new TextBlock{Text="1",FontSize=9,FontWeight=FontWeights.Bold,Foreground=surface,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}});}
+  box.Children.Add(Glyph(glyph,active?accent:mutedInk,18,active?1.98:1.65));
+  if(single){box.Children.Add(new TextBlock{Text="1",FontSize=8,FontWeight=FontWeights.Medium,Foreground=accent,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false});}
   button.Content=box;button.Background=Brushes.Transparent;button.Opacity=1;button.ToolTip=I18n.T(label);System.Windows.Automation.AutomationProperties.SetName(button,I18n.T(label));
  }
  void RefreshShuffleButtons(){foreach(var button in shuffleButtons)SetModeAppearance(button,"shuffle",shuffle?"Shuffle on":"Shuffle off",shuffle);}

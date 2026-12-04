@@ -28,3 +28,8 @@ No Stable tag or release.
 
 - macOS and Windows: fixed-size tinted background and outline distinguish active Shuffle and Repeat from off. Repeat-one uses the numbered symbol/badge; no layout jump.
 - Added Windows UI regression for off / shuffle / repeat all / repeat one and a screenshot artifact. Native CI verification pending.
+
+## Refined transport mode styling
+
+- Owner-approved minimalist controls: remove selected backgrounds, outlines and glow. Preserve the original icon geometry and 34-point hit area; active Mac symbols use medium rather than regular weight, active Windows strokes increase from 1.65 to 1.98 (20%), with theme accent color. Repeat-one retains a small plain numeral.
+- Updated Windows mode appearance regression to verify stroke and color rather than a bordered surface. Native CI and screenshot validation pending.
