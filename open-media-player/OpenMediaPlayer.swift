@@ -1039,6 +1039,8 @@ final class PlayerState: ObservableObject {
         catch{status=error.localizedDescription}
     }
     @Published private(set) var importingStream=false
+    @Published private(set) var streamImportRevision=0
+    @Published private(set) var streamImportMessage=""
     private func sourceAccepted(_ item:MediaEntry)->Bool{streamSources.contains{source in source.entries.contains{$0.id==item.id}}}
     private func consentToSource()->Bool{
         let alert=NSAlert()
@@ -1046,13 +1048,17 @@ final class PlayerState: ObservableObject {
         alert.informativeText=I18n.text("Only import streams and playlists you have permission to use. You are responsible for checking copyright and provider terms. This app does not supply channels or bypass access restrictions.")
         alert.addButton(withTitle:I18n.text("Accept and import"))
         alert.addButton(withTitle:I18n.text("Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.showsSuppressionButton=true
+        alert.suppressionButton?.title=I18n.text("I agree to the usage terms")
+        alert.suppressionButton?.state = .off
+        return alert.runModal() == .alertFirstButtonReturn && alert.suppressionButton?.state == .on
     }
     private func storeSource(_ url:URL,entries:[MediaEntry],remoteManifest:Bool?=nil){
         let old=Set(streamSources.first(where:{$0.id==url.absoluteString})?.entries.map(\.id) ?? [])
         let name=streamSources.first(where:{$0.id==url.absoluteString})?.customName
-        streamSources.removeAll{$0.id==url.absoluteString}
-        streamSources.append(OMPStreamSource(url:url,entries:entries,customName:name,remoteManifest:remoteManifest))
+        let source=OMPStreamSource(url:url,entries:entries,customName:name,remoteManifest:remoteManifest)
+        if let index=streamSources.firstIndex(where:{$0.id==url.absoluteString}){streamSources[index]=source}else{streamSources.append(source)}
+        streamImportRevision &+= 1
         removeOrphanedStreams(old)
         let replacement=Dictionary(entries.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
         items=items.map{replacement[$0.id] ?? $0}
@@ -1654,11 +1660,15 @@ final class PlayerState: ObservableObject {
     private var pendingVideo = false
     private var videoPendingSince:Date?
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
+    @Published var debugEnabled=UserDefaults.standard.bool(forKey:"media.debugEnabled"){
+        didSet{UserDefaults.standard.set(debugEnabled,forKey:"media.debugEnabled");if !debugEnabled{debugEvents.removeAll();debugLastSignature=""};debugSampleTime = .distantPast}
+    }
     private var debugEvents:[String]=[]
     private var debugSampleTime=Date.distantPast
     private var debugLastSignature=""
-    func debugEvent(_ message:String){
-        let line=String(format:"%.3f",ProcessInfo.processInfo.systemUptime)+" "+message
+    func debugEvent(_ message:@autoclosure ()->String){
+        guard debugEnabled else{return}
+        let line=String(format:"%.3f",ProcessInfo.processInfo.systemUptime)+" "+message()
         debugEvents.append(line)
         if debugEvents.count>600{debugEvents.removeFirst(debugEvents.count-600)}
     }
@@ -1686,7 +1696,7 @@ final class PlayerState: ObservableObject {
         return [header,screens,debugVideoState(),"container: "+debugView(mainVideoContainer),"host: "+debugView(videoHost),"native: "+debugView(nativeDrawable),"frames: "+debugView(frameOutput),"Recent events:",debugEvents.joined(separator:"\n")].joined(separator:"\n")
     }
     private func sampleVideoDebug(){
-        guard Date().timeIntervalSince(debugSampleTime)>=1 else{return}
+        guard debugEnabled,Date().timeIntervalSince(debugSampleTime)>=1 else{return}
         debugSampleTime=Date()
         guard current?.kind == .video || current?.kind == .streams else{return}
         debugEvent(debugVideoState())
@@ -1949,9 +1959,10 @@ final class PlayerState: ObservableObject {
                 do {
                     let text = try LibraryTools.readLocalPlaylist(url)
                     let entries=LibraryTools.isHLS(text) ? [MediaEntry(url:url,title:url.lastPathComponent,kindOverride:.streams)]:LibraryTools.parse(text,base:url)
-                    guard !entries.isEmpty else{status="No media found";continue}
+                    guard !entries.isEmpty else{status="No media found";streamImportMessage=I18n.text("No media found");continue}
                     storeSource(url,entries:entries);added.append(contentsOf:entries)
-                } catch { status = "Cannot read playlist: " + error.localizedDescription }
+                    streamImportMessage=I18n.text("Imported {0} streams",String(entries.count))
+                } catch { status = "Cannot read playlist: " + error.localizedDescription;streamImportMessage=I18n.text("Cannot read playlist")+" ("+String((error as NSError).code)+")" }
             } else { added.append(MediaEntry(url:url)) }
         }
         enqueue(added)
@@ -2288,7 +2299,7 @@ final class PlayerState: ObservableObject {
         enqueue([item]); load(item)
     }
     func addURL(_ text:String,playFirst:Bool=true,forcePlaylist:Bool=false){
-        guard let url=URL(string:text.trimmingCharacters(in:.whitespacesAndNewlines)),LibraryTools.networkURL(url) else{status="Enter a valid HTTP(S), RTSP or RTMP URL";return}
+        guard let url=URL(string:text.trimmingCharacters(in:.whitespacesAndNewlines)),LibraryTools.networkURL(url) else{status="Enter a valid HTTP(S), RTSP or RTMP URL";streamImportMessage=I18n.text("Invalid stream URL");return}
         importStream(url,playFirst:playFirst,forcePlaylist:forcePlaylist)
     }
     func refreshStreamSource(_ source:OMPStreamSource){
@@ -2296,6 +2307,8 @@ final class PlayerState: ObservableObject {
     }
     private func importStream(_ url:URL,playFirst:Bool,forcePlaylist:Bool=false){
         guard !importingStream,consentToSource() else{return}
+        streamImportMessage=""
+        if forcePlaylist && !["http","https"].contains(url.scheme?.lowercased() ?? ""){streamImportMessage=I18n.text("Invalid stream URL");return}
         if (forcePlaylist || ["m3u","m3u8"].contains(url.pathExtension.lowercased())),["http","https"].contains(url.scheme?.lowercased() ?? ""){
             remoteTask?.cancel();importingStream=true;status="Reading playlist…"
             remoteTask=Task { @MainActor [weak self] in
@@ -2310,14 +2323,15 @@ final class PlayerState: ObservableObject {
                     guard !Task.isCancelled else{return}
                     let hls=LibraryTools.isHLS(text)
                     let entries=hls ? [MediaEntry(url:url,kindOverride:.streams)]:LibraryTools.parse(text,base:base)
-                    guard !entries.isEmpty else{self.status="No media found";return}
-                    self.storeSource(url,entries:entries,remoteManifest:true);self.status="Imported \(entries.count) streams"
-                    if playFirst && hls,let first=entries.first{self.setPlaybackList(entries,for:first);self.load(first)}
-                }catch{if !Task.isCancelled{self.status=error.localizedDescription}}
+                    guard !entries.isEmpty else{self.status="No media found";self.streamImportMessage=I18n.text("No media found");return}
+                    self.storeSource(url,entries:entries,remoteManifest:true);self.status="Imported \(entries.count) streams";self.streamImportMessage=I18n.text("Imported {0} streams",String(entries.count))
+                    if playFirst,let first=entries.first{self.setPlaybackList(entries,for:first);self.load(first)}
+                }catch{if !Task.isCancelled{self.status=error.localizedDescription;self.streamImportMessage=I18n.text("Cannot read playlist")+" ("+String((error as NSError).code)+")"}}
             }
         }else{
             let item=MediaEntry(url:url,kindOverride:.streams)
             storeSource(url,entries:[item])
+            streamImportMessage=I18n.text("Imported {0} streams","1")
             if playFirst{setPlaybackList([item],for:item);load(item)}
         }
     }
@@ -5841,7 +5855,10 @@ struct PlayerView: View {
     private func folderPreferences(_ data:Data)->[String:[String]]{
         (try? JSONDecoder().decode([String:[String]].self,from:data)) ?? [:]
     }
-    private var expandedGroups:Set<String>{Set(folderPreferences(iptvExpanded)[folderScope] ?? [])}
+    private var expandedGroups:Set<String>{
+        if let stored=folderPreferences(iptvExpanded)[folderScope]{return Set(stored)}
+        return Set(sortedGroups(managementBase).map(\.id))
+    }
     private func setExpandedGroups(_ ids:Set<String>){
         var values=folderPreferences(iptvExpanded);values[folderScope]=Array(ids)
         if let data=try? JSONEncoder().encode(values){iptvExpanded=data}
@@ -6634,7 +6651,7 @@ struct PlayerView: View {
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
     private func changeSection(_ value:String) {
         state.debugEvent("section "+value)
-        if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;showIPTVFolders=false}
+        if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;iptvFolder="";showIPTVFolders=false}
         section=value
         expandedPlayer=value=="queue" && state.current != nil
         mediaFilter=["video","music","photos"].contains(value) ? value:"all"
@@ -8519,6 +8536,7 @@ struct PlayerView: View {
             }.transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
         }
     }
+    @OMPState private var iptvAdvanced=false
     private var listManager:some View{
         VStack(alignment:.leading,spacing:10){
             HStack{
@@ -8527,6 +8545,13 @@ struct PlayerView: View {
                 if state.importingStream{ProgressView().controlSize(.small)}
                 if !isIPTVManager{Button{beginListEditor("new")}label:{Label(I18n.text("New playlist"),systemImage:"plus")}}
                 Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+                if isIPTVManager{
+                    Menu{
+                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
+                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
+                        Button(I18n.text("Add URL")){beginListEditor("channel")}
+                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                }
             }
             ScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:8){
@@ -8547,6 +8572,7 @@ struct PlayerView: View {
                         }label:{Label(iptvFolder.isEmpty ? I18n.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
                         .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker}
                     }
+                    if !isIPTVManager || iptvAdvanced{
                     Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(I18n.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
                     Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(I18n.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
                     Button{
@@ -8562,6 +8588,8 @@ struct PlayerView: View {
                     else{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
                     Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(managementRows.isEmpty)
                     // IPTV sources remain separate from personal media collections.
+                    }
+                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(I18n.text("Options"))}
                 }
             }
             if isIPTVManager && !iptvFolder.isEmpty{
@@ -8583,12 +8611,16 @@ struct PlayerView: View {
                 Text(I18n.text("{0} items",String(managementRows.count))).font(.caption).foregroundStyle(.secondary)
                 Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(managementRows.isEmpty)
             }
-            iptvFolderToolbar
+            if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
+            if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
             Divider()
             if managementRows.isEmpty{
                 VStack(spacing:12){
                     Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
                     Text(I18n.text("No media found")).foregroundStyle(.secondary)
+                    if isIPTVManager && (!sourceID.isEmpty || !iptvFolder.isEmpty || !channelGroup.isEmpty || channelFavorites || !query.isEmpty){
+                        Button(I18n.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
+                    }
                     Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
                     if !isIPTVManager{Button(I18n.text("New playlist")){beginListEditor("new")}}
                     if isIPTVManager{Button(I18n.text("Add URL")){beginListEditor("channel")}}
@@ -8601,6 +8633,7 @@ struct PlayerView: View {
                 iptvFolderBrowser
             }
         }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+            .onChange(of:state.streamImportRevision){_ in if isIPTVManager{sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}}
     }
     private var listEditorSheet:some View{
         VStack(alignment:.leading,spacing:12){
@@ -8888,6 +8921,7 @@ struct PlayerView: View {
     @OMPState private var debugText=""
     @OMPState private var debugCopied=false
     private func refreshDebugText(){
+        guard state.debugEnabled else{debugText="";debugCopied=false;return}
         debugText=state.debugReport()+"\nUI: section="+section+" browsing="+String(browsing)+" fullscreen="+String(videoFullscreen)+" swipe="+String(Double(swipeFraction))+" outgoing="+String(swipeHasOutgoing)+" sizing="+videoSizing+" viewport="+String(describing:mediaViewport)
         debugCopied=false
     }
@@ -8895,6 +8929,7 @@ struct PlayerView: View {
         switch settingsPage{
         case "debug":
             Text(I18n.text("Debug")).font(.title2.bold())
+            settingsToggle("Enable debug logging",value:$state.debugEnabled)
             HStack{
                 Button(I18n.text("Refresh log")){refreshDebugText()}
                 Button(I18n.text("Copy debug log")){
@@ -8903,11 +8938,12 @@ struct PlayerView: View {
                     debugCopied=NSPasteboard.general.setString(debugText,forType:.string)
                 }.buttonStyle(.borderedProminent)
                 if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
-            }
+            }.disabled(!state.debugEnabled)
             ScrollView([.vertical,.horizontal]){
                 Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
                 .onAppear{refreshDebugText()}
+                .onChange(of:state.debugEnabled){_ in refreshDebugText()}
         case "shortcuts":
             OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi")
         case "updates":
@@ -9335,7 +9371,7 @@ struct PlayerView: View {
             clearMediaSelection()
             guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
             // Search the whole library without interrupting the media already playing.
-            if section != "home" || expandedPlayer || mediaFilter != "all" || !folderFilter.isEmpty{
+            if section != "home" && section != "streams" || expandedPlayer || (section != "streams" && (mediaFilter != "all" || !folderFilter.isEmpty)){
                 changeSection("home")
             }
         }

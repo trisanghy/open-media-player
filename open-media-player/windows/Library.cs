@@ -246,7 +246,7 @@ record ManualLyric(string Id,string Title,string Artist,string Album,double Dura
  public string DisplayText=>string.IsNullOrEmpty(Plain)?string.Join("\n",Library.Lrc(Synced).Select(x=>x.Text)):Plain;
 }
 record SelectedLyric(ManualLyric Result,bool Timed);
-record StreamSource(string Location,List<Entry> Entries){
+record StreamSource(string Location,List<Entry> Entries,bool RemoteManifest=false){
  public string Name{get{var uri=new Uri(Location);return uri.IsFile?Path.GetFileName(uri.LocalPath):uri.Host+" / "+Path.GetFileName(uri.AbsolutePath);}}
 }
 sealed class Preferences {
@@ -255,6 +255,7 @@ sealed class Preferences {
  public HashSet<string> DisabledStreamSources{get;set;}=new();
  public bool AlwaysOnTop{get;set;}
  public bool DisableEffects{get;set;}
+ public bool DebugEnabled{get;set;}
  public bool SpectrumEnabled{get;set;}=true;
  public int SpectrumStyle{get;set;}=1;
  public bool KeepDisplayAwake{get;set;}=true;

@@ -552,7 +552,10 @@
       "Debug": "Debug",
       "Refresh log": "Refresh log",
       "Copy debug log": "Copy debug log",
-      "Copied": "Copied"
+      "Copied": "Copied",
+      "Enable debug logging": "Enable debug logging",
+      "I agree to the usage terms": "I agree to the usage terms",
+      "Clear filters": "Clear filters"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1091,7 +1094,10 @@
       "Debug": "Gỡ lỗi (Debug)",
       "Refresh log": "Làm mới log",
       "Copy debug log": "Sao chép log gỡ lỗi",
-      "Copied": "Đã sao chép"
+      "Copied": "Đã sao chép",
+      "Enable debug logging": "Bật ghi log gỡ lỗi",
+      "I agree to the usage terms": "Tôi đồng ý với điều khoản sử dụng",
+      "Clear filters": "Xóa bộ lọc"
     },
     "es": {
       "Ready": "Listo",
@@ -1126,7 +1132,10 @@
       "Debug": "Depuración",
       "Refresh log": "Actualizar registro",
       "Copy debug log": "Copiar registro de depuración",
-      "Copied": "Copiado"
+      "Copied": "Copiado",
+      "Enable debug logging": "Activar registro de depuración",
+      "I agree to the usage terms": "Acepto las condiciones de uso",
+      "Clear filters": "Borrar filtros"
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1161,7 +1170,10 @@
       "Debug": "Depuração",
       "Refresh log": "Atualizar registro",
       "Copy debug log": "Copiar registro de depuração",
-      "Copied": "Copiado"
+      "Copied": "Copiado",
+      "Enable debug logging": "Ativar registro de depuração",
+      "I agree to the usage terms": "Aceito os termos de uso",
+      "Clear filters": "Limpar filtros"
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1196,7 +1208,10 @@
       "Debug": "调试",
       "Refresh log": "刷新日志",
       "Copy debug log": "复制调试日志",
-      "Copied": "已复制"
+      "Copied": "已复制",
+      "Enable debug logging": "启用调试日志",
+      "I agree to the usage terms": "我同意使用条款",
+      "Clear filters": "清除筛选"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1231,7 +1246,10 @@
       "Debug": "ดีบัก",
       "Refresh log": "รีเฟรชบันทึก",
       "Copy debug log": "คัดลอกบันทึกดีบัก",
-      "Copied": "คัดลอกแล้ว"
+      "Copied": "คัดลอกแล้ว",
+      "Enable debug logging": "เปิดบันทึกดีบัก",
+      "I agree to the usage terms": "ฉันยอมรับข้อกำหนดการใช้งาน",
+      "Clear filters": "ล้างตัวกรอง"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1266,7 +1284,10 @@
       "Debug": "ດີບັກ",
       "Refresh log": "ໂຫຼດບັນທຶກໃໝ່",
       "Copy debug log": "ຄັດລອກບັນທຶກດີບັກ",
-      "Copied": "ຄັດລອກແລ້ວ"
+      "Copied": "ຄັດລອກແລ້ວ",
+      "Enable debug logging": "ເປີດບັນທຶກດີບັກ",
+      "I agree to the usage terms": "ຂ້ອຍຍອມຮັບເງື່ອນໄຂ",
+      "Clear filters": "ລ້າງຕົວກອງ"
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1301,7 +1322,10 @@
       "Debug": "បំបាត់កំហុស",
       "Refresh log": "ធ្វើបច្ចុប្បន្នភាពកំណត់ហេតុ",
       "Copy debug log": "ចម្លងកំណត់ហេតុបំបាត់កំហុស",
-      "Copied": "បានចម្លង"
+      "Copied": "បានចម្លង",
+      "Enable debug logging": "បើកកំណត់ហេតុបំបាត់កំហុស",
+      "I agree to the usage terms": "ខ្ញុំយល់ព្រមលក្ខខណ្ឌប្រើប្រាស់",
+      "Clear filters": "សម្អាតតម្រង"
     }
   }
 }
