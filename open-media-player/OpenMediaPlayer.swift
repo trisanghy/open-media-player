@@ -9126,10 +9126,10 @@ struct PlayerView: View {
                     GeometryReader{geometry in
                         let available=geometry.size.height
                         ZStack{
-                            if state.current != nil{displayPanel.opacity(browsing ? 0:1).allowsHitTesting(!browsing)}
-                            if browsing{if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel.transition(.opacity)}}
+                            if state.current != nil{displayPanel.opacity(browsing && !isVideo ? 0:1).allowsHitTesting(!browsing).accessibilityHidden(browsing)}
+                            if browsing{ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}.transition(isVideo ? .identity:.opacity)}
                         }.frame(width:geometry.size.width,height:available).clipped()
-                            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:browsing)
+                            .animation(reduceMotion || isVideo ? nil:.easeInOut(duration:0.22),value:browsing)
                     }
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicFullscreen{adaptivePlaybackControls(width:width,scale:controlScale).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
@@ -9267,6 +9267,31 @@ struct PlayerView: View {
         .onChange(of:state.current == nil){empty in if !empty && !restoringSession{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
         .task { await restoreStartupContent() }
+        .task { await smokeVideoSurfaceRoundTrip() }
+    }
+    @MainActor private func smokeVideoSurfaceRoundTrip() async {
+        guard ProcessInfo.processInfo.environment["CI"]=="true",
+              let report=ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] else{return}
+        let trigger=report+".surface-request",result=report+".surface-result"
+        for _ in 0..<160{
+            if Task.isCancelled{return}
+            if FileManager.default.fileExists(atPath:trigger){break}
+            try? await Task.sleep(nanoseconds:250_000_000)
+        }
+        guard FileManager.default.fileExists(atPath:trigger),isVideo,state.playing,!browsing else{return}
+        let before=state.frameOutput.frameCount
+        changeSection("home")
+        try? await Task.sleep(nanoseconds:450_000_000)
+        changeSection("queue")
+        try? await Task.sleep(nanoseconds:450_000_000)
+        enterPiP()
+        let entered=pipActive && state.videoHostInPiP
+        try? await Task.sleep(nanoseconds:450_000_000)
+        pipController.close(returnToMain:true)
+        try? await Task.sleep(nanoseconds:650_000_000)
+        let returned = !pipActive && !state.videoHostInPiP && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
+        let data=["enteredPiP":entered,"returnedToMain":returned]
+        if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:URL(fileURLWithPath:result),options:.atomic)}
     }
     // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
     private var playerPrimaryPresentation: AnyView {

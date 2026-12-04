@@ -17,6 +17,10 @@ typedef void (*SetFormatCallbacks)(void *, FormatSetup, FormatCleanup);
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL attached;
 @property(nonatomic) BOOL pendingFrame;
+@property(nonatomic,strong) CALayer *videoLayer;
+@property(nonatomic,strong) id latestFrame;
+- (void)presentImage:(CGImageRef)image;
+- (void)syncVideoLayer;
 @end
 @interface OMPFrameBuffer : NSObject
 @property(nonatomic, strong) OMPFrameView *view;
@@ -202,11 +206,8 @@ static void Display(void *opaque,void *picture) {
             @synchronized(view) {
                 if (view.generation==generation) {
                     if (view.attached && image && view.window && !view.hidden && view.bounds.size.width>1 && view.bounds.size.height>1) {
-                        [CATransaction begin];
-                        [CATransaction setDisableActions:YES];
-                        view.layer.contents=(__bridge id)image;
-                        [CATransaction commit];
-                        view.frameCount++;
+                        [view presentImage:image];
+                        if (view.videoLayer.superlayer == view.layer && view.videoLayer.contents) view.frameCount++;
                     }
                     view.pendingFrame=NO;
                 }
@@ -220,15 +221,43 @@ static void Display(void *opaque,void *picture) {
     if ((self=[super initWithFrame:frame])) {
         self.wantsLayer=YES;
         self.layer.backgroundColor=NSColor.blackColor.CGColor;
-        self.layer.contentsGravity=kCAGravityResizeAspect;
         self.layer.masksToBounds=YES;
+        self.videoLayer=[CALayer layer];
+        self.videoLayer.contentsGravity=kCAGravityResizeAspect;
+        self.videoLayer.masksToBounds=YES;
+        [self syncVideoLayer];
     }
     return self;
+}
+// AppKit may redraw its backing layer during a SwiftUI update. Keep decoded
+// images on a separately owned layer and retain the last frame across moves.
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer { [self syncVideoLayer]; }
+- (void)layout { [super layout]; [self syncVideoLayer]; }
+- (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; [self syncVideoLayer]; }
+- (void)syncVideoLayer {
+    if (!self.layer || !self.videoLayer) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (self.videoLayer.superlayer != self.layer) {
+        [self.videoLayer removeFromSuperlayer];
+        [self.layer addSublayer:self.videoLayer];
+    }
+    self.videoLayer.frame=self.layer.bounds;
+    self.videoLayer.hidden=NO;
+    self.videoLayer.opacity=1.0;
+    self.videoLayer.contentsScale=self.window.backingScaleFactor ?: 1.0;
+    if (self.videoLayer.contents != self.latestFrame) self.videoLayer.contents=self.latestFrame;
+    [CATransaction commit];
+}
+- (void)presentImage:(CGImageRef)image {
+    self.latestFrame=(__bridge id)image;
+    [self syncVideoLayer];
 }
 - (void)applySizing:(NSString *)mode player:(NSObject *)player width:(double)width height:(double)height native:(BOOL)native {
     BOOL fill=[mode isEqualToString:@"fill"],stretch=[mode isEqualToString:@"stretch"];
     BOOL original=[mode isEqualToString:@"original"];
-    self.layer.contentsGravity=original?kCAGravityCenter:fill?kCAGravityResizeAspectFill:stretch?kCAGravityResize:kCAGravityResizeAspect;
+    self.videoLayer.contentsGravity=original?kCAGravityCenter:fill?kCAGravityResizeAspectFill:stretch?kCAGravityResize:kCAGravityResizeAspect;
+    [self syncVideoLayer];
     if(!native || width<1 || height<1)return;
     void *mp=PlayerPointer(player);if(!mp)return;
     typedef void (*SetGeometry)(void *,const char *);
@@ -250,7 +279,7 @@ static void Display(void *opaque,void *picture) {
         return NO;
     }
     @synchronized(self) { self.generation++;self.attached=YES;self.frameCount=0;self.pendingFrame=NO; }
-    self.layer.contents=nil;
+    self.latestFrame=nil; self.videoLayer.contents=nil;
     callbacks(mp,Lock,NULL,Display,(__bridge void *)self);
     formats(mp,Setup,Cleanup);
     NSLog(@"OMP VLC CPU frame renderer attached");
@@ -263,6 +292,6 @@ static void Display(void *opaque,void *picture) {
     SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
     @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
     if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
-    self.layer.contents=nil;
+    self.latestFrame=nil; self.videoLayer.contents=nil;
 }
 @end

@@ -22,6 +22,31 @@ for w in windows {
 exit(1)
 SWIFT
 xcrun swiftc dist/Window.swift -o dist/window
+cat >dist/VideoPixels.swift <<'SWIFT'
+import CoreGraphics
+import ImageIO
+import Foundation
+let url=URL(fileURLWithPath:CommandLine.arguments[1])
+guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(source,0,nil) else{exit(2)}
+let w=100,h=100
+var pixels=[UInt8](repeating:0,count:w*h*4)
+let valid=pixels.withUnsafeMutableBytes{buf -> Bool in
+    guard let ctx=CGContext(data:buf.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
+    ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h));return true
+}
+guard valid else{exit(2)}
+var colored=0,total=0
+for y in 32..<66{for x in 47..<90{
+    let i=(y*w+x)*4
+    let r=Int(pixels[i]),g=Int(pixels[i+1]),b=Int(pixels[i+2])
+    if max(r,g,b)>65 && max(r,g,b)-min(r,g,b)>25{colored+=1}
+    total+=1
+}}
+print("Visible video color samples: \(colored)/\(total)")
+// The generated testsrc2 clip has strongly colored regions throughout.
+if Double(colored)/Double(total)<0.12{exit(1)}
+SWIFT
+xcrun swiftc dist/VideoPixels.swift -o dist/video-pixels
 PID=""
 cleanup(){ if test -n "$PID"; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi; }
 trap cleanup EXIT
@@ -90,7 +115,7 @@ PY
   exit 0
 fi
 # Actual playback must be independently verified, never inferred from a clock.
-rm -f dist/playback.json dist/playback-real.png dist/playback-failed.png dist/playback-failure.txt
+rm -f dist/playback.json dist/playback-real.png dist/playback-failed.png dist/playback-failure.txt dist/playback.json.surface-request dist/playback.json.surface-result dist/playback-return-real.png
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=640x360:rate=25' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 30 -c:v libx264 -pix_fmt yuv420p -preset ultrafast -g 25 -c:a aac dist/fixture.mkv
 printf '%s\n' '[00:00.00] Synthetic test opening' '[00:05.00] First checkpoint' '[00:12.00] Selected lyric checkpoint' '[00:18.00] Final checkpoint' >dist/fixture.lrc
 printf '%s\n' '1' '00:00:00,000 --> 00:00:08,000' 'Synthetic subtitle' '' '2' '00:00:12,000 --> 00:00:16,000' 'Seek checkpoint' >dist/fixture.srt
@@ -100,7 +125,16 @@ for n in $(seq 1 60); do
   if test -s dist/playback.json; then
     python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["engine"]=="VLCKit" and r["playing"] is True and r["videoOutput"] is True and r["elapsed"]>0.2 and r["renderer"]=="cpu-frame-output" and r["presentedFrames"]>=2 and r["videoSeekBefore"]<8 and 11.5<=r["videoSeekActual"]<16 and r["presentedFrames"]>r["framesBeforeSeek"] and r["localSubtitleLoaded"] and r["videoLyricsEmpty"] and r["seekFadeCompleted"] and r["seekFadeOutMs"]==240 and r["seekFadeInMs"]==360' dist/playback.json
     capture dist/playback-real.png
-    cat dist/playback.json
+    dist/video-pixels dist/playback-real.png
+    touch dist/playback.json.surface-request
+    for n in $(seq 1 15); do
+      test ! -s dist/playback.json.surface-result || break
+      sleep 1
+    done
+    python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["enteredPiP"] and r["returnedToMain"],r' dist/playback.json.surface-result
+    capture dist/playback-return-real.png
+    dist/video-pixels dist/playback-return-real.png
+    cat dist/playback.json dist/playback.json.surface-result
     exit 0
   fi
   if ! kill -0 "$PID" 2>/dev/null; then echo "Application exited without video output evidence." >dist/playback-failure.txt; break; fi
