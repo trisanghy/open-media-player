@@ -1002,20 +1002,41 @@ final class PlayerState: ObservableObject {
     }(){didSet{rebuildSourceVisibility()}}
     @Published private(set) var disabledSourceIDs=Set(UserDefaults.standard.stringArray(forKey:"media.disabledSourceIDs.v1") ?? [])
     private var sourceVisibility=OMPSourceVisibility(sources:[],disabled:[])
-    var enabledStreamSources:[OMPStreamSource]{streamSources.filter{sourceEnabled($0.id)}}
+    @Published private(set) var disabledStreamGroups=PlayerState.readStreamMask("media.disabledStreamGroups.v1")
+    @Published private(set) var disabledStreamChannels=PlayerState.readStreamMask("media.disabledStreamChannels.v1")
+    private static func readStreamMask(_ key:String)->[String:Set<String>]{
+        guard let data=UserDefaults.standard.data(forKey:key) else{return [:]}
+        return (try? JSONDecoder().decode([String:Set<String>].self,from:data)) ?? [:]
+    }
+    private func saveStreamMasks(){
+        if let data=try? JSONEncoder().encode(disabledStreamGroups){UserDefaults.standard.set(data,forKey:"media.disabledStreamGroups.v1")}
+        if let data=try? JSONEncoder().encode(disabledStreamChannels){UserDefaults.standard.set(data,forKey:"media.disabledStreamChannels.v1")}
+    }
+    func groupEnabled(_ source:String,_ group:String)->Bool{!(disabledStreamGroups[source]?.contains(group) ?? false)}
+    func channelEnabled(_ source:String,_ channel:String)->Bool{!(disabledStreamChannels[source]?.contains(channel) ?? false)}
+    func setStreamChild(_ source:String,_ key:String,_ enabled:Bool,group:Bool){
+        guard streamSources.contains(where:{$0.id==source}) else{return}
+        if group{var mask=disabledStreamGroups[source] ?? [];if enabled{mask.remove(key)}else{mask.insert(key)};disabledStreamGroups[source]=mask}
+        else{var mask=disabledStreamChannels[source] ?? [];if enabled{mask.remove(key)}else{mask.insert(key)};disabledStreamChannels[source]=mask}
+        saveStreamMasks();rebuildSourceVisibility();enforceStreamVisibility()
+    }
+    private func enforceStreamVisibility(){
+        if let current,current.kind == .streams,!sourceVisibility.allows(current){stop()}
+        cancelTrackTransition()
+        playedBack.removeAll{!sourceVisibility.allows($0)}
+        playedForward.removeAll{!sourceVisibility.allows($0)}
+    }
+    var enabledStreamSources:[OMPStreamSource]{streamSources.filter{sourceEnabled($0.id)}.map{source in
+        var copy=source;copy.entries=OMPSourceVisibility.entries(source,groups:disabledStreamGroups,channels:disabledStreamChannels);return copy
+    }}
     func sourceEnabled(_ id:String)->Bool{!disabledSourceIDs.contains(id)}
-    private func rebuildSourceVisibility(){sourceVisibility=OMPSourceVisibility(sources:streamSources,disabled:disabledSourceIDs);libraryRevision &+= 1}
+    private func rebuildSourceVisibility(){sourceVisibility=OMPSourceVisibility(sources:streamSources,disabled:disabledSourceIDs,groups:disabledStreamGroups,channels:disabledStreamChannels);libraryRevision &+= 1}
     func setSourceEnabled(_ id:String,_ enabled:Bool){
         guard streamSources.contains(where:{$0.id==id}),sourceEnabled(id) != enabled else{return}
         if enabled{disabledSourceIDs.remove(id)}else{disabledSourceIDs.insert(id)}
         UserDefaults.standard.set(Array(disabledSourceIDs),forKey:"media.disabledSourceIDs.v1")
         rebuildSourceVisibility()
-        if !enabled,let current,!sourceVisibility.allows(current){stop()}
-        if !enabled{
-            cancelTrackTransition()
-            playedBack.removeAll{!sourceVisibility.allows($0)}
-            playedForward.removeAll{!sourceVisibility.allows($0)}
-        }
+        if !enabled{enforceStreamVisibility()}
     }
     @Published private(set) var savedPlaylists:[OMPSavedPlaylist]={
         guard let data=UserDefaults.standard.data(forKey:"media.savedPlaylists.v1"),let rows=try? JSONDecoder().decode([OMPSavedPlaylist].self,from:data) else{return []}
@@ -1113,6 +1134,7 @@ final class PlayerState: ObservableObject {
         alert.addButton(withTitle:I18n.text("Remove source"));alert.addButton(withTitle:I18n.text("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else{return}
         disabledSourceIDs.remove(source.id);UserDefaults.standard.set(Array(disabledSourceIDs),forKey:"media.disabledSourceIDs.v1")
+        disabledStreamGroups.removeValue(forKey:source.id);disabledStreamChannels.removeValue(forKey:source.id);saveStreamMasks()
         streamSources.removeAll{$0.id==source.id};removeOrphanedStreams(Set(source.entries.map(\.id)));persistSources()
     }
     func chooseStreamFiles(){
@@ -8560,7 +8582,7 @@ struct PlayerView: View {
                             }
                         }
                     }
-                }.ompThinScrollIndicator()
+                }.padding(.horizontal,6).padding(.vertical,6).ompThinScrollIndicator()
             }.onChange(of:keyboardItemID){id in
                 if let id,let row=managementRows.first(where:{$0.id==id}){
                     let key=OMPChannelFolders.key(row)
@@ -8689,14 +8711,14 @@ struct PlayerView: View {
         VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
-            let available=max(1,geo.size.width-20)
+            let available=max(1,geo.size.width-32)
             let columns=max(1,Int((available+10)/158))
             let width=max(1,floor((available-CGFloat(columns-1)*10)/CGFloat(columns)))
             ScrollViewReader{proxy in
                 ScrollView{
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,8).padding(.vertical,4)
-                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,8).padding(.vertical,4)}
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
+                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0).ompThinScrollIndicator()
                 }.onAppear{restoreLibraryAnchor(proxy)}
@@ -9079,6 +9101,33 @@ struct PlayerView: View {
             }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         }
     }
+    @OMPState private var openManagedSources:Set<String>=[]
+    @OMPState private var openManagedGroups:[String:Set<String>]=[:]
+    private func sourceChildren(_ source:OMPStreamSource)->some View{
+        VStack(alignment:.leading,spacing:5){
+            ForEach(OMPChannelFolders.group(source.entries,alphabetical:true)){group in
+                let expanded=openManagedGroups[source.id]?.contains(group.id) ?? false
+                HStack{
+                    Button{
+                        var keys=openManagedGroups[source.id] ?? []
+                        if expanded{keys.remove(group.id)}else{keys.insert(group.id)}
+                        openManagedGroups[source.id]=keys
+                    }label:{HStack{Image(systemName:expanded ? "chevron.down":"chevron.right");Image(systemName:"folder");Text(groupName(group.id)).lineLimit(1);Text(String(group.entries.count)).font(.caption).foregroundStyle(.secondary)}}.buttonStyle(.plain)
+                    Spacer()
+                    Toggle(groupName(group.id),isOn:Binding(get:{state.groupEnabled(source.id,group.id)},set:{state.setStreamChild(source.id,group.id,$0,group:true);channelGroup="";clearMediaSelection()})).labelsHidden().toggleStyle(.switch).disabled(!state.sourceEnabled(source.id))
+                }.padding(5)
+                if expanded{
+                    LazyVStack(alignment:.leading,spacing:3){
+                        ForEach(group.entries){item in
+                            HStack{Image(systemName:"tv").foregroundStyle(.secondary);Text(item.name).lineLimit(1);Spacer()
+                                Toggle(item.name,isOn:Binding(get:{state.channelEnabled(source.id,item.id)},set:{state.setStreamChild(source.id,item.id,$0,group:false);clearMediaSelection()})).labelsHidden().toggleStyle(.switch)
+                            }.padding(5).disabled(!state.sourceEnabled(source.id) || !state.groupEnabled(source.id,group.id))
+                        }
+                    }.padding(.leading,18)
+                }
+            }
+        }.padding(.leading,18)
+    }
     private func sourceManagerSheet(close:@escaping ()->Void)->some View{
         VStack(alignment:.leading,spacing:12){
             HStack{
@@ -9101,6 +9150,9 @@ struct PlayerView: View {
                     Text(I18n.text("M3U sources")).font(.headline)
                     ForEach(state.streamSources){source in
                         HStack(spacing:8){
+                            Button{
+                                if openManagedSources.contains(source.id){openManagedSources.remove(source.id)}else{openManagedSources.insert(source.id)}
+                            }label:{Image(systemName:openManagedSources.contains(source.id) ? "chevron.down":"chevron.right").frame(width:18)}.buttonStyle(.plain)
                             Image(systemName:"list.bullet.rectangle").foregroundStyle(accent).frame(width:22)
                             VStack(alignment:.leading,spacing:3){
                                 Text(source.name).font(.system(size:13,weight:.medium)).lineLimit(1)
@@ -9115,6 +9167,7 @@ struct PlayerView: View {
                             icon("arrow.clockwise","Refresh source"){state.refreshStreamSource(source)}.disabled(state.importingStream)
                             icon("minus.circle","Remove source"){state.removeStreamSource(source);if sourceID==source.id{sourceID="";channelGroup=""}}.disabled(state.importingStream)
                         }.padding(7).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+                        if openManagedSources.contains(source.id){sourceChildren(source)}
                     }
                     HStack{
                         TextField("https://…",text:$sourceURL).textFieldStyle(.roundedBorder)

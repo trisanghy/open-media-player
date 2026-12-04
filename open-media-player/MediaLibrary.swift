@@ -88,9 +88,13 @@ struct OMPStreamSource: Codable, Identifiable {
 struct OMPSourceVisibility {
     let known:Set<String>
     let enabled:Set<String>
-    init(sources:[OMPStreamSource],disabled:Set<String>){
+    static func entries(_ source:OMPStreamSource,groups:[String:Set<String>],channels:[String:Set<String>])->[MediaEntry]{
+        let g=groups[source.id] ?? [],c=channels[source.id] ?? []
+        return source.entries.filter{!g.contains(OMPChannelFolders.key($0)) && !c.contains($0.id)}
+    }
+    init(sources:[OMPStreamSource],disabled:Set<String>,groups:[String:Set<String>]=[:],channels:[String:Set<String>]=[:]){
         known=Set(sources.flatMap{$0.entries.map(\.id)})
-        enabled=Set(sources.filter{!disabled.contains($0.id)}.flatMap{$0.entries.map(\.id)})
+        enabled=Set(sources.filter{!disabled.contains($0.id)}.flatMap{Self.entries($0,groups:groups,channels:channels).map(\.id)})
     }
     func allows(_ item:MediaEntry)->Bool{!known.contains(item.id) || enabled.contains(item.id)}
 }

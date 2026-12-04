@@ -18,6 +18,12 @@ import Foundation
     let srcA=OMPStreamSource(url:URL(string:"https://example.com/a.m3u")!,entries:[items[0]])
     let srcB=OMPStreamSource(url:URL(string:"https://example.com/b.m3u")!,entries:[items[0]])
     precondition(OMPSourceVisibility(sources:[srcA],disabled:[srcA.id]).allows(items[0]) == false)
+    let groupMask:[String:Set<String>]=[srcA.id:[OMPChannelFolders.key(items[0])]]
+    let channelMask:[String:Set<String>]=[srcA.id:[items[0].id]]
+    precondition(!OMPSourceVisibility(sources:[srcA],disabled:[],groups:groupMask).allows(items[0]))
+    precondition(!OMPSourceVisibility(sources:[srcA],disabled:[],channels:channelMask).allows(items[0]))
+    precondition(OMPSourceVisibility(sources:[srcA,srcB],disabled:[],channels:channelMask).allows(items[0]))
+    precondition(!OMPSourceVisibility(sources:[srcA],disabled:[],groups:groupMask,channels:channelMask).allows(items[0]))
     precondition(OMPSourceVisibility(sources:[srcA,srcB],disabled:[srcA.id]).allows(items[0]))
     precondition(OMPSourceVisibility(sources:[srcA,srcB],disabled:[srcA.id,srcB.id]).allows(items[0]) == false)
     precondition(OMPSourceVisibility(sources:[srcA],disabled:[srcA.id]).allows(items[1]))

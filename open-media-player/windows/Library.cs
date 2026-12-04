@@ -257,6 +257,8 @@ sealed class Preferences {
  public List<StreamSource> StreamSources{get;set;}=new();
  public List<SavedCollection> Collections{get;set;}=new();
  public HashSet<string> DisabledStreamSources{get;set;}=new();
+ public Dictionary<string,HashSet<string>> DisabledStreamGroups{get;set;}=new();
+ public Dictionary<string,HashSet<string>> DisabledStreamChannels{get;set;}=new();
  public bool AlwaysOnTop{get;set;}
  public bool DisableEffects{get;set;}
  public bool DebugEnabled{get;set;}
