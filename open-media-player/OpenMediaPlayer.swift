@@ -3638,7 +3638,7 @@ final class PlayerState: ObservableObject {
         guard let current,current.kind == .photos else{return []}
         let rows=navigationList(current).filter{$0.kind == .photos}
         guard let i=rows.firstIndex(where:{$0.id==current.id}) else{return [current]}
-        return Array(rows[max(0,i-3)...min(rows.count-1,i+3)])
+        return Array(rows[max(0,i-5)...min(rows.count-1,i+5)])
     }
     private func navigationList(_ item:MediaEntry)->[MediaEntry] {
         if explicitPlaybackList{return playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
