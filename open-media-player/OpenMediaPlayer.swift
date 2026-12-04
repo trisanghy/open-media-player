@@ -16,6 +16,57 @@ import IOKit.pwr_mgt
 // the newer @State macro (its plugin is missing in some standalone CLT SDKs).
 private typealias OMPState<Value> = SwiftUI.State<Value>
 
+private enum OMPModuleInstallEvent:Sendable{
+    case stage(String)
+    case transfer(Int64,Int64,Double)
+    case log(String)
+}
+private final class OMPModuleDownloadDelegate:NSObject,URLSessionDownloadDelegate,@unchecked Sendable{
+    let destination:URL
+    let report:@Sendable (OMPModuleInstallEvent)->Void
+    private let started=ProcessInfo.processInfo.systemUptime
+    private var lastUpdate=0.0
+    private var continuation:CheckedContinuation<HTTPURLResponse,Error>?
+    private var result:Result<HTTPURLResponse,Error>?
+    init(destination:URL,report:@escaping @Sendable (OMPModuleInstallEvent)->Void){
+        self.destination=destination;self.report=report
+    }
+    func download(_ request:URLRequest) async throws->HTTPURLResponse{
+        try await withCheckedThrowingContinuation{continuation in
+            self.continuation=continuation
+            let config=URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest=90;config.timeoutIntervalForResource=180
+            let queue=OperationQueue();queue.maxConcurrentOperationCount=1
+            let session=URLSession(configuration:config,delegate:self,delegateQueue:queue)
+            session.downloadTask(with:request).resume()
+        }
+    }
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didWriteData bytesWritten:Int64,totalBytesWritten:Int64,totalBytesExpectedToWrite:Int64){
+        if totalBytesWritten>=16_000_000{downloadTask.cancel();return}
+        let now=ProcessInfo.processInfo.systemUptime
+        if now-lastUpdate>=0.15 || totalBytesWritten==totalBytesExpectedToWrite{
+            lastUpdate=now
+            report(.transfer(totalBytesWritten,totalBytesExpectedToWrite,Double(totalBytesWritten)/max(0.01,now-started)))
+        }
+    }
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL){
+        do{
+            guard let response=downloadTask.response as? HTTPURLResponse else{throw URLError(.badServerResponse)}
+            report(.log("HTTP "+String(response.statusCode)+" · "+(response.url?.host ?? "")))
+            guard (200...299).contains(response.statusCode),response.url?.scheme=="https" else{throw URLError(.badServerResponse)}
+            try FileManager.default.moveItem(at:location,to:destination)
+            let bytes=(try FileManager.default.attributesOfItem(atPath:destination.path)[.size] as? NSNumber)?.int64Value ?? 0
+            report(.transfer(bytes,response.expectedContentLength,Double(bytes)/max(0.01,ProcessInfo.processInfo.systemUptime-started)))
+            result = .success(response)
+        }catch{result = .failure(error)}
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
+        let final:Result<HTTPURLResponse,Error>
+        if let error{final = .failure(error)}else{final=result ?? .failure(URLError(.cannotCreateFile))}
+        continuation?.resume(with:final);continuation=nil
+        session.finishTasksAndInvalidate()
+    }
+}
 private enum OMPPhotoMetadataTool {
     struct Output {
         let code:Int32
@@ -35,7 +86,9 @@ private enum OMPPhotoMetadataTool {
     private static func moduleError(_ description:String)->NSError{
         NSError(domain:"OpenMediaPlayer.ExifTool",code:1,userInfo:[NSLocalizedDescriptionKey:description])
     }
-    static func installModule() async throws{
+    static func installModule(report:@escaping @Sendable (OMPModuleInstallEvent)->Void) async throws{
+        report(.stage("Preparing module installation"))
+        report(.log("ExifTool "+moduleVersion))
         let fm=FileManager.default
         guard let root=moduleRoot,let target=moduleDirectory,
               fm.isExecutableFile(atPath:"/usr/bin/perl"),
@@ -48,30 +101,41 @@ private enum OMPPhotoMetadataTool {
         defer{try? fm.removeItem(at:staging)}
         var request=URLRequest(url:remote)
         request.timeoutInterval=90
-        let (download,response)=try await URLSession.shared.download(for:request)
-        defer{try? fm.removeItem(at:download)}
+        report(.log(remote.absoluteString))
+        report(.stage("Downloading module"))
+        let download=staging.appendingPathComponent("module.tar.gz")
+        let response=try await OMPModuleDownloadDelegate(destination:download,report:report).download(request)
         guard let http=response as? HTTPURLResponse,(200...299).contains(http.statusCode),
               response.url?.scheme=="https",
               let size=(try fm.attributesOfItem(atPath:download.path)[.size]) as? NSNumber,
               size.int64Value>0,size.int64Value<16_000_000 else{
             throw moduleError(I18n.text("Module download failed. Please try again."))
         }
+        report(.stage("Checking SHA-256"))
         let archive=try Data(contentsOf:download)
         let checksum=SHA256.hash(data:archive).map{String(format:"%02x",$0)}.joined()
         guard checksum=="bf3b7b3ab7da81a22245f53b77929cddcb1c5d22aeb9d77bb55905e265338b01" else{
             throw moduleError(I18n.text("Module verification failed. Please try again."))
         }
-        let unpack=Process()
+        report(.log("SHA-256: "+checksum))
+        report(.stage("Extracting module"))
+        let unpack=Process(),unpackLog=staging.appendingPathComponent("extract.log")
+        guard fm.createFile(atPath:unpackLog.path,contents:nil),let handle=try? FileHandle(forWritingTo:unpackLog) else{throw moduleError("Cannot create extraction log")}
+        defer{try? handle.close()}
         unpack.executableURL=URL(fileURLWithPath:"/usr/bin/tar")
         unpack.arguments=["-xzf",download.path,"-C",staging.path]
-        unpack.standardOutput=FileHandle.nullDevice;unpack.standardError=FileHandle.nullDevice
+        unpack.standardOutput=FileHandle.nullDevice;unpack.standardError=handle
         try unpack.run();unpack.waitUntilExit()
+        try? handle.synchronize()
+        report(.log("tar · exit "+String(unpack.terminationStatus)))
+        if let detail=try? String(contentsOf:unpackLog,encoding:.utf8),!detail.isEmpty{report(.log(String(detail.prefix(4000))))}
         let extracted=staging.appendingPathComponent("Image-ExifTool-"+moduleVersion,isDirectory:true)
         let script=extracted.appendingPathComponent("exiftool")
         guard unpack.terminationStatus==0,fm.isExecutableFile(atPath:script.path),
               fm.fileExists(atPath:extracted.appendingPathComponent("lib/Image/ExifTool.pm").path) else{
             throw moduleError(I18n.text("Module installation failed. Please try again."))
         }
+        report(.stage("Checking installed module version"))
         let test=Process(),output=Pipe()
         test.executableURL=script;test.arguments=["-ver"];test.standardOutput=output;test.standardError=FileHandle.nullDevice
         try test.run()
@@ -80,8 +144,11 @@ private enum OMPPhotoMetadataTool {
         guard test.terminationStatus==0,actual==moduleVersion else{
             throw moduleError(I18n.text("Module verification failed. Please try again."))
         }
+        report(.log("exiftool -ver: "+actual+" · exit "+String(test.terminationStatus)))
+        report(.stage("Installing verified module"))
         if fm.fileExists(atPath:target.path){try fm.removeItem(at:target)}
         try fm.moveItem(at:extracted,to:target)
+        report(.stage("Module installation complete"))
     }
     static func executable()->URL?{
         if let script=moduleDirectory?.appendingPathComponent("exiftool"),
@@ -140,15 +207,79 @@ private struct OMPAdvancedPhotoMetadata:View{
     @OMPState private var ready=false
     @OMPState private var confirmSave=false
     @OMPState private var installing=false
-    private func installAndOpen() async{
+    @OMPState private var installStage=""
+    @OMPState private var installLog:[String]=[]
+    @OMPState private var receivedBytes:Int64=0
+    @OMPState private var totalBytes:Int64=0
+    @OMPState private var bytesPerSecond=0.0
+    @OMPState private var installFailed=false
+    @OMPState private var showInstallLog=false
+    private func appendInstallLog(_ line:String){
+        let time=Date().formatted(date:.omitted,time:.standard)
+        installLog.append(time+"  "+line)
+        if installLog.count>150{installLog.removeFirst(installLog.count-150)}
+    }
+    private func acceptInstallEvent(_ event:OMPModuleInstallEvent){
+        switch event{
+        case .stage(let key):installStage=key;appendInstallLog(I18n.text(key))
+        case .log(let line):appendInstallLog(line)
+        case .transfer(let received,let total,let speed):receivedBytes=received;totalBytes=total;bytesPerSecond=speed
+        }
+    }
+    private var installationProgress:some View{
+        VStack(alignment:.leading,spacing:8){
+            Label(I18n.text(installStage),systemImage:installFailed ? "exclamationmark.triangle":installing ? "arrow.down.circle":"checkmark.circle").font(.headline)
+            if installing && installStage=="Downloading module" && totalBytes>0{
+                let fraction=min(1,max(0,Double(receivedBytes)/Double(totalBytes)))
+                ProgressView(value:fraction)
+                Text(String(Int(fraction*100))+"% · "+ByteCountFormatter.string(fromByteCount:receivedBytes,countStyle:.file)+" / "+ByteCountFormatter.string(fromByteCount:totalBytes,countStyle:.file)).monospacedDigit().font(.caption)
+            }else if installing{ProgressView().controlSize(.small)}
+            if receivedBytes>0{
+                HStack{
+                    Text(ByteCountFormatter.string(fromByteCount:receivedBytes,countStyle:.file))
+                    if installing && installStage=="Downloading module" && bytesPerSecond.isFinite && bytesPerSecond>0{
+                        Text("· "+ByteCountFormatter.string(fromByteCount:Int64(min(bytesPerSecond,1_000_000_000)),countStyle:.file)+"/s")
+                    }
+                    Spacer()
+                }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            DisclosureGroup(I18n.text("Installation log"),isExpanded:$showInstallLog){
+                ScrollViewReader{proxy in
+                    ScrollView{
+                        LazyVStack(alignment:.leading,spacing:3){
+                            ForEach(Array(installLog.enumerated()),id:\.offset){entry in
+                                Text(entry.element).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                            }
+                            Color.clear.frame(height:1).id("module-log-end")
+                        }.padding(8)
+                    }.frame(height:145).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                    .onChange(of:installLog.count){_ in proxy.scrollTo("module-log-end",anchor:.bottom)}
+                }
+                HStack{Spacer();Button(I18n.text("Copy installation log")){
+                    NSPasteboard.general.clearContents();NSPasteboard.general.setString(installLog.joined(separator:"\n"),forType:.string)
+                }}
+            }
+        }
+    }
+    @MainActor private func installAndOpen() async{
         guard !busy else{return}
-        busy=true;installing=true;message=""
+        busy=true;installing=true;installFailed=false;message="";installLog=[]
+        receivedBytes=0;totalBytes=0;bytesPerSecond=0;showInstallLog=true
+        installStage="Preparing module installation"
+        let (events,continuation)=AsyncStream<OMPModuleInstallEvent>.makeStream()
+        let worker=Task.detached(priority:.utility){
+            defer{continuation.finish()}
+            try await OMPPhotoMetadataTool.installModule{event in continuation.yield(event)}
+        }
+        for await event in events{acceptInstallEvent(event)}
         do{
-            try await Task.detached(priority:.utility){try await OMPPhotoMetadataTool.installModule()}.value
+            try await worker.value
             installing=false
             await refresh()
         }catch{
-            installing=false;busy=false;message=error.localizedDescription
+            installing=false;busy=false;installFailed=true;message=error.localizedDescription
+            installStage="Module installation failed"
+            appendInstallLog(I18n.text(installStage)+": "+error.localizedDescription)
         }
     }
     private var keys:[String]{Set(rows.keys).union(changes.keys).filter{search.isEmpty || $0.localizedCaseInsensitiveContains(search) || (changes[$0] ?? rows[$0] ?? "").localizedCaseInsensitiveContains(search)}.sorted()}
@@ -202,9 +333,8 @@ private struct OMPAdvancedPhotoMetadata:View{
                     Text(I18n.text("Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed."))
                         .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     Text(I18n.text("Download size: about {0} MB","8")).font(.callout.bold())
-                    if installing{
-                        ProgressView(I18n.text("Downloading and installing…")).controlSize(.small)
-                    }else{
+                    if installing || installFailed{installationProgress}
+                    if !installing{
                         HStack{
                             Button(I18n.text("Not now")){dismiss()}
                             Spacer()
@@ -213,6 +343,7 @@ private struct OMPAdvancedPhotoMetadata:View{
                     }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             }else{
+            if !installLog.isEmpty{installationProgress}
             Group{
                 Text(I18n.text("Capture location (GPS)")).font(.headline)
                 HStack{

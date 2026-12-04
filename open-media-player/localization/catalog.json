@@ -615,7 +615,17 @@
       "Playback control size": "Playback control size",
       "Windowed player buttons": "Windowed player buttons",
       "Fullscreen player buttons": "Fullscreen player buttons",
-      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."
+      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.",
+      "Preparing module installation": "Preparing module installation",
+      "Downloading module": "Downloading module",
+      "Checking SHA-256": "Checking SHA-256",
+      "Extracting module": "Extracting module",
+      "Checking installed module version": "Checking installed module version",
+      "Installing verified module": "Installing verified module",
+      "Module installation complete": "Module installation complete",
+      "Module installation failed": "Module installation failed",
+      "Installation log": "Installation log",
+      "Copy installation log": "Copy installation log"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1217,7 +1227,17 @@
       "Playback control size": "Kích thước nút điều khiển",
       "Windowed player buttons": "Trình phát cửa sổ",
       "Fullscreen player buttons": "Trình phát toàn màn hình",
-      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Điều chỉnh độc lập hai chế độ. Cửa sổ nhỏ có thể giới hạn mức phóng to để các nút vẫn hiển thị đầy đủ."
+      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Điều chỉnh độc lập hai chế độ. Cửa sổ nhỏ có thể giới hạn mức phóng to để các nút vẫn hiển thị đầy đủ.",
+      "Preparing module installation": "Đang chuẩn bị cài đặt module",
+      "Downloading module": "Đang tải module",
+      "Checking SHA-256": "Đang kiểm tra mã SHA-256",
+      "Extracting module": "Đang giải nén module",
+      "Checking installed module version": "Đang kiểm tra phiên bản module",
+      "Installing verified module": "Đang cài đặt module đã xác minh",
+      "Module installation complete": "Cài đặt module hoàn tất",
+      "Module installation failed": "Cài đặt module thất bại",
+      "Installation log": "Nhật ký cài đặt",
+      "Copy installation log": "Sao chép nhật ký cài đặt"
     },
     "es": {
       "Ready": "Listo",
