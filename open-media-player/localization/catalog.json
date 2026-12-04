@@ -592,7 +592,16 @@
       "Save metadata": "Save metadata",
       "Write changes to the original photo?": "Write changes to the original photo?",
       "Invalid metadata tag.": "Invalid metadata tag.",
-      "Enter valid decimal GPS coordinates.": "Enter valid decimal GPS coordinates."
+      "Enter valid decimal GPS coordinates.": "Enter valid decimal GPS coordinates.",
+      "This Mac cannot install the metadata module.": "This Mac cannot install the metadata module.",
+      "Module download failed. Please try again.": "Module download failed. Please try again.",
+      "Module verification failed. Please try again.": "Module verification failed. Please try again.",
+      "Module installation failed. Please try again.": "Module installation failed. Please try again.",
+      "Advanced photo editing module": "Advanced photo editing module",
+      "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.": "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.",
+      "Download size: about {0} MB": "Download size: about {0} MB",
+      "Downloading and installing…": "Downloading and installing…",
+      "Download and install": "Download and install"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1171,7 +1180,16 @@
       "Save metadata": "Lưu metadata",
       "Write changes to the original photo?": "Ghi thay đổi vào ảnh gốc?",
       "Invalid metadata tag.": "Tên trường metadata không hợp lệ.",
-      "Enter valid decimal GPS coordinates.": "Nhập tọa độ GPS thập phân hợp lệ."
+      "Enter valid decimal GPS coordinates.": "Nhập tọa độ GPS thập phân hợp lệ.",
+      "This Mac cannot install the metadata module.": "Máy Mac này chưa hỗ trợ cài đặt module chỉnh sửa ảnh.",
+      "Module download failed. Please try again.": "Không tải được module. Vui lòng thử lại.",
+      "Module verification failed. Please try again.": "Không xác minh được module. Vui lòng thử lại.",
+      "Module installation failed. Please try again.": "Không cài được module. Vui lòng thử lại.",
+      "Advanced photo editing module": "Module chỉnh sửa thông tin ảnh nâng cao",
+      "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.": "Chỉ tải một lần để chỉnh sửa thông tin và vị trí chụp ảnh. Ảnh luôn nằm trên thiết bị của bạn. Không cần cài thêm phần mềm.",
+      "Download size: about {0} MB": "Dung lượng tải: khoảng {0} MB",
+      "Downloading and installing…": "Đang tải và cài đặt…",
+      "Download and install": "Tải và cài đặt"
     },
     "es": {
       "Ready": "Listo",
