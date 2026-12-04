@@ -60,29 +60,62 @@ struct OMPSelectedLyric:Codable {
     let timed:Bool
 }
 enum EnrichmentTools {
-    // Explicit manual search: artist and duration are ranking hints, never filters.
+    // LRCLIB's full-text search can miss long titles or combined metadata.
+    // Use separate fields, folded spelling and distinctive short title fragments.
+    static func lyricSearchQueries(title:String,artist:String,searchQuery:String?=nil)->[[(String,String)]] {
+        let title=songTitle(title), artist=repairMetadata(artist).trimmingCharacters(in:.whitespacesAndNewlines)
+        let query=(searchQuery ?? title).trimmingCharacters(in:.whitespacesAndNewlines)
+        let combined=songKey(title+" "+artist)
+        let isDefault=searchQuery==nil || songKey(query)==combined || songKey(query)==songKey(title)
+        let target=isDefault ? title:query
+        let folded=songKey(target), a=artistKey(artist)
+        var result:[[(String,String)]]=[], seen=Set<String>()
+        func add(_ pairs:[(String,String)]){
+            guard !pairs.isEmpty,pairs.allSatisfy({!$0.1.isEmpty}) else{return}
+            let key=pairs.map{$0.0+"="+$0.1.lowercased()}.joined(separator:"&")
+            if seen.insert(key).inserted{result.append(pairs)}
+        }
+        add([("q",query)])
+        add([("q",target)])
+        add([("q",folded)])
+        if isDefault && !artist.isEmpty{
+            add([("track_name",target),("artist_name",artist)])
+            add([("track_name",folded),("artist_name",a)])
+        }
+        add([("track_name",target)])
+        let words=folded.split(separator:" ").map(String.init)
+        if words.count>=4{
+            // Include first and last words without forcing every middle token.
+            let fragments=[Array(words.prefix(3))+Array(words.suffix(2)),Array(words.prefix(4)),Array(words.suffix(4)),Array(words.prefix(3))]
+            for fragment in fragments{
+                let short=fragment.joined(separator:" ")
+                add([("q",short)])
+                if isDefault && !a.isEmpty{add([("track_name",short),("artist_name",a)])}
+            }
+        }
+        return result
+    }
+    // Artist and duration are ranking hints for manual search, never filters.
     static func manualLyrics(title:String,artist:String,duration:Double,searchQuery:String?=nil) async throws -> [OMPManualLyric] {
-        let title=title.trimmingCharacters(in:.whitespacesAndNewlines)
         let query=(searchQuery ?? title).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !query.isEmpty else{return []}
-        let defaultQuery=(title+" "+artist).trimmingCharacters(in:.whitespacesAndNewlines)
-        let isDefault=searchQuery==nil || query==defaultQuery || query==title
+        let isDefault=searchQuery==nil || songKey(query)==songKey(title+" "+artist) || songKey(query)==songKey(title)
         let rankTitle=isDefault ? title:query
-        var queries=[query]
-        if isDefault,!title.isEmpty,!queries.contains(title){queries.append(title)}
-        let normalized=songKey(rankTitle)
-        if !normalized.isEmpty,!queries.contains(normalized){queries.append(normalized)}
+        let queries=lyricSearchQueries(title:title,artist:artist,searchQuery:searchQuery)
         var found:[String:OMPManualLyric]=[:]
         var succeeded=false
-        for query in queries {
+        for (index,params) in queries.enumerated(){
             try Task.checkCancellation()
-            guard let u=url("https://lrclib.net/api/search",[("q",query)]) else{continue}
+            guard let u=url("https://lrclib.net/api/search",params) else{continue}
             do{
-                let data=try await request(u,timeout:10)
+                let data=try await request(u,timeout:8)
                 guard let rows=try JSONSerialization.jsonObject(with:data) as? [[String:Any]] else{continue}
                 succeeded=true
                 for row in rows{if let item=OMPManualLyric(row:row){found[item.id]=item}}
             }catch{try Task.checkCancellation()}
+            // Avoid unnecessary broad requests once a title-only lookup has
+            // already returned a matching title (including alternate artists).
+            if index>=2 && found.values.contains(where:{songKey($0.title)==songKey(rankTitle)}){break}
         }
         guard succeeded else{throw URLError(.cannotLoadFromNetwork)}
         func rank(_ x:OMPManualLyric)->Double{
@@ -278,7 +311,13 @@ enum EnrichmentTools {
         }
         if !artist.isEmpty{add([("q",artistKey(artist))])}
         var best:([String:Any],Double)?
-        for params in queries.prefix(10) {
+        // Reserve the same short-title fallback used by manual search.
+        // Do not let the primary-query cap silently drop these candidates.
+        let primary=Array(queries.prefix(10))
+        var attempted=Set<String>()
+        for params in primary+lyricSearchQueries(title:titles[0],artist:artist) {
+            let key=params.map{$0.0+"="+$0.1.lowercased()}.joined(separator:"&")
+            guard attempted.insert(key).inserted else{continue}
             if Task.isCancelled{return nil}
             guard let u=url("https://lrclib.net/api/search",params),let bytes=try? await request(u),
                   let rows=(try? JSONSerialization.jsonObject(with:bytes)) as? [[String:Any]] else{continue}
