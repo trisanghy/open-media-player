@@ -42,13 +42,13 @@
 
 Script lấy HEAD mới nhất của nhánh phát triển, build, kiểm tra chữ ký ứng dụng và mở trình phát. Chế độ thử tự dọn ứng dụng tạm khi thoát; chế độ cài đặt giữ app trong `~/Applications`. Cần bộ công cụ phát triển tương thích của Apple; script hỗ trợ yêu cầu cài khi thiếu. Có thể cần xác nhận quyền hệ thống. [Hướng dẫn chi tiết](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64 · CMD / PowerShell — mở trang tải bản thử nghiệm đã kiểm thử**
+**Windows x64 · CMD / PowerShell — cài hoặc cập nhật bản Lab mới nhất đã qua kiểm thử Windows**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Đăng nhập GitHub nếu được yêu cầu, tải ZIP, giải nén và mở OpenMediaPlayer.exe. Lệnh mở trang tải chính thức, chưa phải trình cài tự động. ZIP đã đóng gói .NET runtime và thư viện VLC. [Các bản thử nghiệm](https://github.com/trisanghy/open-media-player/actions). Chưa có bộ cài Stable.
+Script chọn artifact Windows mới nhất còn hạn, kiểm tra SHA-256, cài vào thư mục người dùng, tạo shortcut và mở ứng dụng. Nếu không có GH_TOKEN/GITHUB_TOKEN, đăng nhập GitHub trong trình duyệt, tải ZIP và nhập đường dẫn. Không cần cài công cụ phụ; đây không phải Stable.
 
 ## Một nơi dành cho thư viện media của bạn
 
@@ -110,7 +110,7 @@ Hai ảnh hiển thị là ảnh lịch sử Mac 0.9.211. Các artifact liên k�
 | Hệ điều hành | Bản thử nghiệm |
 |---|---|
 | Mac ARM64 | [Build từ nguồn](open-media-player/build-latest-mac.sh) · [Mở bản preview lưu trữ](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP đã qua CI](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) · [Bằng chứng kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
+| Windows x64 | [ZIP đã qua CI](open-media-player/install-latest-windows.ps1) · [Bằng chứng kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
 | Tiến độ mới nhất | [GitHub Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
 
 Artifact có thời hạn lưu và có thể yêu cầu đăng nhập. Kiểm tra commit, checksum nếu có và nguồn tải trước khi mở. Bản Mac đã lưu có thể cũ hơn HEAD. Không tắt cơ chế bảo mật toàn hệ thống để chạy ứng dụng chưa xác minh.

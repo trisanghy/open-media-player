@@ -21,3 +21,12 @@ The first local build saves the verified official VLCKit 3.7.3 archive in `~/Dow
 
 ## Install / update permanently
 Run the same latest-source launcher with the `install` argument. It builds locally, stages and verifies the new app, requests graceful termination of an existing copy at `~/Applications/Open Media Player.app`, replaces that copy only after build success, then opens the installed application. A failed replacement restores the previous copy. The app remains after quit; temporary files are cleaned, Downloads dependency cache and preferences are retained. No sudo needed when developer tools are already available. The default `try` mode is unchanged. This installs an experimental build, not a Stable release.
+
+
+## Windows x64 — install/update latest tested Lab artifact
+
+```bat
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+```
+
+SHA-256 is required. Without a GitHub token, download the ZIP in the browser and enter its path when prompted. No Stable release is installed.

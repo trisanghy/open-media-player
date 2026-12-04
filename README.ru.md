@@ -42,13 +42,13 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
 Сценарий собирает последнюю ревизию и проверяет подпись. В режиме try приложение удаляется при выходе, в install сохраняется в `~/Applications`. Нужны совместимые инструменты Apple; сценарий может запросить их установку и системное подтверждение. [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64: открыть страницу загрузки проверенной версии**
+**Windows x64 · CMD / PowerShell — установка или обновление последней проверенной сборки Lab**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-При необходимости войдите в GitHub, скачайте и распакуйте ZIP, запустите OpenMediaPlayer.exe. Включены .NET и VLC. Команда открывает страницу загрузки, а не устанавливает приложение автоматически.
+Скрипт выбирает актуальный архив Windows, проверяет SHA-256, устанавливает приложение в каталог пользователя и создаёт ярлык. Без GH_TOKEN/GITHUB_TOKEN войдите в GitHub через браузер, скачайте ZIP и укажите его путь. Это не Stable.
 
 ## Возможности
 
@@ -83,7 +83,7 @@ Mac: Apple Silicon ARM64, SwiftUI/AppKit, VLCKit, сборка исходник�
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 Артефакты GitHub имеют срок хранения и могут требовать входа. Проверяйте коммит и контрольные суммы. Архив Mac может отставать от HEAD. Не отключайте системную защиту. [Actions](https://github.com/trisanghy/open-media-player/actions).
 

@@ -42,13 +42,13 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
 開発ブランチの最新ソースをビルドし、アプリの署名を検証します。試用モードでは終了時に一時アプリを削除し、インストールモードでは `~/Applications` に保存します。対応する Apple 開発ツールが必要で、不足時はインストールを要求できます。システム確認が必要な場合があります。 [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64：検証済みプレビューのダウンロードページを開く**
+**Windows x64 · CMD / PowerShell — 最新のテスト済み Lab 版をインストール・更新**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-必要に応じて GitHub にログインし、ZIP を展開して OpenMediaPlayer.exe を起動します。.NET ランタイムと VLC を同梱します。このコマンドはダウンロードページを開くだけで、自動インストールは行いません。
+最新の有効な Windows ビルドを選び、SHA-256 を検証してユーザー領域にインストールし、ショートカットを作成します。GH_TOKEN/GITHUB_TOKEN がない場合はブラウザーで GitHub にログインし、ZIP をダウンロードしてパスを入力します。Stable 版ではありません。
 
 ## 主な機能
 
@@ -83,7 +83,7 @@ Mac は Apple Silicon ARM64、SwiftUI/AppKit、VLCKit、ソースビルドと DM
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 GitHub artifact には有効期限があり、ログインが必要な場合があります。コミットとチェックサムを確認してください。アーカイブ版 Mac は HEAD より古い場合があります。OS のセキュリティを無効化しないでください。 [Actions](https://github.com/trisanghy/open-media-player/actions).
 

@@ -42,13 +42,13 @@ Mac 和 Windows 均采用 VLC Media Player 的 libVLC 播放引擎，力求提�
 
 脚本编译开发分支最新源码并验证应用签名。试用模式退出后清理临时应用；安装模式保留在 `~/Applications`。需要兼容的 Apple 开发工具，缺少时可请求安装；系统可能要求确认。 [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64：打开已通过 CI 的预览版下载页面**
+**Windows x64 · CMD / PowerShell — 安装或更新最新已测试 Lab 版本**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-必要时登录 GitHub，下载并解压 ZIP，再运行 OpenMediaPlayer.exe。包含 .NET 运行时和 VLC 依赖。该命令只打开下载页面，不会自动安装。
+脚本选择最新有效的 Windows 构建，验证 SHA-256，安装到用户目录并创建快捷方式。没有 GH_TOKEN/GITHUB_TOKEN 时，通过浏览器登录 GitHub、下载 ZIP 并输入路径。非 Stable 版本。
 
 ## 主要功能
 
@@ -83,7 +83,7 @@ Mac：Apple Silicon ARM64、SwiftUI/AppKit、VLCKit，源码构建、DMG 验证�
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 GitHub artifact 有有效期，可能需要登录。检查提交与可用校验和。归档 Mac 版本可能落后于 HEAD。不要关闭系统安全机制。 [Actions](https://github.com/trisanghy/open-media-player/actions).
 

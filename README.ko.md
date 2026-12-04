@@ -42,13 +42,13 @@ Mac과 Windows 모두 VLC Media Player의 libVLC 엔진을 사용해 비슷한 �
 
 개발 브랜치 최신 소스를 빌드하고 앱 서명을 확인합니다. 체험 모드는 종료 후 임시 앱을 삭제하며 설치 모드는 `~/Applications`에 보존합니다. 호환 Apple 개발 도구가 필요하며 없으면 설치를 요청할 수 있습니다. 시스템 확인이 필요할 수 있습니다. [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64: 검증된 프리뷰 다운로드 페이지 열기**
+**Windows x64 · CMD / PowerShell — 최신 테스트 Lab 빌드 설치 또는 업데이트**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-필요하면 GitHub에 로그인하고 ZIP을 풀어 OpenMediaPlayer.exe를 실행합니다. .NET 런타임과 VLC가 포함됩니다. 이 명령은 페이지를 열 뿐 자동 설치하지 않습니다.
+최신 유효 Windows 빌드를 선택하고 SHA-256을 확인한 뒤 사용자 폴더에 설치하고 바로 가기를 만듭니다. GH_TOKEN/GITHUB_TOKEN이 없으면 브라우저에서 GitHub에 로그인하고 ZIP을 다운로드한 뒤 경로를 입력하세요. Stable 버전이 아닙니다.
 
 ## 주요 기능
 
@@ -83,7 +83,7 @@ Mac: Apple Silicon ARM64, SwiftUI/AppKit, VLCKit, 소스 빌드 및 DMG 검증, 
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 GitHub artifact는 만료될 수 있고 로그인이 필요할 수 있습니다. 커밋과 체크섬을 확인하세요. 보관된 Mac 빌드는 HEAD보다 오래될 수 있습니다. 시스템 보안을 끄지 마세요. [Actions](https://github.com/trisanghy/open-media-player/actions).
 

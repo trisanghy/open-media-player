@@ -42,13 +42,13 @@
 
 The source launcher builds the current development HEAD, verifies the app signature and opens it. Try mode removes the temporary application on quit; install mode keeps it in `~/Applications`. Compatible Apple developer tools are required; the launcher can request their installation. It may need administrator or system confirmation. [Full setup and troubleshooting](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64 · CMD / PowerShell — open the verified preview download**
+**Windows x64 · CMD / PowerShell — install or update the latest tested Lab build**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Sign in to GitHub if prompted, download the ZIP, extract it and run OpenMediaPlayer.exe. This command opens the official artifact page; it is not an unattended installer. The preview contains its .NET runtime and VLC dependencies. [All preview runs](https://github.com/trisanghy/open-media-player/actions). No Stable installer is available.
+The script selects the latest available Windows artifact, checks SHA-256, installs per user, creates a shortcut and launches the app. Without GH_TOKEN/GITHUB_TOKEN, sign in via the browser, download the ZIP and enter its path. No extra tools; not a Stable release.
 
 ## A player built around your own library
 
@@ -110,7 +110,7 @@ The two inline screenshots are historical Mac images from 0.9.211. The linked Wi
 | Platform | Preview |
 |---|---|
 | Mac ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archived preview launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [Verified CI ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) · [Test evidence](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
+| Windows x64 | [Verified CI ZIP](open-media-player/install-latest-windows.ps1) · [Test evidence](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
 | Latest development status | [Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
 
 GitHub artifacts expire and may require authentication. Check the source commit and available checksums before running a downloaded build. Archived Mac previews may lag the source HEAD. Do not bypass system-wide security settings to run an unsigned or untrusted build.

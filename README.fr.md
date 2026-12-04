@@ -42,13 +42,13 @@ Vidéo : MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, 
 
 Le script compile la dernière révision et vérifie la signature. Le mode try supprime l’application temporaire à la fermeture ; install la conserve dans `~/Applications`. Des outils Apple compatibles sont nécessaires ; le script peut demander leur installation et une confirmation système. [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64 : ouvrir le téléchargement Preview vérifié**
+**Windows x64 · CMD / PowerShell — installer ou mettre à jour la dernière version Lab testée**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Connectez-vous à GitHub si nécessaire, téléchargez et extrayez le ZIP puis lancez OpenMediaPlayer.exe. Le runtime .NET et VLC sont inclus. La commande ouvre la page de téléchargement, sans installation automatique.
+Le script sélectionne le dernier artefact Windows disponible, vérifie SHA-256, installe dans le dossier utilisateur et crée un raccourci. Sans GH_TOKEN/GITHUB_TOKEN, connectez-vous à GitHub dans le navigateur, téléchargez le ZIP et indiquez son chemin. Ce n’est pas une version Stable.
 
 ## Fonctionnalités
 
@@ -83,7 +83,7 @@ Les images proviennent du CI Mac 0.9.211 avant migration, pas du HEAD actuel. Le
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 Les artefacts GitHub expirent et peuvent nécessiter une connexion. Vérifiez le commit et les sommes disponibles. La version Mac archivée peut être antérieure au HEAD. Ne désactivez pas les protections système. [Actions](https://github.com/trisanghy/open-media-player/actions).
 

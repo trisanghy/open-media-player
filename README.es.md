@@ -42,13 +42,13 @@ Vídeo: MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, I
 
 El script compila la última revisión de desarrollo y comprueba la firma. El modo try elimina la aplicación temporal al salir; install la conserva en `~/Applications`. Se necesitan herramientas compatibles de Apple; el script puede solicitar su instalación y confirmación del sistema. [macOS](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64: abrir la descarga preliminar verificada**
+**Windows x64 · CMD / PowerShell — instalar o actualizar la última compilación Lab probada**
 
 ```bat
-powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Inicia sesión en GitHub si es necesario, descarga y extrae el ZIP y ejecuta OpenMediaPlayer.exe. Incluye el runtime de .NET y VLC. El comando abre la página de descarga; no es un instalador automático.
+El script elige el artefacto de Windows disponible más reciente, verifica SHA-256, instala para el usuario y crea un acceso directo. Sin GH_TOKEN/GITHUB_TOKEN, inicia sesión en GitHub en el navegador, descarga el ZIP e indica su ruta. No es Stable.
 
 ## Funciones destacadas
 
@@ -83,7 +83,7 @@ Las imágenes son capturas CI de Mac 0.9.211 previas a la migración, no del HEA
 | OS | Preview |
 |---|---|
 | macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) |
+| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
 
 Los artefactos de GitHub caducan y pueden exigir autenticación. Comprueba el commit y las sumas disponibles. La versión archivada de Mac puede ser anterior a HEAD. No desactives la seguridad del sistema. [Actions](https://github.com/trisanghy/open-media-player/actions).
 
