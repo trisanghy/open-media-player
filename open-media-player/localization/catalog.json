@@ -627,7 +627,9 @@
       "Installation log": "Installation log",
       "Copy installation log": "Copy installation log",
       "Resume unfinished videos": "Resume unfinished videos",
-      "When opening a video again, continue from its saved position instead of the beginning.": "When opening a video again, continue from its saved position instead of the beginning."
+      "When opening a video again, continue from its saved position instead of the beginning.": "When opening a video again, continue from its saved position instead of the beginning.",
+      "Save music tags into files": "Save music tags into files",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1241,7 +1243,9 @@
       "Installation log": "Nhật ký cài đặt",
       "Copy installation log": "Sao chép nhật ký cài đặt",
       "Resume unfinished videos": "Xem tiếp video đang xem dở",
-      "When opening a video again, continue from its saved position instead of the beginning.": "Khi mở lại video, tiếp tục từ vị trí đã lưu thay vì phát từ đầu."
+      "When opening a video again, continue from its saved position instead of the beginning.": "Khi mở lại video, tiếp tục từ vị trí đã lưu thay vì phát từ đầu.",
+      "Save music tags into files": "Tự lưu ảnh bìa, thông tin và lời vào tệp nhạc",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "Khi trình phát rảnh, bổ sung dữ liệu còn thiếu vào tệp nhạc được hỗ trợ, không mã hóa lại âm thanh."
     },
     "es": {
       "Ready": "Listo",
@@ -1287,7 +1291,9 @@
       "More recommendations": "Más recomendaciones",
       "No recommendations yet. Add media to your library.": "Aún no hay recomendaciones. Añade contenido a tu biblioteca.",
       "Resume unfinished videos": "Reanudar vídeos sin terminar",
-      "When opening a video again, continue from its saved position instead of the beginning.": "Al volver a abrir un vídeo, continúa desde la posición guardada en vez de empezar desde el principio."
+      "When opening a video again, continue from its saved position instead of the beginning.": "Al volver a abrir un vídeo, continúa desde la posición guardada en vez de empezar desde el principio.",
+      "Save music tags into files": "Guardar etiquetas en los archivos de música",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "En reposo, añade carátulas, información y letras faltantes a los archivos compatibles sin recodificar el audio."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1333,7 +1339,9 @@
       "More recommendations": "Mais recomendações",
       "No recommendations yet. Add media to your library.": "Ainda não há recomendações. Adicione mídia à biblioteca.",
       "Resume unfinished videos": "Continuar vídeos não concluídos",
-      "When opening a video again, continue from its saved position instead of the beginning.": "Ao reabrir um vídeo, continue da posição salva em vez de começar do início."
+      "When opening a video again, continue from its saved position instead of the beginning.": "Ao reabrir um vídeo, continue da posição salva em vez de começar do início.",
+      "Save music tags into files": "Salvar etiquetas nos arquivos de música",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "Quando ocioso, adicione capas, informações e letras ausentes aos arquivos compatíveis sem recodificar o áudio."
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1379,7 +1387,9 @@
       "More recommendations": "更多推荐",
       "No recommendations yet. Add media to your library.": "暂无推荐。请向媒体库添加内容。",
       "Resume unfinished videos": "继续播放未看完的视频",
-      "When opening a video again, continue from its saved position instead of the beginning.": "重新打开视频时，从已保存的位置继续播放，而不是从头开始。"
+      "When opening a video again, continue from its saved position instead of the beginning.": "重新打开视频时，从已保存的位置继续播放，而不是从头开始。",
+      "Save music tags into files": "将音乐标签保存到文件",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "空闲时为支持的本地音乐文件补充缺少的封面、歌曲信息和歌词，无需重新编码音频。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1425,7 +1435,9 @@
       "More recommendations": "คำแนะนำเพิ่มเติม",
       "No recommendations yet. Add media to your library.": "ยังไม่มีคำแนะนำ เพิ่มสื่อในคลังของคุณ",
       "Resume unfinished videos": "เล่นวิดีโอที่ดูค้างไว้ต่อ",
-      "When opening a video again, continue from its saved position instead of the beginning.": "เมื่อเปิดวิดีโออีกครั้ง ให้เล่นต่อจากตำแหน่งที่บันทึกไว้แทนการเริ่มต้นใหม่"
+      "When opening a video again, continue from its saved position instead of the beginning.": "เมื่อเปิดวิดีโออีกครั้ง ให้เล่นต่อจากตำแหน่งที่บันทึกไว้แทนการเริ่มต้นใหม่",
+      "Save music tags into files": "บันทึกข้อมูลลงในไฟล์เพลง",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "เมื่อว่าง ให้เพิ่มปก ข้อมูลเพลง และเนื้อเพลงที่ขาดหายลงในไฟล์ที่รองรับโดยไม่เข้ารหัสเสียงใหม่"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1471,7 +1483,9 @@
       "More recommendations": "ຄຳແນະນຳເພີ່ມເຕີມ",
       "No recommendations yet. Add media to your library.": "ຍັງບໍ່ມີຄຳແນະນຳ. ເພີ່ມສື່ໃສ່ຄັງຂອງທ່ານ.",
       "Resume unfinished videos": "ສືບຕໍ່ຫຼິ້ນວິດີໂອທີ່ເບິ່ງຄ້າງໄວ້",
-      "When opening a video again, continue from its saved position instead of the beginning.": "ເມື່ອເປີດວິດີໂອອີກຄັ້ງ ໃຫ້ຫຼິ້ນຕໍ່ຈາກຕຳແໜ່ງທີ່ບັນທຶກໄວ້"
+      "When opening a video again, continue from its saved position instead of the beginning.": "ເມື່ອເປີດວິດີໂອອີກຄັ້ງ ໃຫ້ຫຼິ້ນຕໍ່ຈາກຕຳແໜ່ງທີ່ບັນທຶກໄວ້",
+      "Save music tags into files": "ບັນທຶກຂໍ້ມູນໃສ່ໄຟລ໌ເພງ",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "ເມື່ອວ່າງ ເພີ່ມຮູບປົກ ຂໍ້ມູນ ແລະເນື້ອເພງທີ່ຂາດ ໂດຍບໍ່ເຂົ້າລະຫັດສຽງໃໝ່"
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1517,7 +1531,9 @@
       "More recommendations": "ការណែនាំបន្ថែម",
       "No recommendations yet. Add media to your library.": "មិនទាន់មានការណែនាំទេ។ បន្ថែមមេឌៀទៅបណ្ណាល័យរបស់អ្នក។",
       "Resume unfinished videos": "បន្តចាក់វីដេអូដែលមើលមិនទាន់ចប់",
-      "When opening a video again, continue from its saved position instead of the beginning.": "ពេលបើកវីដេអូម្តងទៀត បន្តពីទីតាំងដែលបានរក្សាទុក ជំនួសឱ្យការចាប់ផ្តើមពីដើម។"
+      "When opening a video again, continue from its saved position instead of the beginning.": "ពេលបើកវីដេអូម្តងទៀត បន្តពីទីតាំងដែលបានរក្សាទុក ជំនួសឱ្យការចាប់ផ្តើមពីដើម។",
+      "Save music tags into files": "រក្សាទុកព័ត៌មានក្នុងឯកសារតន្ត្រី",
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "ពេលទំនេរ បន្ថែមរូបគម្រប ព័ត៌មានបទចម្រៀង និងអត្ថបទចម្រៀងដែលខ្វះ ដោយមិនបម្លែងអូឌីយ៉ូឡើងវិញ។"
     }
   }
 }
