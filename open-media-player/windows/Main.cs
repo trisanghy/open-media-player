@@ -1335,7 +1335,7 @@ sealed class MainWindow:Window {
   if(index<0||rows.Count<2)return;
   ++photoFilmstripRevision;photoFilmstripTimer.Stop();
   photoFilmstripRows.Children.Clear();
-  for(int i=Math.Max(0,index-3);i<=Math.Min(rows.Count-1,index+3);i++){
+  for(int i=Math.Max(0,index-5);i<=Math.Min(rows.Count-1,index+5);i++){
    var item=rows[i];bool active=i==index;
    var thumb=new WImage{Source=MediaThumbnail.Cached(item),Stretch=Stretch.UniformToFill};
    var cell=new Border{Width=active?46:36,Height=active?34:27,Margin=new Thickness(2,0,2,0),CornerRadius=new CornerRadius(3),ClipToBounds=true,BorderBrush=new SolidColorBrush(Color.FromArgb(active?(byte)240:(byte)45,255,255,255)),BorderThickness=new Thickness(active?1.5:.5),Opacity=active?1:.78,Background=Brushes.DimGray,Child=thumb};
