@@ -1959,11 +1959,25 @@ sealed class MainWindow:Window {
    }catch when(token.IsCancellationRequested){}catch{message.Text=I18n.T("Lyric search failed");}
   }
   lyricQuery.KeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){e.Handled=true;_=Search();}};
-  var actions=new StackPanel{Orientation=Orientation.Horizontal};actions.Children.Add(B("Save",()=>{if(string.IsNullOrWhiteSpace(title.Text))return;prefs.MetadataOverrides[item.Location]=new[]{title.Text.Trim(),artist.Text.Trim()};prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();SetLyrics(new());_=Enrich(item,true);}Render();dialog.Close();}));actions.Children.Add(B("Find lyrics",()=>_=Search()));actions.Children.Add(B("Artwork",()=>EditCover(item,title.Text,artist.Text,dialog)));actions.Children.Add(B("Lyrics typography",ShowLyricTypography));actions.Children.Add(B(I18n.Language=="vi"?"Xóa kết quả":"Clear results",()=>{searchToken?.Cancel();results.Items.Clear();message.Text="";results.Visibility=Visibility.Collapsed;}));stack.Children.Add(actions);
+  var actions=new StackPanel{Orientation=Orientation.Horizontal};actions.Children.Add(B("Find lyrics",()=>_=Search()));actions.Children.Add(B("Artwork",()=>EditCover(item,title.Text,artist.Text,dialog)));actions.Children.Add(B("Lyrics typography",ShowLyricTypography));actions.Children.Add(B(I18n.Language=="vi"?"Xóa kết quả":"Clear results",()=>{searchToken?.Cancel();results.Items.Clear();message.Text="";results.Visibility=Visibility.Collapsed;}));stack.Children.Add(actions);
   stack.Children.Add(new TextBlock{Text=I18n.Language=="vi"?"Nhiều từ khóa: cách nhau bằng ;":"Multiple keywords: separate with ;",TextWrapping=TextWrapping.Wrap});
   stack.Children.Add(timed);stack.Children.Add(new TextBlock{Text=I18n.T("Other recordings may need lyric timing adjustments."),TextWrapping=TextWrapping.Wrap});stack.Children.Add(message);stack.Children.Add(results);
-  var use=B("Use lyrics",()=>{if(results.SelectedItem is not ListBoxItem{Tag:ManualLyric row})return;var selection=new SelectedLyric(row,timed.IsChecked==true&&row.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();ApplySelectedLyrics(selection);}dialog.Close();});use.IsEnabled=false;
-  results.SelectionChanged+=(_,_)=>{var row=(results.SelectedItem as ListBoxItem)?.Tag as ManualLyric;use.IsEnabled=row!=null;timed.IsEnabled=row?.HasTiming==true;timed.IsChecked=row!=null&&row.HasTiming&&duration>0&&row.Duration>0&&Math.Abs(row.Duration-duration)<=4&&LyricsLookup.Artist(row.Artist)==LyricsLookup.Artist(artist.Text);};
+  var use=B("Save",()=>{
+   if(string.IsNullOrWhiteSpace(title.Text))return;
+   prefs.MetadataOverrides[item.Location]=new[]{title.Text.Trim(),artist.Text.Trim()};
+   var row=(results.SelectedItem as ListBoxItem)?.Tag as ManualLyric;
+   SelectedLyric? selection=null;
+   if(row!=null){selection=new SelectedLyric(row,timed.IsChecked==true&&row.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.LyricOffsets.Remove(item.Location);}
+   prefs.Save();
+   if(current?.Location==item.Location){
+    enrichment?.Cancel();
+    if(selection!=null){lyricOffset=0;ApplySelectedLyrics(selection);}else SetLyrics(new());
+    _=Enrich(item,true);
+   }
+   Render();dialog.Close();
+  });use.IsEnabled=!string.IsNullOrWhiteSpace(title.Text);
+  title.TextChanged+=(_,_)=>use.IsEnabled=!string.IsNullOrWhiteSpace(title.Text);
+  results.SelectionChanged+=(_,_)=>{var row=(results.SelectedItem as ListBoxItem)?.Tag as ManualLyric;use.Content=row==null?I18n.T("Save"):(I18n.Language=="vi"?"Lưu và sử dụng lời":"Save and use lyrics");timed.IsEnabled=row?.HasTiming==true;timed.IsChecked=row!=null&&row.HasTiming&&duration>0&&row.Duration>0&&Math.Abs(row.Duration-duration)<=4&&LyricsLookup.Artist(row.Artist)==LyricsLookup.Artist(artist.Text);};
   var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(B("Cancel",dialog.Close));if(current?.Location==item.Location){var lrcExport=B(I18n.T("Export lyrics")+" (LRC)",()=>ExportLyrics(true,dialog));lrcExport.IsEnabled=CanExportLyrics&&lyrics.Count>0;footer.Children.Add(lrcExport);var txtExport=B(I18n.T("Export lyrics")+" (TXT)",()=>ExportLyrics(false,dialog));txtExport.IsEnabled=CanExportLyrics;footer.Children.Add(txtExport);footer.Children.Add(CommunityShareButton(item,()=>title.Text,()=>artist.Text,dialog));}footer.Children.Add(B("Import lyrics",()=>ImportSongLyrics(item,title.Text,artist.Text,dialog)));footer.Children.Add(B("Copy AI lyrics prompt",()=>{CopyLyricsPrompt(item,title.Text,artist.Text);message.Text=I18n.T("Prompt copied");}));footer.Children.Add(use);footer.Margin=new Thickness(12);DockPanel.SetDock(footer,Dock.Bottom);dialogRoot.Children.Add(footer);dialogRoot.Children.Add(editorScroll);
   dialog.Closed+=(_,_)=>searchToken?.Cancel();if(findLyrics)dialog.Loaded+=(_,_)=>_=Search();
   if(Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("OMP_LAYOUT_REPORT") is string capturePath){dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>{try{dialog.UpdateLayout();var image=new RenderTargetBitmap((int)Math.Ceiling(dialogRoot.ActualWidth),(int)Math.Ceiling(dialogRoot.ActualHeight),96,96,PixelFormats.Pbgra32);image.Render(dialogRoot);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(image));using var output=File.Create(Path.Combine(Path.GetDirectoryName(capturePath)!,"lyrics-editor-win.png"));png.Save(output);}finally{dialog.Close();}}));}

@@ -8380,23 +8380,22 @@ struct PlayerView: View {
                 if sharingLyrics{ProgressView().controlSize(.small)}
             }
             Spacer(minLength:4)
-            if editorTab != "import"{
-                Button(I18n.text("Save")){
-                    if let item=editingSong{state.editMetadata(item,title:manualTitle,artist:manualArtist)}
-                    closeSongEditor()
-                }.disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            }
-            if editorTab=="lyrics"{
-                Button(I18n.text("Use lyrics")){
-                    if let item=editingSong,let row=lyricResults.first(where:{$0.id==lyricSelectedID}){
-                        state.selectManualLyrics(item,result:row,timed:lyricUseTiming)
-                    }
-                    closeSongEditor()
-                }.buttonStyle(.borderedProminent).disabled(lyricSelectedID==nil)
-            }else if editorTab=="import"{
+            if editorTab=="import"{
                 Button(uiLanguage=="vi" ? "Lưu và sử dụng lời":"Save and use lyrics",action:saveImportedLyrics)
                     .buttonStyle(.borderedProminent)
                     .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }else{
+                let selected=editorTab=="lyrics" ? lyricResults.first(where:{$0.id==lyricSelectedID}):nil
+                Button(selected == nil ? I18n.text("Save"):(uiLanguage=="vi" ? "Lưu và sử dụng lời":"Save and use lyrics")){
+                    guard let item=editingSong else{return}
+                    state.editMetadata(item,title:manualTitle,artist:manualArtist)
+                    if let selected{
+                        state.selectManualLyrics(item,result:selected,timed:lyricUseTiming,resetTiming:true)
+                        showLyrics=true
+                    }
+                    closeSongEditor()
+                }.buttonStyle(.borderedProminent)
+                    .disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }
     }
