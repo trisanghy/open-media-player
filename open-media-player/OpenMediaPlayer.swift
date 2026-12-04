@@ -2974,6 +2974,19 @@ final class PlayerState: ObservableObject {
             startVideoIfReady()
         }
     }
+    // Photo arrows stay within the displayed photo collection, even in mixed playlists.
+    // Slideshow navigation keeps its existing order, pair and loop behavior.
+    func stepPhotoFromKeyboard(_ direction:Int){
+        guard let current,current.kind == .photos else{return}
+        if slideshowRunning{stepSlideshow(direction);return}
+        let rows=navigationList(current).filter{$0.kind == .photos}
+        guard rows.count>1,let index=rows.firstIndex(where:{$0.id==current.id}) else{return}
+        var next=index+(direction<0 ? -1:1)
+        if !rows.indices.contains(next){guard repeatMode == .all else{return};next=direction<0 ? rows.count-1:0}
+        let target=rows[next]
+        guard target.id != current.id else{return}
+        enqueue([target]);load(target)
+    }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
         guard let current else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
@@ -7095,10 +7108,11 @@ struct PlayerView: View {
     }
     private final class ArrowPlaybackSession{
         struct Press{
-            let mediaID:String
+            var mediaID:String
             let direction:Int
             let started:Double
             var repeated=false
+            var photo=false
         }
         var presses:[UInt16:Press]=[:]
         var timers:[UInt16:Timer]=[:]
@@ -7108,6 +7122,12 @@ struct PlayerView: View {
         }
         func cancel(){
             timers.values.forEach{$0.invalidate()};timers.removeAll();presses.removeAll()
+        }
+        func mediaChanged(to id:String?){
+            // A photo hold changes the current ID itself. Keep that hold alive,
+            // but cancel when another control opens an unrelated item.
+            if let id,presses.values.contains(where:{$0.photo && $0.mediaID==id}){return}
+            cancel()
         }
         deinit{timers.values.forEach{$0.invalidate()}}
     }
@@ -7120,6 +7140,25 @@ struct PlayerView: View {
         guard let item=state.current,!browsing else{return false}
         if event.isARepeat{return true}
         let code=event.keyCode,session=arrowPlayback
+        if item.kind == .photos{
+            guard !viewportModalOpen,!showRecommendationsPanel else{return true}
+            session.cancel()
+            cancelMediaSwipe()
+            session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime,repeated:true,photo:true)
+            stepHeldPhoto(code,session:session)
+            guard session.presses[code] != nil else{return true}
+            // Fast photo browsing is independent of the system key-repeat delay.
+            let timer=Timer(timeInterval:0.10,repeats:true){[weak session] timer in
+                guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
+                guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
+                      !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos,
+                      state.current?.id==press.mediaID else{_ = session.release(code);return}
+                stepHeldPhoto(code,session:session)
+            }
+            timer.fireDate=Date().addingTimeInterval(0.25)
+            session.timers[code]=timer;RunLoop.main.add(timer,forMode:.common)
+            return true
+        }
         _=session.release(code)
         session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime)
         // Use our own hold timer, independent of macOS keyboard repeat settings.
@@ -7137,6 +7176,13 @@ struct PlayerView: View {
         RunLoop.main.add(timer,forMode:.common)
         return true
     }
+    private func stepHeldPhoto(_ code:UInt16,session:ArrowPlaybackSession){
+        guard var press=session.presses[code],press.photo else{return}
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){state.stepPhotoFromKeyboard(press.direction)}
+        guard let item=state.current,item.kind == .photos else{_ = session.release(code);return}
+        press.mediaID=item.id;session.presses[code]=press
+    }
     // Escape works even when the search field owns keyboard focus.
     // Fullscreen exit and return to the library are separate key presses.
     private func navigateEscape()->Bool{
@@ -7153,6 +7199,7 @@ struct PlayerView: View {
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
             guard let press=arrowPlayback.release(event.keyCode) else{return false}
+            if press.photo{return true}
             guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
             if !press.repeated{
                 if ProcessInfo.processInfo.systemUptime-press.started>=0.35{seekFromArrow(press.direction)}
@@ -9476,7 +9523,7 @@ struct PlayerView: View {
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
-        .onChange(of:state.current?.id){id in arrowPlayback.cancel();if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+         .onChange(of:state.current?.id){id in arrowPlayback.mediaChanged(to:id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
