@@ -267,10 +267,15 @@ private struct OMPAdvancedPhotoMetadata:View{
         let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
         guard !titles.isEmpty,!a.isEmpty else{return nil}
         let terms=Array(EnrichmentTools.artistQueries(artist).prefix(3)).map{title+" "+$0}+[EnrichmentTools.songKey(title)+" "+a]
-        for (term,country) in terms.prefix(2).flatMap({term in ["VN","US"].map{(term,$0)}}) {
+        for (term,country) in terms.prefix(4).flatMap({term in ["VN","US"].map{(term,$0)}}) {
             guard !Task.isCancelled,let u=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","20")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
-            for row in rows {
+            let ranked=rows.sorted{left,right in
+                let l=EnrichmentTools.artworkScore(titles:titles,artist:artist,title:left["trackName"] as? String ?? "",performer:left["artistName"] as? String ?? "") ?? -1
+                let r=EnrichmentTools.artworkScore(titles:titles,artist:artist,title:right["trackName"] as? String ?? "",performer:right["artistName"] as? String ?? "") ?? -1
+                return l>r
+            }
+            for row in ranked {
                 guard let name=row["trackName"] as? String,
                       let performer=row["artistName"] as? String,EnrichmentTools.artworkMatches(titles:titles,artist:artist,title:name,performer:performer),
                       let art=row["artworkUrl100"] as? String,let url=URL(string:art),url.scheme=="https",
@@ -303,8 +308,8 @@ private struct OMPAdvancedPhotoMetadata:View{
             guard !Task.isCancelled,let u=EnrichmentTools.url("https://api.deezer.com/search",[("q",term),("limit","15")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]] else{continue}
             for row in rows {
-                guard let name=row["title"] as? String,titles.contains(EnrichmentTools.songKey(name)),
-                      let ar=row["artist"] as? [String:Any],let performer=ar["name"] as? String,EnrichmentTools.similarity(a,EnrichmentTools.artistKey(performer))>=0.92,
+                guard let name=row["title"] as? String,
+                      let ar=row["artist"] as? [String:Any],let performer=ar["name"] as? String,EnrichmentTools.artworkMatches(titles:titles,artist:artist,title:name,performer:performer),
                       let album=row["album"] as? [String:Any] else{continue}
                 if let image=await deezerImage(album["cover_medium"] as? String){return image}
             }
@@ -376,8 +381,9 @@ private struct OMPAdvancedPhotoMetadata:View{
             (row["artist-credit"] as? [[String:Any]] ?? []).compactMap{($0["artist"] as? [String:Any])?["name"] as? String ?? $0["name"] as? String}.map{EnrichmentTools.artistKey($0)}
         }
         let matches=rows.filter{row in
-            guard (row["score"] as? Int ?? 0)>=90,let name=row["title"] as? String,candidates.contains(EnrichmentTools.songKey(name)) else{return false}
-            return artistKey.isEmpty || artists(row).contains{EnrichmentTools.similarity($0,artistKey)>=0.92}
+            guard (row["score"] as? Int ?? 0)>=75,let name=row["title"] as? String else{return false}
+            if artistKey.isEmpty{return candidates.contains(EnrichmentTools.songKey(name))}
+            return artists(row).contains{EnrichmentTools.artworkMatches(titles:candidates,artist:artist,title:name,performer:$0)}
         }
         if artistKey.isEmpty,Set(matches.flatMap{artists($0)}).count != 1{return nil}
         var ids=Set<String>()
@@ -2951,6 +2957,16 @@ final class PlayerState: ObservableObject {
         guard let data=UserDefaults.standard.data(forKey:"media.selectedLyrics"),let rows=try? JSONDecoder().decode([String:OMPSelectedLyric].self,from:data) else{return [:]}
         return rows
     }()
+    private var automaticLyrics:[String:OMPSelectedLyric]={
+        guard let data=UserDefaults.standard.data(forKey:"media.automaticLyrics.v2"),let rows=try? JSONDecoder().decode([String:OMPSelectedLyric].self,from:data) else{return [:]}
+        return rows
+    }()
+    private func storeAutomaticLyrics(_ result:OMPManualLyric,item:MediaEntry,timed:Bool){
+        guard selectedLyrics[item.id]==nil else{return}
+        if automaticLyrics.count>=1000,automaticLyrics[item.id]==nil{automaticLyrics.removeValue(forKey:automaticLyrics.keys.sorted().first ?? "")}
+        automaticLyrics[item.id]=OMPSelectedLyric(result:result,timed:timed)
+        if let data=try? JSONEncoder().encode(automaticLyrics){UserDefaults.standard.set(data,forKey:"media.automaticLyrics.v2")}
+    }
     private func applySelectedLyrics(_ selection:OMPSelectedLyric){
         lyrics=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
         plainLyrics=selection.result.displayText
@@ -3218,7 +3234,7 @@ final class PlayerState: ObservableObject {
             if let selection=self.selectedLyrics[id]{self.applySelectedLyrics(selection)}
             else if !manual,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
                 self.lyrics=EnrichmentTools.lrc(text)
-            }
+            }else if !manual,let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
             let originalTitle=title,originalArtist=performer
@@ -3234,10 +3250,14 @@ final class PlayerState: ObservableObject {
                     let synced=EnrichmentTools.lrc(row["syncedLyrics"] as? String ?? "")
                     let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
                     self.plainLyrics=row["plainLyrics"] as? String ?? ""
-                    if duration.isFinite,duration>0,actual>0,abs(duration-actual)<=4 {
-                        self.lyrics=synced
-                    }else if self.plainLyrics.isEmpty{
-                        self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")
+                    let titleMatch=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(originalTitle,filename,originalArtist),row["trackName"] as? String ?? "")
+                    let artistMatch=EnrichmentTools.artistSimilarity(originalArtist,row["artistName"] as? String ?? "")
+                    let useTiming = !synced.isEmpty && EnrichmentTools.durationCompatible(duration,actual,title:titleMatch,artist:artistMatch)
+                    if useTiming{self.lyrics=synced}
+                    else if self.plainLyrics.isEmpty{self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")}
+                    self.debugEvent("lyrics-match auto title="+String(format:"%.2f",titleMatch)+" artist="+String(format:"%.2f",artistMatch)+" duration-diff="+String(format:"%.1f",abs(duration-actual))+" timed="+String(useTiming))
+                    if let result=OMPManualLyric(row:row),self.selectedLyrics[id]==nil{
+                        self.storeAutomaticLyrics(result,item:item,timed:useTiming)
                     }
                 }
             }
@@ -8530,7 +8550,7 @@ struct PlayerView: View {
         Button{
             lyricSelectedID=row.id
             let length=editingSong?.id==state.current?.id ? state.duration:0
-            lyricUseTiming=row.hasTiming && length>0 && row.duration>0 && abs(length-row.duration)<=4 && EnrichmentTools.artistKey(row.artist)==EnrichmentTools.artistKey(manualArtist)
+            lyricUseTiming=row.hasTiming && EnrichmentTools.artistSimilarity(row.artist,manualArtist)>=0.65 && EnrichmentTools.durationCompatible(length,row.duration,title:EnrichmentTools.titleSimilarity([manualTitle],row.title),artist:EnrichmentTools.artistSimilarity(row.artist,manualArtist))
         }label:{
             HStack{
                 VStack(alignment:.leading,spacing:4){

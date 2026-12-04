@@ -50,7 +50,13 @@ import Foundation
     precondition(EnrichmentTools.plainFallback(titles:["Other Song"],artist:"son tung",row:song)==nil)
     let coverTitles:Set<String>=[EnrichmentTools.songKey("Chia Cách Bình Yên")]
     precondition(EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quoc Thien",title:"Chia Cách Bình Yên",performer:"Quốc Thiên"))
-    precondition(!EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quốc Thiên",title:"Chia Cách Bình Yên (Live)",performer:"Quốc Thiên"))
+    precondition(EnrichmentTools.artistSimilarity("Edward Dương","Dương Edward")==1)
+    let near:[String:Any]=["trackName":"Giọt Nắng Bên Thềm","artistName":"Dương Edward","duration":269,"syncedLyrics":"[00:15.00] test"]
+    precondition(EnrichmentTools.lyricScore(titles:["Giọt Nắng Bên Thềm"],artist:"Edward Dương",duration:274,row:near) != nil)
+    precondition(EnrichmentTools.lyricScore(titles:["Giọt Nắng Bên Thềm"],artist:"Edward Dương",duration:290,row:near) != nil)
+    precondition(EnrichmentTools.lyricScore(titles:["Giọt Nắng Bên Thềm"],artist:"Edward Dương",duration:310,row:near) == nil)
+    precondition(EnrichmentTools.durationCompatible(274,269,title:1,artist:1))
+    precondition(EnrichmentTools.artworkMatches(titles:["giot nang ben them"],artist:"Edward Dương",title:"Giọt Nắng Bên Thềm",performer:"Dương Edward"))
     precondition(!EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quốc Thiên",title:"Chia Cách Bình Yên",performer:"Other Artist"))
     let searches=EnrichmentTools.lyricSearchQueries(title:"Hy Vong",artist:"Tang Nhat Tue",searchQuery:"hy vong tang nhat tue; Hy Vong; Tăng Nhật Tuệ")
     precondition(searches.contains{$0.contains{ $0.0=="q" && $0.1=="hy vong tang nhat tue"}})

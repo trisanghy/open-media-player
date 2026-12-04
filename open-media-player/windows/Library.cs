@@ -198,6 +198,16 @@ static class LyricsLookup {
   for(int i=0;i<a.Length;i++){var next=new int[b.Length+1];next[0]=i+1;for(int j=0;j<b.Length;j++)next[j+1]=Math.Min(Math.Min(next[j]+1,prev[j+1]+1),prev[j]+(a[i]==b[j]?0:1));prev=next;}
   return 1-(double)prev[b.Length]/Math.Max(a.Length,b.Length);
  }
+ public static double ArtistSimilarity(string left,string right){
+  var a=Artist(left);var b=Artist(right);if(a.Length==0||b.Length==0)return 0;
+  var aa=string.Join(" ",a.Split(' ',StringSplitOptions.RemoveEmptyEntries).OrderBy(x=>x,StringComparer.Ordinal));
+  var bb=string.Join(" ",b.Split(' ',StringSplitOptions.RemoveEmptyEntries).OrderBy(x=>x,StringComparer.Ordinal));
+  return aa==bb?1:Math.Max(Similarity(a,b),Similarity(aa,bb));
+ }
+ public static double TitleSimilarity(IEnumerable<string> titles,string title)=>titles.Select(t=>Similarity(Key(Clean(t)),Key(Clean(title)))).DefaultIfEmpty(0).Max();
+ public static bool DurationCompatible(double local,double remote,double title,double artist)=>double.IsFinite(local)&&double.IsFinite(remote)&&local>0&&remote>0&&(Math.Abs(local-remote)<=15||(title>=.90&&artist>=.75&&Math.Abs(local-remote)<=25));
+ public static double? ArtworkScore(IEnumerable<string> titles,string artist,string title,string performer){var ts=TitleSimilarity(titles,title);var ars=ArtistSimilarity(artist,performer);return (ts>=.82&&ars>=.65)||(ts>=.93&&ars>=.55)?ts*70+ars*30:null;}
+ public static string[] Aliases(string artist)=>new[]{artist,string.Join(" ",artist.Split(' ',StringSplitOptions.RemoveEmptyEntries).Reverse()),Artist(artist)}.Where(x=>x.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
  public static string[] Titles(string title,string file,string artist){
   var result=new List<string>();void Add(string v){var c=Clean(v);if(c.Length>0&&!result.Contains(c))result.Add(c);}
   foreach(var v in new[]{title,file}){Add(v);foreach(var p in v.Split(" - "))if(Artist(p)!=Artist(artist))Add(p);var k=Key(Clean(v));var a=Artist(artist);if(a.Length>0&&k.EndsWith(" "+a,StringComparison.Ordinal))Add(k[..^(a.Length+1)]);if(a.Length>0&&k.StartsWith(a+" ",StringComparison.Ordinal))Add(k[(a.Length+1)..]);}
@@ -208,24 +218,25 @@ static class LyricsLookup {
   var name=row.Text("trackName").Trim();var performer=row.Text("artistName").Trim();
   if(name.Length==0||performer.Length==0||!Titles(title,file,artist).Any(t=>Key(t)==Key(name)))return null;
   var actual=Duration(row);bool known=double.IsFinite(duration)&&duration>0&&actual>0;
-  if(artist.Length==0?(!known||Math.Abs(duration-actual)>4):Similarity(Artist(artist),Artist(performer))<.92)return null;
-  if(known&&Math.Abs(duration-actual)>4)return null;
+  if(artist.Length==0?(!known||Math.Abs(duration-actual)>4):ArtistSimilarity(artist,performer)<.92)return null;
+  if(known&&Math.Abs(duration-actual)>25)return null;
   return new[]{name,performer};
  }
  public static double? Score(string[] titles,string artist,double duration,JsonElement row){
-  var name=Key(Clean(row.Text("trackName")));var a=Artist(artist);var ars=Similarity(a,Artist(row.Text("artistName")));
+  var name=Key(Clean(row.Text("trackName")));var a=Artist(artist);var ars=ArtistSimilarity(a,row.Text("artistName"));
   double ts=titles.Select(t=>{var k=Key(t);var raw=Similarity(k,name);return name.Length>=7&&(" "+k+" ").Contains(" "+name+" ",StringComparison.Ordinal)?Math.Max(raw,.91):raw;}).DefaultIfEmpty(0).Max();
   var actual=Duration(row);bool known=double.IsFinite(duration)&&duration>0&&actual>0;var diff=known?Math.Abs(actual-duration):0;
   bool synced=row.Text("syncedLyrics").Length>0,plain=row.Text("plainLyrics").Length>0;
   if((row.TryGetProperty("instrumental",out var instrumental)&&instrumental.ValueKind==JsonValueKind.True)||(!synced&&!plain))return null;
-  if(ts<(a.Length==0?.99:.82)||(a.Length==0?(!known||diff>4):ars<.78)||known&&diff>Math.Max(12,duration*.08))return null;
-  return ts*60+ars*30+(known?Math.Max(0,10-diff):0)+(synced?.5:0);
+  if(a.Length==0){if(ts<.99||!known||diff>4)return null;}
+  else{if(!((ts>=.82&&ars>=.65)||(ts>=.93&&ars>=.55)))return null;if(known?!DurationCompatible(duration,actual,ts,ars):ts<.93||ars<.75)return null;}
+  return ts*60+ars*30+(known?Math.Max(0,15-diff*.5):0)+(synced?5:0);
  }
  public static string[] ManualQueries(string title,string artist,string? searchQuery=null){
   title=Clean(title);artist=Repair(artist).Trim();var terms=(searchQuery??title).Split(new[]{';','|','\n'},StringSplitOptions.RemoveEmptyEntries).Select(t=>t.Trim()).Where(t=>t.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray();
   var urls=new List<string>();void Add(params (string,string)[] pairs){if(pairs.Any(p=>string.IsNullOrWhiteSpace(p.Item2)))return;var u=Providers.Query("https://lrclib.net/api/search",pairs);if(!urls.Contains(u,StringComparer.OrdinalIgnoreCase))urls.Add(u);}
   foreach(var term in terms)Add(("q",term));
-  foreach(var a in new[]{artist,Artist(artist)}.Where(x=>x.Length>0).Distinct(StringComparer.OrdinalIgnoreCase)){
+  foreach(var a in Aliases(artist)){
    Add(("q",title+" "+a));Add(("track_name",title),("artist_name",a));Add(("track_name",Key(title)),("artist_name",a));Add(("q",Key(title)+" "+Key(a)));
   }
   foreach(var term in terms)Add(("q",Key(term)));
@@ -238,7 +249,7 @@ static class LyricsLookup {
   double Rank(ManualLyric row){
    string rt=Key(row.Title),ra=Artist(row.Artist);double diff=duration>0&&row.Duration>0?Math.Abs(duration-row.Duration):999;
    double target=Math.Max(Similarity(t,rt),terms.Select(q=>Math.Max(Similarity(q,rt),Similarity(q,Key(row.Title+" "+row.Artist)))).DefaultIfEmpty(0).Max());
-   return target*100+Similarity(a,ra)*60+(t.Length>0&&t==rt?45:0)+(a.Length>0&&a==ra?65:0)+(diff<=4?35:Math.Max(0,15-diff))+(row.HasTiming?12:0);
+   return target*100+ArtistSimilarity(a,ra)*60+(t.Length>0&&t==rt?45:0)+(a.Length>0&&a==ra?65:0)+(diff<=4?35:Math.Max(0,15-diff))+(row.HasTiming?12:0);
   }
   return rows.GroupBy(x=>x.Id).Select(g=>g.OrderByDescending(x=>x.HasTiming).LastOrDefault(x=>x.HasTiming)??g.Last()).OrderByDescending(Rank).ThenBy(x=>x.Id,StringComparer.Ordinal).ToList();
  }
@@ -272,12 +283,12 @@ static class LyricsLookup {
   var words=Key(titles[0]).Split(' ',StringSplitOptions.RemoveEmptyEntries);
   if(artist.Length>0&&words.Length>0&&!token.IsCancellationRequested){
    var q="recording:("+string.Join(" AND ",words.Select(w=>w+"~1"))+") AND artist:("+Artist(artist)+")";
-   try{using var data=await Providers.Json(Providers.Query("https://musicbrainz.org/ws/2/recording",("query",q),("fmt","json"),("limit","5")),token);foreach(var r in data.RootElement.GetProperty("recordings").EnumerateArray().Take(3)){var t=r.Text("title");if(Similarity(Key(t),Key(titles[0]))<.82)continue;var a=r.TryGetProperty("artist-credit",out var c)?string.Join(" ",c.EnumerateArray().Select(x=>x.Text("name"))):"";if(Similarity(Artist(a),Artist(artist))>=.78)Add(("track_name",t),("artist_name",a));}}catch when(!token.IsCancellationRequested){}
+   try{using var data=await Providers.Json(Providers.Query("https://musicbrainz.org/ws/2/recording",("query",q),("fmt","json"),("limit","5")),token);foreach(var r in data.RootElement.GetProperty("recordings").EnumerateArray().Take(3)){var t=r.Text("title");if(Similarity(Key(t),Key(titles[0]))<.82)continue;var a=r.TryGetProperty("artist-credit",out var c)?string.Join(" ",c.EnumerateArray().Select(x=>x.Text("name"))):"";if(ArtistSimilarity(a,artist)>=.65)Add(("track_name",t),("artist_name",a));}}catch when(!token.IsCancellationRequested){}
   }
   foreach(var t in titles.Take(3)){if(artist.Length>0){Add(("track_name",t),("artist_name",artist));Add(("track_name",Key(t)),("artist_name",Artist(artist)));}Add(("q",t));}
   if(artist.Length>0)Add(("q",Artist(artist)));
   JsonElement? best=null;double bestScore=double.NegativeInfinity;
-  foreach(var q in queries.Take(10)){token.ThrowIfCancellationRequested();try{using var data=await Providers.Json(q,token);foreach(var row in data.RootElement.EnumerateArray()){var score=Score(titles,artist,duration,row);if(score is double v&&v>bestScore){bestScore=v;best=row.Clone();}}if(bestScore>=98&&best is JsonElement candidate&&candidate.Text("syncedLyrics").Length>0&&Key(candidate.Text("trackName"))==Key(titles[0])&&Artist(candidate.Text("artistName"))==Artist(artist))return best;}catch when(!token.IsCancellationRequested){}}
+  foreach(var q in queries.Take(24)){token.ThrowIfCancellationRequested();try{using var data=await Providers.Json(q,token);foreach(var row in data.RootElement.EnumerateArray()){var score=Score(titles,artist,duration,row);if(score is double v&&v>bestScore){bestScore=v;best=row.Clone();}}if(bestScore>=98&&best is JsonElement candidate&&candidate.Text("syncedLyrics").Length>0&&Key(candidate.Text("trackName"))==Key(titles[0])&&ArtistSimilarity(candidate.Text("artistName"),artist)>=.92)return best;}catch when(!token.IsCancellationRequested){}}
   return best;
  }
 }
@@ -338,6 +349,7 @@ sealed class Preferences {
  public bool LyricCentered{get;set;}
  public string LyricFontFamily{get;set;}="system";
  public Dictionary<string,SelectedLyric> SelectedLyrics{get;set;}=new();
+ public Dictionary<string,SelectedLyric> AutomaticLyrics{get;set;}=new();
  public RepeatMode RepeatMode{get;set;}=RepeatMode.Off; public string UiLanguage{get;set;}="en"; public string Theme{get;set;}="Graphite Purple"; public bool AutoRefresh{get;set;}=true; public bool ReopenLastFile{get;set;}=true; public bool RestoreLastPosition{get;set;}=true; public bool AutoplayRestoredFile{get;set;}=false; public Entry? LastSession{get;set;} public double LastSessionPosition{get;set;} public Dictionary<string,double> Resume{get;set;}=new(); public Dictionary<string,double> LyricOffsets{get;set;}=new(); public Dictionary<string,double> SubtitleOffsets{get;set;}=new(); public List<Entry> History{get;set;}=new(); public bool DefaultPromptShown{get;set;} public List<string>? Folders{get;set;} public List<string> HiddenFolders{get;set;}=new(); public HashSet<string> Favorites{get;set;}=new();public bool LyricSeek{get;set;}=true; public bool QuickControls{get;set;} public Dictionary<string,string[]> MetadataOverrides{get;set;}=new(); public Dictionary<string,string[]> ResolvedSongs{get;set;}=new(); public bool Online{get;set;} public string Language{get;set;}="vi";
  static string FileName=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","settings.json");
  public static Preferences Load(){try{return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FileName))??new();}catch{return new();}}

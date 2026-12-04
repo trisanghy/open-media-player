@@ -121,10 +121,10 @@ enum EnrichmentTools {
         }
         func rank(_ row:OMPManualLyric)->Double{
             let t=songKey(row.title),ar=artistKey(row.artist)
-            let exactTitle=t==titleKey && !titleKey.isEmpty,exactArtist=ar==a && !a.isEmpty
+            let exactTitle=t==titleKey && !titleKey.isEmpty,exactArtist=artistSimilarity(ar,a)>=0.99
             let diff=duration>0 && row.duration>0 ? abs(duration-row.duration):999
             let target=max(similarity(titleKey,t),terms.map{max(similarity($0,t),similarity($0,songKey(row.title+" "+row.artist)))}.max() ?? 0)
-            return target*100 + similarity(a,ar)*60 + (exactTitle ? 45:0) + (exactArtist ? 65:0) +
+            return target*100 + artistSimilarity(a,ar)*60 + (exactTitle ? 45:0) + (exactArtist ? 65:0) +
                 (diff<=4 ? 35:max(0,15-diff)) + (row.hasTiming ? 12:0)
         }
         return found.values.sorted{let l=rank($0),r=rank($1);return l==r ? $0.id<$1.id:l>r}
@@ -224,14 +224,35 @@ enum EnrichmentTools {
     }
     // Cover identity is title + performer. Duration may differ due to silence,
     // a local edit or encoding; unlike synced lyrics, artwork has no time axis.
+    static func artistSimilarity(_ left:String,_ right:String)->Double{
+        let a=artistKey(left),b=artistKey(right)
+        guard !a.isEmpty,!b.isEmpty else{return 0}
+        let aa=a.split(separator:" ").sorted(),bb=b.split(separator:" ").sorted()
+        return aa==bb ? 1:max(similarity(a,b),similarity(aa.joined(separator:" "),bb.joined(separator:" ")))
+    }
+    static func titleSimilarity(_ titles:[String],_ title:String)->Double{
+        let name=songKey(songTitle(title))
+        return titles.map{similarity(songKey(songTitle($0)),name)}.max() ?? 0
+    }
+    static func durationCompatible(_ local:Double,_ remote:Double,title:Double,artist:Double)->Bool{
+        guard local.isFinite,remote.isFinite,local>0,remote>0 else{return false}
+        let diff=abs(local-remote)
+        return diff<=15 || (title>=0.90 && artist>=0.75 && diff<=25)
+    }
+    static func artworkScore(titles:Set<String>,artist:String,title:String,performer:String)->Double?{
+        let ts=titleSimilarity(Array(titles),title),ars=artistSimilarity(artist,performer)
+        guard (ts>=0.82 && ars>=0.65) || (ts>=0.93 && ars>=0.55) else{return nil}
+        return ts*70+ars*30
+    }
     static func artworkMatches(titles:Set<String>,artist:String,title:String,performer:String)->Bool {
-        let a=artistKey(artist)
-        return !a.isEmpty && a==artistKey(performer) && titles.contains(songKey(title))
+        artworkScore(titles:titles,artist:artist,title:title,performer:performer) != nil
     }
     static func artistQueries(_ value:String)->[String] {
         let raw=repairMetadata(value).trimmingCharacters(in:.whitespacesAndNewlines)
         var values=[raw]
         if artistKey(raw)=="son tung"{values += ["Sơn Tùng M-TP","Son Tung M-TP","Sơn Tùng","Son Tung MTP"]}
+        let words=raw.split(separator:" ")
+        if words.count>=2 && words.count<=4{values.append(words.reversed().joined(separator:" "))}
         values.append(songKey(raw))
         var seen=Set<String>()
         return values.filter{!$0.isEmpty && seen.insert($0).inserted}
@@ -241,8 +262,8 @@ enum EnrichmentTools {
     }
     static func plainFallback(titles:[String],artist:String,row:[String:Any])->[String:Any]? {
         let title=row["trackName"] as? String ?? "", performer=row["artistName"] as? String ?? ""
-        guard !artistKey(artist).isEmpty,artistKey(artist)==artistKey(performer),
-              titles.contains(where:{songKey($0)==songKey(title)}),
+        guard artistSimilarity(artist,performer)>=0.75,
+              titleSimilarity(titles,title)>=0.93,
               row["instrumental"] as? Bool != true else{return nil}
         var plain=row["plainLyrics"] as? String ?? ""
         if plain.isEmpty {plain=lrc(row["syncedLyrics"] as? String ?? "").map(\.text).joined(separator:"\n")}
@@ -280,8 +301,8 @@ enum EnrichmentTools {
         guard !name.isEmpty,!performer.isEmpty,songTitles(title,filename,artist).contains(where:{songKey($0)==songKey(name)}) else{return nil}
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
-        guard artist.isEmpty ? (known && abs(duration-actual)<=4) : similarity(artistKey(artist),artistKey(performer))>=0.92 else{return nil}
-        guard !known || abs(duration-actual)<=4 else{return nil}
+        guard artist.isEmpty ? (known && abs(duration-actual)<=4) : artistSimilarity(artist,performer)>=0.92 else{return nil}
+        guard !known || abs(duration-actual)<=25 else{return nil}
         return [name,performer]
     }
     static func lyricScore(titles:[String],artist:String,duration:Double,row:[String:Any])->Double? {
@@ -294,17 +315,21 @@ enum EnrichmentTools {
             if name.count>=7,(" "+k+" ").contains(" "+name+" "){return max(raw,0.91)}
             return raw
         }
-        let ts=scores.max() ?? 0, ars=similarity(a,performer)
+        let ts=scores.max() ?? 0, ars=artistSimilarity(a,performer)
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
         let diff=known ? abs(actual-duration):0
         let synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
         let plain = !(row["plainLyrics"] as? String ?? "").isEmpty
         guard row["instrumental"] as? Bool != true, synced || plain else{return nil}
-        guard ts >= (a.isEmpty ? 0.99:0.82), a.isEmpty ? (known && diff<=4) : ars>=0.78 else{return nil}
-        // Unknown or substantially different recording: don't auto-select synced timestamps.
-        guard !known || diff<=max(12,duration*0.08) else{return nil}
-        return ts*60+ars*30+(known ? max(0,10-diff):0)+(synced ? 0.5:0)
+        if a.isEmpty{guard ts>=0.99,known,diff<=4 else{return nil}}
+        else{
+            guard (ts>=0.82 && ars>=0.65) || (ts>=0.93 && ars>=0.55) else{return nil}
+            if known{guard durationCompatible(duration,actual,title:ts,artist:ars) else{return nil}}
+            else{guard ts>=0.93,ars>=0.75 else{return nil}}
+        }
+        let timing=known ? max(0,15-diff*0.5):0
+        return ts*60+ars*30+timing+(synced ? 5:0)
     }
     static func findLyrics(title:String,filename:String,artist:String,album:String,duration:Double) async -> [String:Any]? {
         let titles=songTitles(title,filename,artist)
@@ -339,7 +364,7 @@ enum EnrichmentTools {
                     guard let t=r["title"] as? String,similarity(songKey(t),songKey(titles[0]))>=0.82 else{continue}
                     let credits=r["artist-credit"] as? [[String:Any]] ?? []
                     let a=credits.compactMap{$0["name"] as? String}.joined(separator:" ")
-                    if similarity(artistKey(a),artistKey(artist))>=0.78{add([("track_name",t),("artist_name",a)])}
+                    if artistSimilarity(a,artist)>=0.65{add([("track_name",t),("artist_name",a)])}
                 }
             }
         }
@@ -366,7 +391,7 @@ enum EnrichmentTools {
             }
             if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
                songKey(b.0["trackName"] as? String ?? "")==songKey(titles[0]),
-               artistKey(b.0["artistName"] as? String ?? "")==artistKey(artist){return b.0}
+               artistSimilarity(b.0["artistName"] as? String ?? "",artist)>=0.92{return b.0}
         }
         if let result=best?.0{return result}
         if let result=plainCandidate{return result}
