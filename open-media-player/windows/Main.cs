@@ -1528,7 +1528,29 @@ sealed class MainWindow:Window {
   var editor=new TextBox{AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,FontFamily=new FontFamily("Consolas")};
   var note=new TextBlock{TextWrapping=TextWrapping.Wrap};var tools=new WrapPanel();
   tools.Children.Add(B("Choose lyrics file",()=>{var f=new OpenFileDialog{Filter="LRC / SRT / TXT|*.lrc;*.srt;*.txt"};if(f.ShowDialog(dialog)!=true)return;try{if(new FileInfo(f.FileName).Length>240*1024){note.Text=I18n.T("Lyrics file is too large");return;}editor.Text=File.ReadAllText(f.FileName);}catch(Exception ex){note.Text=ex.Message;}}));
-  var combined=B("Copy prompt + music + lyrics",()=>note.Text=CopyLyricsPackage(item,title,artist,editor.Text));combined.IsEnabled=item.Uri.IsFile;tools.Children.Add(combined);header.Children.Add(tools);
+  var combined=B("Copy prompt + music + lyrics",()=>note.Text=CopyLyricsPackage(item,title,artist,editor.Text));combined.IsEnabled=item.Uri.IsFile;tools.Children.Add(combined);
+  var lightCancel=new CancellationTokenSource();dialog.Closed+=(_,_)=>lightCancel.Cancel();
+  var light=new Button{Content=I18n.Language=="vi"?"Xuất TXT AI Free":"Export AI Free TXT",Margin=new Thickness(3),Padding=new Thickness(8,4,8,4),IsEnabled=item.Uri.IsFile};
+  light.Click+=async(_,_e)=>{
+   var save=new SaveFileDialog{Filter="Text file|*.txt",FileName=Path.GetFileNameWithoutExtension(item.Uri.LocalPath)+".AI-Free.txt"};
+   if(save.ShowDialog(dialog)!=true)return;
+   string plain="";var dur=current?.Location==item.Location?player.Length/1000.0:0;
+   if(!string.IsNullOrWhiteSpace(editor.Text)&&ParseImportedLyrics(editor.Text,title,artist,dur) is ManualLyric imported)
+    plain=Library.ExportLyrics(Library.Lrc(imported.Synced),imported.DisplayText,false);
+   else if(current?.Location==item.Location)plain=Library.ExportLyrics(lyrics,plainLyrics,false);
+   if(string.IsNullOrWhiteSpace(plain))foreach(var sidecar in Library.Sidecars(item.Uri,".lrc",".txt",".srt")){
+    try{if(!File.Exists(sidecar)||new FileInfo(sidecar).Length>240*1024)continue;if(ParseImportedLyrics(File.ReadAllText(sidecar),title,artist,dur) is ManualLyric parsed){plain=Library.ExportLyrics(Library.Lrc(parsed.Synced),parsed.DisplayText,false);if(!string.IsNullOrWhiteSpace(plain))break;}}catch(IOException){}catch(UnauthorizedAccessException){}
+   }
+   light.IsEnabled=false;bool vi=I18n.Language=="vi";note.Text=vi?"Đang phân tích âm thanh…":"Analyzing audio…";
+   try{
+    var words=plain;var token=lightCancel.Token;var output=save.FileName;var localPath=item.Uri.LocalPath;
+    var content=await Task.Run(()=>LightLyricsExport.Package(localPath,title,artist,words,vi,token),token);
+    token.ThrowIfCancellationRequested();
+    await File.WriteAllTextAsync(output,content,new UTF8Encoding(false),token);
+    note.Text=vi?"Đã xuất TXT AI Free. Chỉ cần tải tệp này lên AI.":"AI Free TXT saved. Upload this single file to your AI.";
+   }catch(OperationCanceledException){}catch(Exception ex){note.Text=ex.Message;}finally{light.IsEnabled=item.Uri.IsFile;}
+  };tools.Children.Add(light);header.Children.Add(tools);
+
   var footer=new StackPanel();DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);footer.Children.Add(note);
   var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);actions.Children.Add(B("Cancel",dialog.Close));
   actions.Children.Add(B("Use lyrics",()=>{var result=ParseImportedLyrics(editor.Text,title,artist,current?.Location==item.Location?player.Length/1000.0:0);if(result==null){note.Text=I18n.T("Invalid lyrics format");return;}var selection=new SelectedLyric(result,result.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();ApplySelectedLyrics(selection);}dialog.DialogResult=true;}));

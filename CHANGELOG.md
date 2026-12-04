@@ -1,5 +1,12 @@
 # Changelog / Nhật ký thay đổi
 
+## 2026-12-04 — AI Free lyrics export (experimental)
+
+- Added native local FFT, energy, spectral onset, tempo and harmonic-repeat candidates on macOS and Windows. Export a single UTF-8 TXT with current/imported lyrics or local sidecars from the Import lyrics dialog. No new AI model, Python or automatic upload.
+- Bounded local-track analysis to 15 minutes; runs off the UI thread. Signal estimates do not identify words or guarantee lyric timestamps.
+- Giữ nguyên chế độ sao chép prompt + nhạc + lời; thêm nút Xuất TXT AI Free. Chưa xác minh độ chính xác LRC trên tài khoản Free, thời gian xử lý native hoặc ảnh giao diện mới; cần kiểm tra bản build preview.
+- Preview only; no Stable release.
+
 ## 2026-12-04 — Independent preview migration
 
 - Migrated all 518 tracked project and workflow files from source commit [cd9d32c](https://github.com/trisanghy/trisanghy.github.io/commit/cd9d32c547d4861c1f5123aa2989273e490f6211).

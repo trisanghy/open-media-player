@@ -37,7 +37,7 @@ sealed class SpectrumReader : IDisposable {
    finally{source.Dispose();}
   });
  }
- static void Transform(Complex[] a){
+ internal static void Transform(Complex[] a){
   int n=a.Length;
   for(int i=1,j=0;i<n;i++){int bit=n>>1;for(; (j&bit)!=0;bit>>=1)j^=bit;j^=bit;if(i<j)(a[i],a[j])=(a[j],a[i]);}
   for(int length=2;length<=n;length<<=1){var w=Complex.FromPolarCoordinates(1,-2*Math.PI/length);for(int i=0;i<n;i+=length){var z=Complex.One;for(int j=0;j<length/2;j++){var u=a[i+j];var v=a[i+j+length/2]*z;a[i+j]=u+v;a[i+j+length/2]=u-v;z*=w;}}}

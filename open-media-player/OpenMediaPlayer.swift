@@ -3673,6 +3673,159 @@ private struct OMPCoverBackdrop:View{
 
 // Decode local PCM independently of VLC; no microphone permission, no synthetic
 // animation. Unsupported formats and remote streams remain at rest.
+
+// Experimental, local-only AI lyrics export. The FFT observes all sound, not words.
+private enum OMPLightLyrics {
+    private struct Frame {
+        let t: Double
+        let db: Double
+        let flux: Double
+        let chroma: [Double]
+    }
+    private static func fft(_ r: inout [Double], _ im: inout [Double]) {
+        let n = r.count
+        var j = 0
+        for i in 1..<n {
+            var bit = n >> 1
+            while j & bit != 0 { j ^= bit; bit >>= 1 }
+            j ^= bit
+            if i < j { r.swapAt(i,j); im.swapAt(i,j) }
+        }
+        var size = 2
+        while size <= n {
+            let wr = cos(-2 * Double.pi / Double(size)), wi = sin(-2 * Double.pi / Double(size))
+            for start in stride(from: 0, to: n, by: size) {
+                var ar = 1.0, ai = 0.0
+                for k in 0..<(size/2) {
+                    let a = start+k, b = a+size/2
+                    let x = r[b]*ar-im[b]*ai, y = r[b]*ai+im[b]*ar
+                    r[b] = r[a]-x; im[b] = im[a]-y; r[a] += x; im[a] += y
+                    let next = ar*wr-ai*wi; ai = ar*wi+ai*wr; ar = next
+                }
+            }
+            size *= 2
+        }
+    }
+    static func package(url: URL, title: String, artist: String, lyrics: String, vietnamese: Bool) throws -> String {
+        let file = try AVAudioFile(forReading: url)
+        let rate = file.processingFormat.sampleRate
+        let channels = Int(file.processingFormat.channelCount)
+        let duration = Double(file.length)/rate
+        guard rate.isFinite, rate >= 8000, rate <= 384000, channels > 0,
+              duration.isFinite, duration > 0, duration <= 900 else {
+            throw NSError(domain:"OMPLightLyrics",code:1,userInfo:[NSLocalizedDescriptionKey: vietnamese ? "Chế độ thử nghiệm hỗ trợ bài nhạc tối đa 15 phút." : "Experimental export supports local tracks up to 15 minutes."])
+        }
+        let n = 2048, decimation = max(1, Int(rate/22050))
+        let step = Double(n*decimation)/rate
+        guard let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(n*decimation)) else {
+            throw NSError(domain:"OMPLightLyrics",code:2,userInfo:[NSLocalizedDescriptionKey:"Unable to allocate PCM buffer"])
+        }
+        let window = (0..<n).map { 0.5-0.5*cos(2*Double.pi*Double($0)/Double(n-1)) }
+        var frames:[Frame] = []
+        var previous = [Double](repeating:0,count:n/2)
+        var r = [Double](repeating:0,count:n), im = r
+        while file.framePosition < file.length {
+            let start = Double(file.framePosition)/rate
+            try file.read(into:buffer)
+            guard let pcm = buffer.floatChannelData, buffer.frameLength > 0 else { break }
+            let count = Int(buffer.frameLength)
+            var square = 0.0
+            for i in 0..<n {
+                var sum = 0.0, used = 0
+                for j in 0..<decimation where i*decimation+j < count {
+                    for c in 0..<channels { sum += Double(pcm[c][i*decimation+j]) }
+                    used += channels
+                }
+                let x = used > 0 ? sum/Double(used) : 0
+                square += x*x; r[i] = x*window[i]; im[i] = 0
+            }
+            fft(&r,&im)
+            var chroma = [Double](repeating:0,count:12), flux = 0.0
+            for k in 1..<(n/2) {
+                let hz = Double(k)*rate/Double(decimation*n)
+                let mag = hypot(r[k],im[k])/Double(n)
+                let value = log1p(mag*300)
+                if !frames.isEmpty { flux += max(0,value-previous[k]) }
+                previous[k] = value
+                if hz >= 65 && hz <= 3500 {
+                    let p = Int((69+12*log2(hz/440)).rounded()) % 12
+                    chroma[p] += mag
+                }
+            }
+            let norm = max(1e-12,sqrt(chroma.reduce(0){$0+$1*$1}))
+            frames.append(Frame(t:start,db:20*log10(max(1e-8,sqrt(square/Double(n)))),flux:flux/Double(n/2),chroma:chroma.map{$0/norm}))
+        }
+        guard !frames.isEmpty else { throw NSError(domain:"OMPLightLyrics",code:3,userInfo:[NSLocalizedDescriptionKey:"No decodable PCM frames"]) }
+        let flux = frames.map{$0.flux}, avg = flux.reduce(0,+)/Double(flux.count)
+        let centered = flux.map{$0-avg}
+        let norm = centered.reduce(0){$0+$1*$1}
+        var tempos:[(Double,Double)] = []
+        if norm > 1e-12 {
+            for lag in 1...max(1,Int(1.0/step)) where Double(lag)*step >= 0.3 && lag < centered.count {
+                var dot = 0.0
+                for i in lag..<centered.count { dot += centered[i]*centered[i-lag] }
+                tempos.append((60/(Double(lag)*step),dot/norm))
+            }
+        }
+        let peak = frames.map{$0.db}.max() ?? 0
+        let sorted = flux.sorted(), threshold = sorted[Int(Double(sorted.count-1)*0.70)]
+        var onsets:[String] = [], last = -1.0
+        if frames.count > 2 {
+            for i in 1..<(frames.count-1) where flux[i] > threshold && flux[i] > flux[i-1] && flux[i] >= flux[i+1] && frames[i].t-last >= 0.25 {
+                onsets.append(fmt(frames[i].t)); last = frames[i].t
+            }
+        }
+        let seconds = Int(ceil(duration))
+        var grid = Array(repeating:[Double](repeating:0,count:12),count:seconds)
+        var energy = [Double](repeating:0,count:seconds), changes = energy
+        var counts = [Int](repeating:0,count:seconds)
+        for f in frames {
+            let i = min(seconds-1,Int(f.t))
+            counts[i] += 1; energy[i] += f.db-peak; changes[i] = max(changes[i],f.flux)
+            for k in 0..<12 { grid[i][k] += f.chroma[k] }
+        }
+        var rows:[String] = []
+        for i in 0..<seconds {
+            let d = max(1,counts[i])
+            let length = max(1e-12,sqrt(grid[i].reduce(0){$0+$1*$1}))
+            grid[i] = grid[i].map{$0/length}
+            let pitch = grid[i].enumerated().max(by:{$0.element<$1.element})?.offset ?? 0
+            rows.append("\(i),\(fmt(energy[i]/Double(d))),\(fmt(changes[i]*1000)),\(pitch)")
+        }
+        // Subtract global chroma mean; detect 12-second diagonal similarity windows.
+        let means = (0..<12).map { k in grid.reduce(0){$0+$1[k]}/Double(seconds) }
+        for i in grid.indices {
+            for k in 0..<12 { grid[i][k] -= means[k] }
+            let length = max(1e-12,sqrt(grid[i].reduce(0){$0+$1*$1}))
+            grid[i] = grid[i].map{$0/length}
+        }
+        var candidates:[(Int,Int,Double)] = []
+        if seconds >= 24 {
+            for lag in 12...(seconds-12) {
+                var rolling = 0.0, best = -2.0, index = 0, ring = [Double](repeating:0,count:12)
+                for i in 0..<(seconds-lag) {
+                    var dot = 0.0
+                    for k in 0..<12 { dot += grid[i][k]*grid[i+lag][k] }
+                    rolling += dot-ring[i%12]; ring[i%12] = dot
+                    if i >= 11 && rolling/12 > best { best = rolling/12; index = i-11 }
+                }
+                if best > 0.2 { candidates.append((lag,index,best)) }
+            }
+        }
+        var repeats:[String] = [], offsets:[Int] = []
+        for c in candidates.sorted(by:{$0.2>$1.2}) where !offsets.contains(where:{abs($0-c.0)<3}) {
+            offsets.append(c.0); repeats.append("\(c.1),\(c.1+c.0),\(c.0),\(fmt(c.2))")
+            if repeats.count == 5 { break }
+        }
+        let tempoText = tempos.sorted(by:{$0.1>$1.1}).prefix(3).map{"\(fmt($0.0)):\(fmt($0.1))"}.joined(separator:",")
+        let instruction = vietnamese ? "Tạo LRC UTF-8 trong một lượt từ lời người dùng và dữ liệu tín hiệu bên dưới. Ưu tiên LRC đúng bản thu nếu tìm được trên mạng. Giữ nguyên lời và đoạn lặp, không tự bịa. FFT không nhận dạng giọng hát; spectral onset không phải mốc bắt đầu câu. Nếu chỉ đủ căn cứ theo đoạn, ghi rõ mức C; không tuyên bố đã nghe MP3. Nếu thiếu lời, tìm nguồn hợp pháp và gửi URL trực tiếp để người dùng sao chép khi không thể xuất lời. Trả về khối LRC để sao chép và tệp nếu có thể." : "Create a UTF-8 LRC in one response using the supplied lyrics and signal measurements. Prefer verified exact-recording online LRC when available. Preserve lyrics and repeated lines. FFT does not recognize vocals; spectral onsets are not lyric timestamps. Label section-only estimates as approximate; never claim to have heard the MP3. If lyrics are missing, find legitimate sources and supply direct URLs if lyrics cannot be provided. Return a copyable LRC and a file if supported."
+        return "# Open Media Player — AI Free (experimental)\n"+instruction+"\n\nTitle: "+title+"\nArtist: "+artist+"\nDuration (s): "+fmt(duration)+"\n\n## User-provided lyrics\n"+lyrics+"\n\n## Tempo candidates (BPM:correlation)\n"+tempoText+"\n## Harmonic repeat candidates (start_s,repeat_s,offset_s,similarity; 12s window)\n"+repeats.joined(separator:"\n")+"\n## Spectral onset candidates (s)\n"+onsets.joined(separator:",")+"\n## Per-second signal (s,relative_dB,flux_x1000,pitch_class_0_C)\n"+rows.joined(separator:"\n")+"\n"
+    }
+    private static func fmt(_ value:Double)->String {
+        String(format:"%.2f",locale:Locale(identifier:"en_US_POSIX"),value)
+    }
+}
+
 private actor OMPSpectrumReader{
     private var file:AVAudioFile?
     private var lastURL:URL?
@@ -5911,6 +6064,7 @@ struct PlayerView: View {
     @OMPState private var importedLyricText=""
     @OMPState private var importedLyricMessage=""
     @OMPState private var copiedLyricPrompt=false
+    @OMPState private var lightLyricsBusy=false
     @OMPState private var copiedSubtitlePrompt=false
     @OMPState private var lyricQuery=""
     @OMPState private var coverQuery=""
@@ -6856,6 +7010,45 @@ struct PlayerView: View {
         clipboard.clearContents()
         copiedLyricPrompt=clipboard.setString(lyricAIPrompt(item),forType:.string)
     }
+    private func exportLightLyricsPackage(_ item:MediaEntry){
+        guard !lightLyricsBusy,item.kind == .music,item.url.isFileURL,
+              FileManager.default.isReadableFile(atPath:item.url.path) else{return}
+        let title=manualTitle.isEmpty ? state.songDisplay(item):manualTitle
+        let artist=manualArtist.isEmpty ? state.songArtist(item):manualArtist
+        var plain=""
+        if !importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+           let imported=importedLyricResult(importedLyricText){
+            plain=OMPLyricExport.plain(EnrichmentTools.lrc(imported.synced),imported.plain)
+        }else if state.current?.id == item.id{
+            plain=OMPLyricExport.plain(state.lyrics,state.plainLyrics)
+        }
+        if plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+            for sidecar in EnrichmentTools.sidecars(item.url,extensions:["lrc","txt","srt"]){
+                guard let size=try? sidecar.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=240*1024,
+                      let raw=try? String(contentsOf:sidecar,encoding:.utf8),
+                      let imported=importedLyricResult(raw) else{continue}
+                plain=OMPLyricExport.plain(EnrichmentTools.lrc(imported.synced),imported.plain)
+                if !plain.isEmpty{break}
+            }
+        }
+        let url=item.url, words=plain, vi=uiLanguage == "vi"
+        let panel=NSSavePanel()
+        panel.allowedContentTypes=[.plainText]
+        panel.nameFieldStringValue=url.deletingPathExtension().lastPathComponent+".AI-Free.txt"
+        guard panel.runModal() == .OK,let output=panel.url else{return}
+        lightLyricsBusy=true
+        importedLyricMessage=vi ? "Đang phân tích âm thanh…":"Analyzing audio…"
+        Task { @MainActor in
+            defer{lightLyricsBusy=false}
+            do{
+                try await Task.detached(priority:.utility){
+                    let content=try OMPLightLyrics.package(url:url,title:title,artist:artist,lyrics:words,vietnamese:vi)
+                    try content.write(to:output,atomically:true,encoding:.utf8)
+                }.value
+                importedLyricMessage=vi ? "Đã xuất TXT AI Free. Chỉ cần tải tệp này lên AI.":"AI Free TXT saved. Upload this single file to your AI."
+            }catch{importedLyricMessage=error.localizedDescription}
+        }
+    }
     private func copyLyricsPackage(_ item:MediaEntry){
         guard item.kind == .music,item.url.isFileURL,FileManager.default.isReadableFile(atPath:item.url.path) else{
             importedLyricMessage=I18n.text("Local music file is unavailable.");return
@@ -7010,6 +7203,8 @@ struct PlayerView: View {
                     if let item=editingSong{copyLyricsPackage(item)}
                 }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill")}
                     .buttonStyle(.borderedProminent).disabled(editingSong?.url.isFileURL != true)
+                Button{if let item=editingSong{exportLightLyricsPackage(item)}}label:{Label(uiLanguage == "vi" ? "Xuất TXT AI Free":"Export AI Free TXT",systemImage:"waveform.path")}.disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
+                if lightLyricsBusy{ProgressView().controlSize(.small)}
                 Spacer()
             }
             TextEditor(text:$importedLyricText).font(.system(.body,design:.monospaced)).frame(minHeight:60,maxHeight:.infinity)
