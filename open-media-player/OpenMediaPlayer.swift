@@ -4427,6 +4427,78 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     }
 }
 
+// The library search field must never acquire focus through initial window focus,
+// Tab traversal, or navigation shortcuts. A deliberate mouse click unlocks editing.
+private final class OMPMouseSearchTextField:NSTextField{
+    var mouseEditingAllowed=false
+    override var acceptsFirstResponder:Bool{mouseEditingAllowed && super.acceptsFirstResponder}
+    override func mouseDown(with event:NSEvent){
+        mouseEditingAllowed=true
+        if currentEditor()==nil{window?.makeFirstResponder(self)}
+        super.mouseDown(with:event)
+    }
+    func endMouseEditing(){
+        if currentEditor() != nil{window?.makeFirstResponder(nil)}
+        mouseEditingAllowed=false
+    }
+}
+private struct OMPMouseSearchField:NSViewRepresentable{
+    @Binding var text:String
+    let placeholder:String
+    let submit:()->Void
+    final class Coordinator:NSObject,NSTextFieldDelegate{
+        var parent:OMPMouseSearchField
+        weak var field:OMPMouseSearchTextField?
+        var mouseMonitor:Any?
+        var resignObserver:NSObjectProtocol?
+        init(_ parent:OMPMouseSearchField){self.parent=parent}
+        func controlTextDidChange(_ notification:Notification){
+            guard let field else{return}
+            parent.text=field.stringValue
+        }
+        func controlTextDidEndEditing(_ notification:Notification){field?.mouseEditingAllowed=false}
+        func control(_ control:NSControl,textView:NSTextView,doCommandBy commandSelector:Selector)->Bool{
+            if commandSelector==#selector(NSResponder.cancelOperation(_:)){field?.endMouseEditing();return true}
+            if commandSelector==#selector(NSResponder.insertNewline(_:)){
+                guard !textView.hasMarkedText() else{return false}
+                field?.endMouseEditing();parent.submit();return true
+            }
+            return false
+        }
+        func cleanup(){
+            if let monitor=mouseMonitor{NSEvent.removeMonitor(monitor);mouseMonitor=nil}
+            if let observer=resignObserver{NotificationCenter.default.removeObserver(observer);resignObserver=nil}
+        }
+        deinit{cleanup()}
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeNSView(context:Context)->OMPMouseSearchTextField{
+        let field=OMPMouseSearchTextField()
+        field.isBordered=false;field.isBezeled=false;field.drawsBackground=false
+        field.isEditable=true;field.isSelectable=true
+        field.font=NSFont.systemFont(ofSize:NSFont.systemFontSize)
+        field.placeholderString=placeholder;field.stringValue=text
+        field.setAccessibilityLabel(placeholder)
+        let coordinator=context.coordinator
+        field.delegate=coordinator;coordinator.field=field
+        coordinator.mouseMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown]){[weak field] event in
+            guard let field,field.currentEditor() != nil else{return event}
+            if event.window !== field.window || !field.bounds.contains(field.convert(event.locationInWindow,from:nil)){field.endMouseEditing()}
+            return event
+        }
+        coordinator.resignObserver=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:nil,queue:.main){[weak field] note in
+            if let field,let window=note.object as? NSWindow,window === field.window{field.endMouseEditing()}
+        }
+        return field
+    }
+    func updateNSView(_ field:OMPMouseSearchTextField,context:Context){
+        context.coordinator.parent=self
+        if field.stringValue != text{field.stringValue=text}
+        field.placeholderString=placeholder
+    }
+    static func dismantleNSView(_ field:OMPMouseSearchTextField,coordinator:Coordinator){coordinator.cleanup();field.endMouseEditing()}
+}
+
 // Window-scoped keyboard routing, without intercepting typing or modal dialogs.
 struct PlayerKeyboardBridge: NSViewRepresentable {
     var handler: (NSEvent) -> Bool
@@ -4471,6 +4543,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
                   window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
             // or temporarily leave the main player without key-window status.
+            if event.type == .keyDown,window.firstResponder is NSTextView || window.firstResponder is NSTextField{return event}
             let plain=event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
             let arrow=[UInt16(123),124,125,126].contains(event.keyCode)
             let playerNavigation=(c.fullscreen || c.playbackVisible) && plain && (arrow || event.keyCode==53)
@@ -10310,7 +10383,7 @@ struct PlayerView: View {
             if !compact {
                 VStack(alignment:.leading,spacing:3){Text("Open Media Player").font(.system(size:15,weight:.semibold)).lineLimit(1);Text(buildLabel).font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary).lineLimit(1)}
             }
-            HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);TextField(I18n.text("Search library"),text:$query).textFieldStyle(.plain)}
+            HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);OMPMouseSearchField(text:$query,placeholder:I18n.text("Search library"),submit:{playSelected()}).frame(height:20)}
                 .padding(8).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).frame(minWidth:110,maxWidth:420)
             if state.showRecommendations{recommendationButton(compact:compact)}
             Spacer(minLength:0)
