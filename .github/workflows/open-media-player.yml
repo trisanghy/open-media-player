@@ -195,6 +195,16 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x180:rate=1" -frames:v 1 -threads 1 "$env:OMP_LIBRARY_FIXTURE/Sample image.png"
           if ($LASTEXITCODE -ne 0) { throw "Image library fixture failed" }
           $env:OMP_CRASH_LOG = "$env:RUNNER_TEMP/windows-crash.log"
+          # Native fail-fast exceptions can bypass managed handlers. Capture a small local dump.
+          try {
+            $dumpDir=Join-Path $env:RUNNER_TEMP 'omp-crash-dumps'
+            New-Item -ItemType Directory -Force $dumpDir | Out-Null
+            $wer='HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\OpenMediaPlayer.exe'
+            New-Item -Path $wer -Force | Out-Null
+            New-ItemProperty -Path $wer -Name DumpFolder -PropertyType ExpandString -Value $dumpDir -Force | Out-Null
+            New-ItemProperty -Path $wer -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+            New-ItemProperty -Path $wer -Name DumpCount -PropertyType DWord -Value 2 -Force | Out-Null
+          } catch { Write-Warning "Could not configure native dump: $_" }
           $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/windows-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/windows-stderr.log"
           try {
             for ($i=0; $i -lt 45; $i++) { if (Test-Path $env:MEDIA_SMOKE_REPORT) { break }; if ($p.HasExited) { foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) { $path=Join-Path $env:RUNNER_TEMP $log; if (Test-Path $path) { Get-Content $path } }; throw "Application exited: $($p.ExitCode)" }; Start-Sleep -Seconds 1 }
@@ -220,6 +230,7 @@ jobs:
             Get-Content $env:MEDIA_SMOKE_REPORT
           } finally {
             if ($p.HasExited -and $p.ExitCode -ne 0) {
+              Start-Sleep -Seconds 3
               try {
                 Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-5); Id=1000,1001,1026} -ErrorAction Stop |
                   Where-Object { $_.Message -match 'OpenMediaPlayer|libvlc|wpfgfx|PresentationCore' } |
@@ -253,6 +264,7 @@ jobs:
             ${{ runner.temp }}/transport-modes-win.png
             ${{ runner.temp }}/photo-win.png
             ${{ runner.temp }}/library-ui-win.json
+            ${{ runner.temp }}/omp-crash-dumps/*.dmp
             ${{ runner.temp }}/windows-native-events.log
             ${{ runner.temp }}/windows-crash.log
             ${{ runner.temp }}/windows-stderr.log
