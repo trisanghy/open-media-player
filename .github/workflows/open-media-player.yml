@@ -33,6 +33,9 @@ jobs:
           /tmp/media-library-tests
           xcrun swiftc -swift-version 5 MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
           /tmp/media-enrichment-tests
+      - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
+        continue-on-error: true
+        run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
       - name: Validate interface translation coverage
         run: python3 open-media-player/localization/check.py
       - name: Build native ARM64 preview (no release)
