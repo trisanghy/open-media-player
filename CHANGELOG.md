@@ -56,3 +56,8 @@ No Stable tag or release.
 ## Lab consolidation
 
 - Merged Demo transport-mode changes and archived test evidence into Lab; kept Lab launchers and preview pointers. No Stable release.
+
+## Community lyrics sharing (Lab)
+
+- macOS and Windows: add Share lyrics to the song editor and lyric import flow for the currently playing recording. Confirm sharing rights and listening verification, validate timing and metadata, check LRCLIB for existing synchronized lyrics, and solve its publish challenge away from the UI thread.
+- Upload only lyric text and track metadata, not audio or file paths. No automatic uploads or Stable release. Native CI and live publishing verification pending.
