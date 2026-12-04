@@ -135,8 +135,17 @@ jobs:
             git add -f "$verified" open-media-player/previews/mac-current.txt
           fi
           git commit -m 'archive: Open Media Player test evidence [skip ci]'
-          git rebase origin/experiment/open-media-player-lab
-          git push origin HEAD:experiment/open-media-player-lab
+          for attempt in 1 2 3; do
+            git fetch origin experiment/open-media-player-lab
+            if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
+              echo "Source superseded during archive; original test artifact remains available."
+              exit 0
+            fi
+            git rebase origin/experiment/open-media-player-lab
+            if git push origin HEAD:experiment/open-media-player-lab; then exit 0; fi
+          done
+          echo "Could not archive test evidence after three attempts." >&2
+          exit 1
   windows-preview:
     name: Windows x64 build and playback smoke
     runs-on: windows-2022

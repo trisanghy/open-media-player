@@ -342,7 +342,7 @@ sealed class MainWindow:Window {
       var originalTheme=prefs.Theme;try{prefs.Theme="Midnight Blue";ApplyTheme();Render();root.UpdateLayout();CaptureHome("home-win-midnight.png");}finally{prefs.Theme=originalTheme;ApplyTheme();Render();}
       Width=MinWidth;Height=MinHeight;await Task.Delay(250);root.UpdateLayout();
       var rects=new Dictionary<string,double[]>();
-      void Probe(string name,FrameworkElement el){var p=el.TranslatePoint(new Point(0,0),root);rects[name]=new[]{p.X,p.Y,el.ActualWidth,el.ActualHeight};}
+      void Probe(string name,FrameworkElement el){var bounds=el.TransformToVisual(root).TransformBounds(new Rect(0,0,el.ActualWidth,el.ActualHeight));rects[name]=new[]{bounds.X,bounds.Y,bounds.Width,bounds.Height};}
       Probe("viewport",root);Probe("header",top);Probe("transport",bottom);Probe("timeline",seek);Probe("status",footer);
       File.WriteAllText(layoutPath,JsonSerializer.Serialize(rects));
       var bitmap=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);bitmap.Render(root);
