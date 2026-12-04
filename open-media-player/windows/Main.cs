@@ -1278,7 +1278,7 @@ sealed class MainWindow:Window {
  }
  List<Entry> externalFolderEntries=new();
  long externalFolderRevision;
- void ClearExternalFolder(){externalFolderRevision++;externalFolderEntries.Clear();}
+ void ClearExternalFolder(){externalFolderRevision++;externalFolderEntries=new List<Entry>();}
  async Task OpenExternalFiles(string[] paths){
   var selected=Library.ExternalFiles(paths);
   if(selected.Count==0)return;
