@@ -7210,9 +7210,8 @@ struct PlayerView: View {
         return prompt
     }
     private func copyLyricAIPrompt(_ item:MediaEntry){
-        let clipboard=NSPasteboard.general
-        clipboard.clearContents()
-        copiedLyricPrompt=clipboard.setString(lyricAIPrompt(item),forType:.string)
+        // The empty-lyrics shortcut uses the same file package as the manual importer.
+        copyLyricsPackage(item)
     }
     private func exportLightLyricsPackage(_ item:MediaEntry){
         guard !lightLyricsBusy,item.kind == .music,item.url.isFileURL,
@@ -7254,6 +7253,8 @@ struct PlayerView: View {
         }
     }
     private func copyLyricsPackage(_ item:MediaEntry){
+        copiedLyricPrompt=false
+        importedLyricMessage=""
         guard item.kind == .music,item.url.isFileURL,FileManager.default.isReadableFile(atPath:item.url.path) else{
             importedLyricMessage=I18n.text("Local music file is unavailable.");return
         }
@@ -7423,7 +7424,7 @@ struct PlayerView: View {
             TextEditor(text:$importedLyricText).font(.system(.body,design:.monospaced)).frame(minHeight:60,maxHeight:.infinity)
                 .overlay(RoundedRectangle(cornerRadius:6).strokeBorder(Color.secondary.opacity(0.25)))
             if !importedLyricMessage.isEmpty{Text(importedLyricMessage).font(.caption).foregroundStyle(.secondary)}
-            if copiedLyricPrompt{Text((uiLanguage == "vi" ? "Dán prompt vào AI; đính kèm nhạc gốc để căn timeline. Nếu AI không thể tự lấy lời, dán lời hoặc tải TXT/LRC lên. Sao chép hoặc nhập tệp kết quả." : "Paste the prompt into your AI; attach original audio to align timing. If lyrics are unavailable to the AI, paste them or upload TXT/LRC. Copy or import the result.")).font(.caption).foregroundStyle(.secondary)}
+            if copiedLyricPrompt{Text((uiLanguage == "vi" ? "Dán vào AI hỗ trợ tệp đính kèm. Nếu chỉ nhận văn bản, hãy đính kèm các tệp nhạc và lời thủ công." : "Paste into an AI that supports file attachments. If it accepts only text, attach the audio and lyrics files manually.")).font(.caption).foregroundStyle(.secondary)}
         }
     }
     private func searchManualLyrics(){
@@ -7791,7 +7792,7 @@ struct PlayerView: View {
                     Text(I18n.text("No lyrics available")).foregroundStyle(.secondary)
                     Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(.borderedProminent).tint(accent)
                     Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(.bordered)
-                    Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy AI lyrics prompt"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(.bordered)
+                    Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(.bordered)
                     if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPPressFadeStyle())}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)
