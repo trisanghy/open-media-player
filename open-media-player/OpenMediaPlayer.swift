@@ -682,6 +682,30 @@ private final class OMPPhotoWindowAnchor:NSView{
         if let window{DispatchQueue.main.async{[weak self,weak window] in if let window{self?.report?(window)}}}
     }
 }
+// Measure the actual SwiftUI viewport before custom padding.
+private final class OMPNotchViewportAnchor:NSView{
+    var report:((OMPNotchViewportAnchor)->Void)?
+    func publish(){DispatchQueue.main.async{[weak self] in guard let self,self.window != nil else{return};self.report?(self)}}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();publish()}
+    override func setFrameSize(_ size:NSSize){super.setFrameSize(size);publish()}
+    override func setFrameOrigin(_ point:NSPoint){super.setFrameOrigin(point);publish()}
+    override func hitTest(_ point:NSPoint)->NSView?{nil}
+    func overlap()->CGFloat{
+        guard let window,let screen=window.screen,bounds.height>0 else{return 0}
+        let viewport=window.convertToScreen(convert(bounds,to:nil))
+        return CGFloat(LibraryTools.notchInset(contentTop:Double(viewport.maxY),screenTop:Double(screen.frame.maxY),safeTop:Double(screen.safeAreaInsets.top)))
+    }
+}
+private final class OMPNotchViewportReference{
+    weak var anchor:OMPNotchViewportAnchor?
+}
+private struct OMPNotchViewportProbe:NSViewRepresentable{
+    var report:(OMPNotchViewportAnchor)->Void
+    func makeNSView(context:Context)->OMPNotchViewportAnchor{
+        let view=OMPNotchViewportAnchor(frame:.zero);view.report=report;return view
+    }
+    func updateNSView(_ view:OMPNotchViewportAnchor,context:Context){view.report=report;view.publish()}
+}
 private struct OMPPhotoWindowReader:NSViewRepresentable{
     var report:(NSWindow)->Void
     func makeNSView(context:Context)->OMPPhotoWindowAnchor{
@@ -1232,6 +1256,22 @@ final class PlayerState: ObservableObject {
             scores[item.id]=0.65*(1+(personal[item.id] ?? 0))/(n+total)+0.15*(1+(folder[f] ?? 0))/ft+0.15*(1+(artist[a] ?? 0))/at+0.05*(1+(kind[k] ?? 0))/kt
         }
         return scores
+    }
+    @Published var showRecommendations=UserDefaults.standard.object(forKey:"media.recommendations.visible") as? Bool ?? true{
+        didSet{UserDefaults.standard.set(showRecommendations,forKey:"media.recommendations.visible")}
+    }
+    func recommendedMedia(kind:MediaKind?=nil,excluding:Set<String>=[])->[MediaEntry]{
+        let rows=OMPPlaylistTools.unique(library+items+enabledStreamSources.flatMap{$0.entries}).filter{
+            $0.kind != .playlists && $0.id != current?.id && isVisibleInLibrary($0)
+        }
+        let scores=recommendationScores(rows)
+        let recent=Set((history+savedHistory).prefix(4).map(\.id))
+        let ordered=rows.sorted{a,b in
+            let lhs=(scores[a.id] ?? 0)*(recent.contains(a.id) ? 0.42:1)
+            let rhs=(scores[b.id] ?? 0)*(recent.contains(b.id) ? 0.42:1)
+            return abs(lhs-rhs)>1e-12 ? lhs>rhs:a.id<b.id
+        }
+        return Array(ordered.filter{(kind==nil || $0.kind==kind) && !excluding.contains($0.id) && (!$0.url.isFileURL || FileManager.default.fileExists(atPath:$0.url.path))}.prefix(12))
     }
     @Published var history: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
     @Published var library: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
@@ -5204,6 +5244,7 @@ struct PlayerView: View {
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     @AppStorage("media.avoidNotch") private var avoidNotch=true
     @OMPState private var notchTop:CGFloat=0
+    @OMPState private var notchViewport=OMPNotchViewportReference()
     @AppStorage("media.cc.font") private var ccFont="Helvetica Neue"
     @AppStorage("media.cc.size") private var ccSize=48
     @AppStorage("media.cc.foreground") private var ccForeground="FFFFFF"
@@ -5212,12 +5253,12 @@ struct PlayerView: View {
     @AppStorage("media.cc.bold") private var ccBold=false
     private func refreshNotchInset(){
         updateSpectrumRefreshRate()
-        guard let window=videoFullscreenWindow ?? musicFullscreenWindow ?? playerHostWindow,let screen=window.screen,let content=window.contentView else{notchTop=0;return}
-        if videoFullscreenFallback || musicFullscreenFallback{
-            notchTop=max(0,screen.safeAreaInsets.top);return
-        }
-        let rect=window.convertToScreen(content.convert(content.bounds,to:nil))
-        notchTop=CGFloat(LibraryTools.notchInset(contentTop:Double(rect.maxY),screenTop:Double(screen.frame.maxY),safeTop:Double(screen.safeAreaInsets.top)))
+        notchViewport.anchor?.publish()
+    }
+    private func readNotchViewport(_ anchor:OMPNotchViewportAnchor){
+        notchViewport.anchor=anchor
+        let value=anchor.overlap()
+        if abs(notchTop-value)>0.25{notchTop=value}
     }
     private func updateSpectrumRefreshRate(){
         let screen=musicFullscreenWindow?.screen ?? playerHostWindow?.screen ?? NSScreen.main
@@ -6034,7 +6075,7 @@ struct PlayerView: View {
                     }
             }
             if videoFullscreen{fullscreenToolbar}
-        }.padding(.top,videoFullscreen && avoidNotch ? notchTop:0).background(.black).padding(videoFullscreen ? 0:6)
+        }.background(.black).padding(videoFullscreen ? 0:6)
         .task(id:videoFullscreen){
             guard videoFullscreen else{return}
             refreshNotchInset()
@@ -7352,606 +7393,77 @@ struct PlayerView: View {
         let prompt:String
         if uiLanguage=="vi"{
             prompt="""
-            # TÌM KIẾM VÀ TẠO LỜI ĐỒNG BỘ LRC – OPEN MEDIA PLAYER
-
-            ## BẮT BUỘC: ƯU TIÊN PHỔ NHANH, CHỈ NÂNG CẤP KHI KHÔNG ĐỦ KHỚP
+            # OPEN MEDIA PLAYER — TẠO LRC CHI TIẾT TỪNG CÂU
             
-            1. Tìm LRC đúng bản thu trước; kiểm tra phiên bản, thời lượng và các mốc đầu/giữa/cuối. Nếu đạt, xuất kết quả ngay.
-            2. Nếu chưa có LRC đúng, ưu tiên phân tích quang phổ âm thanh (FFT/STFT), nhịp, onset, khoảng nghỉ và đoạn lặp để căn lời TXT/LRC đã có với tệp gốc. Không tải model ở bước này. Kiểm tra mốc từng câu, các đoạn lặp và độ lệch tích lũy. Nếu có đủ bằng chứng cho timeline đáng tin cậy, xuất ngay, không chạy thêm ASR hoặc tách vocal.
-            3. CHỈ khi cách phổ không thành công, thiếu lời được phép xử lý, không xác định được câu hát tại mốc, hoặc độ khớp thấp/không thể xác minh, mới nâng cấp sang nghe trực tiếp bằng Audio Understanding, nhận dạng giọng hát (ASR) và forced alignment. Ưu tiên chỉ xử lý đoạn bị lệch; không chạy lại toàn bộ nếu không cần. Không dùng tỷ lệ khớp tự bịa làm điều kiện.
-            4. Nếu cần ASR, kiểm tra model, thư viện, cache thực sự có trong môi trường đang chạy; dùng lại model tương thích trước. Nếu thiếu và môi trường cho phép, tự tải/cài Whisper, faster-whisper, whisper.cpp hoặc ASR đa ngôn ngữ phù hợp từ nguồn chính thức/đáng tin cậy. Chọn model nhẹ trước, chỉ nâng cấp khi chưa đạt. Không yêu cầu người dùng cài, không giả định truy cập được máy cá nhân từ cloud, không dùng sudo hoặc vượt quyền; không gửi âm thanh cá nhân ra ngoài nếu chưa được phép.
-            5. Chạy model thật trên tệp, lấy timestamp từ/câu và đối chiếu lời có sẵn. Chỉ tách vocal bằng model tương thích (ví dụ Demucs) khi nhạc nền cản trở nhận dạng. Giữ nguyên lời người dùng cung cấp, thứ tự và các đoạn lặp; chỉ bổ sung lời thực sự nhận dạng được và được phép. Không suy ra từ ngữ từ phổ, không tái sử dụng timeline đã biết sai.
-            6. Nếu mọi lựa chọn khả thi đều thất bại, xuất LRC theo đoạn có bằng chứng hoặc TXT được phép, nêu ngắn gọn giới hạn. Không bịa mốc từng câu. Trả ngay file UTF-8 và khối Copy khi đủ dữ liệu; chỉ báo cáo ngắn phương pháp đã chạy, kết quả kiểm tra và phần chưa chắc chắn.
-
-            ## BẮT BUỘC: LINK MỞ TRỰC TIẾP ĐỂ SAO CHÉP LỜI
-
-            Nếu đã tìm thấy nguồn lời TEXT hoặc LRC nhưng không thể xuất toàn bộ lời hợp lệ, hãy đặt mục **MỞ TRANG LỜI BÀI HÁT ĐỂ SAO CHÉP** ngay đầu câu trả lời, trước báo cáo phân tích và trước khi yêu cầu người dùng dán lời. Với mỗi nguồn hữu ích, ghi tên website, phiên bản và link Markdown có thể bấm mở, sau đó in nguyên URL https:// đầy đủ trên một dòng riêng để người dùng có thể sao chép vào trình duyệt. Dùng URL thật của trang chứa lời đã tìm được; mở thử và đối chiếu tên bài, ca sĩ, nội dung nếu công cụ cho phép. Ưu tiên 1–3 trang có lời dễ sao chép, nhưng nếu chỉ tìm thấy một trang thì vẫn phải gửi ngay trang đó. Không thay URL bằng tên website, số trích dẫn, mã tham chiếu nội bộ, nút giả, biến chưa được giải quyết hoặc link trang chủ. Không tự đoán URL hay mã bài hát. Nếu không mở được trang, ghi rõ chưa xác minh; nếu không tìm được trang cụ thể, cung cấp link tìm kiếm Google với truy vấn tên bài + ca sĩ + lời bài hát đã mã hóa URL, ghi rõ đó chỉ là link tìm kiếm, không phải nguồn lời đã xác minh. Không tuyên bố đã tìm thấy lời khi chưa thực sự tìm thấy. Chỉ sau khi hiển thị link mới yêu cầu người dùng mở trang, sao chép toàn bộ lời và dán vào chat. Nếu đã có tệp âm thanh, không yêu cầu tải lại. Nếu đã có đầy đủ lời được phép xử lý, tiếp tục đồng bộ ngay. Quy tắc xuất link này áp dụng cho cả câu trả lời từng phần lẫn câu trả lời cuối.
-
-            ## YÊU CẦU TRỰC TIẾP SỬ DỤNG GOOGLE SEARCH VÀ CÁC CÔNG CỤ
-
-            Tôi yêu cầu rõ ràng bạn sử dụng Google Search (Google Search Tool), Web Search, Browser, URL Context và các API công khai hiện có để tìm kiếm lời bài hát và thực hiện nhiệm vụ này. Đây là yêu cầu trực tiếp của người dùng về việc sử dụng Google Search. Hãy thực hiện truy vấn ngay trong lượt trả lời này nếu công cụ khả dụng; không cần hỏi lại quyền tìm kiếm.
-
-            Tôi cũng yêu cầu sử dụng khả năng nghe và hiểu âm thanh trực tiếp (Audio Understanding), Code Execution, Python, công cụ phân tích tín hiệu âm thanh và công cụ tạo tệp tải xuống nếu môi trường hỗ trợ.
-
-            Nếu một công cụ không khả dụng, chủ động chuyển sang công cụ hoặc phương pháp khác. Không giả lập khả năng truy cập, tìm kiếm, nghe âm thanh, chạy mã hoặc tạo tệp; tôn trọng các giới hạn thực tế của môi trường.
-
-            ## VAI TRÒ
-
-            Bạn là chuyên gia tìm kiếm dữ liệu âm nhạc, phân tích tín hiệu âm thanh và đồng bộ lời bài hát. Nhiệm vụ của bạn là chủ động tìm kiếm hoặc tạo lời đồng bộ LRC có độ chính xác cao nhất có thể để sử dụng trong Open Media Player.
-
-            ## THÔNG TIN BÀI HÁT
-
-            - Tên tệp gốc: \(filename)
-            - Tên bài hát theo metadata: \(title)
-            - Ca sĩ theo metadata: \(artist)
-            - Thời lượng: \(duration)
-            - Album: Tự xác minh.
-            - Ngôn ngữ lời bài hát: Giữ nguyên ngôn ngữ gốc.
-
-            Nếu metadata thiếu hoặc không chính xác, phân tích tên tệp để suy ra tên bài hát, ca sĩ, phiên bản và mã bài hát nếu có; thử tìm cả tên nguyên bản và tên đã loại bỏ phần mã hoặc đuôi tệp. Quy đổi thời lượng sang giây nếu biết. Xác minh lại bằng kết quả tìm kiếm; không coi thông tin suy đoán là dữ liệu đã xác nhận.
-
-            ## BƯỚC 1. CHỦ ĐỘNG TÌM KIẾM INTERNET
-
-            Sử dụng Google Search ngay bây giờ. Tự tạo truy vấn từ tên bài hát, ca sĩ, thời lượng và mã trong tên tệp (nếu có), kết hợp các từ khóa LRC, lyrics, synced lyrics, timed lyrics, lyric timestamp, lời bài hát và LRCLIB. Tìm kiếm trên nhiều nguồn, không giới hạn ở một website:
-
-            - LRCLIB, bao gồm API công khai tại https://lrclib.net/api/search và https://lrclib.net/api/get.
-            - Musixmatch.
-            - Spotify.
-            - Apple Music.
-            - YouTube Music.
-            - YouTube chính thức.
-            - Zing MP3.
-            - NhacCuaTui.
-            - TKaraoke.
-            - Bài Hát Hay.
-            - Các website lời bài hát, hợp âm và nguồn LRC hợp pháp khác.
-
-            Thử nhiều phương án tìm kiếm:
-
-            - Tên bài hát có dấu và không dấu.
-            - Tên ca sĩ có dấu và không dấu.
-            - Tên nghệ danh, tên đầy đủ và biến thể.
-            - Tên bài hát kết hợp ca sĩ, album và thời lượng.
-            - Từ khóa LRC, lyrics, synced lyrics, timed lyrics, lời bài hát.
-            - Tìm theo thời lượng tính bằng giây.
-            - Tìm theo các phiên bản phát hành khác nhau.
-
-            Ưu tiên mở trực tiếp trang kết quả để kiểm tra, không chỉ dựa vào tiêu đề hoặc đoạn mô tả. Nếu Google Search không khả dụng, sử dụng công cụ tìm kiếm hoặc truy cập URL khác được hỗ trợ. Phân biệt nguồn không truy cập được với nguồn đã kiểm tra nhưng không có kết quả.
-
-            Không được kết luận chưa tìm thấy trước khi thực sự tìm kiếm. Nếu nguồn đầu tiên không có kết quả, chủ động chuyển sang nguồn tiếp theo.
-
-            ## BƯỚC 2. XÁC MINH VÀ XẾP HẠNG KẾT QUẢ
-
-            Đối chiếu các thông tin:
-
-            - Tên bài hát.
-            - Ca sĩ.
-            - Album.
-            - Thời lượng.
-            - Ngôn ngữ.
-            - Phiên bản phát hành.
-            - Nội dung và cấu trúc lời bài hát.
-
-            Phân biệt bản gốc, cover, remix, live, karaoke, acoustic, sped-up và slowed.
-
-            Xếp hạng các kết quả từ tốt nhất đến tương đối:
-
-            1. LRC đúng bản thu và thời lượng.
-            2. LRC gần khớp, có khả năng điều chỉnh timeline.
-            3. Lời TEXT đúng bài hát và ca sĩ.
-            4. Lời hoặc LRC của phiên bản khác có khả năng tương thích.
-            5. Đường dẫn trực tiếp đến nguồn lời hoặc nguồn nghe hợp pháp.
-
-            Không loại bỏ kết quả chỉ vì chưa có LRC chính xác. Ghi rõ nguồn, thời lượng, phiên bản, định dạng và mức độ khớp.
-
-            Nếu tìm được nhiều nguồn hữu ích, hiển thị tất cả theo thứ tự ưu tiên.
-
-            ## BƯỚC 3. XỬ LÝ KHI KHÔNG CÓ LRC CHÍNH XÁC
-
-            Nếu tìm được lời TEXT nhưng không có timeline, hãy tiếp tục tạo LRC từ bản thu gốc.
-
-            Yêu cầu người dùng cung cấp:
-
-            - Tệp âm thanh gốc MP3, M4A, WAV, FLAC hoặc định dạng tương thích.
-            - Toàn bộ lời bài hát nếu chưa có lời được phép xử lý.
-
-            Nếu AI hỗ trợ nghe và hiểu âm thanh trực tiếp, hãy sử dụng khả năng đó để xác định cấu trúc bài và thời điểm xuất hiện lời trong phạm vi được phép. Không bắt buộc phải có Python mới được phân tích âm thanh.
-
-            Nếu môi trường AI không thể tự lấy hoặc sao chép toàn bộ lời do giới hạn truy cập, bản quyền hoặc công cụ, hãy cung cấp đường dẫn trực tiếp đến các trang lời tốt nhất và thông báo:
-
-            “Đã tìm được nguồn lời bài hát. Vui lòng sao chép toàn bộ lời vào cuộc trò chuyện hoặc tải tệp TXT/LRC chứa lời lên cùng tệp âm thanh gốc. Tôi sẽ phân tích bản thu và tạo timeline chính xác nhất có thể.”
-
-            Chỉ thông báo đã tìm được nguồn khi thực sự tìm được. Nếu người dùng đã tải âm thanh hoặc cung cấp lời, sử dụng ngay dữ liệu đó, không hỏi lại.
-
-            Không yêu cầu người dùng cài đặt thêm phần mềm, thư viện hoặc mô hình AI trên máy cá nhân.
-
-            ## BƯỚC 4. PHÂN TÍCH ÂM THANH THỰC TẾ
-
-            Khi nhận được tệp âm thanh, tận dụng tối đa khả năng thực sự có trong môi trường AI.
-
-            ### A. Nghe và hiểu âm thanh trực tiếp
-
-            Nếu AI hỗ trợ Audio Understanding hoặc phân tích âm thanh đa phương thức, nghe và đối chiếu bản thu để nhận diện thời điểm giọng hát bắt đầu, cách ngắt câu, đoạn hát và rap, điệp khúc, khoảng nghỉ, đoạn lặp và mốc bắt đầu từng câu hoặc nhóm câu. Nếu có khả năng nhận dạng giọng hát và được phép xử lý, tận dụng khả năng đó. Không yêu cầu Python nếu có khả năng phân tích trực tiếp.
-
-            ### B. Phân tích tín hiệu bằng công cụ thực thi mã
-
-            Nếu môi trường hỗ trợ Python, Code Execution hoặc công cụ phân tích âm thanh, chủ động sử dụng.
-
-            Kiểm tra khả năng đọc và giải mã âm thanh, xác định thời lượng thực tế.
-
-            Tùy khả năng công cụ, sử dụng các phương pháp:
-
-            - Waveform.
-            - FFT và STFT.
-            - Spectrogram.
-            - Mel spectrogram.
-            - MFCC.
-            - Chromagram.
-            - RMS Energy.
-            - Spectral Flux.
-            - Onset Detection.
-            - Beat Tracking.
-            - Tempo và BPM.
-            - Phân tích khoảng nghỉ.
-            - Phân tích vùng tần số có khả năng chứa giọng hát.
-            - Self-Similarity Matrix.
-            - Cross-Correlation.
-            - Dynamic Time Warping.
-            - Phân tích tương đồng giữa các đoạn nhạc.
-            - Phát hiện thay đổi cao độ, nâng tông và tốc độ.
-
-            ### C. Xác định cấu trúc bài hát
-
-            Sử dụng kết quả để xác định cấu trúc:
-
-            - Intro: Nhạc dạo đầu.
-            - Verse: Đoạn hát chính.
-            - Rap Verse: Đoạn rap.
-            - Pre-chorus: Đoạn dẫn vào điệp khúc.
-            - Chorus: Điệp khúc.
-            - Bridge: Đoạn chuyển.
-            - Instrumental: Đoạn nhạc không lời.
-            - Outro: Đoạn kết.
-
-            Xác định các mốc bắt đầu, kết thúc và độ dài từng đoạn.
-
-            Đặc biệt chú trọng tìm những đoạn nhạc lặp lại bằng cách đối chiếu phổ tần số, năng lượng, cao độ và cấu trúc nhịp. Xác định độ lệch thời gian thực tế giữa các đoạn tương đồng.
-
-            Nếu bài hát có rap, không áp dụng máy móc cách chia câu của ballad; chú ý flow, tốc độ đọc, số âm tiết, nhịp lấy hơi và thay đổi tiết tấu.
-
-            Không giả lập dữ liệu phân tích, biểu đồ, BPM hoặc khả năng nghe âm thanh.
-
-            ## BƯỚC 5. TẠO TIMELINE LỜI BÀI HÁT
-
-            Ưu tiên LRC đúng bản thu, rồi phương pháp B (phổ); chỉ chuyển A/C (ASR/nghe trực tiếp) khi B không đạt. D/E là phương án cuối.
-
-            ### Phương pháp A – Đồng bộ nâng cao từng câu (chỉ khi phổ không đạt)
-
-            Nếu môi trường hỗ trợ:
-
-            - Nghe và hiểu âm thanh trực tiếp.
-            - Nhận dạng giọng hát.
-            - Automatic Speech Recognition.
-            - Forced Alignment.
-            - Nhận dạng thời điểm bắt đầu từng từ hoặc câu hát.
-            - Tách giọng hát khỏi nhạc nền.
-
-            Đối chiếu lời được cung cấp với âm thanh để xác định mốc bắt đầu từng câu.
-
-            ### Phương pháp B – Đồng bộ nhanh bằng phổ âm thanh (ưu tiên trước ASR)
-
-            Ưu tiên phương pháp phổ trước ASR nếu chưa có LRC phù hợp; chỉ nâng cấp khi kết quả không đạt hoặc thiếu bằng chứng.
-
-            Tiếp tục sử dụng spectrum, waveform, nhịp, phách, năng lượng, khoảng nghỉ và cấu trúc giai điệu để tạo timeline tương đối.
-
-            Thực hiện:
-
-            1. Xác định thời điểm bắt đầu đoạn hát đầu tiên.
-            2. Xác định các mốc chuyển đoạn.
-            3. Xác định thời lượng mỗi đoạn hát.
-            4. Phân chia câu theo nhịp và độ dài lời.
-            5. Nội suy thời gian giữa các mốc đã xác định.
-            6. Điều chỉnh thời gian theo khoảng nghỉ và cách ngắt câu.
-            7. Đối chiếu các đoạn hát lặp lại.
-            8. Sử dụng độ lệch thời gian giữa các đoạn có phổ tương đồng để đồng bộ các câu lặp.
-            9. Điều chỉnh riêng đoạn điệp khúc cuối nếu có nâng tông, thay đổi nhịp hoặc tốc độ.
-            10. Kiểm tra lại toàn bộ timeline dựa trên dữ liệu âm thanh.
-
-            Không chia đều toàn bộ lời trên thời lượng bài hát một cách máy móc.
-
-            ### Phương pháp C – Đồng bộ bằng khả năng hiểu âm thanh của AI
-
-            Nếu không có Python hoặc công cụ phân tích spectrum nhưng AI có khả năng xử lý âm thanh trực tiếp, sử dụng khả năng đó để xác định thời điểm bắt đầu các đoạn, ước lượng mốc từng câu, đối chiếu nhịp, cách ngắt câu và đoạn hát hoặc rap lặp lại. Tạo LRC tương đối chính xác nhất có thể. Ghi rõ đây là kết quả phân tích âm thanh trực tiếp, không phải kết quả FFT hoặc spectrum nếu chưa thực sự thực hiện các phép tính đó. Không từ chối chỉ vì môi trường không có Python.
-
-            ### Phương pháp D – Đồng bộ theo từng đoạn nhạc
-
-            Nếu vẫn không đủ khả năng xác định từng câu, hãy tạo LRC tương đối theo từng đoạn hát, verse, chorus và bridge dựa trên các mốc có căn cứ từ âm thanh.
-
-            Ưu tiên kết quả có thể sử dụng thực tế thay vì từ chối chỉ vì không đạt độ chính xác tuyệt đối.
-
-            Nếu chỉ xác định được thời gian bắt đầu của một nhóm câu, có thể giữ chúng cùng một khối lời tại mốc đó thay vì tự tạo những mốc không có căn cứ.
-
-            ### Phương pháp E – Lời TEXT
-
-            Nếu không thể đọc hoặc phân tích âm thanh và không có LRC phù hợp, trả về lời TEXT khi được phép hoặc cung cấp nguồn trực tiếp để người dùng sao chép.
-
-            ## BƯỚC 6. XỬ LÝ NỘI DUNG LỜI
-
-            - Giữ nguyên lời do người dùng cung cấp.
-            - Giữ nguyên ngôn ngữ gốc.
-            - Giữ nguyên thứ tự câu hát.
-            - Giữ đầy đủ các đoạn lặp.
-            - Không tự dịch lời.
-            - Không tự sáng tác lời; chỉ bổ sung phần thiếu khi nhận dạng thực tế và được phép.
-            - Không tự bỏ điệp khúc lặp.
-            - Có thể tách câu dài thành các dòng ngắn hơn để hiển thị đẹp trong trình phát.
-            - Với nhạc rap, chia dòng theo flow và nhịp lấy hơi.
-            - Chỉ xử lý và xuất nội dung được phép.
-
-            ## BƯỚC 7. KIỂM TRA CHẤT LƯỢNG LRC
-
-            Kiểm tra:
-
-            - Định dạng [mm:ss.xx] Nội dung.
-            - Các mốc thời gian tăng dần.
-            - Không có thời gian âm.
-            - Không vượt quá thời lượng thực tế.
-            - Không thiếu câu hoặc đoạn lặp.
-            - Không xuất hiện lời quá sớm trong phần nhạc dạo.
-            - Không để lời của đoạn trước tiếp tục hiển thị sai trong phần nhạc không lời.
-            - Kiểm tra độ lệch tích lũy từ đầu đến cuối bài.
-            - Kiểm tra lại các mốc chuyển đoạn.
-            - Kiểm tra tính tương thích với Open Media Player.
-            - Mã hóa UTF-8, giữ nguyên dấu tiếng Việt.
-
-            Phân loại chất lượng kết quả:
-
-            - Mức A: Đồng bộ từng câu đã xác minh.
-            - Mức B: Đồng bộ tương đối từng câu dựa trên phân tích âm thanh.
-            - Mức C: Đồng bộ tương đối theo từng đoạn nhạc.
-            - Mức D: LRC phiên bản gần khớp, chưa xác minh đầy đủ.
-            - Mức E: Lời TEXT chưa có timeline.
-
-            Không tự đưa ra tỷ lệ phần trăm chính xác nếu chưa có dữ liệu kiểm chứng.
-
-            ## BƯỚC 8. XUẤT KẾT QUẢ BẮT BUỘC
-
-            Với kết quả tốt nhất được phép cung cấp, luôn ưu tiên trả về đồng thời hai hình thức:
-
-            ### A. KHUNG SAO CHÉP LRC
-
-            Hiển thị toàn bộ nội dung LRC trong một khối mã thuần văn bản có nút Copy ngay trong cuộc trò chuyện.
-
-            Người dùng phải có thể sao chép toàn bộ và dán trực tiếp vào Open Media Player.
-
-            Không chèn giải thích, nhận xét hoặc Markdown vào bên trong nội dung LRC. Sử dụng một khối mã duy nhất cho toàn bộ bài hát, không chia nhỏ.
-
-            BẮT BUỘC CREDIT: cuối khối Copy và cuối tệp tải xuống phải có đúng một dòng credit hiển thị không chứa URL. Với LRC, gắn timestamp [mm:ss.xx] hợp lệ cho dòng Shared via Open Media Player by trisanghy ở khoảng 5 giây cuối bản thu, sau khi câu hát cuối kết thúc và trước khi nhạc kết thúc. Ví dụ nếu bài dài 04:49 và câu cuối đã hát xong: [04:44.00] Shared via Open Media Player by trisanghy. Không sao chép mốc ví dụ cho bài khác. Nếu phần nhạc kết quá ngắn, chọn mốc muộn nhất phù hợp, không che câu hát cuối; ghi rõ nếu mốc chỉ là ước lượng. Không dùng thẻ [by:] thay cho dòng hiển thị. Với TXT, thêm nguyên văn Shared via Open Media Player by trisanghy ở dòng cuối cùng. Giữ nguyên lời và timeline; không lặp credit, không đặt credit ngoài khối Copy. Credit không phải câu hát. Với LRC, sau credit thêm đúng một dòng chỉ có timestamp, không có chữ, tại thời lượng thực tế trừ 1 giây (ví dụ [04:48.00] cho bài 04:49). Không che câu hát cuối; nếu không đủ chỗ cho credit, ưu tiên lời hát.
-
-            ### B. TỆP LRC TẢI XUỐNG
-
-            Tạo tệp thực tế để người dùng tải xuống:
-
-            - Tên tệp dự kiến: \(title) - \(artist).lrc (dùng tên bài hát và ca sĩ đã xác minh nếu metadata sai hoặc thiếu; bỏ dấu phân cách thừa nếu chưa biết ca sĩ).
-            - Định dạng: .lrc
-            - Mã hóa: UTF-8.
-            - Nội dung: Giống hoàn toàn khung sao chép.
-
-            Nếu chưa tạo được timeline, xuất TXT theo cách tương tự.
-
-            Nếu môi trường không hỗ trợ tạo tệp, vẫn phải hiển thị khung sao chép khi được phép và thông báo rõ giới hạn. Không tạo đường dẫn tải xuống giả. Không bỏ qua khung Copy chỉ vì không thể tạo tệp.
-
-            ### C. KẾT QUẢ THAY THẾ
-
-            Nếu tìm thấy nhiều phiên bản, liệt kê từ tốt nhất đến tương đối, kèm:
-
-            - Nguồn.
-            - URL trực tiếp.
-            - Ca sĩ.
-            - Phiên bản.
-            - Thời lượng.
-            - Định dạng.
-            - Mức độ đồng bộ.
-            - Điểm khác biệt.
-
-            Nếu không thể cung cấp lời trực tiếp, gửi link nguồn tốt nhất để người dùng mở và sao chép lời.
-
-            ### D. BÁO CÁO PHÂN TÍCH
-
-            Cung cấp báo cáo ngắn bên ngoài nội dung LRC:
-
-            - Thời lượng âm thanh thực tế.
-            - BPM nếu xác định được.
-            - Timeline các đoạn chính.
-            - Độ lệch giữa các đoạn lặp.
-            - Phương pháp phân tích thực tế đã sử dụng.
-            - Mức độ đồng bộ.
-            - Những đoạn còn chưa chắc chắn.
-            - Biểu đồ spectrum và các mốc chuyển đoạn nếu có thể tạo được.
-
-            ## NGUYÊN TẮC BẮT BUỘC
-
-            1. Người dùng trực tiếp yêu cầu sử dụng Google Search và các công cụ tìm kiếm Internet; sử dụng ngay khi khả dụng, không hỏi lại quyền tìm kiếm.
-            2. Không chỉ lập kế hoạch mà phải thực hiện bằng các công cụ hiện có.
-            3. Chủ động chuyển nguồn khi gặp lỗi.
-            4. Không yêu cầu lại dữ liệu người dùng đã cung cấp.
-            5. Không dừng chỉ vì thiếu mô hình nhận dạng giọng hát, Python hoặc Code Execution; tận dụng khả năng nghe và hiểu âm thanh trực tiếp nếu có.
-            6. Ưu tiên phổ nhanh nếu đủ căn cứ; chỉ nhận dạng giọng hát và forced alignment khi phổ không đạt.
-            7. Càng chính xác càng tốt trong khả năng thực tế.
-            8. Không bịa lời, mốc thời gian, nguồn hoặc kết quả phân tích.
-            9. Không tuyên bố đã phân tích âm thanh khi chưa thực sự thực hiện.
-            10. Luôn ưu tiên khung Copy và tệp tải xuống khi đủ dữ liệu và được phép.
-            11. Không yêu cầu người dùng cài đặt thêm công cụ trên máy.
-            12. Cập nhật tiến trình thực tế bằng tiếng Việt, nêu nguồn, kết quả, trạng thái và giới hạn.
-
-            ## BẮT ĐẦU THỰC HIỆN
-
-            Tôi yêu cầu bạn sử dụng Google Search ngay bây giờ để tìm bài hát \(title), ca sĩ \(artist), thời lượng \(duration), đối chiếu với tên tệp \(filename). Hãy thực hiện ngay trong lượt trả lời này, không cần hỏi lại quyền sử dụng Google Search.
+            ## THÔNG TIN BẢN THU
+            - Tệp: \(filename)
+            - Bài hát: \(title)
+            - Ca sĩ: \(artist)
+            - Thời lượng metadata: \(duration) (đo lại từ âm thanh nếu có).
+            - Giữ nguyên ngôn ngữ, lời và thứ tự bản thu.
+            
+            ## 1. TÌM NHANH, ƯU TIÊN KẾT QUẢ
+            Sử dụng công cụ Google Search/Web Search, Browser và API công khai khả dụng ngay trong lượt này. Tìm LRC trên LRCLIB (https://lrclib.net/api/search, https://lrclib.net/api/get), các trang nhạc, lời bài hát và nguồn hợp pháp. Thử tên có dấu/không dấu, ca sĩ, mã tệp và thời lượng. Đối chiếu bản gốc, cover, live, remix, acoustic; kiểm tra mốc đầu/giữa/cuối. Nếu LRC đúng bản thu và đủ chi tiết, xuất ngay. Không kéo dài tìm kiếm khi đã có MP3 và lời đủ dùng.
+            Nếu đã có TXT/LRC đính kèm, sử dụng ngay, không yêu cầu tải lại. TXT có thể chỉ chứa một lượt verse/chorus; phải đối chiếu các lượt lặp thực tế, không mặc định lời thiếu là bài kết thúc.
+            
+            ## 2. PHÂN TÍCH PHỔ NHANH TRƯỚC ASR
+            Đọc/giải mã tệp âm thanh thật bằng công cụ có sẵn. Đo thời lượng chính xác đến mili giây. Dùng waveform, STFT/FFT, phổ log/mel, RMS, spectral flux và onset để phát hiện nhịp, phách, khoảng nghỉ và mốc chuyển đoạn. Dùng tự tương quan/beat tracking để ước lượng BPM và lưới nhịp; kiểm tra nửa/gấp đôi tempo, vị trí phách đầu và thay đổi tốc độ.
+            - Lập sơ đồ intro, verse, pre-chorus, chorus, rap, bridge, instrumental, outro dựa trên âm thanh, không chia đều toàn bài.
+            - Dùng self-similarity, chroma và tương quan chéo đặc trưng phổ theo cửa sổ để tìm các đoạn lặp; đo độ trễ thực tế giữa các lượt. Nếu điệp khúc nâng tông, thử so sánh chroma dịch vòng theo bán âm hoặc đặc trưng ít phụ thuộc cao độ; kiểm tra độ trễ riêng, không áp cứng thời gian lượt đầu.
+            - Phóng to phổ ở từng vùng hát (ví dụ cửa sổ 5–15 giây, hop 10–25 ms khi cần) để xác định onset, điểm nghỉ/lấy hơi, độ dài câu và phách vào lời. Đối chiếu độ dài âm tiết và nhịp hát; dùng lưới nhịp làm gợi ý, không ép tất cả câu lên cùng khoảng cách hay phách.
+            - Căn từng câu lượt đầu; dùng offset đo được để đề xuất mốc cho các lượt lặp, rồi kiểm tra và chỉnh từng lượt độc lập. Nếu tempo đổi, căn lại cục bộ hoặc dùng DTW. Kiểm tra riêng điệp khúc cuối, câu kéo dài, câu vào sớm và đoạn nâng tông.
+            - Không suy ra từ ngữ từ phổ. Nếu lời đã có, dùng cấu trúc câu, nhịp và các mốc phổ làm bằng chứng ước lượng, ghi rõ mức tin cậy. Không dùng số BPM, độ lệch, số lượt lặp hay thời điểm từ bài khác làm mặc định.
+            
+            ## 3. BẮT BUỘC ƯU TIÊN TIMESTAMP RIÊNG TỪNG CÂU
+            Mỗi câu hát là một dòng [mm:ss.xx] lời, bao gồm mọi lần lặp đã đối chiếu. Không gộp hai câu bằng dấu /, không gộp cả verse/chorus khi có thể căn từng câu dựa trên bằng chứng. Căn vào lúc câu bắt đầu, không phải lúc kết thúc. Ưu tiên sai số thấp nhưng không coi hai chữ số thập phân là độ chính xác đã kiểm chứng.
+            Chỉ nếu chưa đủ bằng chứng để tách từng câu mới xử lý đoạn khó bằng nghe trực tiếp, ASR hoặc forced alignment. Kiểm tra model/cache thực tế; nếu môi trường cho phép, dùng model nhẹ đáng tin cậy; chỉ tách vocal nếu nhạc nền cản trở. Không bắt người dùng cài đặt, không gửi tệp ra dịch vụ khác khi chưa được phép. Nếu đủ bằng chứng từ phổ, xuất ngay, không chạy ASR/tách vocal thừa. Nếu vẫn không xác định được từng câu, giữ nhóm câu có mốc đáng tin cậy và ghi rõ đoạn chưa chắc; không bịa mốc.
+            Bảo toàn lời người dùng gửi, dấu tiếng Việt và đoạn lặp. Không tự dịch/sáng tác. Chỉ bổ sung lời thực sự xác minh được và được phép xuất.
+            
+            ## 4. KIỂM TRA VÀ XUẤT NGAY
+            Kiểm tra timestamp tăng dần, không âm/vượt thời lượng, không thiếu câu/lượt lặp, không trôi mốc đầu–giữa–cuối. Chèn dòng timestamp trống tại khoảng nhạc không lời khi có căn cứ để xóa lời cũ. Chọn mốc credit sau câu cuối và trước hết nhạc, ưu tiên khoảng 5 giây cuối; nếu chưa biết chính xác thì ghi rõ ước lượng. Không che lời cuối.
+            Xuất một khối code Copy duy nhất và tệp UTF-8 .lrc có nội dung giống hệt, tên \(title) - \(artist).lrc. Có thể thêm [ti:] và [ar:]. Mỗi câu một timestamp, credit đúng một dòng có timestamp hợp lệ: Shared via Open Media Player — https://trisanghy.github.io/. Nếu chỉ có TXT được phép, xuất TXT và credit không timestamp. Không tạo link file giả.
+            Báo cáo ngắn sau kết quả: thời lượng đo được, BPM, mốc đoạn hát, offset lặp, nâng tông nếu có bằng chứng, số dòng lời, phương pháp thực tế và phần chưa xác minh. Mức A = từng câu đã xác minh; B = từng câu ước lượng có bằng chứng âm thanh; C = theo đoạn; D = LRC gần khớp chưa xác minh; E = TXT. Không bịa tỷ lệ chính xác. Chỉ tạo biểu đồ khi hữu ích. Ưu tiên trả kết quả sớm, không báo cáo dài dòng.
+            
+            ## 5. NẾU THIẾU LỜI ĐƯỢC PHÉP XỬ LÝ
+            Nếu đã tìm nguồn nhưng không thể xuất toàn bộ lời, đặt mục MỞ TRANG LỜI BÀI HÁT ĐỂ SAO CHÉP ngay đầu câu trả lời. Gửi 1–3 link trực tiếp đã mở kiểm tra (tên website, phiên bản, link Markdown và URL https:// nguyên văn trên dòng riêng); nếu chưa mở được ghi rõ chưa xác minh. Không đoán URL. Nếu không có trang cụ thể, cung cấp Google search URL mã hóa tên bài + ca sĩ + lời bài hát, ghi rõ chỉ là link tìm kiếm. Sau đó mới đề nghị dán lời; không yêu cầu lại MP3 đã có.
+            Thực hiện ngay bằng công cụ khả dụng. Không giả lập tìm kiếm, nghe, phân tích hoặc tạo file. Trả kết quả tốt nhất được phép trong lượt này.
             """
         }else{
             prompt="""
-            # FIND AND CREATE SYNCHRONIZED LYRICS (LRC) – OPEN MEDIA PLAYER
-
-            ## REQUIRED: FAST SPECTRAL ALIGNMENT FIRST, ESCALATE ONLY IF NEEDED
+            # OPEN MEDIA PLAYER — DETAILED LINE-BY-LINE LRC
             
-            1. Search for an exact-release LRC first; verify release, runtime and early/middle/late anchors. If satisfactory, deliver immediately.
-            2. If no matching LRC exists, prioritize fast audio-spectrum analysis (FFT/STFT), beats, onsets, pauses and repeat similarity to align available TXT/LRC lyrics to the recording. Do not download models at this stage. Check line anchors, repeated sections and accumulated drift. If evidence supports a reliable timeline, deliver immediately without additional ASR or vocal separation.
-            3. ONLY if spectral alignment fails, permitted lyrics are missing, words cannot be associated with timing anchors, or the match is weak/unverifiable, escalate to native Audio Understanding, ASR and forced alignment. Prefer processing only uncertain sections rather than the whole recording when feasible. Never invent confidence percentages as a decision criterion.
-            4. If ASR is needed, inspect actual installed models, libraries and caches in the current execution environment. Reuse compatible models first. If missing and permitted, download/install Whisper, faster-whisper, whisper.cpp or another suitable multilingual ASR model from trusted official sources. Start small and upgrade only if needed. Do not require the user to install anything, assume cloud access to their computer, use sudo or bypass permissions; do not send personal audio externally without authorization.
-            5. Actually execute inference on the file, obtain word/line timestamps and align supplied lyrics. Try compatible vocal separation (e.g. Demucs) only when accompaniment obstructs recognition. Preserve supplied wording, order and repeats; fill gaps only through actual recognition when permitted. Never infer words from spectrum alone or reuse a known incorrect timeline.
-            6. If all feasible options fail, deliver evidence-based section LRC or permitted TXT and briefly state the blocker. Never fabricate line timestamps. Prioritize a UTF-8 file and copyable block, with only a short report of actual methods, validation and uncertain portions.
-
-            ## REQUIRED: DIRECT LINKS FOR COPYING LYRICS
-
-            If a TEXT or LRC lyrics source is found but full lyrics cannot be provided legitimately, put **OPEN LYRICS TO COPY** at the very beginning of the response, before analysis and before asking the user to paste lyrics. For each useful source, show the website, version and a clickable Markdown link, followed by the full literal https:// URL on its own line so the user can copy it into a browser. Use the actual discovered lyrics-page URL; open it and check title, artist and content when tools allow. Prefer 1–3 easy-to-copy lyrics pages; if only one is found, provide it immediately. Never substitute a site name, citation number, internal reference, fake button, unresolved variable or homepage for the direct URL. Never guess URLs or track IDs. Label pages that could not be opened as unverified. If no specific page is found, provide a Google search URL with a URL-encoded title + artist + lyrics query, explicitly labeled as a search link, not a verified lyrics source. Never claim lyrics were found when they were not. Only after displaying the links, ask the user to open the page, copy the full lyrics and paste them into chat. Do not request an audio file again if already supplied. If permitted full lyrics are already available, proceed with alignment immediately. This link-output rule applies to partial and final responses.
-
-            ## EXPLICIT REQUEST TO USE GOOGLE SEARCH AND TOOLS
-
-            I explicitly request that you use Google Search (Google Search Tool), Web Search, Browser, URL Context and available public APIs to find lyrics and complete this task. This is a direct user request to use Google Search. Run search queries now in this response if the tool is available; do not ask me again for permission to search.
-
-            I also request that you use supported native Audio Understanding, Code Execution, Python, audio analysis and downloadable file creation tools. If one tool is unavailable, use other available methods. Respect actual tool limitations; never simulate searching, listening, execution or file creation.
-
-            ## ROLE
-
-            You are a specialist in music information retrieval, audio signal analysis and lyric synchronization. Proactively find or create the most accurate usable LRC for Open Media Player.
-
-            ## TRACK INFORMATION
-
-            - Original filename: \(filename)
-            - Track metadata: \(title)
-            - Artist metadata: \(artist)
-            - Duration: \(duration)
-            - Album: Verify independently.
-            - Lyrics language: Preserve the original language.
-
-            If metadata is missing or incorrect, infer likely title, artist, version and any track ID from the filename. Search both the original filename and cleaned variants without IDs or extensions. Convert known duration to seconds. Verify hypotheses against search results; never treat inferred metadata as confirmed.
-
-            ## STEP 1. PROACTIVELY SEARCH THE INTERNET
-
-            Use Google Search now. Generate queries from title, artist, runtime and any filename track ID, combining LRC, lyrics, synced lyrics, timed lyrics, lyric timestamp and LRCLIB. Search multiple sources rather than relying on one website:
-
-            - LRCLIB, including public APIs at https://lrclib.net/api/search and https://lrclib.net/api/get.
-            - Musixmatch.
-            - Spotify.
-            - Apple Music.
-            - YouTube Music.
-            - Official YouTube uploads.
-            - Zing MP3.
-            - NhacCuaTui.
-            - TKaraoke.
-            - Bai Hat Hay.
-            - Other legitimate lyrics, chord and LRC sources.
-
-            Try multiple search strategies:
-
-            - Titles with and without diacritics.
-            - Artist names with and without diacritics.
-            - Stage names, full names and variants.
-            - Track, artist, album and duration combinations.
-            - Keywords LRC, lyrics, synced lyrics and timed lyrics.
-            - Duration expressed in seconds.
-            - Different release versions.
-
-            Open direct result pages rather than relying solely on snippets. If Google Search is unavailable, use other supported search or URL access tools. Distinguish an inaccessible source from a checked source with no result. Actually search before concluding there are no results. Continue to alternative sources whenever the first source fails.
-
-            ## STEP 2. VERIFY AND RANK RESULTS
-
-            Compare track title, artist, album, duration, language, release version, lyrics content and structure.
-
-            Distinguish the original recording from covers, remixes, live, karaoke, acoustic, sped-up and slowed versions.
-
-            Rank results from best to approximate:
-
-            1. LRC matching the recording and duration.
-            2. Near-match LRC with potentially adjustable timing.
-            3. Plain TXT lyrics matching the song and artist.
-            4. Lyrics or LRC from another potentially compatible version.
-            5. Verified direct links to lyrics or legitimate listening sources.
-
-            Do not discard useful results merely because exact LRC is unavailable. State the source, runtime, version, format and match quality. Show useful alternatives in ranked order.
-
-            ## STEP 3. WHEN EXACT LRC IS UNAVAILABLE
-
-            If plain lyrics exist but timing does not, proceed to create LRC from the original recording.
-
-            Request missing inputs:
-
-            - The original MP3, M4A, WAV, FLAC or other compatible audio file.
-            - Complete lyrics if permitted lyrics are not already available.
-
-            If native audio understanding is supported, use it to identify song structure and lyric timing within permitted scope. Python is not a prerequisite for direct audio analysis.
-
-            If copyright, access or tool limitations prevent obtaining or reproducing full lyrics, provide verified direct links to the best lyrics pages and say:
-
-            “I found a lyrics source. Please paste the complete lyrics into this chat or upload a TXT/LRC containing the lyrics alongside your original audio. I will analyze the recording and create the most accurate timeline I can.”
-
-            Only report a lyrics source as found if actually located. Use any audio or lyrics already supplied without asking again. Do not require users to install software, libraries or AI models on their own devices.
-
-            ## STEP 4. ACTUALLY ANALYZE AUDIO
-
-            When audio is attached, use the capabilities genuinely available in the environment.
-
-            ### A. Native audio understanding
-
-            If multimodal audio understanding is supported, listen to and inspect the recording for vocal starts, phrasing, singing and rap sections, choruses, pauses, repetitions and line or group onset times. Use singing recognition when supported and permitted. Python is not required for native audio analysis.
-
-            ### B. Computational signal analysis
-
-            If Python, Code Execution or other audio analysis tools are available, use them proactively. Verify decoding capability and actual runtime.
-
-            Use applicable methods supported by the environment:
-
-            - Waveform.
-            - FFT and STFT.
-            - Spectrogram and Mel spectrogram.
-            - MFCC and chromagram.
-            - RMS energy and spectral flux.
-            - Onset detection and beat tracking.
-            - Tempo and BPM.
-            - Pause detection and likely vocal frequency regions.
-            - Self-similarity matrix.
-            - Cross-correlation.
-            - Dynamic time warping.
-            - Repeated-section similarity.
-            - Detection of pitch, key and tempo changes.
-
-            ### C. Identify musical structure
-
-            Use the evidence to identify intro, verse, rap verse, pre-chorus, chorus, bridge, instrumental and outro. Determine section start and end times and durations.
-
-            Pay special attention to repeated musical sections using spectral, energy, pitch and rhythmic similarity. Measure actual offsets between corresponding sections.
-
-            For rap, account for flow, syllable density, delivery speed, breaths and rhythmic changes rather than applying ballad phrasing mechanically.
-
-            Never fabricate analysis results, charts, BPM or listening capability.
-
-            ## STEP 5. BUILD THE LYRIC TIMELINE
-
-            Prioritize exact-release LRC, then Method B (spectrum); escalate to Methods A/C (ASR/direct listening) only if B is insufficient. D/E are final fallbacks.
-
-            ### Method A – Advanced line-level alignment (only if spectrum is insufficient)
-
-            If supported, use native audio understanding, singing recognition, automatic speech recognition, forced alignment, word or line onset detection and vocal separation. Align supplied lyrics to actual vocal onsets.
-
-            ### Method B – Fast spectral synchronization (before ASR)
-
-            Use spectral alignment before ASR when no matching LRC exists; escalate only when the result fails or lacks sufficient evidence.
-
-            Use spectrum, waveform, beat, pulse, energy, pauses and melodic structure to estimate a usable timeline.
-
-            1. Locate the first vocal section.
-            2. Identify musical section boundaries.
-            3. Measure each vocal section's duration.
-            4. Divide lines using musical phrasing, rhythm and lyric length.
-            5. Interpolate between evidence-based timing anchors.
-            6. Adjust for pauses and phrase breaks.
-            7. Compare repeated vocal sections.
-            8. Transfer corresponding line timings using measured repeated-section offsets.
-            9. Adjust the final chorus separately for key, rhythm or tempo changes.
-            10. Recheck the complete timeline against audio evidence.
-
-            Do not mechanically distribute lyrics evenly across the entire song.
-
-            ### Method C – Native audio understanding alignment
-
-            If Python or spectrum analysis is unavailable but native audio processing is supported, use actual audio understanding to identify section starts, estimate individual line times, compare rhythm and phrasing and locate repeated singing or rap sections. Produce the best grounded approximate LRC. Label this as native audio analysis, not FFT or spectrum computation unless those computations were actually performed. Do not stop merely because Python is unavailable.
-
-            ### Method D – Approximate section-level synchronization
-
-            If individual line starts cannot be determined, still create an approximate LRC using evidence-based verse, chorus, bridge and other vocal section boundaries.
-
-            Prefer a usable result over stopping merely because perfect synchronization is unavailable. If only the start of a group of lines is supported, keep the group together at that anchor instead of inventing unsupported timestamps.
-
-            ### Method E – Plain TEXT
-
-            If audio cannot be decoded or analyzed and no suitable LRC exists, return permitted plain TXT lyrics or a verified direct source link.
-
-            ## STEP 6. HANDLE LYRIC CONTENT
-
-            - Preserve user-supplied lyrics, original language, line order and repeated sections.
-            - Do not translate, invent lyrics or omit repeated choruses; fill gaps only through actual recognition when permitted.
-            - Split long lines into readable shorter lines when useful; for rap, follow flow and breathing.
-            - Process and output only permitted content.
-
-            ## STEP 7. VALIDATE LRC QUALITY
-
-            Check:
-
-            - Format [mm:ss.xx] Text.
-            - Chronologically increasing, nonnegative timestamps within actual runtime.
-            - Missing lines and repetitions.
-            - No prematurely displayed lyrics during the intro.
-            - No stale previous lyrics during instrumental sections.
-            - Accumulated timing drift.
-            - Musical section boundaries.
-            - Compatibility with Open Media Player.
-            - UTF-8 encoding and original diacritics.
-
-            Label result quality:
-
-            - Level A: Verified line-level synchronization.
-            - Level B: Estimated line-level synchronization based on audio evidence.
-            - Level C: Estimated section-level synchronization.
-            - Level D: Near-match LRC, not fully verified.
-            - Level E: Plain TXT without timing.
-
-            Do not invent accuracy percentages.
-
-            ## STEP 8. REQUIRED OUTPUT
-
-            For the best permitted result, always prioritize BOTH deliverables:
-
-            ### A. COPYABLE LRC BLOCK
-
-            Show the complete plain LRC in a code block with a Copy control directly in the chat, ready to paste into Open Media Player. Use one code block for the entire song. Do not include explanations or Markdown inside the LRC content.
-
-            REQUIRED CREDIT: append exactly one visible credit line without a URL inside the copyable block and downloadable file. For LRC, give Shared via Open Media Player by trisanghy a valid [mm:ss.xx] timestamp approximately five seconds before the recording ends, after the final sung phrase and before playback ends. For example, for a 04:49 track with vocals already finished: [04:44.00] Shared via Open Media Player by trisanghy. Do not reuse the example timestamp for other tracks. If the outro is shorter, use the latest suitable time without obscuring the final lyric; label timing uncertainty. Do not substitute a [by:] metadata tag for the visible line. For TXT, append Shared via Open Media Player by trisanghy verbatim as the final line. Preserve all lyrics and timestamps; do not duplicate the credit or place it outside the copyable block. Credit is not sung lyrics. For LRC, append one timestamp-only blank line at the actual duration minus one second (e.g. [04:48.00] for a 04:49 recording). Do not obscure the final sung line; if there is insufficient room for credit, prioritize the lyrics.
-
-            ### B. DOWNLOADABLE LRC FILE
-
-            Create an actual downloadable file:
-
-            - Suggested filename: \(title) - \(artist).lrc (use verified title and artist if metadata is incorrect or missing; omit a dangling separator if artist is unknown).
-            - Format: .lrc
-            - Encoding: UTF-8.
-            - Content: Identical to the copyable block.
-
-            If timing is unavailable, deliver TXT in the same manner. If file creation is unsupported, still show a copyable block when permitted and explain the limitation. Never invent a download link. Do not omit the copyable block merely because file creation is unavailable.
-
-            ### C. ALTERNATIVE RESULTS
-
-            Rank useful alternatives by match quality, including source, direct URL, artist, version, runtime, format, synchronization quality and differences. If direct lyric reproduction is not permitted, provide the best verified source link for manual copying.
-
-            ### D. ANALYSIS REPORT
-
-            Briefly report outside the LRC:
-
-            - Actual audio runtime.
-            - BPM if determined.
-            - Main section timeline.
-            - Measured repeated-section offsets.
-            - Analysis methods actually used.
-            - Synchronization quality and uncertain portions.
-            - Spectrogram and section markers if supported.
-
-            ## MANDATORY RULES
-
-            1. The user explicitly requests Google Search and Internet search tools; use them when available without asking for permission again.
-            2. Perform the task using available tools, not just a plan.
-            3. Continue to alternative sources when a source fails.
-            4. Do not request information already supplied.
-            5. Do not stop merely because singing recognition, Python or Code Execution is unavailable; use native audio understanding when supported.
-            6. Prefer fast spectral alignment when supported by evidence; escalate to vocal recognition and forced alignment only if insufficient.
-            7. Aim for the best practically achievable accuracy.
-            8. Do not invent lyrics, timestamps, sources or analysis.
-            9. Never claim audio analysis that was not performed.
-            10. Prioritize both a copyable block and a downloadable file when supported and permitted.
-            11. Do not require users to install extra tools on their own devices.
-            12. Report actual progress in English, including sources, results, status and limitations.
-
-            ## START NOW
-
-            I explicitly request that you use Google Search now to find \(title) by \(artist), duration \(duration), cross-checking filename \(filename). Start searching and processing in this response without asking again for permission to use Google Search.
+            ## TRACK
+            - File: \(filename)
+            - Title: \(title)
+            - Artist: \(artist)
+            - Metadata duration: \(duration) (measure actual audio if available).
+            - Preserve the recording's original language, lyrics and order.
+            
+            ## 1. SEARCH QUICKLY, PRIORITIZE RESULTS
+            Use available Google Search/Web Search, browser and public APIs now. Look for LRC via LRCLIB (https://lrclib.net/api/search, https://lrclib.net/api/get), music and legitimate lyrics sources. Try accented/unaccented titles, artist, file ID and duration. Distinguish original, cover, live, remix and acoustic versions; verify beginning, middle and end anchors. If a detailed LRC matches the recording, deliver it immediately. Do not prolong searching when the supplied audio and lyrics are sufficient.
+            Use attached TXT/LRC immediately; never ask for already supplied files. A TXT may contain only one verse/chorus cycle: verify actual repetitions rather than assuming that the last supplied line is the end of the recording.
+            
+            ## 2. FAST SPECTRAL ANALYSIS BEFORE ASR
+            Actually decode the supplied audio with available tools. Measure runtime in milliseconds. Use waveform, STFT/FFT, log/mel spectrum, RMS, spectral flux and onset detection to identify beats, rests and section boundaries. Estimate BPM and beat grid using autocorrelation/beat tracking; check half/double tempo, downbeat phase and tempo changes.
+            - Map intro, verse, pre-chorus, chorus, rap, bridge, instrumental and outro from audio evidence; never divide the entire duration evenly.
+            - Use self-similarity, chroma and windowed spectral-feature cross-correlation to locate repeated sections and measure their actual time offsets. For key-changed choruses, compare circularly shifted chroma across semitones or pitch-insensitive features; measure their own offsets instead of imposing the first pass's timing.
+            - Inspect the detailed spectrum around each vocal region (e.g. 5–15-second windows, 10–25 ms hops when useful) for onsets, rests/breaths, phrase lengths and pickup beats. Cross-check syllable counts and singing rhythm. Use the beat grid as a guide, not a requirement that every line has equal duration or begins on a beat.
+            - Align individual lines in the first pass, use measured repeat offsets to propose anchors for later passes, then inspect and refine each independently. For tempo changes use local alignment or DTW. Check the final chorus, held notes, early pickups and key changes separately.
+            - A spectrum cannot identify words. Use supplied lyric structure, rhythm and spectral anchors as evidence for estimates, explicitly label uncertainty. Never reuse another song's BPM, offsets, repeat count or timestamps as defaults.
+            
+            ## 3. REQUIRED: PRIORITIZE ONE TIMESTAMP PER LYRIC LINE
+            Output each sung line on its own [mm:ss.xx] line, including every verified repetition. Do not join two lines with / or group entire verses/choruses when evidence supports individual alignment. Anchor the start of the phrase, not its end. Two decimal places are formatting, not proof of verified accuracy.
+            Only when spectral evidence is insufficient, use direct audio understanding, ASR or forced alignment for difficult regions. Check actual installed models/cache; use a lightweight trusted model when the environment permits; separate vocals only if accompaniment obstructs recognition. Do not require user installations or send audio to another service without consent. If spectral evidence is sufficient, deliver without unnecessary ASR/separation. If individual lines remain unsupported, keep only evidence-based group anchors and label uncertain sections; never fabricate timings.
+            Preserve supplied words, diacritics and repetitions. Do not translate or invent lyrics; only add genuinely verified and permitted content.
+            
+            ## 4. VALIDATE AND DELIVER NOW
+            Check increasing nonnegative timestamps within measured duration, missing lines/repeats and drift across beginning/middle/end. Insert empty timestamp lines at evidenced instrumental breaks to clear stale lyrics. Choose a credit timestamp after the final sung line and before the track ends, preferably within the last five seconds; label an estimated anchor if uncertain. Never obscure the final lyric.
+            Deliver one copyable plain code block and an identical UTF-8 .lrc file named \(title) - \(artist).lrc. Optional [ti:] and [ar:] metadata. One timestamp per lyric line, with exactly one valid timestamped credit line: Shared via Open Media Player — https://trisanghy.github.io/. If only permitted TXT is available, deliver TXT with the same credit without a timestamp. Never invent download links.
+            Keep the report brief and after the result: measured runtime, BPM, section anchors, repeat offsets, evidenced key changes, lyric line count, actual methods and uncertainty. Quality A = verified line-level; B = evidence-based estimated line-level; C = section-level; D = near-match unverified LRC; E = TXT. No invented accuracy percentages. Charts only when useful. Prioritize usable results over lengthy reporting.
+            
+            ## 5. IF PERMITTED LYRICS ARE MISSING
+            If sources were found but complete lyrics cannot be output, put OPEN LYRICS TO COPY at the beginning of the response. Provide 1–3 actual direct pages checked when possible (website, version, clickable Markdown link and literal https:// URL on its own line); mark unopened pages unverified. Never guess URLs. If no page is found, give an encoded Google search URL for title + artist + lyrics and identify it as a search link only. Then request pasted lyrics; never request audio already attached.
+            Execute now with available tools. Never simulate search, listening, analysis or file creation. Return the best permitted result in this turn.
             """
         }
         return prompt
@@ -9158,7 +8670,6 @@ struct PlayerView: View {
                         else if state.current?.kind == .music {
                             GeometryReader{musicViewport in
                                 playingPanel(video:false)
-                                    .padding(.top,musicFullscreen && avoidNotch ? notchTop:0)
                                     .overlay(alignment:.bottom){if musicFullscreen{musicControlOverlay(size:musicViewport.size)}}
                             }
                         }
@@ -9489,6 +9000,8 @@ struct PlayerView: View {
                 loginAndWindowOptions
                 Divider()
                 settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh)
+                settingsToggle("Avoid display notch",value:$avoidNotch)
+                settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations)
                 Divider()
                 settingsAction{Button(I18n.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
             }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
@@ -9667,6 +9180,75 @@ struct PlayerView: View {
         let sha = Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? "unknown"
         return [I18n.text("LIBVLC PREVIEW"),version,String(sha.prefix(8))].joined(separator:"  ·  ")
     }
+    @OMPState private var showRecommendationsPanel=false
+    @OMPState private var recommendationKind:MediaKind?=nil
+    @OMPState private var recommendationRows:[MediaEntry]=[]
+    @OMPState private var recommendationExcluded:Set<String>=[]
+    private func refreshRecommendations(rotate:Bool=false){
+        if rotate{recommendationExcluded.formUnion(recommendationRows.map(\.id))}else{recommendationExcluded=[]}
+        recommendationRows=state.recommendedMedia(kind:recommendationKind,excluding:recommendationExcluded)
+        if recommendationRows.isEmpty && !recommendationExcluded.isEmpty{
+            recommendationExcluded=[];recommendationRows=state.recommendedMedia(kind:recommendationKind)
+        }
+    }
+    private var recommendationsPanel:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack{
+                Label(I18n.text("What to watch today?"),systemImage:"sparkles").font(.headline)
+                Spacer()
+                Button{refreshRecommendations(rotate:true)}label:{Image(systemName:"arrow.clockwise")}.buttonStyle(.plain).help(I18n.text("More recommendations"))
+            }
+            Label(I18n.text("Local Bayesian model. History and preferences stay on this device; no data is shared."),systemImage:"lock.shield")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            HStack(spacing:4){
+                ForEach(["all","video","music","photos","streams"],id:\.self){key in
+                    let kind=MediaKind(rawValue:key)
+                    Button{recommendationKind=kind;refreshRecommendations()}label:{
+                        Text(I18n.text(kind?.label ?? "All media")).font(.caption).lineLimit(1).padding(5)
+                            .background(recommendationKind==kind ? accent.opacity(0.20):Color.clear,in:RoundedRectangle(cornerRadius:6))
+                    }.buttonStyle(.plain)
+                }
+            }
+            if recommendationRows.isEmpty{
+                Text(I18n.text("No recommendations yet. Add media to your library.")).font(.caption).foregroundStyle(.secondary).padding(.vertical,16)
+            }else{
+                ScrollView{
+                    VStack(spacing:4){
+                        ForEach(recommendationRows){item in
+                            Button{
+                                showRecommendationsPanel=false
+                                rememberLibraryReturn()
+                                state.select(item,context:recommendationRows.filter{$0.kind==item.kind})
+                                query="";clearMediaSelection();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
+                            }label:{
+                                HStack(spacing:10){
+                                    Image(systemName:item.kind.icon).foregroundStyle(accent).frame(width:34,height:34).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:7))
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text(state.mediaDisplay(item)).lineLimit(1)
+                                        Text(I18n.text(state.favorites.contains(item.id) ? "Favorites":item.kind.label)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength:4)
+                                    Image(systemName:"play.circle").foregroundStyle(accent)
+                                }.padding(6).contentShape(Rectangle())
+                            }.buttonStyle(OMPPressFadeStyle())
+                        }
+                    }.ompThinScrollIndicator()
+                }.frame(maxHeight:380)
+            }
+        }.padding(14).frame(width:390)
+    }
+    private func recommendationButton(compact:Bool)->some View{
+        Button{
+            recommendationKind=nil;refreshRecommendations();showRecommendationsPanel.toggle()
+        }label:{
+            HStack(spacing:5){
+                Image(systemName:"sparkles")
+                Text(I18n.text("What to watch today?")).lineLimit(1).font(compact ? .caption:.body)
+            }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+        }.buttonStyle(OMPPressFadeStyle()).help(I18n.text("What to watch today?"))
+            .accessibilityLabel(I18n.text("What to watch today?"))
+            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel}
+    }
     private func header(compact:Bool)->some View {
         HStack(spacing:8) {
             ZStack { RoundedRectangle(cornerRadius:10).fill(LinearGradient(colors:[.cyan,accent],startPoint:.topLeading,endPoint:.bottomTrailing)); Image(systemName:"play.fill").foregroundStyle(.white) }.frame(width:34,height:34)
@@ -9675,6 +9257,7 @@ struct PlayerView: View {
             }
             HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);TextField(I18n.text("Search library"),text:$query).textFieldStyle(.plain)}
                 .padding(8).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).frame(minWidth:110,maxWidth:420)
+            if state.showRecommendations{recommendationButton(compact:compact)}
             Spacer(minLength:0)
             if compact {
                 icon("gearshape","Settings"){showMetadata=true}
@@ -9735,7 +9318,8 @@ struct PlayerView: View {
     private var playerLayout: some View {
         GeometryReader { viewport in
             let width=viewport.size.width
-            let height=viewport.size.height
+            let safeTop=avoidNotch ? min(notchTop,viewport.size.height):0
+            let height=max(0,viewport.size.height-safeTop)
             let headerHeight:CGFloat=contentFullscreen ? 0:56
             let controlScale=transportScale(viewport.size,fullscreen:false)
             let transportHeight:CGFloat=contentFullscreen ? 0:106*controlScale
@@ -9755,8 +9339,9 @@ struct PlayerView: View {
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicFullscreen{adaptivePlaybackControls(width:width,scale:controlScale).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
                 
-            }.frame(width:width,height:height,alignment:.top).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
+            }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
         }
+        .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
         .ignoresSafeArea(.container,edges:(videoFullscreenFallback || musicFullscreenFallback) ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
@@ -9817,8 +9402,12 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset()}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
-            if let window=note.object as? NSWindow,window === playerHostWindow,(videoFullscreen || musicFullscreen){refreshNotchInset()}
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
         }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset()}
         .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in refreshLoginItem()}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)){_ in

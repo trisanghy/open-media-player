@@ -558,7 +558,12 @@
       "Enable debug logging": "Enable debug logging",
       "I agree to the usage terms": "I agree to the usage terms",
       "Clear filters": "Clear filters",
-      "Cannot read playlist": "Cannot read playlist"
+      "Cannot read playlist": "Cannot read playlist",
+      "What to watch today?": "What to watch today?",
+      "Show recommendations button": "Show recommendations button",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Local Bayesian model. History and preferences stay on this device; no data is shared.",
+      "More recommendations": "More recommendations",
+      "No recommendations yet. Add media to your library.": "No recommendations yet. Add media to your library."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1103,7 +1108,12 @@
       "Enable debug logging": "Bật ghi log gỡ lỗi",
       "I agree to the usage terms": "Tôi đồng ý với điều khoản sử dụng",
       "Clear filters": "Xóa bộ lọc",
-      "Cannot read playlist": "Không thể đọc danh sách phát"
+      "Cannot read playlist": "Không thể đọc danh sách phát",
+      "What to watch today?": "Xem gì hôm nay?",
+      "Show recommendations button": "Hiện nút Xem gì hôm nay?",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Mô hình Bayesian chạy cục bộ. Lịch sử và sở thích chỉ lưu trên thiết bị này, không chia sẻ dữ liệu.",
+      "More recommendations": "Gợi ý khác",
+      "No recommendations yet. Add media to your library.": "Chưa có gợi ý. Hãy thêm nội dung vào thư viện."
     },
     "es": {
       "Ready": "Listo",
@@ -1142,7 +1152,12 @@
       "Enable debug logging": "Activar registro de depuración",
       "I agree to the usage terms": "Acepto las condiciones de uso",
       "Clear filters": "Borrar filtros",
-      "Cannot read playlist": "No se puede leer la lista"
+      "Cannot read playlist": "No se puede leer la lista",
+      "What to watch today?": "¿Qué ver hoy?",
+      "Show recommendations button": "Mostrar botón de recomendaciones",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Modelo bayesiano local. El historial y las preferencias permanecen en este dispositivo; no se comparten datos.",
+      "More recommendations": "Más recomendaciones",
+      "No recommendations yet. Add media to your library.": "Aún no hay recomendaciones. Añade contenido a tu biblioteca."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1181,7 +1196,12 @@
       "Enable debug logging": "Ativar registro de depuração",
       "I agree to the usage terms": "Aceito os termos de uso",
       "Clear filters": "Limpar filtros",
-      "Cannot read playlist": "Não foi possível ler a lista"
+      "Cannot read playlist": "Não foi possível ler a lista",
+      "What to watch today?": "O que assistir hoje?",
+      "Show recommendations button": "Mostrar botão de recomendações",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Modelo bayesiano local. Histórico e preferências ficam neste dispositivo; nenhum dado é compartilhado.",
+      "More recommendations": "Mais recomendações",
+      "No recommendations yet. Add media to your library.": "Ainda não há recomendações. Adicione mídia à biblioteca."
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1220,7 +1240,12 @@
       "Enable debug logging": "启用调试日志",
       "I agree to the usage terms": "我同意使用条款",
       "Clear filters": "清除筛选",
-      "Cannot read playlist": "无法读取播放列表"
+      "Cannot read playlist": "无法读取播放列表",
+      "What to watch today?": "今天看什么？",
+      "Show recommendations button": "显示推荐按钮",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "本地贝叶斯模型。历史记录和偏好仅保存在此设备上，不共享数据。",
+      "More recommendations": "更多推荐",
+      "No recommendations yet. Add media to your library.": "暂无推荐。请向媒体库添加内容。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1259,7 +1284,12 @@
       "Enable debug logging": "เปิดบันทึกดีบัก",
       "I agree to the usage terms": "ฉันยอมรับข้อกำหนดการใช้งาน",
       "Clear filters": "ล้างตัวกรอง",
-      "Cannot read playlist": "ไม่สามารถอ่านเพลย์ลิสต์"
+      "Cannot read playlist": "ไม่สามารถอ่านเพลย์ลิสต์",
+      "What to watch today?": "วันนี้ดูอะไรดี?",
+      "Show recommendations button": "แสดงปุ่มแนะนำ",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "โมเดลเบย์ทำงานในเครื่อง ประวัติและความชอบอยู่ในอุปกรณ์นี้เท่านั้น ไม่แชร์ข้อมูล",
+      "More recommendations": "คำแนะนำเพิ่มเติม",
+      "No recommendations yet. Add media to your library.": "ยังไม่มีคำแนะนำ เพิ่มสื่อในคลังของคุณ"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1298,7 +1328,12 @@
       "Enable debug logging": "ເປີດບັນທຶກດີບັກ",
       "I agree to the usage terms": "ຂ້ອຍຍອມຮັບເງື່ອນໄຂ",
       "Clear filters": "ລ້າງຕົວກອງ",
-      "Cannot read playlist": "ອ່ານລາຍການຫຼິ້ນບໍ່ໄດ້"
+      "Cannot read playlist": "ອ່ານລາຍການຫຼິ້ນບໍ່ໄດ້",
+      "What to watch today?": "ມື້ນີ້ເບິ່ງຫຍັງດີ?",
+      "Show recommendations button": "ສະແດງປຸ່ມແນະນຳ",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "ໂມເດລ Bayesian ເຮັດວຽກໃນເຄື່ອງ. ປະຫວັດ ແລະ ຄວາມມັກຢູ່ໃນອຸປະກອນນີ້ເທົ່ານັ້ນ; ບໍ່ແບ່ງປັນຂໍ້ມູນ.",
+      "More recommendations": "ຄຳແນະນຳເພີ່ມເຕີມ",
+      "No recommendations yet. Add media to your library.": "ຍັງບໍ່ມີຄຳແນະນຳ. ເພີ່ມສື່ໃສ່ຄັງຂອງທ່ານ."
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1337,7 +1372,12 @@
       "Enable debug logging": "បើកកំណត់ហេតុបំបាត់កំហុស",
       "I agree to the usage terms": "ខ្ញុំយល់ព្រមលក្ខខណ្ឌប្រើប្រាស់",
       "Clear filters": "សម្អាតតម្រង",
-      "Cannot read playlist": "មិនអាចអានបញ្ជីចាក់បាន"
+      "Cannot read playlist": "មិនអាចអានបញ្ជីចាក់បាន",
+      "What to watch today?": "ថ្ងៃនេះមើលអ្វីល្អ?",
+      "Show recommendations button": "បង្ហាញប៊ូតុងណែនាំ",
+      "Local Bayesian model. History and preferences stay on this device; no data is shared.": "ម៉ូដែល Bayesian ដំណើរការក្នុងឧបករណ៍។ ប្រវត្តិ និងចំណូលចិត្តរក្សាទុកតែក្នុងឧបករណ៍នេះ មិនចែករំលែកទិន្នន័យទេ។",
+      "More recommendations": "ការណែនាំបន្ថែម",
+      "No recommendations yet. Add media to your library.": "មិនទាន់មានការណែនាំទេ។ បន្ថែមមេឌៀទៅបណ្ណាល័យរបស់អ្នក។"
     }
   }
 }
