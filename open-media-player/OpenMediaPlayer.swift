@@ -6625,6 +6625,16 @@ struct PlayerView: View {
             prompt="""
             # TÌM KIẾM VÀ TẠO LỜI ĐỒNG BỘ LRC – OPEN MEDIA PLAYER
 
+            ## BẮT BUỘC: TỰ NGHE TỆP VÀ TỰ TRIỂN KHAI MODEL KHI CẦN
+            
+            Nếu không tìm được LRC đúng bản thu, hoặc timeline có sẵn sai, hãy thực hiện lần lượt trong chính lượt này:
+            1. Mở và nghe trực tiếp tệp âm thanh/video đã đính kèm bằng Audio Understanding nếu có. Xác định từ/câu hát và thời điểm giọng bắt đầu, kiểm tra lại từng đoạn.
+            2. Nếu nghe trực tiếp không đủ chính xác, kiểm tra các model, thư viện, cache và công cụ ASR thực sự có trong môi trường thực thi hiện tại. Ưu tiên dùng lại model có sẵn, không tải trùng. Không mặc định rằng model trên máy người dùng có thể truy cập từ phiên cloud.
+            3. Nếu thiếu model và môi trường cho phép cài đặt/tải mạng, tôi yêu cầu bạn chủ động tải và cài từ nguồn chính thức/đáng tin cậy ngay trong môi trường thực thi của bạn, không bắt người dùng tự cài. Chọn Whisper/faster-whisper/whisper.cpp hoặc model ASR đa ngôn ngữ tương thích với CPU/GPU, RAM và ngôn ngữ thực tế; ưu tiên model nhỏ khả thi rồi nâng cấp khi cần. Dùng môi trường cô lập nếu phù hợp, không dùng sudo hay vượt quyền. Không gửi âm thanh cá nhân sang dịch vụ ngoài nếu chưa được phép.
+            4. Giải mã tệp gốc, nhận dạng từng đoạn với timestamp từ/câu nếu model hỗ trợ; nếu nhạc nền lấn giọng, thử tách vocal bằng model tương thích (ví dụ Demucs) khi khả thi rồi nhận dạng lại. Nếu đã có lời, dùng forced alignment hoặc đối chiếu transcript theo thứ tự để căn thời gian; giữ nguyên lời người dùng cung cấp và các đoạn lặp. Nếu chưa có lời, nhận dạng trực tiếp những gì thực sự nghe được trong phạm vi được phép, đánh dấu chỗ chưa chắc thay vì tự sáng tác.
+            5. Chạy model thật trên tệp, kiểm tra đầu ra và căn lại các câu lệch; không coi việc tải/cài model là đã nhận dạng. Chỉ dùng phổ, nhịp và tương đồng đoạn lặp để hỗ trợ mốc có bằng chứng, không suy diễn lời từ phổ hoặc dựa vào timeline cũ đã sai.
+            6. Nếu tải/cài hoặc chạy model bị chặn, thử lựa chọn nhẹ hơn hoặc khả năng nghe trực tiếp khác thực sự có sẵn. Chỉ khi tất cả cách khả thi thất bại mới xuất LRC theo đoạn có căn cứ hoặc TXT được phép; nêu ngắn gọn giới hạn cụ thể. Không tự tạo timestamp từng câu nếu không đủ bằng chứng. Báo tên model thực sự chạy, loại timestamp và phần chưa chắc chắn; ưu tiên trả ngay file UTF-8 và khối Copy, không báo cáo dài.
+
             ## BẮT BUỘC: LINK MỞ TRỰC TIẾP ĐỂ SAO CHÉP LỜI
 
             Nếu đã tìm thấy nguồn lời TEXT hoặc LRC nhưng không thể xuất toàn bộ lời hợp lệ, hãy đặt mục **MỞ TRANG LỜI BÀI HÁT ĐỂ SAO CHÉP** ngay đầu câu trả lời, trước báo cáo phân tích và trước khi yêu cầu người dùng dán lời. Với mỗi nguồn hữu ích, ghi tên website, phiên bản và link Markdown có thể bấm mở, sau đó in nguyên URL https:// đầy đủ trên một dòng riêng để người dùng có thể sao chép vào trình duyệt. Dùng URL thật của trang chứa lời đã tìm được; mở thử và đối chiếu tên bài, ca sĩ, nội dung nếu công cụ cho phép. Ưu tiên 1–3 trang có lời dễ sao chép, nhưng nếu chỉ tìm thấy một trang thì vẫn phải gửi ngay trang đó. Không thay URL bằng tên website, số trích dẫn, mã tham chiếu nội bộ, nút giả, biến chưa được giải quyết hoặc link trang chủ. Không tự đoán URL hay mã bài hát. Nếu không mở được trang, ghi rõ chưa xác minh; nếu không tìm được trang cụ thể, cung cấp link tìm kiếm Google với truy vấn tên bài + ca sĩ + lời bài hát đã mã hóa URL, ghi rõ đó chỉ là link tìm kiếm, không phải nguồn lời đã xác minh. Không tuyên bố đã tìm thấy lời khi chưa thực sự tìm thấy. Chỉ sau khi hiển thị link mới yêu cầu người dùng mở trang, sao chép toàn bộ lời và dán vào chat. Nếu đã có tệp âm thanh, không yêu cầu tải lại. Nếu đã có đầy đủ lời được phép xử lý, tiếp tục đồng bộ ngay. Quy tắc xuất link này áp dụng cho cả câu trả lời từng phần lẫn câu trả lời cuối.
@@ -6802,7 +6812,7 @@ struct PlayerView: View {
 
             ### Phương pháp B – Đồng bộ tương đối bằng phổ âm thanh
 
-            Nếu không thể sử dụng nhận dạng giọng hát, KHÔNG DỪNG XỬ LÝ.
+            Chỉ dùng phương pháp phổ sau khi đã thử nghe trực tiếp, dùng model sẵn có và tự triển khai ASR nếu môi trường cho phép; KHÔNG DỪNG chỉ vì thiếu model.
 
             Tiếp tục sử dụng spectrum, waveform, nhịp, phách, năng lượng, khoảng nghỉ và cấu trúc giai điệu để tạo timeline tương đối.
 
@@ -6844,7 +6854,7 @@ struct PlayerView: View {
             - Giữ nguyên thứ tự câu hát.
             - Giữ đầy đủ các đoạn lặp.
             - Không tự dịch lời.
-            - Không tự sáng tác hoặc bổ sung lời còn thiếu.
+            - Không tự sáng tác lời; chỉ bổ sung phần thiếu khi nhận dạng thực tế và được phép.
             - Không tự bỏ điệp khúc lặp.
             - Có thể tách câu dài thành các dòng ngắn hơn để hiển thị đẹp trong trình phát.
             - Với nhạc rap, chia dòng theo flow và nhịp lấy hơi.
@@ -6938,7 +6948,7 @@ struct PlayerView: View {
             3. Chủ động chuyển nguồn khi gặp lỗi.
             4. Không yêu cầu lại dữ liệu người dùng đã cung cấp.
             5. Không dừng chỉ vì thiếu mô hình nhận dạng giọng hát, Python hoặc Code Execution; tận dụng khả năng nghe và hiểu âm thanh trực tiếp nếu có.
-            6. Ưu tiên tạo LRC tương đối bằng phân tích spectrum khi không thể đồng bộ tuyệt đối.
+            6. Ưu tiên nhận dạng giọng hát và forced alignment thực tế; chỉ dùng spectrum bổ trợ hoặc căn theo đoạn có bằng chứng.
             7. Càng chính xác càng tốt trong khả năng thực tế.
             8. Không bịa lời, mốc thời gian, nguồn hoặc kết quả phân tích.
             9. Không tuyên bố đã phân tích âm thanh khi chưa thực sự thực hiện.
@@ -6953,6 +6963,16 @@ struct PlayerView: View {
         }else{
             prompt="""
             # FIND AND CREATE SYNCHRONIZED LYRICS (LRC) – OPEN MEDIA PLAYER
+
+            ## REQUIRED: LISTEN TO THE FILE AND PROVISION A MODEL IF NEEDED
+            
+            If no matching LRC is found or the existing timeline is wrong, execute these fallbacks in this response:
+            1. Open and directly listen to the attached audio/video using native Audio Understanding when available. Identify actual words, vocal line starts and repeated sections; recheck the recording.
+            2. If native listening is insufficient, inspect installed ASR models, libraries, caches and tools in the current execution environment. Reuse compatible local models before downloading duplicates. Do not assume a cloud session can access models installed on the user's computer.
+            3. If a model is missing and network access and installation are permitted, proactively download and install a compatible model from trusted official sources in your own execution environment; do not require the user to install anything. Choose Whisper, faster-whisper, whisper.cpp or another multilingual ASR model suitable for the actual language, CPU/GPU and memory. Start with a feasible small model and upgrade if necessary. Use an isolated environment where appropriate; do not use sudo or bypass permissions. Do not send personal audio to external services without authorization.
+            4. Decode the actual recording and run timestamped speech/singing recognition. If accompaniment obscures vocals, try compatible vocal separation (e.g. Demucs) when feasible, then recognize again. Use forced alignment or ordered transcript matching for supplied lyrics; preserve the user's wording and repeated sections. Where lyrics are absent, transcribe what is actually audible only as permitted, marking uncertain portions rather than inventing words.
+            5. Actually run the model on the file and inspect the outputs; downloading or installing is not recognition. Use spectrum, rhythm and repeat similarity only as supporting timing evidence. Never infer words from spectrum alone or reuse a known incorrect timeline.
+            6. If model download, installation or inference is blocked, try a lighter compatible alternative or other available direct audio understanding. Only after feasible options fail, return evidence-based section LRC or permitted TXT and briefly state the actual blocker. Never fabricate line timestamps. Report the model actually executed, timestamp type and uncertain portions. Prioritize a UTF-8 file and copyable block over lengthy reporting.
 
             ## REQUIRED: DIRECT LINKS FOR COPYING LYRICS
 
@@ -7088,7 +7108,7 @@ struct PlayerView: View {
 
             ### Method B – Approximate synchronization from the audio spectrum
 
-            If singing recognition is unavailable, DO NOT STOP.
+            Use spectrum only after attempting direct listening, existing models and self-provisioned ASR where permitted; DO NOT STOP merely because a model is missing.
 
             Use spectrum, waveform, beat, pulse, energy, pauses and melodic structure to estimate a usable timeline.
 
@@ -7122,7 +7142,7 @@ struct PlayerView: View {
             ## STEP 6. HANDLE LYRIC CONTENT
 
             - Preserve user-supplied lyrics, original language, line order and repeated sections.
-            - Do not translate, invent missing lyrics or omit repeated choruses.
+            - Do not translate, invent lyrics or omit repeated choruses; fill gaps only through actual recognition when permitted.
             - Split long lines into readable shorter lines when useful; for rap, follow flow and breathing.
             - Process and output only permitted content.
 
@@ -7194,7 +7214,7 @@ struct PlayerView: View {
             3. Continue to alternative sources when a source fails.
             4. Do not request information already supplied.
             5. Do not stop merely because singing recognition, Python or Code Execution is unavailable; use native audio understanding when supported.
-            6. Prefer evidence-based spectrum-derived approximate LRC when exact alignment is unavailable.
+            6. Prefer actual vocal recognition and forced alignment; use spectrum only as supporting evidence or for grounded section-level timing.
             7. Aim for the best practically achievable accuracy.
             8. Do not invent lyrics, timestamps, sources or analysis.
             9. Never claim audio analysis that was not performed.
