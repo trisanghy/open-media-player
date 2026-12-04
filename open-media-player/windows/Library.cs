@@ -289,7 +289,28 @@ record SelectedLyric(ManualLyric Result,bool Timed);
 record StreamSource(string Location,List<Entry> Entries,bool RemoteManifest=false){
  public string Name{get{var uri=new Uri(Location);return uri.IsFile?Path.GetFileName(uri.LocalPath):uri.Host+" / "+Path.GetFileName(uri.AbsolutePath);}}
 }
+record RecommendationEvent(string Id,int Hour);
+record RecommendationItem(string Id,string Kind,string Affinity,bool Favorite);
+static class Recommendations{
+ public static List<string> Rank(IEnumerable<RecommendationItem> source,IEnumerable<RecommendationEvent> events,int hour,string? current,int limit=12){
+  var rows=source.DistinctBy(x=>x.Id).ToList();if(rows.Count==0||limit<=0)return new();
+  var byId=rows.ToDictionary(x=>x.Id);var kindCounts=new Dictionary<string,double>();var itemCounts=new Dictionary<string,double>();var affinityCounts=new Dictionary<string,double>();double total=0;
+  var history=events.Take(500).ToList();var recent=history.Take(4).Select(e=>e.Id).ToHashSet();
+  void Add(Dictionary<string,double> d,string key,double value)=>d[key]=d.GetValueOrDefault(key)+value;
+  for(int i=0;i<history.Count;i++){
+   var e=history[i];if(!byId.TryGetValue(e.Id,out var item))continue;
+   var distance=Math.Abs(Math.Clamp(hour,0,23)-Math.Clamp(e.Hour,0,23));double weight=Math.Pow(.997,i)*(e.Hour>=0&&e.Hour<=23&&Math.Min(distance,24-distance)<=3?1.65:1);
+   Add(kindCounts,item.Kind,weight);Add(itemCounts,item.Id,weight);if(item.Affinity.Length>0)Add(affinityCounts,item.Kind+"|"+item.Affinity,weight);total+=weight;
+  }
+  int kinds=rows.Select(x=>x.Kind).Distinct().Count();var priors=new Dictionary<string,double>();var kindPriors=new Dictionary<string,double>();
+  foreach(var item in rows){double prior=1+(item.Favorite?2.5:0)+Math.Min(3,affinityCounts.GetValueOrDefault(item.Kind+"|"+item.Affinity)*.15);priors[item.Id]=prior;Add(kindPriors,item.Kind,prior);}
+  double Score(RecommendationItem x)=>(kindCounts.GetValueOrDefault(x.Kind)+2)/(total+2*kinds)*(itemCounts.GetValueOrDefault(x.Id)+priors[x.Id])/(kindCounts.GetValueOrDefault(x.Kind)+kindPriors[x.Kind])*(recent.Contains(x.Id)?.42:1);
+  return rows.Where(x=>x.Id!=current).OrderByDescending(Score).ThenBy(x=>x.Id,StringComparer.Ordinal).Take(limit).Select(x=>x.Id).ToList();
+ }
+}
 sealed class Preferences {
+ public bool ShowRecommendations{get;set;}=true;
+ public List<RecommendationEvent> RecommendationEvents{get;set;}=new();
  public List<StreamSource> StreamSources{get;set;}=new();
  public List<SavedCollection> Collections{get;set;}=new();
  public HashSet<string> DisabledStreamSources{get;set;}=new();
