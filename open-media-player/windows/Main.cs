@@ -1542,14 +1542,19 @@ sealed class MainWindow:Window {
  }
 
  bool sharingCommunityLyrics;
- void ShowCommunityReceipt(string message,string url,Window owner,bool vi){
+ void ShowCommunityReceipt(string message,string url,Window owner,bool vi,string title,string artist){
   var receipt=new Window{Title=message,Width=480,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterScreen,Background=panel,Foreground=ink,ResizeMode=ResizeMode.NoResize};
   if(owner.IsVisible){receipt.Owner=owner;receipt.WindowStartupLocation=WindowStartupLocation.CenterOwner;}
   var body=new StackPanel{Margin=new Thickness(16)};receipt.Content=body;
   body.Children.Add(new TextBlock{Text=message,TextWrapping=TextWrapping.Wrap});
   var link=new TextBox{Text=url,IsReadOnly=true,Margin=new Thickness(0,10,0,8)};body.Children.Add(link);
+  const string homepage="https://trisanghy.github.io/";
+  var attribution=(vi?"Chia sẻ qua Open Media Player: ":"Shared via Open Media Player: ")+homepage;
+  body.Children.Add(new TextBlock{Text=attribution,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
+  string shareText=title+" — "+artist+"\n"+url+"\n\n"+attribution;
   var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);
   buttons.Children.Add(B(vi?"Mở liên kết":"Open link",()=>{try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Sao chép bài chia sẻ":"Copy share message",()=>{try{Clipboard.SetText(shareText);}catch(Exception ex){MessageBox.Show(ex.Message);}}));
   buttons.Children.Add(B(vi?"Sao chép liên kết":"Copy link",()=>{try{Clipboard.SetText(url);}catch(Exception ex){MessageBox.Show(ex.Message);}}));
   buttons.Children.Add(B(vi?"Đóng":"Close",receipt.Close));receipt.ShowDialog();
  }
@@ -1604,7 +1609,7 @@ sealed class MainWindow:Window {
     bool Has(string key)=>json.RootElement.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(value.GetString());
     if(Has("syncedLyrics")||(synced.Length==0&&Has("plainLyrics"))){
      string url=json.RootElement.TryGetProperty("id",out var id)&&id.TryGetInt64(out long number)?"https://lrclib.net/api/get/"+number:query;
-     ShowCommunityReceipt(vi?"LRCLIB đã có lời cho bản thu này.":"Lyrics already exist for this recording.",url,owner,vi);return;
+     ShowCommunityReceipt(vi?"LRCLIB đã có lời cho bản thu này.":"Lyrics already exist for this recording.",url,owner,vi,title,artist);return;
     }
    }else if((int)existing.StatusCode!=404)throw new Exception("LRCLIB lookup: HTTP "+(int)existing.StatusCode);
    using var challengeResponse=await http.PostAsync("https://lrclib.net/api/request-challenge",null);
@@ -1642,7 +1647,7 @@ sealed class MainWindow:Window {
      }
     }catch{}
    }
-   ShowCommunityReceipt(status.Text+(verified?"":(vi?" — ID chưa xác minh, dùng liên kết tra cứu.":" — ID not yet verified; lookup link.")),link,owner,vi);
+   ShowCommunityReceipt(status.Text+(verified?"":(vi?" — ID chưa xác minh, dùng liên kết tra cứu.":" — ID not yet verified; lookup link.")),link,owner,vi,title,artist);
   }catch(Exception ex){status.Text=vi?"Chia sẻ thất bại":"Sharing failed";MessageBox.Show(status.Text+"\n"+ex.Message,label);}finally{sharingCommunityLyrics=false;}
  }
  void ImportSongLyrics(Entry item,string title,string artist,Window? owner=null){
