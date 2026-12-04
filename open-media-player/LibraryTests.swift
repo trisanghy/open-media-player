@@ -221,6 +221,10 @@ import Foundation
     precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:false,buffering:true,running:false,position:60,length:60,stalledFor:2))
     precondition(!LibraryTools.audioEndFallback(observed:true,handled:true,userPaused:false,seeking:false,buffering:false,running:false,position:60,length:60,stalledFor:2))
     precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:false,buffering:false,running:false,position:30,length:60,stalledFor:2))
+    // Reported short MP4: 2.84 / 2.92 s, paused by VLC rather than user.
+    precondition(LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:false,buffering:false,running:false,position:2.84,length:2.92,stalledFor:0.6))
+    precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:true,seeking:false,buffering:false,running:false,position:2.84,length:2.92,stalledFor:2))
+    precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:true,buffering:false,running:false,position:2.84,length:2.92,stalledFor:2))
     precondition(LibraryTools.repeatVideoNearEnd(59.85,60))
     precondition(!LibraryTools.repeatVideoNearEnd(55,60))
     precondition(!LibraryTools.repeatVideoNearEnd(0,0))
