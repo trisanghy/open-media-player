@@ -1866,7 +1866,7 @@ final class PlayerState: ObservableObject {
         if !registered{NSLog("OMP: native EOF observer unavailable; using state and clock fallback")}
     }
     private func consumeNativeEnd(){
-        guard !userPausedPlayback,!pendingVideo else{return}
+        guard !userPausedPlayback,!pendingVideo,!startupPausePending else{return}
         if current?.kind == .photos{
             guard photoMusic != nil,!photoMusicEndHandled else{return}
             NSLog("OMP: background music native EOF")
@@ -2709,7 +2709,7 @@ final class PlayerState: ObservableObject {
         let finiteLocal=(current?.url.isFileURL == true) && (current?.kind == .video || current?.kind == .music) && lastPlayingLength>0
         let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended,stopped:state == .stopped,localFinite:finiteLocal,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
         let stalled=audioClockStalled(actual)
-        let audioEOF=current?.kind == .music && current?.url.isFileURL == true && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
+        let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
         if !smokeRecorded, ProcessInfo.processInfo.environment["CI"] == "true",
            let output = ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"],
@@ -2729,13 +2729,17 @@ final class PlayerState: ObservableObject {
                 try? data.write(to:URL(fileURLWithPath:output),options:.atomic)
             }
         }
-        if !userPausedPlayback && (ended || audioEOF){handlePlaybackEnd()}
+        if !userPausedPlayback && !startupPausePending && (ended || localMediaEOF){
+            debugEvent("EOF detected source="+(ended ? "terminal-state":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
+            handlePlaybackEnd()
+        }
     }
     private func handlePlaybackEnd(){
         guard !endHandled,let item=current,item.kind != .photos else{return}
         endHandled=true
         endObserver.invalidate();endEventGeneration=UUID()
         NSLog("OMP EOF: %@ repeat=%d queue=%d",item.name,repeatMode.rawValue,navigationList(item).count)
+        debugEvent("EOF handled repeat="+String(repeatMode.rawValue)+" queue="+String(navigationList(item).count))
         cancelTrackTransition();cancelSeekFade()
         resumePositions.removeValue(forKey:item.id)
         UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
