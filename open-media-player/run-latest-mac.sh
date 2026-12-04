@@ -3,6 +3,14 @@ set -euo pipefail
 test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || { echo "Requires Apple Silicon macOS."; exit 1; }
 mode="${1:-try}"
 [[ "$mode" == try || "$mode" == install ]] || exit 2
+# Legacy launchers must not open an archived test build while Lab has newer source.
+if [[ "$mode" == try ]]; then
+  launcher="$(mktemp "${TMPDIR:-/tmp}/omp-lab-source.XXXXXXXX")"
+  trap 'rm -f "$launcher"' EXIT
+  /usr/bin/curl -fsSL --retry 3 -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$launcher"
+  /bin/bash "$launcher" try latest
+  exit $?
+fi
 base="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/previews"
 d="$(mktemp -d)"
 trap 'rm -rf "$d"' EXIT
