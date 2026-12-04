@@ -1741,7 +1741,8 @@ final class PlayerState: ObservableObject {
         if let current,externalFolderEntries.contains(where:{$0.id==current.id}){return externalFolderEntries}
         return items
     }
-    func openExternalFiles(_ urls:[URL]){
+    func reserveExternalOpen(){startupRestored=true}
+    @MainActor func openExternalFiles(_ urls:[URL]){
         let files=OMPExternalOpen.files(urls)
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
@@ -1757,7 +1758,7 @@ final class PlayerState: ObservableObject {
         setPlaybackList(selected,for:first)
         enqueue(selected);load(first)
         externalOpenRevision &+= 1
-        externalFolderScan=Task{[weak self] in
+        externalFolderScan=Task{@MainActor [weak self] in
             let urls=await Task.detached(priority:.utility){OMPExternalOpen.siblings(files)}.value
             guard !Task.isCancelled,let self,
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
@@ -10734,12 +10735,32 @@ struct PlayerView: View {
 final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     private weak var player:PlayerState?
     private var pending:[URL]=[]
+    private var flushScheduled=false
     func attach(_ state:PlayerState){
         player=state
-        if !pending.isEmpty{let urls=pending;pending=[];state.openExternalFiles(urls)}
+        scheduleFlush()
     }
     private func receive(_ urls:[URL]){
-        if let player{player.openExternalFiles(urls)}else{pending.append(contentsOf:urls)}
+        // Finder can deliver document events while SwiftUI is mounting its scene.
+        // Defer all playback and published state changes to the main run loop.
+        DispatchQueue.main.async{[weak self] in
+            guard let self else{return}
+            self.pending.append(contentsOf:urls)
+            self.player?.reserveExternalOpen()
+            self.scheduleFlush()
+        }
+    }
+    private func scheduleFlush(){
+        guard player != nil,!pending.isEmpty,!flushScheduled else{return}
+        player?.reserveExternalOpen()
+        flushScheduled=true
+        DispatchQueue.main.async{[weak self] in
+            guard let self else{return}
+            self.flushScheduled=false
+            guard let player=self.player,!self.pending.isEmpty else{return}
+            let urls=self.pending;self.pending=[]
+            player.openExternalFiles(urls)
+        }
     }
     func application(_ application:NSApplication,open urls:[URL]){receive(urls)}
     func application(_ sender:NSApplication,openFiles filenames:[String]){
