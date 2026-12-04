@@ -548,7 +548,11 @@
       "Prompt and music copied; no lyrics available.": "Prompt and music copied; no lyrics available.",
       "Could not copy lyrics package.": "Could not copy lyrics package.",
       "Recommended for you": "Recommended for you",
-      "Reset recommendation history": "Reset recommendation history"
+      "Reset recommendation history": "Reset recommendation history",
+      "Debug": "Debug",
+      "Refresh log": "Refresh log",
+      "Copy debug log": "Copy debug log",
+      "Copied": "Copied"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1083,7 +1087,11 @@
       "Prompt and music copied; no lyrics available.": "Đã sao chép prompt và nhạc; chưa có tệp lời.",
       "Could not copy lyrics package.": "Không thể sao chép bộ tệp lời.",
       "Recommended for you": "Gợi ý cho bạn",
-      "Reset recommendation history": "Đặt lại lịch sử học sở thích"
+      "Reset recommendation history": "Đặt lại lịch sử học sở thích",
+      "Debug": "Gỡ lỗi (Debug)",
+      "Refresh log": "Làm mới log",
+      "Copy debug log": "Sao chép log gỡ lỗi",
+      "Copied": "Đã sao chép"
     },
     "es": {
       "Ready": "Listo",
@@ -1114,7 +1122,11 @@
       "Search library": "Buscar en la biblioteca",
       "Choose folders…": "Elegir carpetas…",
       "Find versions": "Buscar versiones",
-      "Restart": "Reiniciar"
+      "Restart": "Reiniciar",
+      "Debug": "Depuración",
+      "Refresh log": "Actualizar registro",
+      "Copy debug log": "Copiar registro de depuración",
+      "Copied": "Copiado"
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1145,7 +1157,11 @@
       "Search library": "Pesquisar na biblioteca",
       "Choose folders…": "Escolher pastas…",
       "Find versions": "Buscar versões",
-      "Restart": "Reiniciar"
+      "Restart": "Reiniciar",
+      "Debug": "Depuração",
+      "Refresh log": "Atualizar registro",
+      "Copy debug log": "Copiar registro de depuração",
+      "Copied": "Copiado"
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1176,7 +1192,11 @@
       "Search library": "搜索媒体库",
       "Choose folders…": "选择文件夹…",
       "Find versions": "查找版本",
-      "Restart": "重启"
+      "Restart": "重启",
+      "Debug": "调试",
+      "Refresh log": "刷新日志",
+      "Copy debug log": "复制调试日志",
+      "Copied": "已复制"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1207,7 +1227,11 @@
       "Search library": "ค้นหาในคลัง",
       "Choose folders…": "เลือกโฟลเดอร์…",
       "Find versions": "ค้นหาเวอร์ชัน",
-      "Restart": "เริ่มใหม่"
+      "Restart": "เริ่มใหม่",
+      "Debug": "ดีบัก",
+      "Refresh log": "รีเฟรชบันทึก",
+      "Copy debug log": "คัดลอกบันทึกดีบัก",
+      "Copied": "คัดลอกแล้ว"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1238,7 +1262,11 @@
       "Search library": "ຄົ້ນຫາໃນຄັງ",
       "Choose folders…": "ເລືອກໂຟນເດີ…",
       "Find versions": "ຄົ້ນຫາລຸ້ນ",
-      "Restart": "ເລີ່ມໃໝ່"
+      "Restart": "ເລີ່ມໃໝ່",
+      "Debug": "ດີບັກ",
+      "Refresh log": "ໂຫຼດບັນທຶກໃໝ່",
+      "Copy debug log": "ຄັດລອກບັນທຶກດີບັກ",
+      "Copied": "ຄັດລອກແລ້ວ"
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1269,7 +1297,11 @@
       "Search library": "ស្វែងរកក្នុងបណ្ណាល័យ",
       "Choose folders…": "ជ្រើសថត…",
       "Find versions": "ស្វែងរកកំណែ",
-      "Restart": "ចាប់ផ្តើមឡើងវិញ"
+      "Restart": "ចាប់ផ្តើមឡើងវិញ",
+      "Debug": "បំបាត់កំហុស",
+      "Refresh log": "ធ្វើបច្ចុប្បន្នភាពកំណត់ហេតុ",
+      "Copy debug log": "ចម្លងកំណត់ហេតុបំបាត់កំហុស",
+      "Copied": "បានចម្លង"
     }
   }
 }

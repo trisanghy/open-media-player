@@ -1653,6 +1653,46 @@ final class PlayerState: ObservableObject {
     private var playbackGeneration = UUID()
     private var pendingVideo = false
     private var videoPendingSince:Date?
+    // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
+    private var debugEvents:[String]=[]
+    private var debugSampleTime=Date.distantPast
+    private var debugLastSignature=""
+    func debugEvent(_ message:String){
+        let line=String(format:"%.3f",ProcessInfo.processInfo.systemUptime)+" "+message
+        debugEvents.append(line)
+        if debugEvents.count>600{debugEvents.removeFirst(debugEvents.count-600)}
+    }
+    private func debugView(_ view:NSView?)->String{
+        guard let view else{return "none"}
+        let window=view.window
+        let visible=window?.isVisible ?? false
+        let frame=NSStringFromRect(view.frame),bounds=NSStringFromRect(view.bounds)
+        let inWindow=NSStringFromRect(view.convert(view.bounds,to:nil))
+        let layer=view.layer
+        return "frame="+frame+" bounds="+bounds+" windowRect="+inWindow+" hidden="+String(view.isHiddenOrHasHiddenAncestor)+" alpha="+String(Double(view.alphaValue))+" window="+String(window?.windowNumber ?? -1)+" visible="+String(visible)+" layerOpacity="+String(layer?.opacity ?? 0)+" sublayers="+String(layer?.sublayers?.count ?? 0)
+    }
+    private func debugVideoState()->String{
+        let host=videoHost
+        let kind=current?.kind.rawValue ?? "none"
+        let ext=current?.url.isFileURL == true ? (current?.url.pathExtension ?? ""):"remote"
+        let renderer=useFrameOutput ? "cpu-frame":"native"
+        let t=String(format:"%.2f/%.2f",elapsed,duration)
+        return "kind=\(kind) ext=\(ext) state=\(player.state) playing=\(player.isPlaying) clock=\(t) seekable=\(player.isSeekable) vout=\(player.hasVideoOut) size=\(NSStringFromSize(player.videoSize)) track=\(player.currentVideoTrackIndex) renderer=\(renderer) frames=\(frameOutput.frameCount) image=\(frameOutput.snapshotImage() != nil) pending=\(pendingVideo) attempts=\(videoRecoveryAttempts) pip=\(videoHostInPiP) hostInMain=\(host?.superview != nil && host?.superview === mainVideoContainer) surface=\(videoSurfaceVisible)"
+    }
+    func debugReport()->String{
+        let info=Bundle.main.infoDictionary ?? [:]
+        let header="Open Media Player Debug\nVersion: \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\nUptime: \(ProcessInfo.processInfo.systemUptime)"
+        let screens=NSScreen.screens.map{ "screen=\(NSStringFromRect($0.frame)) scale=\($0.backingScaleFactor)" }.joined(separator:"\n")
+        return [header,screens,debugVideoState(),"container: "+debugView(mainVideoContainer),"host: "+debugView(videoHost),"native: "+debugView(nativeDrawable),"frames: "+debugView(frameOutput),"Recent events:",debugEvents.joined(separator:"\n")].joined(separator:"\n")
+    }
+    private func sampleVideoDebug(){
+        guard Date().timeIntervalSince(debugSampleTime)>=1 else{return}
+        debugSampleTime=Date()
+        guard current?.kind == .video || current?.kind == .streams else{return}
+        debugEvent(debugVideoState())
+        let signature=[debugView(mainVideoContainer),debugView(videoHost),debugView(frameOutput),debugView(nativeDrawable)].joined(separator:" | ")
+        if signature != debugLastSignature{debugLastSignature=signature;debugEvent(signature)}
+    }
     private var videoRecoveryAttempts=0
     @Published private(set) var videoStartupFailed=false
     private var videoSurfaceVisible:Bool{
@@ -1661,6 +1701,7 @@ final class PlayerState: ObservableObject {
         return window.isVisible && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
     }
     private func queueVideoStart(){
+        debugEvent("queue video start")
         pendingVideo=true;videoPendingSince=Date()
         videoOutputDeadline=Date().addingTimeInterval(8)
         startVideoIfReady()
@@ -1675,6 +1716,7 @@ final class PlayerState: ObservableObject {
             return
         }
         videoRecoveryAttempts+=1
+        debugEvent("video recovery attempt "+String(videoRecoveryAttempts))
         let position=max(elapsed,pendingResume ?? 0,videoOutputRetryPosition ?? 0)
         NSLog("OMP video recovery attempt %d; pending=%@ state=%@ surface=%@",videoRecoveryAttempts,String(pendingVideo),String(describing:player.state),String(videoSurfaceVisible))
         cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
@@ -1700,6 +1742,7 @@ final class PlayerState: ObservableObject {
         guard !casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
         let moved=afterWindowMove || connectedVideoWindow !== window || connectedVideoParent !== parent
+        if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
         host.syncVideoSurface()
@@ -1773,7 +1816,7 @@ final class PlayerState: ObservableObject {
     }
     deinit { sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
-        defer { syncSystemControls();updateDisplayPower() }
+        defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         guard current != nil else{return}
         if current?.kind == .photos{
             refreshPhotoMusic()
@@ -2284,6 +2327,7 @@ final class PlayerState: ObservableObject {
         loadNow(item,restartFromBeginning:true)
     }
     private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false){
+        debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
         guard item.kind != .streams || sourceVisibility.allows(item) else{return}
         if Self.confirmedMissing(item){
             let rows=navigationList(item)
@@ -2636,6 +2680,7 @@ final class PlayerState: ObservableObject {
         }
     }
     func toggle() {
+        debugEvent("play/pause "+debugVideoState())
         guard current != nil else { openFiles(); return }
         guard current?.kind != .photos else { if slideshowRunning{stopSlideshow()};return }
         cancelTrackTransition()
@@ -3307,6 +3352,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
               let screen=window?.screen ?? NSScreen.main else{return false}
         self.parent=parent;self.host=host;self.onClose=onClose
         self.state=state;self.mainWindow=window;closing=false;bringMainForward=false
+        state.debugEvent("PiP open")
         state.videoHostInPiP=true
         let size=state.player.videoSize
         let aspect=size.width>0 && size.height>0 ? max(0.5,min(2.4,size.width/size.height)):16.0/9.0
@@ -3365,6 +3411,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         hoverTimer?.invalidate();hoverTimer=nil
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         let owner=state,video=host,main=mainWindow
+        owner?.debugEvent("PiP close")
         owner?.videoHostInPiP=false
         if let video{
             if let container=owner?.mainVideoContainer{container.restoreHost()}
@@ -5341,6 +5388,7 @@ struct PlayerView: View {
     @AppStorage("media.trackpadGestures") private var trackpadGestures=true
     @AppStorage("media.horizontalMediaSwipe") private var horizontalMediaSwipe=true
     private func clearSwipeVisuals(){
+        if isVideo && (swipeFraction != 0 || swipeHasOutgoing){state.debugEvent("video swipe reset offset="+String(Double(swipeFraction)))}
         var tx=Transaction();tx.disablesAnimations=true
         swipeSession.token=UUID()
         swipeSession.pendingMusic=nil;swipeSession.pendingOrigin=nil
@@ -6585,6 +6633,7 @@ struct PlayerView: View {
     }
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
     private func changeSection(_ value:String) {
+        state.debugEvent("section "+value)
         if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;showIPTVFolders=false}
         section=value
         expandedPlayer=value=="queue" && state.current != nil
@@ -8836,8 +8885,29 @@ struct PlayerView: View {
     private func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
         HStack{Spacer(minLength:0);control()}.frame(maxWidth:.infinity,alignment:.trailing)
     }
+    @OMPState private var debugText=""
+    @OMPState private var debugCopied=false
+    private func refreshDebugText(){
+        debugText=state.debugReport()+"\nUI: section="+section+" browsing="+String(browsing)+" fullscreen="+String(videoFullscreen)+" swipe="+String(Double(swipeFraction))+" outgoing="+String(swipeHasOutgoing)+" sizing="+videoSizing+" viewport="+String(describing:mediaViewport)
+        debugCopied=false
+    }
     @ViewBuilder private var settingsContent:some View{
         switch settingsPage{
+        case "debug":
+            Text(I18n.text("Debug")).font(.title2.bold())
+            HStack{
+                Button(I18n.text("Refresh log")){refreshDebugText()}
+                Button(I18n.text("Copy debug log")){
+                    refreshDebugText()
+                    NSPasteboard.general.clearContents()
+                    debugCopied=NSPasteboard.general.setString(debugText,forType:.string)
+                }.buttonStyle(.borderedProminent)
+                if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
+            }
+            ScrollView([.vertical,.horizontal]){
+                Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+                .onAppear{refreshDebugText()}
         case "shortcuts":
             OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi")
         case "updates":
@@ -9006,6 +9076,7 @@ struct PlayerView: View {
                     settingsNav("metadata","Artwork & lyrics","music.note")
                     settingsNav("subtitles","Subtitles","captions.bubble")
                     settingsNav("updates","Updates","arrow.triangle.2.circlepath")
+                    settingsNav("debug","Debug","ladybug")
                     Spacer()
                 }.padding(12).frame(width:190).background(panel.opacity(0.55))
                 Divider()
