@@ -3,13 +3,13 @@ set -euo pipefail
 test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || { echo "Requires Apple Silicon macOS."; exit 1; }
 mode="${1:-try}"
 [[ "$mode" == try || "$mode" == install ]] || exit 2
-base="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/previews"
+base="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/previews"
 d="$(mktemp -d)"
 trap 'rm -rf "$d"' EXIT
 # Explicit try mode prefers the latest archived Mac local-test build, even
 # when the graphics smoke test is red. Installation remains verified-only.
 local_test=false
-local_base="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/previews-local"
+local_base="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/previews-local"
 if [[ "$mode" == try ]]; then
   if ! curl -fsSL --retry 3 -H 'Cache-Control: no-cache' "$local_base/mac-local-current.txt?ts=$(date +%s)" -o "$d/current"; then
     echo "Latest local-test manifest unavailable; cannot determine newest downloadable build." >&2

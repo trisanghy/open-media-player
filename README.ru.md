@@ -31,13 +31,13 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 **macOS: попробовать актуальный исходный код**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
 **macOS: установить актуальную предварительную версию**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
 Сценарий собирает последнюю ревизию и проверяет подпись. В режиме try приложение удаляется при выходе, в install сохраняется в `~/Applications`. Нужны совместимые инструменты Apple; сценарий может запросить их установку и системное подтверждение. [macOS](open-media-player/LOCAL-BUILD.md).
@@ -90,7 +90,7 @@ Mac: Apple Silicon ARM64, SwiftUI/AppKit, VLCKit, сборка исходник�
 ## Сборка из исходников
 
 ```bash
-git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
+git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
 cd open-media-player
 bash open-media-player/build.sh
 ```

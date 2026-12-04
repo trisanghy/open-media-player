@@ -31,13 +31,13 @@ Vidéo : MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, 
 **macOS : essayer le code source le plus récent**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
 **macOS : installer la dernière version Preview**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
 Le script compile la dernière révision et vérifie la signature. Le mode try supprime l’application temporaire à la fermeture ; install la conserve dans `~/Applications`. Des outils Apple compatibles sont nécessaires ; le script peut demander leur installation et une confirmation système. [macOS](open-media-player/LOCAL-BUILD.md).
@@ -90,7 +90,7 @@ Les artefacts GitHub expirent et peuvent nécessiter une connexion. Vérifiez le
 ## Compiler depuis les sources
 
 ```bash
-git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
+git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
 cd open-media-player
 bash open-media-player/build.sh
 ```

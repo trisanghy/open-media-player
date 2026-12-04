@@ -2,7 +2,7 @@
 This independent Mac developer launcher builds the branch HEAD, including commits not yet packaged by CI, and never substitutes an old preview.
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
 Requires a native Apple Silicon Terminal, network access, a compatible macOS SDK, Swift and Clang. The launcher first detects installed Xcode or CLT without changing the global developer directory. If unavailable, it tries Software Update with administrator authorization (sudo may request the Mac password once), then requests Apple's supported CLT installer and resumes automatically once installation finishes (up to 30 minutes). macOS may require one system confirmation; the script cannot bypass it. The script never reads or stores a password; only Apple’s sudo may request it, accepts an Xcode license on behalf of the user, changes Gatekeeper, or installs unrelated packages. CLT stays installed. Source, downloaded framework, build objects, and temporary app are removed on quit (Command-Q) or normal script failure. App preferences are not removed. No DMG, no Homebrew, no Stable publishing. Local builds can fail if branch HEAD does not compile. Windows source remains unchanged: this launcher is intentionally macOS-only.

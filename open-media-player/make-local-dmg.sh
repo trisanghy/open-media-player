@@ -5,7 +5,7 @@ set -euo pipefail
 test "$(uname -s)" = Darwin && test "$(uname -m)" = arm64 || { echo "Apple Silicon macOS required." >&2; exit 1; }
 SHA="${1:?Pass the full commit SHA of the archived local-test build}"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid commit SHA" >&2; exit 1; }
-ROOT="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player"
+ROOT="https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player"
 BASE="$ROOT/previews-local/$SHA"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

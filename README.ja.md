@@ -31,13 +31,13 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 **macOS：最新ソースを試す**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
 **macOS：最新プレビューをインストール**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
 開発ブランチの最新ソースをビルドし、アプリの署名を検証します。試用モードでは終了時に一時アプリを削除し、インストールモードでは `~/Applications` に保存します。対応する Apple 開発ツールが必要で、不足時はインストールを要求できます。システム確認が必要な場合があります。 [macOS](open-media-player/LOCAL-BUILD.md).
@@ -90,7 +90,7 @@ GitHub artifact には有効期限があり、ログインが必要な場合が�
 ## ソースからビルド
 
 ```bash
-git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
+git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
 cd open-media-player
 bash open-media-player/build.sh
 ```

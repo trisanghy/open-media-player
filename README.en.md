@@ -6,7 +6,7 @@
 
 [**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
 
-[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-demo)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Development preview](https://img.shields.io/badge/status-Preview-blue)](https://github.com/trisanghy/open-media-player/actions) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
+[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Development preview](https://img.shields.io/badge/status-Preview-blue)](https://github.com/trisanghy/open-media-player/actions) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
 
 <p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Preview builds</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Report an issue</a> · <a href="https://trisanghy.github.io/">More Open Projects</a></p>
 
@@ -31,13 +31,13 @@
 **macOS · Terminal — try the latest source**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
 **macOS · Terminal — install the latest source preview**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
 The source launcher builds the current development HEAD, verifies the app signature and opens it. Try mode removes the temporary application on quit; install mode keeps it in `~/Applications`. Compatible Apple developer tools are required; the launcher can request their installation. It may need administrator or system confirmation. [Full setup and troubleshooting](open-media-player/LOCAL-BUILD.md).
@@ -118,7 +118,7 @@ GitHub artifacts expire and may require authentication. Check the source commit 
 ## Build from source
 
 ```bash
-git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
+git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
 cd open-media-player
 bash open-media-player/build.sh
 ```

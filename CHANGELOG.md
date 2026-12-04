@@ -1,5 +1,11 @@
 # Changelog / Nhật ký thay đổi
 
+## 2026-12-04 — Open Media Player Lab
+
+- Continued the complete development history from `762a0ff` on `experiment/open-media-player-lab`.
+- Retargeted preview CI, source-build and archived Mac launchers, version fetch, Windows artifact filtering, and multilingual README links to Lab. Added a desktop command launcher for latest Lab HEAD.
+- Removed the historical one-off 0.9.226 publishing workflow from Lab; no automatic Stable release. Old demo remains historical pending GitHub repository default-branch migration.
+
 ## 2026-12-04 — AI Free lyrics export (experimental)
 
 - Added native local FFT, energy, spectral onset, tempo and harmonic-repeat candidates on macOS and Windows. Export a single UTF-8 TXT with current/imported lyrics or local sidecars from the Import lyrics dialog. No new AI model, Python or automatic upload.

@@ -31,13 +31,13 @@ Mac과 Windows 모두 VLC Media Player의 libVLC 엔진을 사용해 비슷한 �
 **macOS: 최신 소스 체험**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
 **macOS: 최신 프리뷰 설치**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
 개발 브랜치 최신 소스를 빌드하고 앱 서명을 확인합니다. 체험 모드는 종료 후 임시 앱을 삭제하며 설치 모드는 `~/Applications`에 보존합니다. 호환 Apple 개발 도구가 필요하며 없으면 설치를 요청할 수 있습니다. 시스템 확인이 필요할 수 있습니다. [macOS](open-media-player/LOCAL-BUILD.md).
@@ -90,7 +90,7 @@ GitHub artifact는 만료될 수 있고 로그인이 필요할 수 있습니다.
 ## 소스 빌드
 
 ```bash
-git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
+git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
 cd open-media-player
 bash open-media-player/build.sh
 ```

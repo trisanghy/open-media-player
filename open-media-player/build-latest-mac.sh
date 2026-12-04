@@ -100,7 +100,7 @@ fi
 echo "Using developer tools: $DEVELOPER_DIR"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
-branch=experiment/open-media-player-demo
+branch=experiment/open-media-player-lab
 # Do not populate even the repository root until source-only exclusions are installed.
 /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$work/source"
 /usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'

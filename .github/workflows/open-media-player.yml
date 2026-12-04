@@ -2,7 +2,7 @@ name: Open Media Player — macOS and Windows preview
 on:
   workflow_dispatch:
   push:
-    branches: [experiment/open-media-player-demo]
+    branches: [experiment/open-media-player-lab]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write
@@ -105,9 +105,9 @@ jobs:
           DMG_RESULT: ${{ steps.dmg.outcome }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-demo
-          git fetch origin experiment/open-media-player-demo
-          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-demo -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
+          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-lab
+          git fetch origin experiment/open-media-player-lab
+          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
             echo "Superseded source build; preserving artifact but not changing preview pointers."
             exit 0
           fi
@@ -135,8 +135,8 @@ jobs:
             git add -f "$verified" open-media-player/previews/mac-current.txt
           fi
           git commit -m 'archive: Open Media Player test evidence [skip ci]'
-          git rebase origin/experiment/open-media-player-demo
-          git push origin HEAD:experiment/open-media-player-demo
+          git rebase origin/experiment/open-media-player-lab
+          git push origin HEAD:experiment/open-media-player-lab
   windows-preview:
     name: Windows x64 build and playback smoke
     runs-on: windows-2022

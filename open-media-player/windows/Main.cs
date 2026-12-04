@@ -1606,7 +1606,7 @@ sealed class MainWindow:Window {
    string name=item.Text("name");if(!name.StartsWith(prefix,StringComparison.Ordinal)||item.GetProperty("expired").GetBoolean())continue;
    string sha=name[prefix.Length..],digest=item.Text("digest");
    if(!System.Text.RegularExpressions.Regex.IsMatch(sha,@"^[a-f0-9]{40}$")||!System.Text.RegularExpressions.Regex.IsMatch(digest,@"^sha256:[a-fA-F0-9]{64}$"))continue;
-   if(!item.TryGetProperty("workflow_run",out var run)||run.Text("head_sha")!=sha||run.Text("head_branch")!="experiment/open-media-player-demo")continue;
+   if(!item.TryGetProperty("workflow_run",out var run)||run.Text("head_sha")!=sha||run.Text("head_branch")!="experiment/open-media-player-lab")continue;
    result.Add(new PreviewVersion(sha,"Windows x64",digest[7..],run.GetProperty("id").GetInt64(),item.GetProperty("created_at").GetDateTime()));
   }
   return result.OrderByDescending(v=>v.Date).DistinctBy(v=>v.Sha).ToList();
