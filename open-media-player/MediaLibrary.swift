@@ -44,6 +44,50 @@ struct MediaEntry: Identifiable, Equatable, Codable {
     var kind: MediaKind { kindOverride ?? MediaKind.classify(url) ?? .video }
     var name: String { title.flatMap{$0.isEmpty ? nil : $0} ?? (url.lastPathComponent.isEmpty ? (url.host ?? "Media") : url.lastPathComponent) }
 }
+// Local Bayesian posterior predictive ranking. Observed opens are positive
+// evidence, not explicit ratings; smoothed priors keep unseen media eligible.
+struct OMPRecommendationEvent:Codable{
+    let id:String
+    let hour:Int
+}
+struct OMPRecommendationItem{
+    let id:String
+    let kind:String
+    let affinity:String
+    let favorite:Bool
+}
+enum OMPRecommendations{
+    static func rank(_ rows:[OMPRecommendationItem],events:[OMPRecommendationEvent],hour:Int,current:String?,limit:Int=12)->[String]{
+        var unique=Set<String>()
+        let items=rows.filter{unique.insert($0.id).inserted}
+        guard !items.isEmpty,limit>0 else{return []}
+        let byID=Dictionary(uniqueKeysWithValues:items.map{($0.id,$0)})
+        var kindCounts:[String:Double]=[:],itemCounts:[String:Double]=[:],affinityCounts:[String:Double]=[:],total=0.0
+        for (index,event) in events.prefix(500).enumerated(){
+            guard let item=byID[event.id] else{continue}
+            let distance=abs(max(0,min(23,hour))-max(0,min(23,event.hour)))
+            let samePeriod=(0...23).contains(event.hour) && min(distance,24-distance)<=3
+            let weight=pow(0.997,Double(index))*(samePeriod ? 1.65:1)
+            kindCounts[item.kind,default:0]+=weight;itemCounts[item.id,default:0]+=weight
+            if !item.affinity.isEmpty{affinityCounts[item.kind+"|"+item.affinity,default:0]+=weight}
+            total+=weight
+        }
+        let kinds=Set(items.map(\.kind)).count
+        let recent=Set(events.prefix(4).map(\.id))
+        var priors:[String:Double]=[:],kindPriors:[String:Double]=[:]
+        for item in items{
+            let prior=1+(item.favorite ? 2.5:0)+min(3,affinityCounts[item.kind+"|"+item.affinity,default:0]*0.15)
+            priors[item.id]=prior;kindPriors[item.kind,default:0]+=prior
+        }
+        func score(_ item:OMPRecommendationItem)->Double{
+            let category=(kindCounts[item.kind,default:0]+2)/(total+2*Double(kinds))
+            let conditional=(itemCounts[item.id,default:0]+priors[item.id,default:1])/(kindCounts[item.kind,default:0]+kindPriors[item.kind,default:1])
+            return category*conditional*(recent.contains(item.id) ? 0.42:1)
+        }
+        let ordered=items.filter{$0.id != current}.sorted{let a=score($0),b=score($1);return abs(a-b)>1e-12 ? a>b:$0.id<$1.id}
+        return Array(ordered.prefix(limit)).map(\.id)
+    }
+}
 struct OMPSavedPlaylist: Codable, Identifiable, Equatable {
     var id=UUID()
     var name:String
