@@ -5252,8 +5252,19 @@ private struct OMPTimedLyricsView: View, Equatable {
     }
 }
 private final class OMPFileFacts {
-    var visibleKey=""
+    var visibleKey=""{didSet{if visibleKey.isEmpty{views.removeAll();viewOrder.removeAll()}}}
     var visible:[MediaEntry]=[]
+    private var views:[String:[MediaEntry]]=[:]
+    private var viewOrder:[String]=[]
+    func cachedView(_ key:String)->[MediaEntry]?{
+        guard let rows=views[key] else{return nil}
+        viewOrder.removeAll{$0==key};viewOrder.append(key)
+        return rows
+    }
+    func rememberView(_ key:String,_ rows:[MediaEntry]){
+        views[key]=rows;viewOrder.removeAll{$0==key};viewOrder.append(key)
+        while viewOrder.count>16{views.removeValue(forKey:viewOrder.removeFirst())}
+    }
     var sizes:[String:Int64]=[:]
     var dates:[String:Date]=[:]
 }
@@ -7921,8 +7932,10 @@ struct PlayerView: View {
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
     private var visible: [MediaEntry] {
-        let key=[String(state.libraryRevision),section,state.current == nil ? "idle":"active",mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
+        let key=[String(state.libraryRevision),section,state.current?.id ?? "idle",state.current?.kind == .music ? state.trackTitle:"",state.current?.kind == .music ? state.artist:"",mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
         if key==fileFacts.visibleKey{return fileFacts.visible}
+        if let cached=fileFacts.cachedView(key){fileFacts.visibleKey=key;fileFacts.visible=cached;return cached}
+        let started=ProcessInfo.processInfo.systemUptime
         let entries:[MediaEntry]
         switch section {
         case "queue" where state.current != nil:entries=state.nowPlayingEntries
@@ -7940,6 +7953,10 @@ struct PlayerView: View {
             ranks[item.id]=rank;return true
         }
         let recommendation=mediaSort=="Recommended for you" ? state.recommendationScores(filtered):[:]
+        // Compute expensive metadata/title keys once per item, not for every comparison.
+        let names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})
+        let dates=mediaSort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
+        let sizes=mediaSort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
         let sorted=filtered.sorted{a,b in
             let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
             if ar != br{return ar<br}
@@ -7947,17 +7964,18 @@ struct PlayerView: View {
                 let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
                 if lhs != rhs{return lhs>rhs}
             }else if mediaSort=="Date modified"{
-                let lhs=mediaFileDate(a),rhs=mediaFileDate(b)
+                let lhs=dates[a.id] ?? .distantPast,rhs=dates[b.id] ?? .distantPast
                 if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
             }else if mediaSort=="Size"{
-                let lhs=mediaFileSize(a),rhs=mediaFileSize(b)
+                let lhs=sizes[a.id] ?? 0,rhs=sizes[b.id] ?? 0
                 if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
             }
-            let order=state.mediaDisplay(a).localizedStandardCompare(state.mediaDisplay(b))
+            let order=(names[a.id] ?? a.name).localizedStandardCompare(names[b.id] ?? b.name)
             if order == .orderedSame{return a.id<b.id}
             return mediaSortDescending && mediaSort=="Name" ? order == .orderedDescending:order == .orderedAscending
         }
-        fileFacts.visibleKey=key;fileFacts.visible=sorted
+        fileFacts.visibleKey=key;fileFacts.visible=sorted;fileFacts.rememberView(key,sorted)
+        state.debugEvent("library filter section="+section+" rows="+String(sorted.count)+" ms="+String(Int((ProcessInfo.processInfo.systemUptime-started)*1000)))
         return sorted
     }
     private func mediaFileSize(_ item:MediaEntry)->Int64 {
@@ -8056,6 +8074,7 @@ struct PlayerView: View {
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
     private func changeSection(_ value:String) {
         state.debugEvent("section "+value)
+        if value==section,mediaFilter==(["video","music","photos"].contains(value) ? value:"all"),folderFilter.isEmpty,expandedPlayer==(value=="queue" && state.current != nil){return}
         if value=="queue" && state.current != nil{rememberLibraryReturn()}
         if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;iptvFolder="";showIPTVFolders=false}
         section=value
@@ -9343,7 +9362,6 @@ struct PlayerView: View {
     }
     private func selectMediaSort(_ key:String,_ descending:Bool){
         mediaSort=key;mediaSortDescending=descending
-        fileFacts.visibleKey=""
         clearMediaSelection()
     }
     private func mediaSortOption(_ key:String,_ descending:Bool)->some View{
