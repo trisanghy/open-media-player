@@ -35,6 +35,24 @@ record Lyric(double Seconds,string Text);
 record Subtitle(int Id,string Name,string Language,string Release,int Downloads);
 enum RepeatMode{Off,All,One}
 static class Library {
+  public static List<Entry> ExternalFiles(IEnumerable<string> paths){
+   var result=new List<Entry>();var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(var path in paths){try{
+    var full=Path.GetFullPath(path);if(!File.Exists(full)||!seen.Add(full))continue;
+    var entry=Entry.From(new Uri(full));if(entry.Kind!="Other")result.Add(entry);
+   }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}catch(NotSupportedException){}}
+   return result;
+  }
+  public static List<Entry> ExternalSiblings(IEnumerable<Entry> selected){
+   var originals=selected.Where(e=>e.Kind is "Photos" or "Music" or "Videos").ToList();
+   var rows=new List<Entry>(originals);
+   var folders=originals.Select(e=>Path.GetDirectoryName(e.Uri.LocalPath)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+   foreach(var folder in folders){try{
+    var options=new EnumerationOptions{RecurseSubdirectories=false,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.Hidden|FileAttributes.System|FileAttributes.ReparsePoint};
+    rows.AddRange(ExternalFiles(Directory.EnumerateFiles(folder,"*",options)).Where(e=>e.Kind is "Photos" or "Music" or "Videos"));
+   }catch(IOException){}catch(UnauthorizedAccessException){}}
+   return rows.DistinctBy(e=>e.Uri.LocalPath,StringComparer.OrdinalIgnoreCase).OrderBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ThenBy(e=>e.Location,StringComparer.OrdinalIgnoreCase).ToList();
+  }
  public static List<Entry> SearchPlayback(IEnumerable<Entry> entries,Entry item){
   var rows=entries.Where(e=>e.Kind==item.Kind).DistinctBy(e=>e.Location).ToList();
   int index=rows.FindIndex(e=>e.Location==item.Location);
