@@ -2403,6 +2403,49 @@ final class PlayerState: ObservableObject {
     }
     @Published private var artRevisions:[String:Int]=[:]
     private var libraryMetadataTask:Task<Void,Never>?
+    @Published var embedMusicMetadata=UserDefaults.standard.bool(forKey:"media.embedMusicMetadata.v1"){didSet{
+        UserDefaults.standard.set(embedMusicMetadata,forKey:"media.embedMusicMetadata.v1")
+        if embedMusicMetadata{metadataAttempts.removeAll();scheduleLibraryMetadata()}
+    }}
+    private var musicTagTask:Task<Void,Never>?
+    private var nextMusicTagCheck=Date.distantPast
+    private var musicTagAttempts=[String:String]()
+    private var musicTagIdle:Bool{
+        !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
+    }
+    private func scheduleMusicTagWrite(){
+        guard embedMusicMetadata,musicTagIdle,musicTagTask==nil,Date()>=nextMusicTagCheck,
+              ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        nextMusicTagCheck=Date().addingTimeInterval(8)
+        musicTagTask=Task{@MainActor [weak self] in
+            guard let self else{return}
+            defer{self.musicTagTask=nil}
+            guard self.embedMusicMetadata,self.musicTagIdle else{return}
+            for item in self.library+self.items where item.kind == .music && item.url.isFileURL && item.url.pathExtension.lowercased()=="mp3" && self.isVisibleInLibrary(item){
+                guard item.id != self.current?.id,item.id != self.photoMusic?.id else{continue}
+                let pair=self.savedSong(item.id) ?? []
+                let selection=self.selectedLyrics[item.id] ?? self.automaticLyrics[item.id]
+                let artwork=[OMPSongArt.manualFile(item.id),OMPSongArt.file(item.id)].first{FileManager.default.fileExists(atPath:$0.path)}
+                let signature=String(describing:pair)+"|"+(selection?.result.id ?? "")+"|"+String(selection?.timed ?? false)+"|"+(artwork.map{OMPSongArt.stamp($0)} ?? "")
+                guard self.musicTagAttempts[item.id] != signature else{continue}
+                self.musicTagAttempts[item.id]=signature
+                guard !pair.isEmpty || selection != nil || artwork != nil else{continue}
+                let title=pair.first ?? "",artist=pair.count>1 ? pair[1]:""
+                let album=selection?.result.album ?? ""
+                let plain=selection?.result.displayText ?? "",timed=selection?.timed == true ? (selection?.result.synced ?? ""):""
+                do{
+                    let staged=try await Task.detached(priority:.utility){try OMPMusicFileTags.stage(item.url,title:title,artist:artist,album:album,artwork:artwork,plain:plain,timed:timed)}.value
+                    if let staged{
+                        defer{staged.discard()}
+                        guard self.embedMusicMetadata,self.musicTagIdle,item.id != self.current?.id,item.id != self.photoMusic?.id,self.isVisibleInLibrary(item) else{self.musicTagAttempts.removeValue(forKey:item.id);return}
+                        try staged.commit()
+                        self.debugEvent("music tags saved ext=mp3")
+                    }
+                }catch{self.debugEvent("music tags skipped: "+error.localizedDescription)}
+                return
+            }
+        }
+    }
     private var metadataAttempts:[String:Date]=[:]
     @Published private var resolvedSongs = UserDefaults.standard.dictionary(forKey:"media.resolvedSongs") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
     @Published private var metadataOverrides = UserDefaults.standard.dictionary(forKey:"media.metadataOverrides") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
@@ -2610,6 +2653,7 @@ final class PlayerState: ObservableObject {
     deinit { photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
+        scheduleMusicTagWrite()
         guard current != nil else{return}
         if current?.kind == .photos{
             refreshPhotoMusic()
@@ -3065,7 +3109,7 @@ final class PlayerState: ObservableObject {
             defer{self.libraryMetadataTask=nil}
             for item in candidates {
                 guard await OMPScrollActivity.idle(),!Task.isCancelled,self.onlineMetadata else{return}
-                if OMPSongArt.load(item.id) != nil && self.savedSong(item.id) != nil {continue}
+                if OMPSongArt.load(item.id) != nil && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {continue}
                 let asset=AVURLAsset(url:item.url)
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
                 var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
@@ -3090,6 +3134,16 @@ final class PlayerState: ObservableObject {
                        let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),!Task.isCancelled,self.onlineMetadata{
                         title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
                     }
+                }
+                if self.embedMusicMetadata,self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
+                   let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
+                   EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row) != nil,
+                   let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata,self.embedMusicMetadata{
+                    let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
+                    let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
+                    if result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars){
+                        self.storeAutomaticLyrics(result,item:item,timed:true)
+                    }else if !result.plain.isEmpty{self.storeAutomaticLyrics(result,item:item,timed:false)}
                 }
                 if OMPSongArt.load(item.id)==nil,!Task.isCancelled,self.onlineMetadata{
                     if let embedded{self.rememberArtwork(embedded,item)}
@@ -10160,6 +10214,7 @@ struct PlayerView: View {
             Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
             VStack(alignment:.leading,spacing:8){
                 settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
+                settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
                 Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Divider()
                 settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
