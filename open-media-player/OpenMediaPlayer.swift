@@ -1456,16 +1456,39 @@ final class PlayerState: ObservableObject {
     private var photoFullTimer:Timer?
     private var photoFullBusy=false
     private var photoFullPending:MediaEntry?
+    private static func isHEICPhoto(_ url:URL)->Bool{
+        ["heic","heif","heics","heifs","hif"].contains(url.pathExtension.lowercased())
+    }
     private static func decodedPhoto(_ url:URL,maxPixel:Int?)->NSImage?{
-        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return NSImage(contentsOf:url)}
+        let heic=isHEICPhoto(url)
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary) else{return heic ? nil:NSImage(contentsOf:url)}
+        if heic,let maxPixel{
+            let embedded:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageIfAbsent:false,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel,kCGImageSourceShouldCacheImmediately:true]
+            if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,embedded as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
+        }
         let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any]
         let width=props?[kCGImagePropertyPixelWidth as String] as? Int ?? 0
         let height=props?[kCGImagePropertyPixelHeight as String] as? Int ?? 0
-        let limit=maxPixel ?? max(width,height)
-        guard limit>0 else{return NSImage(contentsOf:url)}
+        let limit=maxPixel.map{heic ? min($0,960):$0} ?? max(width,height)
+        guard limit>0 else{return heic ? nil:NSImage(contentsOf:url)}
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCacheImmediately:true]
         if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
-        return NSImage(contentsOf:url)
+        return heic ? nil:NSImage(contentsOf:url)
+    }
+    private func immediateHEICPreview(_ item:MediaEntry)->NSImage?{
+        guard Self.isHEICPhoto(item.url) else{return nil}
+        return photoDecodeCache.object(forKey:item.id as NSString) ?? OMPMediaThumbnail.cached(item.id)
+    }
+    private func openHEICPhotoProgressively(_ item:MediaEntry)->Bool{
+        guard item.url.isFileURL,Self.isHEICPhoto(item.url),!slideshowRunning,!castPhotoMode else{return false}
+        photoKeyboardTarget=item
+        if let preview=immediateHEICPreview(item){
+            displayKeyboardPhoto(item,image:preview)
+        }else{
+            photo=nil;photoKeyboardPending=item;runKeyboardPhotoDecode()
+        }
+        warmPhotoNeighbors(item)
+        return true
     }
     private func cancelKeyboardPhotos(){
         photoKeyboardEpoch=UUID();photoKeyboardTarget=nil;photoKeyboardPresentedID=nil;photoKeyboardPending=nil
@@ -1474,7 +1497,8 @@ final class PlayerState: ObservableObject {
     private func displayKeyboardPhoto(_ item:MediaEntry,image:NSImage){
         guard current?.kind == .photos,photoKeyboardTarget?.id==item.id else{return}
         photoKeyboardPresentedID=item.id
-        photo=image;current=item
+        photo=image
+        if current?.id != item.id{current=item}
         if status != "Photo"{status="Photo"}
         notePhotoInteraction()
         scheduleFullKeyboardPhoto(item)
@@ -1489,7 +1513,7 @@ final class PlayerState: ObservableObject {
                 guard let self else{return}
                 self.photoKeyboardBusy=false
                 if let image{
-                    self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:1600*1600*4)
+                    self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:self.photoPreviewCost(image))
                     if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{self.displayKeyboardPhoto(item,image:image)}
                 }else if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{
                     self.photoKeyboardTarget=nil;self.status="Cannot open image";self.notePhotoInteraction()
@@ -1500,7 +1524,7 @@ final class PlayerState: ObservableObject {
     }
     private func scheduleFullKeyboardPhoto(_ item:MediaEntry){
         photoFullTimer?.invalidate();photoFullPending=nil
-        let timer=Timer(timeInterval:0.30,repeats:false){[weak self] _ in
+        let timer=Timer(timeInterval:Self.isHEICPhoto(item.url) ? 0.65:0.30,repeats:false){[weak self] _ in
             guard let self,self.current?.id==item.id,self.photoKeyboardTarget?.id==item.id else{return}
             self.photoFullTimer=nil;self.photoFullPending=item;self.runFullKeyboardPhoto()
         }
@@ -1543,6 +1567,9 @@ final class PlayerState: ObservableObject {
     private func photoImage(_ item:MediaEntry)->NSImage?{
         NSImage(contentsOf:item.url)
     }
+    private func photoPreviewCost(_ image:NSImage)->Int{
+        image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
+    }
     private func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
         guard item.kind == .photos,!slideshowRunning else{return}
         let rows=navigationList(item).filter{$0.kind == .photos}
@@ -1552,13 +1579,18 @@ final class PlayerState: ObservableObject {
             if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
             let target=rows[i],key=target.id
             guard target.url.isFileURL,key != item.id,photoDecodeCache.object(forKey:key as NSString)==nil,
-                  photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{continue}
+                  photoDecodePending.count<4,photoDecodePending.insert(key).inserted else{continue}
+            if Self.isHEICPhoto(target.url),let preview=OMPMediaThumbnail.cached(key){
+                photoDecodePending.remove(key)
+                photoDecodeCache.setObject(preview,forKey:key as NSString,cost:photoPreviewCost(preview))
+                continue
+            }
             let url=target.url
             photoDecodeQueue.async{[weak self] in
                 let decoded=Self.decodedPhoto(url,maxPixel:1600)
                 DispatchQueue.main.async{[weak self] in
                     guard let self else{return};self.photoDecodePending.remove(key)
-                    if let image=decoded{self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:1600*1600*4)}
+                    if let image=decoded{self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))}
                 }
             }
         }
@@ -2639,11 +2671,13 @@ final class PlayerState: ObservableObject {
             if current?.kind == .photos || photoMusic != nil{
                 // Viewing and advancing photos must never reset the audio decoder.
                 enrichmentTask?.cancel();subtitleTask?.cancel()
-                let image=photoImage(item)
-                current=item;photo=image
+                current=item
                 playing=false;elapsed=0;duration=0;pendingResume=nil
-                status=photo == nil ? "Cannot open image":"Photo"
-                notePhotoInteraction()
+                if !openHEICPhotoProgressively(item){
+                    photo=photoImage(item)
+                    status=photo == nil ? "Cannot open image":"Photo"
+                    notePhotoInteraction()
+                }
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
             }
@@ -2687,10 +2721,12 @@ final class PlayerState: ObservableObject {
         }
         elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if item.kind == .photos {
-            photo=photoImage(item)
-            playing=false; status=photo == nil ? "Cannot open image" : "Photo"
-            player.media=nil
-            notePhotoInteraction();warmPhotoNeighbors(item)
+            playing=false;player.media=nil
+            if !openHEICPhotoProgressively(item){
+                photo=photoImage(item)
+                status=photo == nil ? "Cannot open image":"Photo"
+                notePhotoInteraction();warmPhotoNeighbors(item)
+            }
             return
         }
         if item.kind != .music && !casting {
@@ -3114,7 +3150,7 @@ final class PlayerState: ObservableObject {
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil
         photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
         photoKeyboardEpoch=UUID();photoKeyboardTarget=target;photoKeyboardPending=nil
-        if let image=photoDecodeCache.object(forKey:target.id as NSString){
+        if let image=photoDecodeCache.object(forKey:target.id as NSString) ?? immediateHEICPreview(target){
             displayKeyboardPhoto(target,image:image)
         }else{
             photoKeyboardPending=target;runKeyboardPhotoDecode()
