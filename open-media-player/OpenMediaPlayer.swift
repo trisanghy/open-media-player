@@ -7570,13 +7570,23 @@ struct PlayerView: View {
                 alert.informativeText=(receipt.verifiedID ? (vi ? "Liên kết bản ghi LRCLIB:":"LRCLIB record link:"):(vi ? "Đã đăng; ID chưa xác minh. Dùng liên kết tra cứu:":"Published; ID not yet verified. Use lookup link:"))
                 let link=NSTextField(frame:NSRect(x:0,y:0,width:340,height:24))
                 link.stringValue=receipt.url.absoluteString;link.isEditable=false;link.isSelectable=true
-                alert.accessoryView=link
+                let homepage=NSTextField(labelWithString:(vi ? "Chia sẻ qua Open Media Player: ":"Shared via Open Media Player: ")+"https://trisanghy.github.io/")
+                homepage.font=NSFont.systemFont(ofSize:11)
+                homepage.isSelectable=true
+                homepage.lineBreakMode = .byTruncatingMiddle
+                let accessory=NSStackView(views:[link,homepage])
+                accessory.orientation = .vertical;accessory.alignment = .leading;accessory.spacing=8
+                accessory.frame=NSRect(x:0,y:0,width:350,height:50)
+                alert.accessoryView=accessory
+                let shareText=title+" — "+artist+"\n"+receipt.url.absoluteString+"\n\n"+(vi ? "Chia sẻ qua Open Media Player: ":"Shared via Open Media Player: ")+"https://trisanghy.github.io/"
                 alert.addButton(withTitle:vi ? "Mở liên kết":"Open link")
+                alert.addButton(withTitle:vi ? "Sao chép bài chia sẻ":"Copy share message")
                 alert.addButton(withTitle:vi ? "Sao chép liên kết":"Copy link")
                 alert.addButton(withTitle:vi ? "Đóng":"Close")
                 let response=alert.runModal()
                 if response == .alertFirstButtonReturn{NSWorkspace.shared.open(receipt.url)}
-                else if response == .alertSecondButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(receipt.url.absoluteString,forType:.string)}
+                else if response == .alertSecondButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(shareText,forType:.string)}
+                else if response == .alertThirdButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(receipt.url.absoluteString,forType:.string)}
                 return
             }catch{alert.messageText=vi ? "Chia sẻ thất bại":"Sharing failed";alert.informativeText=error.localizedDescription}
             alert.runModal()
