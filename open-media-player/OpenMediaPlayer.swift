@@ -843,9 +843,27 @@ final class PlayerState: ObservableObject {
 
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
     // on an individual media does not by itself exclude that module.
-    let player: VLCMediaPlayer = ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil
-        ? VLCMediaPlayer(options: ["--codec=avcodec", "--avcodec-hw=none"])
-        : VLCMediaPlayer()
+    private(set) var player: VLCMediaPlayer = PlayerState.makePlaybackPlayer()
+    private static func makePlaybackPlayer()->VLCMediaPlayer{
+        let instance=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil
+            ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
+        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil{
+            let logger=VLCConsoleLogger();logger.level = .debug;instance.libraryInstance.loggers=[logger]
+        }
+        return instance
+    }
+    // A stopped libVLC player can retain a vout or its old callback opaque.
+    // Do not register a new frame generation against that reused native session.
+    private func resetPlaybackEngine(replace:Bool){
+        resetEndDetection()
+        let old=player
+        old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
+        if replace{
+            player=Self.makePlaybackPlayer()
+            debugEvent("fresh VLC playback session")
+        }
+        if let host=videoHost{host.sizingPlayer=player;host.invalidateSizing()}
+    }
     struct CastDevice:Identifiable,Equatable{
         let id:String
         let name:String
@@ -1697,7 +1715,7 @@ final class PlayerState: ObservableObject {
         let ext=current?.url.isFileURL == true ? (current?.url.pathExtension ?? ""):"remote"
         let renderer=useFrameOutput ? "cpu-frame":"native"
         let t=String(format:"%.2f/%.2f",elapsed,duration)
-        return "kind=\(kind) ext=\(ext) state=\(player.state) playing=\(player.isPlaying) clock=\(t) seekable=\(player.isSeekable) vout=\(player.hasVideoOut) size=\(NSStringFromSize(player.videoSize)) track=\(player.currentVideoTrackIndex) renderer=\(renderer) frames=\(frameOutput.frameCount) image=\(frameOutput.snapshotImage() != nil) pending=\(pendingVideo) attempts=\(videoRecoveryAttempts) pip=\(videoHostInPiP) hostInMain=\(host?.superview != nil && host?.superview === mainVideoContainer) surface=\(videoSurfaceVisible)"
+        return "kind=\(kind) ext=\(ext) state=\(player.state) playing=\(player.isPlaying) clock=\(t) seekable=\(player.isSeekable) vout=\(player.hasVideoOut) size=\(NSStringFromSize(player.videoSize)) track=\(player.currentVideoTrackIndex) renderer=\(renderer) frames=\(frameOutput.frameCount) callbacks=\(frameOutput.callbackStats()) image=\(frameOutput.snapshotImage() != nil) pending=\(pendingVideo) attempts=\(videoRecoveryAttempts) pip=\(videoHostInPiP) hostInMain=\(host?.superview != nil && host?.superview === mainVideoContainer) surface=\(videoSurfaceVisible)"
     }
     func debugReport()->String{
         let info=Bundle.main.infoDictionary ?? [:]
@@ -1737,12 +1755,14 @@ final class PlayerState: ObservableObject {
         }
         videoRecoveryAttempts+=1
         debugEvent("video recovery attempt "+String(videoRecoveryAttempts))
-        let position=max(elapsed,pendingResume ?? 0,videoOutputRetryPosition ?? 0)
+        let requested=max(elapsed,pendingResume ?? 0,videoOutputRetryPosition ?? 0)
+        let position=duration>0 && requested>=duration-0.5 ? 0:requested
         NSLog("OMP video recovery attempt %d; pending=%@ state=%@ surface=%@",videoRecoveryAttempts,String(pendingVideo),String(describing:player.state),String(videoSurfaceVisible))
         cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
-        player.stop();frameOutput.detach(player);player.drawable=nil
-        // Alternate output modes. The second attempt retries the software decoder.
-        softwareDecode = !useFrameOutput || videoRecoveryAttempts==2
+        let wasCPU=useFrameOutput
+        resetPlaybackEngine(replace:true)
+        // Retry once with a fresh CPU session before switching renderer.
+        softwareDecode = videoRecoveryAttempts==1 ? wasCPU : !wasCPU
         useFrameOutput=softwareDecode && frameOutput.attach(player)
         if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
         player.media=makeMedia(item);videoOutputRetryPosition=position
@@ -1796,15 +1816,12 @@ final class PlayerState: ObservableObject {
         startVideoIfReady()
     }
     private var videoOutputDeadline: Date?
+    private var videoStartedAt:Date?
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
+    var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
-        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil {
-            let logger = VLCConsoleLogger()
-            logger.level = .debug
-            player.libraryInstance.loggers = [logger]
-        }
         if ProcessInfo.processInfo.environment["CI"] != "true" {
             // First launch scans only standard user media folders. An explicit
             // empty saved list means the user disabled scanning; never re-enable it.
@@ -1865,6 +1882,12 @@ final class PlayerState: ObservableObject {
         if casting && !castPhotoMode{
             updateCastConnection(running:running,failed:player.state == .error,photo:false)
             if !casting{return} // local player was reloaded; do not reuse remote clock state
+        }
+        if !casting,!pendingVideo,useFrameOutput,running,!userPausedPlayback,videoSurfaceVisible,
+           frameOutput.frameCount==0,let started=videoStartedAt,Date().timeIntervalSince(started)>1.25,
+           let item=current,item.kind == .video,item.url.isFileURL,player.hasVideoOut{
+            debugEvent("VLC vout exists but no CPU frames; restarting session")
+            recoverLocalVideo(item);return
         }
         if casting{videoOutputDeadline=nil}
         else if !pendingVideo && videoOutputReady && running {
@@ -2400,10 +2423,10 @@ final class PlayerState: ObservableObject {
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
-        resetEndDetection();player.stop()
-        frameOutput.detach(player)
+        let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
+        let leavingFrameSession = !casting && useFrameOutput
+        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession)
         useFrameOutput=false
-        player.drawable = nil
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
         current = item
@@ -2450,6 +2473,7 @@ final class PlayerState: ObservableObject {
     }
     private func beginPlayback() {
         pendingVideo = false;videoPendingSince=nil
+        videoStartedAt=Date()
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         armEndDetection();player.play()
         applyVolume()
@@ -9438,7 +9462,25 @@ struct PlayerView: View {
         pipController.close(returnToMain:true)
         try? await Task.sleep(nanoseconds:650_000_000)
         let returned = !pipActive && !state.videoHostInPiP && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
-        let data=["enteredPiP":entered,"returnedToMain":returned]
+        var switchesOK=true
+        if let path=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"]{
+            let original=URL(fileURLWithPath:path)
+            let alternate=original.deletingLastPathComponent().appendingPathComponent("fixture-next.mkv")
+            for url in [alternate,original,alternate,original]{
+                if Task.isCancelled{return}
+                state.load(MediaEntry(url:url))
+                var ready=false
+                for _ in 0..<20{
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                    if state.playing && state.useFrameOutput && state.frameOutput.frameCount>=3{
+                        ready=state.debugRecoveryCount==0;break
+                    }
+                }
+                switchesOK = switchesOK && ready
+                if !ready{break}
+            }
+        }else{switchesOK=false}
+        let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK]
         if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:URL(fileURLWithPath:result),options:.atomic)}
     }
     // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.

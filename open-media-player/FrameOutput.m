@@ -17,6 +17,7 @@ typedef void (*SetFormatCallbacks)(void *, FormatSetup, FormatCleanup);
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL attached;
 @property(nonatomic) BOOL pendingFrame;
+@property(nonatomic) NSUInteger setups, received, stale, busy;
 @property(nonatomic,strong) CALayer *videoLayer;
 @property(nonatomic,strong) id latestFrame;
 - (void)presentImage:(CGImageRef)image;
@@ -167,7 +168,7 @@ static unsigned Setup(void **opaque,char *chroma,unsigned *width,unsigned *heigh
         unsigned row=(w*4+31)&~31u;
         OMPFrameBuffer *buffer=[OMPFrameBuffer new];
         buffer.view=view; buffer.width=w; buffer.height=h; buffer.pitch=row;
-        @synchronized(view) { buffer.generation=view.generation; }
+        @synchronized(view) { buffer.generation=view.generation; view.setups++; }
         void *memory=NULL;
         if (posix_memalign(&memory,32,(size_t)row*h)!=0) return 0;
         buffer.pixels=memory;
@@ -191,7 +192,9 @@ static void Display(void *opaque,void *picture) {
         OMPFrameView *view=buffer.view;
         NSUInteger generation=buffer.generation;
         @synchronized(view) {
-            if (!view.attached || view.generation!=generation || view.pendingFrame) return;
+            view.received++;
+            if (!view.attached || view.generation!=generation) {view.stale++;return;}
+            if (view.pendingFrame) {view.busy++;return;}
             view.pendingFrame=YES;
         }
         CFDataRef data=CFDataCreate(kCFAllocatorDefault,buffer.pixels,(CFIndex)buffer.pitch*buffer.height);
@@ -253,6 +256,9 @@ static void Display(void *opaque,void *picture) {
     self.latestFrame=(__bridge id)image;
     [self syncVideoLayer];
 }
+- (NSString *)callbackStats {
+    @synchronized(self) { return [NSString stringWithFormat:@"setup=%lu,received=%lu,stale=%lu,busy=%lu",(unsigned long)self.setups,(unsigned long)self.received,(unsigned long)self.stale,(unsigned long)self.busy]; }
+}
 - (NSImage *)snapshotImage {
     if (!self.latestFrame) return nil;
     return [[NSImage alloc] initWithCGImage:(__bridge CGImageRef)self.latestFrame size:NSZeroSize];
@@ -282,7 +288,7 @@ static void Display(void *opaque,void *picture) {
         NSLog(@"OMP frame renderer unavailable: player=%d callbacks=%d format=%d",mp!=NULL,callbacks!=NULL,formats!=NULL);
         return NO;
     }
-    @synchronized(self) { self.generation++;self.attached=YES;self.frameCount=0;self.pendingFrame=NO; }
+    @synchronized(self) { self.generation++;self.attached=YES;self.frameCount=0;self.pendingFrame=NO;self.setups=0;self.received=0;self.stale=0;self.busy=0; }
     self.latestFrame=nil; self.videoLayer.contents=nil;
     callbacks(mp,Lock,NULL,Display,(__bridge void *)self);
     formats(mp,Setup,Cleanup);
