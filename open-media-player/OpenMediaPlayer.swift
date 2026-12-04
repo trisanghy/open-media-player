@@ -23,7 +23,69 @@ private enum OMPPhotoMetadataTool {
         let errors:String
         var message:String{[text,errors].filter{!$0.isEmpty}.joined(separator:"\n")}
     }
+    static let moduleVersion="13.65"
+    private static var moduleRoot:URL?{
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
+            .appendingPathComponent("Open Media Player",isDirectory:true)
+            .appendingPathComponent("Modules",isDirectory:true)
+    }
+    private static var moduleDirectory:URL?{
+        moduleRoot?.appendingPathComponent("ExifTool-"+moduleVersion,isDirectory:true)
+    }
+    private static func moduleError(_ description:String)->NSError{
+        NSError(domain:"OpenMediaPlayer.ExifTool",code:1,userInfo:[NSLocalizedDescriptionKey:description])
+    }
+    static func installModule() async throws{
+        let fm=FileManager.default
+        guard let root=moduleRoot,let target=moduleDirectory,
+              fm.isExecutableFile(atPath:"/usr/bin/perl"),
+              let remote=URL(string:"https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-"+moduleVersion+".tar.gz") else{
+            throw moduleError(I18n.text("This Mac cannot install the metadata module."))
+        }
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        let staging=root.appendingPathComponent(".exiftool-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:staging,withIntermediateDirectories:false)
+        defer{try? fm.removeItem(at:staging)}
+        var request=URLRequest(url:remote)
+        request.timeoutInterval=90
+        let (download,response)=try await URLSession.shared.download(for:request)
+        defer{try? fm.removeItem(at:download)}
+        guard let http=response as? HTTPURLResponse,(200...299).contains(http.statusCode),
+              response.url?.scheme=="https",
+              let size=(try fm.attributesOfItem(atPath:download.path)[.size]) as? NSNumber,
+              size.int64Value>0,size.int64Value<16_000_000 else{
+            throw moduleError(I18n.text("Module download failed. Please try again."))
+        }
+        let archive=try Data(contentsOf:download)
+        let checksum=SHA256.hash(data:archive).map{String(format:"%02x",$0)}.joined()
+        guard checksum=="bf3b7b3ab7da81a22245f53b77929cddcb1c5d22aeb9d77bb55905e265338b01" else{
+            throw moduleError(I18n.text("Module verification failed. Please try again."))
+        }
+        let unpack=Process()
+        unpack.executableURL=URL(fileURLWithPath:"/usr/bin/tar")
+        unpack.arguments=["-xzf",download.path,"-C",staging.path]
+        unpack.standardOutput=FileHandle.nullDevice;unpack.standardError=FileHandle.nullDevice
+        try unpack.run();unpack.waitUntilExit()
+        let extracted=staging.appendingPathComponent("Image-ExifTool-"+moduleVersion,isDirectory:true)
+        let script=extracted.appendingPathComponent("exiftool")
+        guard unpack.terminationStatus==0,fm.isExecutableFile(atPath:script.path),
+              fm.fileExists(atPath:extracted.appendingPathComponent("lib/Image/ExifTool.pm").path) else{
+            throw moduleError(I18n.text("Module installation failed. Please try again."))
+        }
+        let test=Process(),output=Pipe()
+        test.executableURL=script;test.arguments=["-ver"];test.standardOutput=output;test.standardError=FileHandle.nullDevice
+        try test.run()
+        let actual=String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+        test.waitUntilExit()
+        guard test.terminationStatus==0,actual==moduleVersion else{
+            throw moduleError(I18n.text("Module verification failed. Please try again."))
+        }
+        if fm.fileExists(atPath:target.path){try fm.removeItem(at:target)}
+        try fm.moveItem(at:extracted,to:target)
+    }
     static func executable()->URL?{
+        if let script=moduleDirectory?.appendingPathComponent("exiftool"),
+           FileManager.default.isExecutableFile(atPath:script.path){return script}
         let fixed=["/opt/homebrew/bin/exiftool","/usr/local/bin/exiftool","/usr/bin/exiftool","/opt/local/bin/exiftool"]
         let path=(ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator:":").map(String.init).filter{$0.hasPrefix("/")}.map{$0+"/exiftool"}
         return (fixed+path).first(where:{FileManager.default.isExecutableFile(atPath:$0)}).map{URL(fileURLWithPath:$0)}
@@ -77,6 +139,18 @@ private struct OMPAdvancedPhotoMetadata:View{
     @OMPState private var busy=false
     @OMPState private var ready=false
     @OMPState private var confirmSave=false
+    @OMPState private var installing=false
+    private func installAndOpen() async{
+        guard !busy else{return}
+        busy=true;installing=true;message=""
+        do{
+            try await Task.detached(priority:.utility){try await OMPPhotoMetadataTool.installModule()}.value
+            installing=false
+            await refresh()
+        }catch{
+            installing=false;busy=false;message=error.localizedDescription
+        }
+    }
     private var keys:[String]{Set(rows.keys).union(changes.keys).filter{search.isEmpty || $0.localizedCaseInsensitiveContains(search) || (changes[$0] ?? rows[$0] ?? "").localizedCaseInsensitiveContains(search)}.sorted()}
     private func refresh() async{
         busy=true;let url=item.url
@@ -123,9 +197,22 @@ private struct OMPAdvancedPhotoMetadata:View{
             HStack{Text(I18n.text("Advanced photo metadata")).font(.title2.bold());Spacer();Button(I18n.text("Done")){dismiss()}.disabled(busy)}
             Text(item.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
             if OMPPhotoMetadataTool.executable()==nil{
-                Text(I18n.text("ExifTool is not installed.")).foregroundStyle(.secondary)
-                Link(I18n.text("Install ExifTool"),destination:URL(string:"https://exiftool.org/install.html")!)
-            }
+                VStack(alignment:.leading,spacing:12){
+                    Label(I18n.text("Advanced photo editing module"),systemImage:"shippingbox").font(.headline)
+                    Text(I18n.text("Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed."))
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Text(I18n.text("Download size: about {0} MB","8")).font(.callout.bold())
+                    if installing{
+                        ProgressView(I18n.text("Downloading and installing…")).controlSize(.small)
+                    }else{
+                        HStack{
+                            Button(I18n.text("Not now")){dismiss()}
+                            Spacer()
+                            Button(I18n.text("Download and install")){Task{await installAndOpen()}}.buttonStyle(.borderedProminent)
+                        }
+                    }
+                }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            }else{
             Group{
                 Text(I18n.text("Capture location (GPS)")).font(.headline)
                 HStack{
@@ -156,10 +243,11 @@ private struct OMPAdvancedPhotoMetadata:View{
                 Text(I18n.text("Writes metadata to the original file without recompressing image pixels. ExifTool keeps an _original backup.")).font(.caption).foregroundStyle(.secondary)
                 HStack{Button(I18n.text("Reload metadata")){Task{await refresh()}};Spacer();Button(I18n.text("Save metadata")){confirmSave=true}.buttonStyle(.borderedProminent).disabled(changes.isEmpty)}
             }.disabled(busy || !ready)
-            if busy{ProgressView().controlSize(.small)}
+            if busy && !installing{ProgressView().controlSize(.small)}
+            }
             if !message.isEmpty{ScrollView{Text(message).font(.caption).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:85)}
         }.padding(22).frame(width:720)
-        .task{await refresh()}
+        .task{if OMPPhotoMetadataTool.executable() != nil{await refresh()}}
         .interactiveDismissDisabled(busy)
         .confirmationDialog(I18n.text("Write changes to the original photo?"),isPresented:$confirmSave){
             Button(I18n.text("Save metadata")){Task{await save()}}
