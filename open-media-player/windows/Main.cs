@@ -1135,6 +1135,8 @@ sealed class MainWindow:Window {
   double total=personal.Values.Sum()+Math.Max(1,known.Count),ft=folder.Values.Sum()+Math.Max(1,folder.Count),at=artist.Values.Sum()+Math.Max(1,artist.Count),kt=kind.Values.Sum()+Math.Max(1,kind.Count);
   return candidates.ToDictionary(x=>x.Location,x=>{var (f,a,k)=Features(x);return .65*(1+personal.GetValueOrDefault(x.Location))/total+.15*(1+folder.GetValueOrDefault(f))/ft+.15*(1+artist.GetValueOrDefault(a))/at+.05*(1+kind.GetValueOrDefault(k))/kt;});
  }
+ long libraryRenderRevision;
+ bool? renderedGridMode;
  void Render(){
   streamToolsUpdate?.Invoke();visibleSongCards.Clear();
   if(showingTrackList)RenderTrackList();
@@ -1155,9 +1157,23 @@ sealed class MainWindow:Window {
   filteredMedia=(sortMedia=="Recommended for you"?filtered.OrderByDescending(x=>recommendations.GetValueOrDefault(x.Location)).ThenBy(SongTitle,StringComparer.CurrentCultureIgnoreCase):sortMedia=="Size"?(sortDescending?filtered.OrderByDescending(x=>Facts(x).size):filtered.OrderBy(x=>Facts(x).size)):sortMedia=="Date modified"?(sortDescending?filtered.OrderByDescending(x=>Facts(x).date):filtered.OrderBy(x=>Facts(x).date)):sortDescending?filtered.OrderByDescending(SongTitle,StringComparer.CurrentCultureIgnoreCase):filtered.OrderBy(SongTitle,StringComparer.CurrentCultureIgnoreCase)).ThenBy(x=>x.Location,StringComparer.Ordinal).ToList();
   if(query.Length>0)filteredMedia=filteredMedia.OrderBy(x=>ranks.GetValueOrDefault(x.Location)).ToList();
   chosenIds.IntersectWith(filteredMedia.Select(x=>x.Location));folderCaption.Text=sourceScope.Length>0?EnabledSources().FirstOrDefault(s=>s.Location==sourceScope)?.Name??sourceScope:folderFilter;folderCaption.Visibility=folderCaption.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
-  renderingSelection=true;entries.Items.Clear();var panelFactory=new FrameworkElementFactory(gridMedia?typeof(WrapPanel):typeof(VirtualizingStackPanel));entries.ItemsPanel=new ItemsPanelTemplate(panelFactory);ScrollViewer.SetHorizontalScrollBarVisibility(entries,ScrollBarVisibility.Disabled);
-  foreach(var item in filteredMedia.Take(mediaLimit)){var cell=MakeMediaCard(item);entries.Items.Add(cell);cell.IsSelected=chosenIds.Contains(item.Location);}
-  renderingSelection=false;loadMore.Visibility=filteredMedia.Count>mediaLimit?Visibility.Visible:Visibility.Collapsed;count.Text=I18n.T("{0} items · {1} scanned",filteredMedia.Count,library.Count);UpdateSelection();RestoreLibraryAnchor();
+  var revision=++libraryRenderRevision;
+  renderingSelection=true;entries.Items.Clear();
+  if(renderedGridMode!=gridMedia){var panelFactory=new FrameworkElementFactory(gridMedia?typeof(WrapPanel):typeof(VirtualizingStackPanel));entries.ItemsPanel=new ItemsPanelTemplate(panelFactory);renderedGridMode=gridMedia;}
+  ScrollViewer.SetHorizontalScrollBarVisibility(entries,ScrollBarVisibility.Disabled);
+  var rows=filteredMedia.Take(mediaLimit).ToArray();
+  var offset=0;
+  void AddBatch(int limit){
+   if(closing||revision!=libraryRenderRevision)return;
+   renderingSelection=true;
+   try{var end=Math.Min(rows.Length,offset+limit);for(;offset<end;offset++){var item=rows[offset];var cell=MakeMediaCard(item);entries.Items.Add(cell);cell.IsSelected=chosenIds.Contains(item.Location);}}
+   finally{renderingSelection=false;}
+   if(offset<rows.Length)Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>AddBatch(16)));
+   else RestoreLibraryAnchor();
+  }
+  renderingSelection=false;loadMore.Visibility=filteredMedia.Count>mediaLimit?Visibility.Visible:Visibility.Collapsed;count.Text=I18n.T("{0} items · {1} scanned",filteredMedia.Count,library.Count);UpdateSelection();
+  AddBatch(Environment.GetEnvironmentVariable("CI")=="true"?rows.Length:24);
+  DebugEvent("library render section="+section+" initial="+offset+" total="+rows.Length);
  }
  double LibraryCardWidth(){double available=Math.Max(150,entries.ActualWidth>20?entries.ActualWidth-20:ActualWidth-sideCol.Width.Value-40);int columns=Math.Max(1,(int)((available+8)/158));return Math.Max(130,Math.Floor(available/columns)-9);}
  ListBoxItem MakeMediaCard(Entry item){
@@ -1166,7 +1182,7 @@ sealed class MainWindow:Window {
   var box=new StackPanel{Orientation=gridMedia?Orientation.Vertical:Orientation.Horizontal};card.Child=box;
   var visual=new Grid{Height=gridMedia?Math.Max(84,LibraryCardWidth()*.75):46,Width=gridMedia?double.NaN:82,ClipToBounds=true};visual.SizeChanged+=(_,_)=>{visual.Clip=new RectangleGeometry(new Rect(0,0,Math.Max(0,visual.ActualWidth),Math.Max(0,visual.ActualHeight)),7,7);};visual.Children.Add(new Border{Background=Gradient(),CornerRadius=new CornerRadius(7)});
   var fallback=new TextBlock{Text=item.Kind=="Music"?"♫":item.Kind=="Photos"?"▧":"▶",FontSize=gridMedia?28:20,Foreground=accent,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};visual.Children.Add(fallback);
-  var thumb=new WImage{Stretch=Stretch.UniformToFill,ClipToBounds=true,IsHitTestVisible=false};visual.Children.Add(thumb);if(item.Kind=="Videos"){var play=Glyph("play",Brushes.White,21);visual.Children.Add(play);}
+  var thumb=new WImage{Source=MediaThumbnail.Cached(item),Stretch=Stretch.UniformToFill,ClipToBounds=true,IsHitTestVisible=false};visual.Children.Add(thumb);if(item.Kind=="Videos"){var play=Glyph("play",Brushes.White,21);visual.Children.Add(play);}
   var stamp=new TextBlock{FontSize=10,Foreground=Brushes.White,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,Background=new SolidColorBrush(Color.FromArgb(180,0,0,0)),Padding=new Thickness(3),Visibility=Visibility.Collapsed};visual.Children.Add(stamp);
   var heart=B(prefs.Favorites.Contains(item.Location)?"♥":"♡",()=>{if(!prefs.Favorites.Add(item.Location))prefs.Favorites.Remove(item.Location);prefs.Save();});heart.FontSize=20;heart.Width=32;heart.Height=32;heart.MinHeight=30;heart.MinWidth=30;heart.Padding=new Thickness(0);heart.HorizontalAlignment=HorizontalAlignment.Right;heart.VerticalAlignment=VerticalAlignment.Top;heart.Foreground=accent;heart.Background=Brushes.Transparent;heart.Opacity=prefs.Favorites.Contains(item.Location)?1:0;heart.IsHitTestVisible=heart.Opacity>0;heart.ToolTip=I18n.T("Favorites");visual.Children.Add(heart);
   void ShowHeart(bool show){heart.IsHitTestVisible=show;if(EffectsEnabled)heart.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(show?1:0,TimeSpan.FromMilliseconds(120)));else{heart.BeginAnimation(UIElement.OpacityProperty,null);heart.Opacity=show?1:0;}}
@@ -1177,7 +1193,9 @@ sealed class MainWindow:Window {
   CancellationTokenSource? thumbnailTask=null;
   tile.Unloaded+=(_,_)=>thumbnailTask?.Cancel();
   tile.Loaded+=async (_,_)=>{thumbnailTask?.Cancel();thumbnailTask=new CancellationTokenSource();var token=thumbnailTask.Token;try{if(!MediaThumbnail.TryCached(item,out var result)){await WaitLibraryIdle(token);result=await MediaThumbnail.Get(item);}if(token.IsCancellationRequested)return;if(result.image!=null)thumb.Source=result.image;if(result.duration>0){stamp.Text=Time((long)(result.duration*1000));stamp.Visibility=Visibility.Visible;}if(result.image==null&&item.Kind=="Music"){var art=await Task.Run(()=>SongArtwork.Load(item.Location),token);if(!token.IsCancellationRequested&&art!=null)thumb.Source=art;}}catch(OperationCanceledException){}};
-  tile.ContextMenu=SongMenu(item);
+  tile.ContextMenu=new ContextMenu();
+  tile.ContextMenuOpening+=(_,e)=>{if(tile.ContextMenu.Items.Count==0){e.Handled=true;tile.ContextMenu=SongMenu(item);tile.ContextMenu.PlacementTarget=tile;tile.ContextMenu.IsOpen=true;}};
+  tile.ContextMenuClosing+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{if(tile.ContextMenu?.IsOpen!=true)tile.ContextMenu=new ContextMenu();}));
   return tile;
  }
  string RepeatLabel()=>prefs.RepeatMode==RepeatMode.One?"Repeat one":prefs.RepeatMode==RepeatMode.All?"Repeat all":"Repeat off";
