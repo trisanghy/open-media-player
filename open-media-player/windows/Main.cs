@@ -1542,21 +1542,52 @@ sealed class MainWindow:Window {
  }
 
  bool sharingCommunityLyrics;
- async void ShareCommunityLyrics(Entry item,string title,string artist,List<Lyric> rows,double offset,Window owner){
+ void ShowCommunityReceipt(string message,string url,Window owner,bool vi){
+  var receipt=new Window{Title=message,Width=480,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterScreen,Background=panel,Foreground=ink,ResizeMode=ResizeMode.NoResize};
+  if(owner.IsVisible){receipt.Owner=owner;receipt.WindowStartupLocation=WindowStartupLocation.CenterOwner;}
+  var body=new StackPanel{Margin=new Thickness(16)};receipt.Content=body;
+  body.Children.Add(new TextBlock{Text=message,TextWrapping=TextWrapping.Wrap});
+  var link=new TextBox{Text=url,IsReadOnly=true,Margin=new Thickness(0,10,0,8)};body.Children.Add(link);
+  var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);
+  buttons.Children.Add(B(vi?"Mở liên kết":"Open link",()=>{try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Sao chép liên kết":"Copy link",()=>{try{Clipboard.SetText(url);}catch(Exception ex){MessageBox.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Đóng":"Close",receipt.Close));receipt.ShowDialog();
+ }
+ Button CommunityShareButton(Entry item,Func<string> title,Func<string> artist,Window owner,Func<string>? imported=null){
+  bool vi=I18n.Language=="vi";
+  var button=B(vi?"Chia sẻ lời ▾":"Share lyrics ▾",()=>{});
+  var menu=new ContextMenu();
+  void Add(string label,Action action){var row=new MenuItem{Header=label};row.Click+=(_,_)=>action();menu.Items.Add(row);}
+  void ShareText(string text){
+   var parsed=ParseImportedLyrics(text,title(),artist(),current?.Location==item.Location?player.Length/1000.0:0);
+   ShareCommunityLyrics(item,title(),artist(),parsed==null?new List<Lyric>():Library.Lrc(parsed.Synced),0,owner,parsed?.Plain??"");
+  }
+  Add(vi?"Chia sẻ lời đang dùng":"Share current lyrics",()=>ShareCommunityLyrics(item,title(),artist(),lyrics.ToList(),lyricOffset,owner,plainLyrics));
+  var currentRow=(MenuItem)menu.Items[0];
+  if(imported!=null)Add(vi?"Chia sẻ lời vừa nhập":"Share imported lyrics",()=>ShareText(imported()));
+  Add(vi?"Chọn tệp LRC / TXT / SRT":"Choose LRC / TXT / SRT file",()=>{
+   var picker=new OpenFileDialog{Filter="Lyrics|*.lrc;*.txt;*.srt"};
+   if(picker.ShowDialog(owner)!=true)return;
+   try{if(new FileInfo(picker.FileName).Length>240*1024)throw new Exception(I18n.T("Lyrics file is too large"));ShareText(File.ReadAllText(picker.FileName));}catch(Exception ex){MessageBox.Show(owner,ex.Message);}
+  });
+  menu.Opened+=(_,_)=>{currentRow.IsEnabled=current?.Location==item.Location&&CanExportLyrics&&!sharingCommunityLyrics;};
+  button.Click+=(_,_)=>{if(sharingCommunityLyrics)return;menu.PlacementTarget=button;menu.IsOpen=true;};return button;
+ }
+ async void ShareCommunityLyrics(Entry item,string title,string artist,List<Lyric> rows,double offset,Window owner,string plainText=""){
   if(sharingCommunityLyrics)return;
   bool vi=I18n.Language=="vi";
   string label=vi?"Chia sẻ lời lên LRCLIB":"Share lyrics to LRCLIB";
   double duration=current?.Location==item.Location?player.Length/1000.0:0;
   title=title.Trim();artist=artist.Trim();
-  string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.ExportLyrics(rows,"",false);
-  if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||rows.Count<2||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)>240*1024){
-   MessageBox.Show(owner,vi?"Cần phát đúng bài và có LRC, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid LRC, title and artist.",label);return;
+  string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.ExportLyrics(rows,rows.Count==0?plainText:"",false).Trim();
+  if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)+Encoding.UTF8.GetByteCount(plain)>480*1024){
+   MessageBox.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
   }
   string album="";
   try{if(item.Uri.IsFile){using var tag=TagLib.File.Create(item.Uri.LocalPath);album=tag.Tag.Album??"";}}catch{}
   var confirm=new Window{Owner=owner,Title=label,Width=440,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=panel,Foreground=ink,ResizeMode=ResizeMode.NoResize};
   var body=new StackPanel{Margin=new Thickness(16)};confirm.Content=body;
-  body.Children.Add(new TextBlock{Text=title+" — "+artist+" · "+Time((long)(duration*1000)),TextWrapping=TextWrapping.Wrap});
+  body.Children.Add(new TextBlock{Text=title+" — "+artist+" · "+Time((long)(duration*1000))+" · "+(synced.Length==0?"TXT":"LRC"),TextWrapping=TextWrapping.Wrap});
   body.Children.Add(new TextBlock{Text=vi?"Chỉ xác nhận nếu có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai.":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and metadata will be public.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,8)});
   body.Children.Add(new TextBlock{Text="Album"});var albumBox=new TextBox{Text=album};body.Children.Add(albumBox);
   var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);
@@ -1570,8 +1601,10 @@ sealed class MainWindow:Window {
    using var existing=await http.GetAsync(query);
    if(existing.IsSuccessStatusCode){
     using var json=JsonDocument.Parse(await existing.Content.ReadAsStringAsync());
-    if(json.RootElement.TryGetProperty("syncedLyrics",out var value)&&value.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(value.GetString())){
-     MessageBox.Show(vi?"LRCLIB đã có lời đồng bộ cho bản thu này.":"Synced lyrics already exist for this recording.",label);return;
+    bool Has(string key)=>json.RootElement.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(value.GetString());
+    if(Has("syncedLyrics")||(synced.Length==0&&Has("plainLyrics"))){
+     string url=json.RootElement.TryGetProperty("id",out var id)&&id.TryGetInt64(out long number)?"https://lrclib.net/api/get/"+number:query;
+     ShowCommunityReceipt(vi?"LRCLIB đã có lời cho bản thu này.":"Lyrics already exist for this recording.",url,owner,vi);return;
     }
    }else if((int)existing.StatusCode!=404)throw new Exception("LRCLIB lookup: HTTP "+(int)existing.StatusCode);
    using var challengeResponse=await http.PostAsync("https://lrclib.net/api/request-challenge",null);
@@ -1595,7 +1628,21 @@ sealed class MainWindow:Window {
    upload.Content=new System.Net.Http.StringContent(JsonSerializer.Serialize(new{trackName=title,artistName=artist,albumName=album,duration,plainLyrics=plain,syncedLyrics=synced}),Encoding.UTF8,"application/json");
    using var result=await http.SendAsync(upload);
    if((int)result.StatusCode!=201)throw new Exception("LRCLIB publish: HTTP "+(int)result.StatusCode);
-   status.Text=vi?"Đã chia sẻ lên LRCLIB":"Shared to LRCLIB";MessageBox.Show(status.Text,label);
+   status.Text=vi?"Đã chia sẻ lên LRCLIB":"Shared to LRCLIB";
+   string link=query;bool verified=false;
+   for(int attempt=0;attempt<3;attempt++){
+    if(attempt>0)await Task.Delay(1000);
+    try{
+     using var check=await http.GetAsync(query);
+     if(!check.IsSuccessStatusCode)continue;
+     using var found=JsonDocument.Parse(await check.Content.ReadAsStringAsync());
+     var key=synced.Length==0?"plainLyrics":"syncedLyrics";var expected=synced.Length==0?plain:synced;
+     if(found.RootElement.TryGetProperty(key,out var actual)&&actual.ValueKind==JsonValueKind.String&&actual.GetString()?.Trim()==expected.Trim()&&found.RootElement.TryGetProperty("id",out var id)&&id.TryGetInt64(out long number)){
+      link="https://lrclib.net/api/get/"+number;verified=true;break;
+     }
+    }catch{}
+   }
+   ShowCommunityReceipt(status.Text+(verified?"":(vi?" — ID chưa xác minh, dùng liên kết tra cứu.":" — ID not yet verified; lookup link.")),link,owner,vi);
   }catch(Exception ex){status.Text=vi?"Chia sẻ thất bại":"Sharing failed";MessageBox.Show(status.Text+"\n"+ex.Message,label);}finally{sharingCommunityLyrics=false;}
  }
  void ImportSongLyrics(Entry item,string title,string artist,Window? owner=null){
@@ -1634,7 +1681,7 @@ sealed class MainWindow:Window {
 
   var footer=new StackPanel();DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);footer.Children.Add(note);
   var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);actions.Children.Add(B("Cancel",dialog.Close));
-  actions.Children.Add(B(I18n.Language=="vi"?"Chia sẻ lời":"Share lyrics",()=>{var result=ParseImportedLyrics(editor.Text,title,artist,current?.Location==item.Location?player.Length/1000.0:0);ShareCommunityLyrics(item,title,artist,result==null?new List<Lyric>():Library.Lrc(result.Synced),0,dialog);}));
+  actions.Children.Add(CommunityShareButton(item,()=>title,()=>artist,dialog,()=>editor.Text));
   actions.Children.Add(B("Use lyrics",()=>{var result=ParseImportedLyrics(editor.Text,title,artist,current?.Location==item.Location?player.Length/1000.0:0);if(result==null){note.Text=I18n.T("Invalid lyrics format");return;}var selection=new SelectedLyric(result,result.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();ApplySelectedLyrics(selection);}dialog.DialogResult=true;}));
   root.Children.Add(editor);dialog.ShowDialog();
  }
@@ -1666,7 +1713,7 @@ sealed class MainWindow:Window {
   stack.Children.Add(new TextBlock{Text=I18n.T("Other recordings may need lyric timing adjustments."),TextWrapping=TextWrapping.Wrap});
   var use=B("Use lyrics",()=>{if(results.SelectedItem is not ListBoxItem{Tag:ManualLyric row})return;var selection=new SelectedLyric(row,timed.IsChecked==true&&row.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();ApplySelectedLyrics(selection);}dialog.Close();});use.IsEnabled=false;
   results.SelectionChanged+=(_,_)=>{var row=(results.SelectedItem as ListBoxItem)?.Tag as ManualLyric;use.IsEnabled=row!=null;timed.IsEnabled=row?.HasTiming==true;timed.IsChecked=row!=null&&row.HasTiming&&duration>0&&row.Duration>0&&Math.Abs(row.Duration-duration)<=4&&LyricsLookup.Artist(row.Artist)==LyricsLookup.Artist(artist.Text);};
-  var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(B("Cancel",dialog.Close));if(current?.Location==item.Location){var lrcExport=B(I18n.T("Export lyrics")+" (LRC)",()=>ExportLyrics(true,dialog));lrcExport.IsEnabled=CanExportLyrics&&lyrics.Count>0;footer.Children.Add(lrcExport);var txtExport=B(I18n.T("Export lyrics")+" (TXT)",()=>ExportLyrics(false,dialog));txtExport.IsEnabled=CanExportLyrics;footer.Children.Add(txtExport);var share=B(I18n.Language=="vi"?"Chia sẻ lời":"Share lyrics",()=>ShareCommunityLyrics(item,title.Text,artist.Text,lyrics.ToList(),lyricOffset,dialog));share.IsEnabled=lyrics.Count>0;footer.Children.Add(share);}footer.Children.Add(B("Import lyrics",()=>ImportSongLyrics(item,title.Text,artist.Text,dialog)));footer.Children.Add(B("Copy AI lyrics prompt",()=>{CopyLyricsPrompt(item,title.Text,artist.Text);message.Text=I18n.T("Prompt copied");}));footer.Children.Add(use);footer.Margin=new Thickness(12);DockPanel.SetDock(footer,Dock.Bottom);dialogRoot.Children.Add(footer);dialogRoot.Children.Add(editorScroll);
+  var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(B("Cancel",dialog.Close));if(current?.Location==item.Location){var lrcExport=B(I18n.T("Export lyrics")+" (LRC)",()=>ExportLyrics(true,dialog));lrcExport.IsEnabled=CanExportLyrics&&lyrics.Count>0;footer.Children.Add(lrcExport);var txtExport=B(I18n.T("Export lyrics")+" (TXT)",()=>ExportLyrics(false,dialog));txtExport.IsEnabled=CanExportLyrics;footer.Children.Add(txtExport);footer.Children.Add(CommunityShareButton(item,()=>title.Text,()=>artist.Text,dialog));}footer.Children.Add(B("Import lyrics",()=>ImportSongLyrics(item,title.Text,artist.Text,dialog)));footer.Children.Add(B("Copy AI lyrics prompt",()=>{CopyLyricsPrompt(item,title.Text,artist.Text);message.Text=I18n.T("Prompt copied");}));footer.Children.Add(use);footer.Margin=new Thickness(12);DockPanel.SetDock(footer,Dock.Bottom);dialogRoot.Children.Add(footer);dialogRoot.Children.Add(editorScroll);
   dialog.Closed+=(_,_)=>searchToken?.Cancel();if(findLyrics)dialog.Loaded+=(_,_)=>_=Search();
   if(Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("OMP_LAYOUT_REPORT") is string capturePath){dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>{try{dialog.UpdateLayout();var image=new RenderTargetBitmap((int)Math.Ceiling(dialogRoot.ActualWidth),(int)Math.Ceiling(dialogRoot.ActualHeight),96,96,PixelFormats.Pbgra32);image.Render(dialogRoot);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(image));using var output=File.Create(Path.Combine(Path.GetDirectoryName(capturePath)!,"lyrics-editor-win.png"));png.Save(output);}finally{dialog.Close();}}));}
   dialog.ShowDialog();
