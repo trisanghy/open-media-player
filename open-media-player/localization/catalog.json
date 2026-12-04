@@ -605,7 +605,13 @@
       "Share file…": "Share file…",
       "Copy video file": "Copy video file",
       "Pause": "Pause",
-      "System sharing unavailable. Open file location instead?": "System sharing unavailable. Open file location instead?"
+      "System sharing unavailable. Open file location instead?": "System sharing unavailable. Open file location instead?",
+      "Very high density": "Very high density",
+      "High density": "High density",
+      "Default density": "Default density",
+      "Low density": "Low density",
+      "Very low density": "Very low density",
+      "Display density": "Display density"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1197,7 +1203,13 @@
       "Share file…": "Chia sẻ tệp…",
       "Copy video file": "Sao chép tệp video",
       "Pause": "Tạm dừng",
-      "System sharing unavailable. Open file location instead?": "Không thể mở bảng chia sẻ hệ thống. Bạn muốn mở vị trí tệp thay thế không?"
+      "System sharing unavailable. Open file location instead?": "Không thể mở bảng chia sẻ hệ thống. Bạn muốn mở vị trí tệp thay thế không?",
+      "Very high density": "Mật độ rất cao",
+      "High density": "Mật độ cao",
+      "Default density": "Mật độ mặc định",
+      "Low density": "Mật độ thấp",
+      "Very low density": "Mật độ rất thấp",
+      "Display density": "Mật độ hiển thị"
     },
     "es": {
       "Ready": "Listo",

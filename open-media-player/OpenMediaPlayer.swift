@@ -6715,14 +6715,27 @@ struct PlayerView: View {
     @OMPState private var selectionAnchor: String?
     @AppStorage("media.view.gridView.v1") private var gridView = true
     @AppStorage("media.view.fileDensity.v1") private var fileDensity = 1.0
-    private var safeFileDensity:Double{min(1.9,max(0.65,fileDensity.isFinite ? fileDensity:1))}
+    private var safeFileDensity:Double{min(1.9,max(0.40,fileDensity.isFinite ? fileDensity:1))}
     private func handleLibraryDensity(_ event:NSEvent)->Bool{
         guard event.type == .magnify else{return false}
         let delta=Double(event.magnification)
         guard delta.isFinite else{return true}
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
-        withTransaction(tx){fileDensity=min(1.9,max(0.65,safeFileDensity*max(0.5,1+delta)))}
+        withTransaction(tx){fileDensity=min(1.9,max(0.40,safeFileDensity*max(0.5,1+delta)))}
         return true
+    }
+    private var densityMenu:some View{
+        Menu{
+            ForEach([0.40,0.65,1.0,1.45,1.9],id:\.self){scale in
+                let label=scale==0.40 ? "Very high density":scale==0.65 ? "High density":scale==1.0 ? "Default density":scale==1.45 ? "Low density":"Very low density"
+                Button{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){fileDensity=scale}}label:{
+                    if abs(safeFileDensity-scale)<0.01{Label(I18n.text(label),systemImage:"checkmark")}
+                    else{Text(I18n.text(label))}
+                }
+            }
+        }label:{Image(systemName:"square.grid.3x3").frame(width:28,height:34)}
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(I18n.text("Display density")).accessibilityLabel(I18n.text("Display density"))
     }
     private var libraryDensityGesture:some View{
         OMPViewportGestureProbe(enabled:true,handle:{event,_,_ in handleLibraryDensity(event)}).allowsHitTesting(false)
@@ -9030,6 +9043,7 @@ struct PlayerView: View {
                 Divider().frame(height:22)
                 libraryRefreshButton
                 librarySortMenu
+                densityMenu
                 Divider().frame(height:22)
                 icon("square.grid.2x2","Grid view"){gridView=true}.foregroundStyle(gridView ? accent:Color.secondary)
                 icon("list.bullet","List view"){gridView=false}.foregroundStyle(!gridView ? accent:Color.secondary)
@@ -9041,21 +9055,23 @@ struct PlayerView: View {
     }
     private func mediaTile(_ item:MediaEntry,width:CGFloat)->some View {
         let selected=selectedMedia.contains(item.id)
-        let thumbHeight=max(54,min(300,width*0.75))
-        let tileHeight=thumbHeight+54
+        let dense=safeFileDensity<0.60
+        let thumbHeight=max(32,min(300,width*0.75))
+        let tileHeight=thumbHeight+(dense ? 23:54)
+        let tilePadding:CGFloat=dense ? 3:6
         return OMPLibraryHover{hovered in
         ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
-                VStack(alignment:.leading,spacing:6){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-12),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:9))
-                    Text(state.mediaDisplay(item)).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
-                    Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }.padding(6).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
+                VStack(alignment:.leading,spacing:dense ? 2:6){
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-2*tilePadding),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
+                    Text(state.mediaDisplay(item)).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                }.padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
-            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
+            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(dense ? 4:10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
         }.frame(width:width,height:tileHeight)
-            .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:12))
-            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
+            .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:dense ? 5:12))
+            .overlay(RoundedRectangle(cornerRadius:dense ? 5:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
             .clipped().help(item.name).id(item.id)
             .contextMenu{songMenu(item)}
         }
@@ -9359,13 +9375,14 @@ struct PlayerView: View {
             mediaToolbar
             GeometryReader{geo in
             let available=max(1,geo.size.width-32)
-            let columns=max(1,Int((available+10)/(158*CGFloat(safeFileDensity))))
-            let width=max(1,floor((available-CGFloat(columns-1)*10)/CGFloat(columns)))
+            let gap:CGFloat=safeFileDensity<0.60 ? 4:10
+            let columns=max(1,Int((available+gap)/(158*CGFloat(safeFileDensity))))
+            let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             ScrollViewReader{proxy in
                 ScrollView{
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
-                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
+                    }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0).ompThinScrollIndicator()
                         .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!visible.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
