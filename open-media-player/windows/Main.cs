@@ -41,6 +41,8 @@ static class Program {
    if(credited!="Plain words\n\nShared via Open Media Player by trisanghy\n"||Library.CreditedLyrics(credited,false)!=credited||Library.WithoutExportCredit(credited)!="Plain words"||Library.Lrc(Library.CreditedLyrics("[00:01.50]Test",true)).Count!=1)throw new Exception("Lyrics export credit");
    var finalLrc=Library.CreditedLyrics("[00:01.50]Test",true,10);
    if(finalLrc!="[00:01.50]Test\n[00:05.00]Shared via Open Media Player by trisanghy\n[00:09.00]\n"||Library.CreditedLyrics(finalLrc,true,10)!=finalLrc||Library.WithoutExportCredit(finalLrc)!="[00:01.50]Test\n[00:09.00]")throw new Exception("Timed credit and final blank");
+   var localCredit=MainWindow.ParseImportedLyrics(finalLrc,"Test","Artist",10);
+   if(localCredit==null||Library.Lrc(localCredit.Synced).Count!=3||Library.Lrc(localCredit.Synced)[1].Text!=Library.ExportCredit||Library.Lrc(localCredit.Synced)[2].Text!="")throw new Exception("Manual import must preserve credit and blank cue");
    var imported=MainWindow.ParseImportedLyrics("1\n00:00:02,500 --> 00:00:04,000\nTest","Test","Artist",10);if(imported==null||!imported.HasTiming||Library.Lrc(imported.Synced)[0].Seconds!=2.5)throw new Exception("Manual SRT to LRC");
    if(Library.TitleYear(new Uri(Path.Combine(root,"Example.Movie.2022.1080p.mkv"))).Title!="Example Movie")throw new Exception("Title");
    if(!Library.Matches("Điện ảnh Việt Nam","dien anh viet")||!Library.Resumable(15,60)||Library.Resumable(58,60))throw new Exception("Search/resume");
@@ -1722,7 +1724,7 @@ sealed class MainWindow:Window {
   try{Clipboard.SetText(prompt);status.Text=I18n.T("Prompt copied");}catch(Exception ex){status.Text=ex.Message;}
  }
  internal static ManualLyric? ParseImportedLyrics(string input,string title,string artist,double duration){
-  var value=Library.WithoutExportCredit(input).Trim().TrimStart('\uFEFF');if(value.Length==0||Encoding.UTF8.GetByteCount(value)>240*1024)return null;
+  var value=input.Replace("\r\n","\n").Replace("\r","\n").Trim().TrimStart('\uFEFF');if(value.Length==0||Encoding.UTF8.GetByteCount(value)>240*1024)return null;
   string synced="",plain="";
   if(Library.Lrc(value).Count>0)synced=value;
   else if(value.Contains("-->")){
@@ -1918,7 +1920,7 @@ sealed class MainWindow:Window {
   var footer=new StackPanel();DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);footer.Children.Add(note);
   var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);actions.Children.Add(B("Cancel",dialog.Close));
   actions.Children.Add(CommunityShareButton(item,()=>title,()=>artist,dialog,()=>editor.Text));
-  actions.Children.Add(B("Use lyrics",()=>{var result=ParseImportedLyrics(editor.Text,title,artist,current?.Location==item.Location?player.Length/1000.0:0);if(result==null){note.Text=I18n.T("Invalid lyrics format");return;}var selection=new SelectedLyric(result,result.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();ApplySelectedLyrics(selection);}dialog.DialogResult=true;}));
+  actions.Children.Add(B("Use lyrics",()=>{var result=ParseImportedLyrics(editor.Text,title,artist,current?.Location==item.Location?player.Length/1000.0:0);if(result==null){note.Text=I18n.T("Invalid lyrics format");return;}var selection=new SelectedLyric(result,result.HasTiming);prefs.SelectedLyrics[item.Location]=selection;prefs.LyricOffsets.Remove(item.Location);prefs.Save();if(current?.Location==item.Location){enrichment?.Cancel();lyricOffset=0;ApplySelectedLyrics(selection);}dialog.DialogResult=true;}));
   root.Children.Add(editor);dialog.ShowDialog();
  }
 

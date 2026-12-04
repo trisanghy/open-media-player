@@ -11,6 +11,9 @@ enum OMPLyricExport {
         let line=text.replacingOccurrences(of:#"^\s*(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+\s*"#,with:"",options:.regularExpression).trimmingCharacters(in:.whitespacesAndNewlines)
         return [credit,lrcCredit,"Shared via Open Media Player — https://trisanghy.github.io/","[by:Open Media Player — https://trisanghy.github.io/]","credit: Open Media Player by trisanghy"].contains(line)
     }
+    static func localImportText(_ text:String)->String{
+        text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
+    }
     static func withoutCredit(_ text:String)->String {
         var lines=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n").filter{!isCredit($0)}
         while let last=lines.last,last.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{lines.removeLast()}

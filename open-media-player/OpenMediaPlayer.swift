@@ -2361,11 +2361,19 @@ final class PlayerState: ObservableObject {
         plainLyrics=selection.result.displayText
         loadingSongInfo=false
     }
-    func selectManualLyrics(_ item:MediaEntry,result:OMPManualLyric,timed:Bool){
+    func selectManualLyrics(_ item:MediaEntry,result:OMPManualLyric,timed:Bool,resetTiming:Bool=false){
         let selection=OMPSelectedLyric(result:result,timed:timed && result.hasTiming)
         selectedLyrics[item.id]=selection
         if let data=try? JSONEncoder().encode(selectedLyrics){UserDefaults.standard.set(data,forKey:"media.selectedLyrics")}
-        if current?.id==item.id{enrichmentTask?.cancel();applySelectedLyrics(selection)}
+        if resetTiming{
+            lyricOffsets.removeValue(forKey:item.id)
+            UserDefaults.standard.set(lyricOffsets,forKey:"media.lyricOffsets.v1")
+        }
+        if current?.id==item.id{
+            enrichmentTask?.cancel()
+            if resetTiming{lyricOffset=0}
+            applySelectedLyrics(selection)
+        }
     }
     func editMetadata(_ item:MediaEntry,title:String,artist:String,findLyrics:Bool=false) {
         guard item.kind == .music,!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
@@ -2617,7 +2625,7 @@ final class PlayerState: ObservableObject {
             if self.lyrics.isEmpty,self.plainLyrics.isEmpty {
                 let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
                 if let row=await EnrichmentTools.findLyrics(title:title,filename:filename,artist:performer,album:album,duration:duration),
-                   self.current?.id==id,!Task.isCancelled {
+                   self.current?.id==id,!Task.isCancelled,self.selectedLyrics[id]==nil {
                     if self.metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:filename,artist:performer,duration:duration,row:row){
                         title=pair[0];performer=pair[1];self.rememberSong(item,pair)
                     }
@@ -4235,6 +4243,10 @@ private struct OMPTimedLyricsView: View, Equatable {
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
                 .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
                 .onChange(of:songID){_ in
+                    var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                    withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
+                }
+                .onChange(of:lines){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
                 }
@@ -8078,7 +8090,9 @@ struct PlayerView: View {
         }catch{importedLyricMessage=error.localizedDescription}
     }
     private func importedLyricResult(_ input:String)->OMPManualLyric?{
-        let value=OMPLyricExport.withoutCredit(input).trimmingCharacters(in:.whitespacesAndNewlines)
+        // Preserve visible attribution and timestamp-only cues in local playback.
+        // Only community publishing and export deduplication remove credit.
+        let value=OMPLyricExport.localImportText(input)
         guard !value.isEmpty,value.utf8.count<240*1024 else{return nil}
         var synced="",plain=""
         if !EnrichmentTools.lrc(value).isEmpty{synced=value}
@@ -8102,7 +8116,11 @@ struct PlayerView: View {
     }
     private func saveImportedLyrics(){
         guard let item=editingSong,let result=importedLyricResult(importedLyricText) else{importedLyricMessage=I18n.text("Invalid lyrics format");return}
-        state.selectManualLyrics(item,result:result,timed:result.hasTiming)
+        if !manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+            state.editMetadata(item,title:manualTitle,artist:manualArtist)
+        }
+        state.selectManualLyrics(item,result:result,timed:result.hasTiming,resetTiming:true)
+        showLyrics=true
         closeSongEditor()
     }
     private var manualLyricImportPanel:some View{
@@ -8352,10 +8370,12 @@ struct PlayerView: View {
                 if sharingLyrics{ProgressView().controlSize(.small)}
             }
             Spacer(minLength:4)
-            Button(I18n.text("Save")){
-                if let item=editingSong{state.editMetadata(item,title:manualTitle,artist:manualArtist)}
-                closeSongEditor()
-            }.disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            if editorTab != "import"{
+                Button(I18n.text("Save")){
+                    if let item=editingSong{state.editMetadata(item,title:manualTitle,artist:manualArtist)}
+                    closeSongEditor()
+                }.disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
             if editorTab=="lyrics"{
                 Button(I18n.text("Use lyrics")){
                     if let item=editingSong,let row=lyricResults.first(where:{$0.id==lyricSelectedID}){
@@ -8364,7 +8384,7 @@ struct PlayerView: View {
                     closeSongEditor()
                 }.buttonStyle(.borderedProminent).disabled(lyricSelectedID==nil)
             }else if editorTab=="import"{
-                Button(I18n.text("Use lyrics"),action:saveImportedLyrics)
+                Button(uiLanguage=="vi" ? "Lưu và sử dụng lời":"Save and use lyrics",action:saveImportedLyrics)
                     .buttonStyle(.borderedProminent)
                     .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
