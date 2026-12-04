@@ -272,6 +272,8 @@ sealed class Preferences {
  public double SlideshowSeconds{get;set;}=5;
  public double LyricFontSize{get;set;}=16;
  public double LyricLineSpacing{get;set;}=9;
+ public double? FullscreenLyricFontSize{get;set;}
+ public double? FullscreenLyricLineSpacing{get;set;}
  public bool LyricBold{get;set;}
  public bool LyricCentered{get;set;}
  public string LyricFontFamily{get;set;}="system";

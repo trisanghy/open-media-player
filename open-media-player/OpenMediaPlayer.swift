@@ -5991,7 +5991,7 @@ struct PlayerView: View {
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         showSleepTimer=false;showCastPicker=false;showTransportOptions=false
         expandedPlayer=true;showingTrackList=false
-        musicFullscreen=true;musicFullscreenWindow=window;musicControlsVisible=false
+        seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window;musicControlsVisible=false
         musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
         musicControlsIdle.mouse=NSEvent.mouseLocation
         musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
@@ -6232,12 +6232,29 @@ struct PlayerView: View {
     @OMPState private var showLyrics = true
     @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
     @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
+    @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
+    @AppStorage("media.fullscreenLyricLineSpacing") private var fullscreenLyricLineSpacing = -1.0
+    // Legacy values remain the windowed settings; seed both modes before editing.
+    private func seedFullscreenLyricTypography(){
+        if fullscreenLyricFontSize<12{fullscreenLyricFontSize=lyricFontSize}
+        if fullscreenLyricLineSpacing<0{fullscreenLyricLineSpacing=lyricLineSpacing}
+    }
+    private var activeLyricFontSize:Double{min(100,max(12,musicFullscreen && fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:lyricFontSize))}
+    private var activeLyricLineSpacing:Double{min(50,max(0,musicFullscreen && fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing))}
+    private func setActiveLyricFontSize(_ value:Double){
+        seedFullscreenLyricTypography()
+        if musicFullscreen{fullscreenLyricFontSize=min(100,max(12,value))}else{lyricFontSize=min(100,max(12,value))}
+    }
+    private func setActiveLyricLineSpacing(_ value:Double){
+        seedFullscreenLyricTypography()
+        if musicFullscreen{fullscreenLyricLineSpacing=min(50,max(0,value))}else{lyricLineSpacing=min(50,max(0,value))}
+    }
     @AppStorage("media.lyricBold") private var lyricBold=false
     @AppStorage("media.lyricCentered") private var lyricCentered=false
     @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
     @OMPState private var showLyricTypography=false
     private var lyricTypography:OMPLyricTypography{
-        OMPLyricTypography(size:min(100,max(12,lyricFontSize)),spacing:min(50,max(0,lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+        OMPLyricTypography(size:activeLyricFontSize,spacing:activeLyricLineSpacing,bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
     }
     private var lyricTypographyPanel:some View{lyricTypographyControls(standalone:true)}
     private func lyricTypographyControls(standalone:Bool)->some View{
@@ -6249,8 +6266,8 @@ struct PlayerView: View {
                 Text(I18n.text("Rounded font")).tag("rounded")
                 Text(I18n.text("Monospaced font")).tag("mono")
             }
-            HStack{Text(I18n.text("Font size"));Slider(value:$lyricFontSize,in:12...100,step:1);Text(String(Int(lyricFontSize))).monospacedDigit().frame(width:30)}
-            HStack{Text(I18n.text("Line spacing"));Slider(value:$lyricLineSpacing,in:0...50,step:1);Text(String(Int(lyricLineSpacing))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Font size"));Slider(value:Binding(get:{activeLyricFontSize},set:{setActiveLyricFontSize($0)}),in:12...100,step:1);Text(String(Int(activeLyricFontSize))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Line spacing"));Slider(value:Binding(get:{activeLyricLineSpacing},set:{setActiveLyricLineSpacing($0)}),in:0...50,step:1);Text(String(Int(activeLyricLineSpacing))).monospacedDigit().frame(width:30)}
             Toggle(I18n.text("Bold lyrics"),isOn:$lyricBold)
             Toggle(I18n.text("Center lyrics"),isOn:$lyricCentered)
             ScrollView(.vertical){
@@ -6262,7 +6279,7 @@ struct PlayerView: View {
                     .padding(10)
             }.frame(height:min(210,max(100,CGFloat(lyricTypography.size)*2.5+CGFloat(lyricTypography.spacing)+20)))
                 .background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
-            HStack{Button(I18n.text("Reset typography")){lyricFontSize=16;lyricLineSpacing=9;lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
+            HStack{Button(I18n.text("Reset typography")){setActiveLyricFontSize(16);setActiveLyricLineSpacing(9);lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
     }
     @OMPState private var expandedLyrics = false

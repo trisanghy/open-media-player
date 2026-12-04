@@ -1362,10 +1362,10 @@ sealed class MainWindow:Window {
   if(currentMode=="photo"){if(photoFocus)ExitPhotoFullscreen();else EnterPhotoFullscreen();return;}
   if(currentMode!="music"||windowRoot==null||mainTransport==null)return;
   musicPriorSide=sideCol.Width;musicPriorStyle=WindowStyle;musicPriorState=WindowState;
-  fullscreen=true;expandedPlayer=true;ResizeBrowser(false);sideCol.Width=new GridLength(0);
+  SeedFullscreenLyricTypography();fullscreen=true;expandedPlayer=true;ResizeBrowser(false);sideCol.Width=new GridLength(0);
   windowRoot.RowDefinitions[0].Height=new GridLength(0);windowRoot.RowDefinitions[2].Height=new GridLength(0);windowRoot.RowDefinitions[3].Height=new GridLength(0);
   Grid.SetRow(mainTransport,1);Panel.SetZIndex(mainTransport,50);mainTransport.VerticalAlignment=VerticalAlignment.Bottom;mainTransport.Height=88;
-  WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;WakeMusicToolbar();UpdateSpectrumLayout();musicIdleTimer.Start();
+  WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;WakeMusicToolbar();UpdateSpectrumLayout();ApplyLyricTypography();prefs.Save();musicIdleTimer.Start();
  }
  void WakeMusicToolbar(){if(!fullscreen)return;musicActivity=DateTime.UtcNow;SetMusicToolbar(true);}
  void SetMusicToolbar(bool visible){
@@ -1381,7 +1381,7 @@ sealed class MainWindow:Window {
   fullscreen=false;musicIdleTimer.Stop();musicToolbarVisible=false;windowRoot.Cursor=System.Windows.Input.Cursors.Arrow;
   mainTransport.BeginAnimation(UIElement.OpacityProperty,null);mainTransport.Visibility=Visibility.Visible;mainTransport.Opacity=1;mainTransport.IsHitTestVisible=true;mainTransport.Height=double.NaN;mainTransport.VerticalAlignment=VerticalAlignment.Stretch;
   Grid.SetRow(mainTransport,2);Panel.SetZIndex(mainTransport,0);sideCol.Width=musicPriorSide;windowRoot.RowDefinitions[0].Height=new GridLength(56);windowRoot.RowDefinitions[2].Height=new GridLength(98);windowRoot.RowDefinitions[3].Height=new GridLength(22);
-  WindowStyle=musicPriorStyle;WindowState=musicPriorState;UpdateSpectrumLayout();
+  WindowStyle=musicPriorStyle;WindowState=musicPriorState;UpdateSpectrumLayout();ApplyLyricTypography();
  }
  static string Time(long ms)=>TimeSpan.FromMilliseconds(Math.Max(0,ms)).ToString(@"hh\:mm\:ss");
  void Refresh(){UpdateCoverBackdrop();UpdateQuickControls();miniTitle.Text=current==null?I18n.T("Ready to play."):headline.Text;miniArtist.Text=artistLabel.Text;miniCover.Source=cover.Source;coverFallback.Visibility=cover.Source==null?Visibility.Visible:Visibility.Collapsed;UpdateSleepAndPower();UpdateTransportGlyphs();var playingIcon=slideshowTimer.IsEnabled?"stop":player.IsPlaying?"pause":"play";if(!Equals(transportPlay.Tag,playingIcon)){transportPlay.Tag=playingIcon;transportPlay.Content=Glyph(playingIcon,Brushes.White,21);}if(current==null)return;if(PollCast())return;if(castPosition is double cp&&player.IsPlaying&&player.IsSeekable&&player.Length>0){castPosition=null;if(cp<player.Length/1000.0-.5)player.Time=(long)(cp*1000);}var actualClock=player.Time/1000.0;var vlcState=player.State;var running=player.IsPlaying;if(vlcState==VLCState.Error&&SkipMissingLocal(current))return;if(vlcState==VLCState.Playing||vlcState==VLCState.Paused)ApplySubtitleTiming();
@@ -1419,18 +1419,29 @@ sealed class MainWindow:Window {
   lyricScrollFrame=(_,_)=>{var p=Math.Clamp(Stopwatch.GetElapsedTime(start).TotalMilliseconds/620,0,1);view.ScrollToVerticalOffset(from+(to-from)*(1-Math.Pow(1-p,3)));if(p>=1)CancelLyricScroll();};
   CompositionTarget.Rendering+=lyricScrollFrame;
  }
+ void SeedFullscreenLyricTypography(){
+  prefs.FullscreenLyricFontSize??=prefs.LyricFontSize;
+  prefs.FullscreenLyricLineSpacing??=prefs.LyricLineSpacing;
+ }
+ double ActiveLyricFontSize=>Math.Clamp(fullscreen?(prefs.FullscreenLyricFontSize??prefs.LyricFontSize):prefs.LyricFontSize,12,100);
+ double ActiveLyricLineSpacing=>Math.Clamp(fullscreen?(prefs.FullscreenLyricLineSpacing??prefs.LyricLineSpacing):prefs.LyricLineSpacing,0,50);
+ void SetActiveLyricTypography(double size,double spacing){
+  SeedFullscreenLyricTypography();
+  if(fullscreen){prefs.FullscreenLyricFontSize=size;prefs.FullscreenLyricLineSpacing=spacing;}
+  else{prefs.LyricFontSize=size;prefs.LyricLineSpacing=spacing;}
+ }
  FontFamily LyricFontFamily()=>new FontFamily(prefs.LyricFontFamily switch{"serif"=>"Georgia","rounded"=>"Segoe UI","mono"=>"Consolas",_=>"Segoe UI"});
- void StyleLyricText(TextBlock text){text.FontFamily=LyricFontFamily();text.FontSize=Math.Clamp(prefs.LyricFontSize,12,100);text.FontWeight=prefs.LyricBold?FontWeights.Bold:FontWeights.Medium;text.LineHeight=text.FontSize*1.25+Math.Clamp(prefs.LyricLineSpacing,0,50);text.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;text.TextAlignment=prefs.LyricCentered?TextAlignment.Center:TextAlignment.Left;text.TextWrapping=TextWrapping.Wrap;}
- void ApplyLyricTypography(){CancelLyricScroll();foreach(var item in lyricList.Items.OfType<ListBoxItem>()){if(item.Content is TextBlock text)StyleLyricText(text);if(item.Tag is int)item.Padding=new Thickness(12,5+Math.Clamp(prefs.LyricLineSpacing,0,50)*2/3,12,5+Math.Clamp(prefs.LyricLineSpacing,0,50)*2/3);}if(lastLyric>=0&&lastLyric<lyricList.Items.Count)lyricList.ScrollIntoView(lyricList.Items[lastLyric]);}
+ void StyleLyricText(TextBlock text){text.FontFamily=LyricFontFamily();text.FontSize=ActiveLyricFontSize;text.FontWeight=prefs.LyricBold?FontWeights.Bold:FontWeights.Medium;text.LineHeight=text.FontSize*1.25+ActiveLyricLineSpacing;text.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;text.TextAlignment=prefs.LyricCentered?TextAlignment.Center:TextAlignment.Left;text.TextWrapping=TextWrapping.Wrap;}
+ void ApplyLyricTypography(){CancelLyricScroll();foreach(var item in lyricList.Items.OfType<ListBoxItem>()){if(item.Content is TextBlock text)StyleLyricText(text);if(item.Tag is int)item.Padding=new Thickness(12,5+ActiveLyricLineSpacing*2/3,12,5+ActiveLyricLineSpacing*2/3);}if(lastLyric>=0&&lastLyric<lyricList.Items.Count)lyricList.ScrollIntoView(lyricList.Items[lastLyric]);}
  void ShowLyricTypography(){
   var pane=new StackPanel{Width=340};
   var family=new ComboBox{ItemsSource=new[]{("system","System font"),("serif","Serif font"),("rounded","Rounded font"),("mono","Monospaced font")}.Select(x=>new KeyValuePair<string,string>(x.Item1,I18n.T(x.Item2))),DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=prefs.LyricFontFamily};
-  var size=new Slider{Minimum=12,Maximum=100,Value=Math.Clamp(prefs.LyricFontSize,12,100),TickFrequency=1,IsSnapToTickEnabled=true};
-  var spacing=new Slider{Minimum=0,Maximum=50,Value=Math.Clamp(prefs.LyricLineSpacing,0,50),TickFrequency=1,IsSnapToTickEnabled=true};
+  var size=new Slider{Minimum=12,Maximum=100,Value=ActiveLyricFontSize,TickFrequency=1,IsSnapToTickEnabled=true};
+  var spacing=new Slider{Minimum=0,Maximum=50,Value=ActiveLyricLineSpacing,TickFrequency=1,IsSnapToTickEnabled=true};
   var bold=new CheckBox{Content=I18n.T("Bold lyrics"),IsChecked=prefs.LyricBold,Foreground=ink};var center=new CheckBox{Content=I18n.T("Center lyrics"),IsChecked=prefs.LyricCentered,Foreground=ink};
   var preview=new TextBlock{Text=I18n.T("Lyrics preview")+"\n"+I18n.T("Lyrics preview"),Margin=new Thickness(0,12,0,12)};
   var sizeLabel=new TextBlock();var spacingLabel=new TextBlock();
-  void Update(){prefs.LyricFontFamily=family.SelectedValue as string??"system";prefs.LyricFontSize=size.Value;prefs.LyricLineSpacing=spacing.Value;prefs.LyricBold=bold.IsChecked==true;prefs.LyricCentered=center.IsChecked==true;sizeLabel.Text=I18n.T("Font size")+" · "+size.Value.ToString("0");spacingLabel.Text=I18n.T("Line spacing")+" · "+spacing.Value.ToString("0");StyleLyricText(preview);ApplyLyricTypography();}
+  void Update(){prefs.LyricFontFamily=family.SelectedValue as string??"system";SetActiveLyricTypography(size.Value,spacing.Value);prefs.LyricBold=bold.IsChecked==true;prefs.LyricCentered=center.IsChecked==true;sizeLabel.Text=I18n.T("Font size")+" · "+size.Value.ToString("0");spacingLabel.Text=I18n.T("Line spacing")+" · "+spacing.Value.ToString("0");StyleLyricText(preview);ApplyLyricTypography();}
   pane.Children.Add(new TextBlock{Text=I18n.T("Font style")});pane.Children.Add(family);pane.Children.Add(sizeLabel);pane.Children.Add(size);pane.Children.Add(spacingLabel);pane.Children.Add(spacing);pane.Children.Add(bold);pane.Children.Add(center);pane.Children.Add(new ScrollViewer{Content=preview,MaxHeight=210,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
   family.SelectionChanged+=(_,_)=>Update();size.ValueChanged+=(_,_)=>Update();spacing.ValueChanged+=(_,_)=>Update();bold.Checked+=(_,_)=>Update();bold.Unchecked+=(_,_)=>Update();center.Checked+=(_,_)=>Update();center.Unchecked+=(_,_)=>Update();
   pane.Children.Add(B("Reset typography",()=>{family.SelectedValue="system";size.Value=16;spacing.Value=9;bold.IsChecked=false;center.IsChecked=false;Update();}));Update();Dialog("Lyrics typography",pane);prefs.Save();
