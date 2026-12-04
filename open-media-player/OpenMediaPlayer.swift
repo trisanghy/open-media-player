@@ -1731,14 +1731,42 @@ final class PlayerState: ObservableObject {
     }
     private var startupRestored=false
     @Published private(set) var externalOpenRevision=0
+    @Published private(set) var externalFolderEntries:[MediaEntry]=[]{didSet{libraryRevision &+= 1}}
+    private var externalFolderScan:Task<Void,Never>?
+    private func clearExternalFolder(){
+        externalFolderScan?.cancel();externalFolderScan=nil
+        if !externalFolderEntries.isEmpty{externalFolderEntries=[]}
+    }
+    var nowPlayingEntries:[MediaEntry]{
+        if let current,externalFolderEntries.contains(where:{$0.id==current.id}){return externalFolderEntries}
+        return items
+    }
     func openExternalFiles(_ urls:[URL]){
         let files=OMPExternalOpen.files(urls)
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
         startupRestored=true
         stopSlideshow()
-        add(files,playFirst:true)
+        clearExternalFolder()
+        guard let firstURL=files.first,MediaKind.classify(firstURL) != .playlists else{
+            add(files,playFirst:true);externalOpenRevision &+= 1;return
+        }
+        let selected=files.filter{MediaKind.classify($0) != .playlists}.map{MediaEntry(url:$0)}
+        guard let first=selected.first else{return}
+        externalFolderEntries=selected
+        setPlaybackList(selected,for:first)
+        enqueue(selected);load(first)
         externalOpenRevision &+= 1
+        externalFolderScan=Task{[weak self] in
+            let urls=await Task.detached(priority:.utility){OMPExternalOpen.siblings(files)}.value
+            guard !Task.isCancelled,let self,
+                  let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
+            let rows=urls.map{MediaEntry(url:$0)}
+            guard !rows.isEmpty else{return}
+            self.externalFolderEntries=rows
+            self.setPlaybackList(rows,for:current)
+            self.enqueue(rows)
+        }
     }
     func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
         guard !startupRestored,ProcessInfo.processInfo.environment["CI"] != "true",current==nil else{return false}
@@ -2707,6 +2735,7 @@ final class PlayerState: ObservableObject {
         if panel.runModal() == .OK { add(panel.urls) }
     }
     func add(_ urls: [URL],playFirst:Bool=true) {
+        if playFirst{clearExternalFolder()}
         var added: [MediaEntry] = []
         for url in urls {
             if !url.isFileURL {addURL(url.absoluteString,playFirst:playFirst);continue}
@@ -3130,6 +3159,7 @@ final class PlayerState: ObservableObject {
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.update(self)}
     }
     func select(_ item: MediaEntry,context:[MediaEntry]? = nil,mixed:Bool=false) {
+        if !externalFolderEntries.contains(where:{$0.id==item.id}){clearExternalFolder()}
         if item.kind == .playlists && item.url.isFileURL { add([item.url]); return }
         stopSlideshow()
         setPlaybackList(context ?? (library+items),for:item,mixed:mixed)
@@ -7748,7 +7778,7 @@ struct PlayerView: View {
         if key==fileFacts.visibleKey{return fileFacts.visible}
         let entries:[MediaEntry]
         switch section {
-        case "queue" where state.current != nil:entries=state.items
+        case "queue" where state.current != nil:entries=state.nowPlayingEntries
         case "recent":entries=state.history
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)}
         case "playlists","streams":return managementRows
@@ -7850,7 +7880,7 @@ struct PlayerView: View {
     private func revealExternalMedia(){
         guard state.current != nil else{return}
         rememberLibraryReturn()
-        cancelMediaSwipe();resetMediaViewport();defaultPrompt=false
+        cancelMediaSwipe();resetMediaViewport();defaultPrompt=false;query=""
         expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";savedListID=nil;sourceID="";channelGroup="";clearMediaSelection()
         if let window=playerHostWindow ?? NSApp.mainWindow{window.makeKeyAndOrderFront(nil)}
     }
