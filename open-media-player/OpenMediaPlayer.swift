@@ -6844,11 +6844,11 @@ struct PlayerView: View {
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
     private var visible: [MediaEntry] {
-        let key=[String(state.libraryRevision),section,mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
+        let key=[String(state.libraryRevision),section,state.current == nil ? "idle":"active",mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
         if key==fileFacts.visibleKey{return fileFacts.visible}
         let entries:[MediaEntry]
         switch section {
-        case "queue":entries=state.items
+        case "queue" where state.current != nil:entries=state.items
         case "recent":entries=state.history
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)}
         case "playlists","streams":return managementRows
@@ -9678,7 +9678,14 @@ struct PlayerView: View {
             restoringSession=true
             state.restoreSession()
             section=sections.contains(savedSection) ? savedSection:"home"
-            mediaFilter=savedFilter;folderFilter=savedFolder;expandedPlayer=savedExpanded && state.current != nil
+            if section=="queue",state.current==nil{
+                // An idle restored player uses the same full library as Home,
+                // never a stale last-played IPTV queue or folder.
+                mediaFilter="all";folderFilter="";expandedPlayer=false
+                fileFacts.visibleKey=""
+            }else{
+                mediaFilter=savedFilter;folderFilter=savedFolder;expandedPlayer=savedExpanded && state.current != nil
+            }
             await Task.yield()
             restoringSession=false
             if installed,!defaultPromptShown,!state.slideshowRunning{
@@ -9855,7 +9862,14 @@ struct PlayerView: View {
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
             if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
         }
-        .onChange(of:state.current == nil){empty in if !empty && !restoringSession{rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
+        .onChange(of:state.current == nil){empty in
+            fileFacts.visibleKey=""
+            if empty && section=="queue" && !restoringSession{
+                expandedPlayer=false;mediaFilter="all";folderFilter="";clearMediaSelection()
+            }else if !empty && !restoringSession{
+                rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
+            }
+        }
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }

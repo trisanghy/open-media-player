@@ -414,6 +414,7 @@ sealed class MainWindow:Window {
  void RestoreLibraryView(){
   section=sections.Contains(prefs.LastSection)?prefs.LastSection:"Home";
   mediaFilter=prefs.LastMediaFilter;folderFilter=prefs.LastFolderFilter;expandedPlayer=prefs.LastExpandedPlayer&&current!=null;
+  if(section=="Now playing"&&current==null){mediaFilter="All media";folderFilter="";sourceScope="";expandedPlayer=false;}
   restoreLibraryAnchorPending=!string.IsNullOrEmpty(prefs.LastLibraryAnchor);Render();ResizeBrowser(false);
  }
  void RestoreLibraryAnchor(){
@@ -948,7 +949,7 @@ sealed class MainWindow:Window {
   if(showingTrackList)RenderTrackList();
   foreach(var pair in navButtons)pair.Value.Background=pair.Key==section?selectionAccent:Brushes.Transparent;
   foreach(var pair in filters)pair.Value.Background=pair.Key==mediaFilter?accent:softAccent;
-  IEnumerable<Entry> visible=section switch{"Now playing"=>queue,"Recently played"=>history,"Favorites"=>library.Concat(queue).Where(x=>prefs.Favorites.Contains(x.Location)),"IPTV / Streams"=>EnabledSources().SelectMany(s=>s.Entries).Concat(library.Where(x=>x.Kind=="IPTV / Streams"&&x.Uri.IsFile&&sourceScope.Length==0&&folderFilter.Length==0&& !prefs.StreamSources.Any(s=>s.Entries.Any(e=>e.Location==x.Location)))),"Playlists"=>library.Concat(queue).Where(x=>x.Kind==section),_=>library.Concat(queue).Concat(EnabledSources().SelectMany(s=>s.Entries)).Where(e=>e.Kind!="IPTV / Streams"||SourceAccepted(e))};
+  IEnumerable<Entry> visible=section switch{"Now playing" when current!=null=>queue,"Recently played"=>history,"Favorites"=>library.Concat(queue).Where(x=>prefs.Favorites.Contains(x.Location)),"IPTV / Streams"=>EnabledSources().SelectMany(s=>s.Entries).Concat(library.Where(x=>x.Kind=="IPTV / Streams"&&x.Uri.IsFile&&sourceScope.Length==0&&folderFilter.Length==0&& !prefs.StreamSources.Any(s=>s.Entries.Any(e=>e.Location==x.Location)))),"Playlists"=>library.Concat(queue).Where(x=>x.Kind==section),_=>library.Concat(queue).Concat(EnabledSources().SelectMany(s=>s.Entries)).Where(e=>e.Kind!="IPTV / Streams"||SourceAccepted(e))};
   var ranks=new Dictionary<string,int>();var query=search.Text;
   var filtered=visible.DistinctBy(x=>x.Location).Where(x=>{
    if(!(mediaFilter=="All media"||x.Kind==mediaFilter)||!MediaVisible(x)||!InsideFolder(x))return false;
