@@ -1446,12 +1446,85 @@ final class PlayerState: ObservableObject {
     }()
     private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.userInitiated)
     private var photoDecodePending=Set<String>()
+    private var photoKeyboardTarget:MediaEntry?
+    private(set) var photoKeyboardPresentedID:String?
+    private var photoKeyboardPending:MediaEntry?
+    private var photoKeyboardBusy=false
+    private var photoKeyboardEpoch=UUID()
+    private let photoForegroundQueue=DispatchQueue(label:"omp.photo.visible",qos:.userInitiated)
+    private let photoFullQueue=DispatchQueue(label:"omp.photo.full",qos:.utility)
+    private var photoFullTimer:Timer?
+    private var photoFullBusy=false
+    private var photoFullPending:MediaEntry?
+    private static func decodedPhoto(_ url:URL,maxPixel:Int?)->NSImage?{
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return NSImage(contentsOf:url)}
+        let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any]
+        let width=props?[kCGImagePropertyPixelWidth as String] as? Int ?? 0
+        let height=props?[kCGImagePropertyPixelHeight as String] as? Int ?? 0
+        let limit=maxPixel ?? max(width,height)
+        guard limit>0 else{return NSImage(contentsOf:url)}
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCacheImmediately:true]
+        if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
+        return NSImage(contentsOf:url)
+    }
+    private func cancelKeyboardPhotos(){
+        photoKeyboardEpoch=UUID();photoKeyboardTarget=nil;photoKeyboardPresentedID=nil;photoKeyboardPending=nil
+        photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
+    }
+    private func displayKeyboardPhoto(_ item:MediaEntry,image:NSImage){
+        guard current?.kind == .photos,photoKeyboardTarget?.id==item.id else{return}
+        photoKeyboardPresentedID=item.id
+        photo=image;current=item
+        if status != "Photo"{status="Photo"}
+        notePhotoInteraction()
+        scheduleFullKeyboardPhoto(item)
+    }
+    private func runKeyboardPhotoDecode(){
+        guard !photoKeyboardBusy,let item=photoKeyboardPending else{return}
+        photoKeyboardPending=nil;photoKeyboardBusy=true
+        let epoch=photoKeyboardEpoch
+        photoForegroundQueue.async{[weak self] in
+            let image=Self.decodedPhoto(item.url,maxPixel:1600)
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.photoKeyboardBusy=false
+                if let image{
+                    self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:1600*1600*4)
+                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{self.displayKeyboardPhoto(item,image:image)}
+                }else if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{
+                    self.photoKeyboardTarget=nil;self.status="Cannot open image";self.notePhotoInteraction()
+                }
+                self.runKeyboardPhotoDecode()
+            }
+        }
+    }
+    private func scheduleFullKeyboardPhoto(_ item:MediaEntry){
+        photoFullTimer?.invalidate();photoFullPending=nil
+        let timer=Timer(timeInterval:0.30,repeats:false){[weak self] _ in
+            guard let self,self.current?.id==item.id,self.photoKeyboardTarget?.id==item.id else{return}
+            self.photoFullTimer=nil;self.photoFullPending=item;self.runFullKeyboardPhoto()
+        }
+        photoFullTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func runFullKeyboardPhoto(){
+        guard !photoFullBusy,let item=photoFullPending else{return}
+        photoFullPending=nil;photoFullBusy=true
+        let epoch=photoKeyboardEpoch
+        photoFullQueue.async{[weak self] in
+            let full=Self.decodedPhoto(item.url,maxPixel:nil)
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return};self.photoFullBusy=false
+                if self.photoKeyboardEpoch==epoch,self.current?.id==item.id,self.photoKeyboardTarget?.id==item.id,let full{self.photo=full}
+                self.runFullKeyboardPhoto()
+            }
+        }
+    }
     func notePhotoInteraction(){
         guard current?.kind == .photos else{return}
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil
-        guard let item=current,photo != nil,item.id != lastRecordedPhotoID else{return}
+        guard let item=current,photo != nil,item.id != lastRecordedPhotoID,photoKeyboardTarget==nil || photoKeyboardTarget?.id==item.id else{return}
         let timer=Timer(timeInterval:3,repeats:false){[weak self] _ in
-            guard let self,self.current?.id==item.id,self.photo != nil else{return}
+            guard let self,self.current?.id==item.id,self.photo != nil,self.photoKeyboardTarget==nil || self.photoKeyboardTarget?.id==item.id else{return}
             self.photoHistoryTimer=nil
             self.lastRecordedPhotoID=item.id
             self.history.removeAll{$0.id==item.id};self.history.insert(item,at:0)
@@ -1468,13 +1541,13 @@ final class PlayerState: ObservableObject {
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil;lastRecordedPhotoID=nil
     }
     private func photoImage(_ item:MediaEntry)->NSImage?{
-        photoDecodeCache.object(forKey:item.id as NSString) ?? NSImage(contentsOf:item.url)
+        NSImage(contentsOf:item.url)
     }
     private func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
         guard item.kind == .photos,!slideshowRunning else{return}
         let rows=navigationList(item).filter{$0.kind == .photos}
         guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
-        for offset in [direction,-direction,direction*2]{
+        for offset in [direction,direction*2,-direction,direction*3]{
             var i=index+offset
             if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
             let target=rows[i],key=target.id
@@ -1482,18 +1555,10 @@ final class PlayerState: ObservableObject {
                   photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{continue}
             let url=target.url
             photoDecodeQueue.async{[weak self] in
-                var decoded:CGImage?
-                if let source=CGImageSourceCreateWithURL(url as CFURL,nil),
-                   let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
-                   let width=props[kCGImagePropertyPixelWidth as String] as? Int,
-                   let height=props[kCGImagePropertyPixelHeight as String] as? Int,
-                   width>0,height>0,Double(width)*Double(height)<=24_000_000 {
-                    let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:max(width,height),kCGImageSourceShouldCacheImmediately:true]
-                    decoded=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
-                }
+                let decoded=Self.decodedPhoto(url,maxPixel:1600)
                 DispatchQueue.main.async{[weak self] in
                     guard let self else{return};self.photoDecodePending.remove(key)
-                    if let image=decoded{self.photoDecodeCache.setObject(NSImage(cgImage:image,size:.zero),forKey:key as NSString,cost:image.bytesPerRow*image.height)}
+                    if let image=decoded{self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:1600*1600*4)}
                 }
             }
         }
@@ -2012,7 +2077,7 @@ final class PlayerState: ObservableObject {
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
     }
-    deinit { photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         guard current != nil else{return}
@@ -2554,6 +2619,7 @@ final class PlayerState: ObservableObject {
         loadNow(item,restartFromBeginning:true)
     }
     private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false){
+        cancelKeyboardPhotos()
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
         guard item.kind != .streams || sourceVisibility.allows(item) else{return}
         if Self.confirmedMissing(item){
@@ -3037,15 +3103,23 @@ final class PlayerState: ObservableObject {
     func stepPhotoFromKeyboard(_ direction:Int){
         guard let current,current.kind == .photos else{return}
         if slideshowRunning{stepSlideshow(direction);return}
+        let cursor=photoKeyboardTarget ?? current
         let rows=navigationList(current).filter{$0.kind == .photos}
-        guard rows.count>1,let index=rows.firstIndex(where:{$0.id==current.id}) else{return}
+        guard rows.count>1,let index=rows.firstIndex(where:{$0.id==cursor.id}) else{return}
         var next=index+(direction<0 ? -1:1)
         if !rows.indices.contains(next){guard repeatMode == .all else{return};next=direction<0 ? rows.count-1:0}
         let target=rows[next]
-        guard target.id != current.id else{return}
-        if !items.contains(where:{$0.id==target.id}){enqueue([target])}
-        load(target)
-        if self.current?.id==target.id{warmPhotoNeighbors(target,direction:direction<0 ? -1:1)}
+        guard target.id != cursor.id else{return}
+        if castPhotoMode || !target.url.isFileURL{load(target);return}
+        photoHistoryTimer?.invalidate();photoHistoryTimer=nil
+        photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
+        photoKeyboardEpoch=UUID();photoKeyboardTarget=target;photoKeyboardPending=nil
+        if let image=photoDecodeCache.object(forKey:target.id as NSString){
+            displayKeyboardPhoto(target,image:image)
+        }else{
+            photoKeyboardPending=target;runKeyboardPhotoDecode()
+        }
+        warmPhotoNeighbors(target,direction:direction<0 ? -1:1)
     }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
@@ -3071,7 +3145,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -7193,7 +7267,11 @@ struct PlayerView: View {
         func cancel(){
             timers.values.forEach{$0.invalidate()};timers.removeAll();presses.removeAll()
         }
-        func mediaChanged(to id:String?){
+        func mediaChanged(to id:String?,keyboardPhoto:Bool=false){
+            if let id,keyboardPhoto{
+                for code in Array(presses.keys){if var press=presses[code],press.photo{press.mediaID=id;presses[code]=press}}
+                return
+            }
             // A photo hold changes the current ID itself. Keep that hold alive,
             // but cancel when another control opens an unrelated item.
             if let id,presses.values.contains(where:{$0.photo && $0.mediaID==id}){return}
@@ -7223,8 +7301,7 @@ struct PlayerView: View {
             let timer=Timer(timeInterval:0.085,repeats:true){[weak session] timer in
                 guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
                 guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
-                      !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos,
-                      state.current?.id==press.mediaID else{_ = session.release(code);return}
+                      !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos else{_ = session.release(code);return}
                 stepHeldPhoto(code,session:session)
             }
             timer.fireDate=Date().addingTimeInterval(0.22)
@@ -9597,7 +9674,7 @@ struct PlayerView: View {
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
-         .onChange(of:state.current?.id){id in arrowPlayback.mediaChanged(to:id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+         .onChange(of:state.current?.id){id in arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
