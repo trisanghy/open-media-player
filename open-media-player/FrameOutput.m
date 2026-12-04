@@ -201,8 +201,11 @@ static void Display(void *opaque,void *picture) {
         dispatch_async(dispatch_get_main_queue(), ^{
             @synchronized(view) {
                 if (view.generation==generation) {
-                    if (view.attached && image && view.window && !view.hidden) {
+                    if (view.attached && image && view.window && !view.hidden && view.bounds.size.width>1 && view.bounds.size.height>1) {
+                        [CATransaction begin];
+                        [CATransaction setDisableActions:YES];
                         view.layer.contents=(__bridge id)image;
+                        [CATransaction commit];
                         view.frameCount++;
                     }
                     view.pendingFrame=NO;

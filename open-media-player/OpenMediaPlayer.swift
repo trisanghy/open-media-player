@@ -1694,13 +1694,18 @@ final class PlayerState: ObservableObject {
     weak var mainVideoContainer:OMPVideoContainer?
     var videoHostInPiP=false
     private var videoSurfaceGeneration=UUID()
+    private weak var connectedVideoWindow:NSWindow?
+    private weak var connectedVideoParent:NSView?
     func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false){
         guard !casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
+        guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
+        let moved=afterWindowMove || connectedVideoWindow !== window || connectedVideoParent !== parent
+        connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
-        host.needsLayout=true;host.layoutSubtreeIfNeeded()
-        host.native.needsDisplay=true;host.frames.needsDisplay=true
+        host.syncVideoSurface()
+        if moved{host.invalidateSizing()}
         if useFrameOutput{startVideoIfReady();return}
-        if afterWindowMove{
+        if moved{
             // libVLC's macOS output can retain the former NSWindow even though
             // the drawable NSView itself did not change.
             player.drawable=nil;player.drawable=host.native
@@ -1710,7 +1715,7 @@ final class PlayerState: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host] in
                 guard let self,let host,self.videoSurfaceGeneration==generation,
                       self.playbackGeneration==playback,self.videoHost === host,
-                      host.window != nil,!self.useFrameOutput else{return}
+                      host.window === self.connectedVideoWindow,host.superview === self.connectedVideoParent,!self.useFrameOutput else{return}
                 self.player.drawable=host.native
                 // Recreate only the native video output. Keep the audio decoder,
                 // playback position, subtitles and current media untouched.
@@ -3159,8 +3164,21 @@ final class OMPVideoHost: NSView {
         layer.setAffineTransform(transform)
         CATransaction.commit()
     }
-    func invalidateSizing(){lastSizing="";needsLayout=true;applySizingIfNeeded()}
-    override func layout(){super.layout();applySizingIfNeeded();applyViewportTransform()}
+    func invalidateSizing(){lastSizing="";viewportKey="";needsLayout=true;applySizingIfNeeded()}
+    func syncVideoSurface(){
+        guard bounds.width>1,bounds.height>1 else{return}
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        for view in [native as NSView,frames as NSView]{
+            if view.superview !== self{view.removeFromSuperview();addSubview(view)}
+            if view.frame != bounds{view.frame=bounds}
+            view.needsDisplay=true
+        }
+        if native.isHidden != !nativeOutput{native.isHidden = !nativeOutput}
+        if frames.isHidden != nativeOutput{frames.isHidden=nativeOutput}
+        CATransaction.commit()
+    }
+    override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey="";needsLayout=true;syncVideoSurface()}
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         let key=sizingMode+"|"+String(Int(bounds.width))+":"+String(Int(bounds.height))+"|"+String(nativeOutput)+"|"+String(player.hasVideoOut)+"|"+String(describing:player.media)
@@ -3191,9 +3209,18 @@ final class OMPVideoContainer:NSView{
     func restoreHost(){
         if host.superview !== self{
             host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
-            host.frame=bounds;host.autoresizingMask=[.width,.height];addSubview(host)
+            host.autoresizingMask=[.width,.height];addSubview(host)
         }
-        needsLayout=true;layoutSubtreeIfNeeded()
+        if host.frame != bounds{host.frame=bounds}
+        host.syncVideoSurface()
+        needsLayout=true
+    }
+    override func layout(){
+        super.layout()
+        if host.superview === self{
+            if host.frame != bounds{host.frame=bounds}
+            host.syncVideoSurface()
+        }
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
 }
@@ -3218,8 +3245,9 @@ struct NativeVideo: NSViewRepresentable {
         host.native.isHidden=state.useFrameOutput
         host.frames.isHidden = !state.useFrameOutput
         if !state.videoHostInPiP{host.setViewportTransform(viewport)}
-        DispatchQueue.main.async{[weak host] in
-            guard let host,state.videoHost === host else{return}
+        DispatchQueue.main.async{[weak host,weak container] in
+            guard let host,let container,state.videoHost === host,state.mainVideoContainer === container else{return}
+            if !state.videoHostInPiP{container.restoreHost()}
             state.reconnectVideoSurface(host)
         }
     }
@@ -3318,7 +3346,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         hoverTimer=hover;RunLoop.main.add(hover,forMode:.common)
         floating.orderFrontRegardless()
         host.needsLayout=true
-        state.reconnectVideoSurface(host)
+        state.reconnectVideoSurface(host,afterWindowMove:true)
         return true
     }
     func close(returnToMain:Bool=false){
@@ -9214,6 +9242,13 @@ struct PlayerView: View {
             // Search the whole library without interrupting the media already playing.
             if section != "home" || expandedPlayer || mediaFilter != "all" || !folderFilter.isEmpty{
                 changeSection("home")
+            }
+        }
+        .onChange(of:browsing){isBrowsing in
+            guard !isBrowsing,isVideo,!state.videoHostInPiP else{return}
+            DispatchQueue.main.async{
+                guard let host=state.videoHost,let container=state.mainVideoContainer,!state.videoHostInPiP else{return}
+                container.restoreHost();state.reconnectVideoSurface(host,afterWindowMove:true)
             }
         }
         .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.visibleKey=""}}
