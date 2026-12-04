@@ -7518,7 +7518,7 @@ struct PlayerView: View {
         let offset=imported ? 0:state.lyricOffset
         let synced=OMPLyricExport.lrc(rows,offset:offset)
         let plain=OMPLyricExport.plain(rows,"")
-        guard !title.isEmpty,!artist.isEmpty,rows.count>=2,!plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,rows.allSatisfy({$0.time.isFinite && $0.time<=state.duration+0.5}),synced.utf8.count<=240*1024 else{
+        guard !title.isEmpty,!artist.isEmpty,rows.count>=2,!plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}),synced.utf8.count<=240*1024 else{
             let alert=NSAlert();alert.messageText=vi ? "Cần lời LRC hợp lệ, tên bài và ca sĩ":"Valid synced lyrics, title and artist required";alert.runModal();return
         }
         let confirm=NSAlert()
@@ -7529,7 +7529,7 @@ struct PlayerView: View {
         confirm.accessoryView=album
         confirm.addButton(withTitle:vi ? "Xác nhận chia sẻ":"Confirm sharing")
         confirm.addButton(withTitle:I18n.text("Cancel"))
-        guard confirm.runModal()==.alertFirstButtonReturn else{return}
+        guard confirm.runModal() == .alertFirstButtonReturn else{return}
         let payload=OMPLyricsCommunity.Payload(trackName:title,artistName:artist,albumName:album.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),duration:state.duration,plainLyrics:plain,syncedLyrics:synced)
         sharingLyrics=true
         Task { @MainActor in
