@@ -128,6 +128,9 @@ static class Library {
  public static bool Hls(string text)=>text.Split('\n').Any(x=>x.Trim().StartsWith("#EXT-X-",StringComparison.OrdinalIgnoreCase));
  public static List<Entry> Parse(string text,Uri origin) {
   if(Hls(text))return new();
+  var first=text.Trim().TrimStart('\uFEFF');
+  if(first.StartsWith('<')||first.StartsWith('{')||first.StartsWith('['))return new();
+  bool hasHeader=first.StartsWith("#EXTM3U",StringComparison.OrdinalIgnoreCase);
   var result=new List<Entry>();var seen=new HashSet<string>();string title="",group="";
   foreach(var line in text.Split('\n')){
    var s=line.Trim().TrimStart('\uFEFF');if(s.StartsWith("#EXTINF:",StringComparison.OrdinalIgnoreCase)){
@@ -136,6 +139,7 @@ static class Library {
    }
    if(s.StartsWith("#EXTGRP:",StringComparison.OrdinalIgnoreCase)){group=s[8..];continue;}
    if(s.Length==0||s.StartsWith('#'))continue;
+   if(!hasHeader&&!origin.IsFile&&(!Uri.TryCreate(s,UriKind.Absolute,out var absolute)||!Network(absolute))){title=group="";continue;}
    if(Uri.TryCreate(origin,s,out var u)&&(Network(u)||(origin.IsFile&&u.IsFile))&&Entry.KindOf(u)!="Playlists"&&seen.Add(u.AbsoluteUri))result.Add(Entry.From(u,title,group));
    title=group="";if(result.Count>=30000)break;
   }return result;

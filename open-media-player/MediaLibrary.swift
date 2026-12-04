@@ -504,6 +504,11 @@ enum LibraryTools {
     static func isHLS(_ text: String) -> Bool { text.components(separatedBy:.newlines).contains { $0.trimmingCharacters(in:.whitespaces).uppercased().hasPrefix("#EXT-X-") } }
     static func parse(_ text: String, base: URL, limit: Int = maximum) -> [MediaEntry] {
         guard !isHLS(text) else{return []}
+        let first=text.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
+        // Reject HTML login/error pages and JSON API responses rather than
+        // turning their text into relative channel URLs.
+        guard !first.hasPrefix("<"),!first.hasPrefix("{"),!first.hasPrefix("[") else{return []}
+        let hasHeader=first.uppercased().hasPrefix("#EXTM3U")
         var result: [MediaEntry] = []; var seen = Set<String>(); var title: String?; var group: String?
         for line in text.components(separatedBy:.newlines) {
             let raw = line.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
@@ -519,6 +524,9 @@ enum LibraryTools {
             if raw.uppercased().hasPrefix("#EXTGRP:") { group=String(raw.dropFirst(8)); continue }
             if raw.isEmpty || raw.hasPrefix("#") { continue }
             defer { title=nil; group=nil }
+            if !hasHeader && !base.isFileURL{
+                guard let absolute=URL(string:raw),networkURL(absolute) else{continue}
+            }
             let candidate: URL?
             if let u=URL(string:raw), u.scheme != nil { candidate=u }
             else if base.isFileURL { candidate=URL(fileURLWithPath:raw,relativeTo:base.deletingLastPathComponent()).standardizedFileURL }

@@ -555,7 +555,8 @@
       "Copied": "Copied",
       "Enable debug logging": "Enable debug logging",
       "I agree to the usage terms": "I agree to the usage terms",
-      "Clear filters": "Clear filters"
+      "Clear filters": "Clear filters",
+      "Cannot read playlist": "Cannot read playlist"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1097,7 +1098,8 @@
       "Copied": "Đã sao chép",
       "Enable debug logging": "Bật ghi log gỡ lỗi",
       "I agree to the usage terms": "Tôi đồng ý với điều khoản sử dụng",
-      "Clear filters": "Xóa bộ lọc"
+      "Clear filters": "Xóa bộ lọc",
+      "Cannot read playlist": "Không thể đọc danh sách phát"
     },
     "es": {
       "Ready": "Listo",
@@ -1135,7 +1137,8 @@
       "Copied": "Copiado",
       "Enable debug logging": "Activar registro de depuración",
       "I agree to the usage terms": "Acepto las condiciones de uso",
-      "Clear filters": "Borrar filtros"
+      "Clear filters": "Borrar filtros",
+      "Cannot read playlist": "No se puede leer la lista"
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1173,7 +1176,8 @@
       "Copied": "Copiado",
       "Enable debug logging": "Ativar registro de depuração",
       "I agree to the usage terms": "Aceito os termos de uso",
-      "Clear filters": "Limpar filtros"
+      "Clear filters": "Limpar filtros",
+      "Cannot read playlist": "Não foi possível ler a lista"
     },
     "zh-CN": {
       "Ready": "就绪",
@@ -1211,7 +1215,8 @@
       "Copied": "已复制",
       "Enable debug logging": "启用调试日志",
       "I agree to the usage terms": "我同意使用条款",
-      "Clear filters": "清除筛选"
+      "Clear filters": "清除筛选",
+      "Cannot read playlist": "无法读取播放列表"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1249,7 +1254,8 @@
       "Copied": "คัดลอกแล้ว",
       "Enable debug logging": "เปิดบันทึกดีบัก",
       "I agree to the usage terms": "ฉันยอมรับข้อกำหนดการใช้งาน",
-      "Clear filters": "ล้างตัวกรอง"
+      "Clear filters": "ล้างตัวกรอง",
+      "Cannot read playlist": "ไม่สามารถอ่านเพลย์ลิสต์"
     },
     "lo": {
       "Ready": "ພ້ອມ",
@@ -1287,7 +1293,8 @@
       "Copied": "ຄັດລອກແລ້ວ",
       "Enable debug logging": "ເປີດບັນທຶກດີບັກ",
       "I agree to the usage terms": "ຂ້ອຍຍອມຮັບເງື່ອນໄຂ",
-      "Clear filters": "ລ້າງຕົວກອງ"
+      "Clear filters": "ລ້າງຕົວກອງ",
+      "Cannot read playlist": "ອ່ານລາຍການຫຼິ້ນບໍ່ໄດ້"
     },
     "km": {
       "Ready": "រួចរាល់",
@@ -1325,7 +1332,8 @@
       "Copied": "បានចម្លង",
       "Enable debug logging": "បើកកំណត់ហេតុបំបាត់កំហុស",
       "I agree to the usage terms": "ខ្ញុំយល់ព្រមលក្ខខណ្ឌប្រើប្រាស់",
-      "Clear filters": "សម្អាតតម្រង"
+      "Clear filters": "សម្អាតតម្រង",
+      "Cannot read playlist": "មិនអាចអានបញ្ជីចាក់បាន"
     }
   }
 }

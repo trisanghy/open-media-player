@@ -33,6 +33,8 @@ static class Program {
    var playlist=Library.Parse("#EXTM3U\n#EXTINF:-1 group-title=\"News\",VTV\nhttps://example.com/live\nhttps://example.com/live\na.mkv",new Uri(Path.Combine(root,"d.m3u")));
    if(playlist.Count!=2||playlist[0].Group!="News"||!playlist[1].Uri.IsFile)throw new Exception("M3U");
    if(!Library.Hls("#EXTM3U\n#EXT-X-TARGETDURATION:6"))throw new Exception("HLS");
+   var endpoint=new Uri("https://example.com/get");
+   if(Library.Parse("<html>Login required</html>",endpoint).Count!=0||Library.Parse("{\"error\":\"unauthorized\"}",endpoint).Count!=0||Library.Parse("#EXTM3U\n#EXTINF:-1,Test\nrelative.ts",endpoint).Count!=1||Library.Parse("https://example.com/live",endpoint).Count!=1)throw new Exception("Remote IPTV playlist validation");
    var lyrics=Library.Lrc("[offset:500]\n[00:01.50][00:03.00]Test");if(lyrics.Count!=2||lyrics[0].Seconds!=2)throw new Exception("Lyrics");
    if(Library.ExportLyrics(lyrics,"",true,.5)!="[00:01.50]Test\n[00:03.00]Test"||Library.ExportLyrics(lyrics,"",false)!="Test\nTest"||Library.ExportLyrics(Array.Empty<Lyric>(),"Plain words",false)!="Plain words")throw new Exception("Lyrics export");
    var credited=Library.CreditedLyrics("Plain words",false);
@@ -1026,7 +1028,7 @@ sealed class MainWindow:Window {
   var dialog=new Window{Title=I18n.T("Manage IPTV sources"),Owner=this,Width=610,Height=440,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=panel,Foreground=ink};
   var dock=new DockPanel{Margin=new Thickness(12)};dialog.Content=dock;
   var top=new StackPanel();DockPanel.SetDock(top,Dock.Top);dock.Children.Add(top);var urlBox=new TextBox{Margin=new Thickness(4)};top.Children.Add(urlBox);
-  var buttons=new StackPanel{Orientation=Orientation.Horizontal};top.Children.Add(buttons);
+  var buttons=new WrapPanel();top.Children.Add(buttons);
   var info=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4)};top.Children.Add(info);
   var rows=new ListBox();dock.Children.Add(rows);
   void Fill(){rows.Items.Clear();foreach(var source in prefs.StreamSources)rows.Items.Add(new ListBoxItem{Tag=source,Content=(prefs.DisabledStreamSources.Contains(source.Location)?"○ ":"● ")+source.Name+" · "+source.Entries.Count});info.Text=status.Text;}

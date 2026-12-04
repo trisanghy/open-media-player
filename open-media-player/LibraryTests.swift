@@ -24,6 +24,11 @@ import Foundation
     let remote=LibraryTools.parse("#EXTM3U\nfile:///etc/passwd\nhttps://example.com/live\nrelative.ts",base:URL(string:"https://example.com/list.m3u")!)
     precondition(remote.count==2 && remote.allSatisfy{!$0.url.isFileURL})
     precondition(LibraryTools.isHLS("#EXTM3U\n#EXT-X-TARGETDURATION:6"))
+    let endpoint=URL(string:"https://example.com/get")!
+    precondition(LibraryTools.parse("<html>Login required</html>",base:endpoint).isEmpty)
+    precondition(LibraryTools.parse("{\"error\":\"unauthorized\"}",base:endpoint).isEmpty)
+    precondition(LibraryTools.parse("#EXTM3U\n#EXTINF:-1,Test\nrelative.ts",base:endpoint).count==1)
+    precondition(LibraryTools.parse("https://example.com/live",base:endpoint).count==1)
     precondition(!LibraryTools.isHLS(text))
     precondition(LibraryTools.scan([root],limit:1).count==1)
     precondition(LibraryTools.matches("Điện ảnh Việt Nam","dien anh viet"))

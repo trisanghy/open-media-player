@@ -743,6 +743,10 @@ final class OMPDisplayAssertion {
     }
     deinit { if active { IOPMAssertionRelease(id) } }
 }
+private final class OMPConsentToggle:NSObject{
+    weak var accept:NSButton?
+    @objc func changed(_ sender:NSButton){accept?.isEnabled=sender.state == .on}
+}
 final class PlayerState: ObservableObject {
     private let displayAssertion = OMPDisplayAssertion()
     // A timer must run even when the display is allowed to sleep. Never prevent explicit sleep.
@@ -1051,7 +1055,13 @@ final class PlayerState: ObservableObject {
         alert.showsSuppressionButton=true
         alert.suppressionButton?.title=I18n.text("I agree to the usage terms")
         alert.suppressionButton?.state = .off
-        return alert.runModal() == .alertFirstButtonReturn && alert.suppressionButton?.state == .on
+        let toggle=OMPConsentToggle()
+        toggle.accept=alert.buttons.first
+        toggle.accept?.isEnabled=false
+        alert.suppressionButton?.target=toggle
+        alert.suppressionButton?.action=#selector(OMPConsentToggle.changed(_:))
+        let result=withExtendedLifetime(toggle){alert.runModal()}
+        return result == .alertFirstButtonReturn && alert.suppressionButton?.state == .on
     }
     private func storeSource(_ url:URL,entries:[MediaEntry],remoteManifest:Bool?=nil){
         let old=Set(streamSources.first(where:{$0.id==url.absoluteString})?.entries.map(\.id) ?? [])
