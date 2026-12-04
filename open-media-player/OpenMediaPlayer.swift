@@ -2967,9 +2967,11 @@ private struct OMPSwipePreview:View{
 private struct OMPViewportGestureProbe:NSViewRepresentable{
     let enabled:Bool
     let handle:(NSEvent,CGSize,CGPoint)->Bool
+    var fullscreenFallback=false
     final class Coordinator{
         weak var view:NSView?
         var enabled=false
+        var fullscreenFallback=false
         var handle:((NSEvent,CGSize,CGPoint)->Bool)?
         var monitor:Any?
         func detach(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
@@ -2978,19 +2980,23 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
     func makeCoordinator()->Coordinator{Coordinator()}
     func makeNSView(context:Context)->NSView{
         let view=NSView(frame:.zero),c=context.coordinator
-        c.view=view;c.enabled=enabled;c.handle=handle
+        c.view=view;c.enabled=enabled;c.handle=handle;c.fullscreenFallback=fullscreenFallback
         c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
             guard let c,c.enabled,let view=c.view,let window=view.window,
-                  event.window === window,window.isKeyWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  window.attachedSheet==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.width>0,view.bounds.height>0 else{return event}
-            let p=view.convert(event.locationInWindow,from:nil)
+            let normal=event.window === window && window.isKeyWindow
+            let fallback=c.fullscreenFallback && NSApp.isActive && (event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))))
+            guard normal || fallback else{return event}
+            let location=event.window == nil ? window.convertPoint(fromScreen:NSEvent.mouseLocation):event.locationInWindow
+            let p=view.convert(location,from:nil)
             guard view.bounds.contains(p) else{return event}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
             return c.handle?(event,view.bounds.size,anchor)==true ? nil:event
         }
         return view
     }
-    func updateNSView(_ view:NSView,context:Context){context.coordinator.enabled=enabled;context.coordinator.handle=handle}
+    func updateNSView(_ view:NSView,context:Context){context.coordinator.enabled=enabled;context.coordinator.handle=handle;context.coordinator.fullscreenFallback=fullscreenFallback}
     static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.detach()}
 }
 final class OMPVideoHost: NSView {
@@ -5209,7 +5215,7 @@ struct PlayerView: View {
         let session=swipeSession
         if !event.momentumPhase.isEmpty{return session.suppressMomentum}
         if session.settling{return true}
-        if event.phase.contains(.began) || (event.phase.contains(.mayBegin) && !session.active){
+        if event.phase.contains(.began) || (!session.active && (event.phase.contains(.mayBegin) || event.phase.contains(.changed))){
             if session.pendingMusic != nil{completePendingMusicSwipe()}
             session.tracker.reset();session.active=true;session.blockedByPan=pan
             session.direction=0;session.target=nil;session.origin=state.current?.id;session.suppressMomentum=false
@@ -5219,7 +5225,8 @@ struct PlayerView: View {
             let consumed=session.tracker.consumesHorizontal
             if consumed{
                 session.suppressMomentum=true
-                let direction=session.tracker.releaseDirection(width:Double(width))
+                let releaseWidth=state.current?.kind == .music ? min(width,320):width
+                let direction=session.tracker.releaseDirection(width:Double(releaseWidth))
                 finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
             }else{session.active=false}
             return consumed
@@ -5244,7 +5251,7 @@ struct PlayerView: View {
         return true
     }
     private func handleMusicSwipe(_ event:NSEvent,width:CGFloat)->Bool{
-        guard trackpadGestures,!browsing,!viewportModalOpen,!showingTrackList,state.current?.kind == .music else{return false}
+        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,!musicControlsHover,state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
     private func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,@ViewBuilder content:()->Content)->some View{
@@ -7688,9 +7695,6 @@ struct PlayerView: View {
                 }
                     .modifier(OMPMusicFlip(angle:showingTrackList && !video ? 180:0,enabled:!reduceMotion && !video,front:true))
                     .allowsHitTesting(!showingTrackList || video)
-                    .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !video && !showingTrackList,handle:{event,size,_ in
-                        handleMusicSwipe(event,width:size.width)
-                    }).allowsHitTesting(false))
                     if !video{
                         trackListPanel
                             .modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
@@ -7714,6 +7718,10 @@ struct PlayerView: View {
                 }
             }.padding(compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
             }.frame(width:geo.size.width,height:geo.size.height)
+                .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !video && !showingTrackList && !browsing,handle:{event,size,_ in
+                    let artworkWidth=max(1,size.width-(compact ? 16:36)-(showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
+                    return handleMusicSwipe(event,width:artworkWidth)
+                },fullscreenFallback:musicFullscreen).allowsHitTesting(false))
         }.background(video ? AnyView(RadialGradient(colors:[panel.opacity(0.72),dark],center:.topLeading,startRadius:0,endRadius:700)):AnyView(Color.clear))
         .task(id:state.current?.id){
             guard !video else{return}
