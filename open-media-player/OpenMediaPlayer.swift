@@ -308,6 +308,17 @@ private enum OMPThumbnailDisk {
         for (url,size,date) in sorted{bytes+=size;if bytes>512*1024*1024 || Date().timeIntervalSince(date)>45*86400{try? FileManager.default.removeItem(at:url)}}
     }
 }
+// Hover changes only the card under the pointer, not the whole library.
+private struct OMPLibraryHover<Content:View>:View{
+    @OMPState private var hovered=false
+    let content:(Bool)->Content
+    var body:some View{
+        content(hovered).onHover{inside in
+            if inside{if !OMPScrollActivity.busy{hovered=true}}
+            else if hovered{hovered=false}
+        }
+    }
+}
 private struct OMPMediaThumbnail:View {
     let item:MediaEntry
     let accent:Color
@@ -319,6 +330,7 @@ private struct OMPMediaThumbnail:View {
         let c=NSCache<NSString,NSImage>();c.countLimit=1200;c.totalCostLimit=128*1024*1024;return c
     }()
     @MainActor private static var activeLoads=0
+    @MainActor private static var loadingIDs=Set<String>()
     @MainActor private static var completedDurations:[String:Double]=[:]
     @MainActor private static var localMisses:[String:Double]=[:]
     @MainActor private static var coverStamps:[String:String]=[:]
@@ -342,12 +354,13 @@ private struct OMPMediaThumbnail:View {
         rememberSongArtwork(NSImage(cgImage:cg,size:.zero),id:id)
     }
     var body:some View{
-        GeometryReader{geo in
+        let shown=loadedID==item.id ? (image ?? Self.cached(item.id)):Self.cached(item.id)
+        return GeometryReader{geo in
             ZStack(alignment:.bottomTrailing){
                 LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity).opacity(image == nil ? 1:0)
-                if let image {
+                    .frame(maxWidth:.infinity,maxHeight:.infinity).opacity(shown == nil ? 1:0)
+                if let image=shown {
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:geo.size.width,height:geo.size.height).clipped()
                         .id(ObjectIdentifier(image))
@@ -377,10 +390,16 @@ private struct OMPMediaThumbnail:View {
         if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
         if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
         guard await OMPScrollActivity.idle() else{return(nil,nil)}
-        while activeLoads>=2 && !Task.isCancelled{try? await Task.sleep(nanoseconds:60_000_000)}
-        guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
-        if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
-        activeLoads+=1;defer{activeLoads-=1}
+        while !Task.isCancelled{
+            guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
+            if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
+            if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+            if activeLoads<2 && !loadingIDs.contains(id){break}
+            try? await Task.sleep(nanoseconds:50_000_000)
+        }
+        guard !Task.isCancelled else{return(nil,nil)}
+        activeLoads+=1;loadingIDs.insert(id)
+        defer{activeLoads-=1;loadingIDs.remove(id)}
         let facts=await Task.detached(priority:.utility){knownFacts ?? OMPCachedFile.read(item)}.value
         let disk=await Task.detached(priority:.utility){OMPThumbnailDisk.read(id,facts:facts)}.value
         var found=cached(id)
@@ -400,7 +419,11 @@ private struct OMPMediaThumbnail:View {
             }
             if length==nil{length=(try? await asset.load(.duration))?.seconds}
         }else{
-            if found==nil{
+            if found==nil,item.kind == .photos{
+                let url=item.url
+                if let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromFile(url)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            }
+            if found==nil,!Task.isCancelled{
                 let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
                 if let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request){found=result.nsImage}
             }
@@ -414,9 +437,18 @@ private struct OMPMediaThumbnail:View {
         if let found{remember(found,id:id);localMisses.removeValue(forKey:id)}
         else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
         if disk==nil || (disk?.jpeg==nil && found != nil){
-            let bytes=found.flatMap{$0.tiffRepresentation}.flatMap{NSBitmapImageRep(data:$0)}?.representation(using:.jpeg,properties:[.compressionFactor:0.72])
-            let record=OMPThumbnailDisk.Record(facts:facts,duration:safeLength,jpeg:bytes,created:Date())
-            _=await Task.detached(priority:.utility){OMPThumbnailDisk.save(id,record:record)}.value
+            let cg=found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            _=await Task.detached(priority:.utility){
+                let bytes:Data?
+                if let cg{
+                    let data=NSMutableData()
+                    if let destination=CGImageDestinationCreateWithData(data as CFMutableData,UTType.jpeg.identifier as CFString,1,nil){
+                        CGImageDestinationAddImage(destination,cg,[kCGImageDestinationLossyCompressionQuality:0.72] as CFDictionary)
+                        bytes=CGImageDestinationFinalize(destination) ? data as Data:nil
+                    }else{bytes=nil}
+                }else{bytes=nil}
+                OMPThumbnailDisk.save(id,record:.init(facts:facts,duration:safeLength,jpeg:bytes,created:Date()))
+            }.value
         }
         return(found,safeLength)
     }
@@ -3624,6 +3656,9 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         private var restored=false
         private var lastOffset:Double?
         private var generation=0
+        private var connectQueued=false
+        private var saveWork:DispatchWorkItem?
+        private var dirty=false
         func update(key:String,ready:Bool){
             if self.key != key{
                 detach();self.key=key
@@ -3639,8 +3674,16 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();connectSoon()}
         override func layout(){super.layout();connectSoon()}
-        private func connectSoon(){DispatchQueue.main.async{[weak self] in self?.connect()}}
+        private func connectSoon(){
+            guard !connectQueued else{return}
+            connectQueued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.connectQueued=false;self.connect()
+            }
+        }
         private func detach(){
+            flushOffset()
             generation+=1
             observers.forEach{NotificationCenter.default.removeObserver($0)}
             observers.removeAll();scroll=nil
@@ -3681,6 +3724,16 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             guard offset.isFinite,abs(offset-(lastOffset ?? offset))>=0.5 || lastOffset==nil else{return}
             lastOffset=offset
             guard let doc=view.documentView,doc.frame.height>view.contentView.bounds.height else{return}
+            dirty=true
+            saveWork?.cancel()
+            let work=DispatchWorkItem{[weak self] in self?.flushOffset()}
+            saveWork=work
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.30,execute:work)
+        }
+        private func flushOffset(){
+            saveWork?.cancel();saveWork=nil
+            guard dirty,!key.isEmpty,let offset=lastOffset else{return}
+            dirty=false
             var offsets=UserDefaults.standard.dictionary(forKey:Self.storage) ?? [:]
             if offsets.count>=100,offsets[key]==nil,let old=offsets.keys.sorted().first{offsets.removeValue(forKey:old)}
             offsets[key]=offset
@@ -8535,7 +8588,8 @@ struct PlayerView: View {
     }
     private func mediaTile(_ item:MediaEntry,width:CGFloat)->some View {
         let selected=selectedMedia.contains(item.id)
-        return ZStack(alignment:.topTrailing){
+        return OMPLibraryHover{hovered in
+        ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
                 VStack(alignment:.leading,spacing:6){
                     OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-12),height:112).clipShape(RoundedRectangle(cornerRadius:9))
@@ -8543,14 +8597,16 @@ struct PlayerView: View {
                     Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(6).frame(width:width,height:166,alignment:.topLeading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
-            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hoveredItemID==item.id || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
+            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
         }.frame(width:width,height:166)
             .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
-            .clipped().onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.help(item.name).id(item.id)
+            .clipped().help(item.name).id(item.id)
             .contextMenu{songMenu(item)}
+        }
     }
     private func browserRow(_ item:MediaEntry)->some View {
+        OMPLibraryHover{hovered in
         HStack(spacing:6){
             Button{openMediaSelection(item)}label:{
                 HStack(spacing:10){
@@ -8559,8 +8615,9 @@ struct PlayerView: View {
                     Spacer(minLength:0)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
-            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hoveredItemID==item.id || state.favorites.contains(item.id))
-        }.onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().id(item.id).contextMenu{songMenu(item)}
+            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id))
+        }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().id(item.id).contextMenu{songMenu(item)}
+        }
     }
     private func managedRow(_ item:MediaEntry)->some View{
         HStack(spacing:7){
