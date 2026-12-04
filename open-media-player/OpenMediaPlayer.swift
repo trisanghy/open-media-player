@@ -1610,10 +1610,11 @@ final class PlayerState: ObservableObject {
     private var photoKeyboardBusy=false
     private var photoKeyboardEpoch=UUID()
     private let photoForegroundQueue=DispatchQueue(label:"omp.photo.visible",qos:.userInitiated)
-    private let photoFullQueue=DispatchQueue(label:"omp.photo.full",qos:.utility)
+    private let photoFullQueue=DispatchQueue(label:"omp.photo.full",qos:.userInitiated)
     private var photoFullTimer:Timer?
     private var photoFullBusy=false
     private var photoFullInFlightID:String?
+    private var photoFullInFlightEpoch:UUID?
     private var photoFullPending:MediaEntry?
     private static func isHEICPhoto(_ url:URL)->Bool{
         ["heic","heif","heics","heifs","hif"].contains(url.pathExtension.lowercased())
@@ -1694,7 +1695,7 @@ final class PlayerState: ObservableObject {
                 self.debugEvent("photo-decode ext="+item.url.pathExtension.lowercased()+" stage=preview ms="+String(ms))
                 if let image{
                     self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:self.photoPreviewCost(image))
-                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{self.displayKeyboardPhoto(item,image:image)}
+                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,self.photoNativeCache.object(forKey:item.id as NSString)==nil{self.displayKeyboardPhoto(item,image:image)}
                 }else if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{
                     self.photoKeyboardTarget=nil;self.status="Cannot open image";self.notePhotoInteraction()
                 }
@@ -1705,19 +1706,20 @@ final class PlayerState: ObservableObject {
     private func scheduleFullKeyboardPhoto(_ item:MediaEntry){
         photoFullTimer?.invalidate();photoFullTimer=nil
         guard !photoKeyHeld else{return}
-        guard photoFullInFlightID != item.id,photoNativeCache.object(forKey:item.id as NSString)==nil else{return}
+        guard photoNativeCache.object(forKey:item.id as NSString)==nil else{return}
+        if photoFullInFlightID==item.id,photoFullInFlightEpoch==photoKeyboardEpoch{return}
         photoFullPending=item;runFullKeyboardPhoto()
     }
     private func runFullKeyboardPhoto(){
         guard !photoFullBusy,let item=photoFullPending else{return}
         photoFullPending=nil;photoFullBusy=true;photoFullInFlightID=item.id
-        let epoch=photoKeyboardEpoch
+        let epoch=photoKeyboardEpoch;photoFullInFlightEpoch=epoch
         photoFullQueue.async{[weak self] in
             let start=ProcessInfo.processInfo.systemUptime
             let full=Self.decodedPhoto(item.url,maxPixel:nil)
             let ms=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
             DispatchQueue.main.async{[weak self] in
-                guard let self else{return};self.photoFullBusy=false;self.photoFullInFlightID=nil
+                guard let self else{return};self.photoFullBusy=false;self.photoFullInFlightID=nil;self.photoFullInFlightEpoch=nil
                 self.debugEvent("photo-decode ext="+item.url.pathExtension.lowercased()+" stage=native ms="+String(ms))
                 if let full{
                     if self.photoKeyboardEpoch==epoch{
@@ -7584,7 +7586,6 @@ struct PlayerView: View {
             // Native repeats are a recovery path if a focus change ended our timer.
             if event.isARepeat,session.presses[code] != nil{return true}
             session.cancel()
-            state.setPhotoKeyHeld(true)
             if swipeSession.active || swipeSession.settling || swipeHasOutgoing{cancelMediaSwipe()}
             session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime,repeated:true,photo:true)
             stepHeldPhoto(code,session:session)
