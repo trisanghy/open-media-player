@@ -1764,9 +1764,23 @@ final class PlayerState: ObservableObject {
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
             let rows=urls.map{MediaEntry(url:$0)}
             guard !rows.isEmpty else{return}
-            self.externalFolderEntries=rows
-            self.setPlaybackList(rows,for:current)
-            self.enqueue(rows)
+            self.applyExternalFolder(rows,current:current)
+        }
+    }
+    @MainActor private func applyExternalFolder(_ rows:[MediaEntry],current:MediaEntry){
+        // Regression guard: publishing from a cooperative worker can cause
+        // AppKit NSMenu itemArray assertion / SIGABRT (0.9.324).
+        dispatchPrecondition(condition:.onQueue(.main))
+        externalFolderEntries=rows
+        setPlaybackList(rows,for:current)
+        enqueue(rows)
+        if ProcessInfo.processInfo.environment["CI"]=="true",
+           let path=ProcessInfo.processInfo.environment["OMP_EXTERNAL_OPEN_REPORT"]{
+            let proof:[String:Any]=["mainThread":Thread.isMainThread,"selected":current.url.lastPathComponent,
+                "entries":rows.map{$0.url.lastPathComponent},"currentPreserved":self.current?.id==current.id]
+            if let data=try? JSONSerialization.data(withJSONObject:proof,options:[.sortedKeys]){
+                try? data.write(to:URL(fileURLWithPath:path),options:.atomic)
+            }
         }
     }
     func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
@@ -10782,6 +10796,10 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
             if ProcessInfo.processInfo.environment["CI"] == "true",
                let path = ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"], player.current == nil {
                 player.add([URL(fileURLWithPath:path)])
+            }
+            if ProcessInfo.processInfo.environment["CI"]=="true",
+               let path=ProcessInfo.processInfo.environment["OMP_EXTERNAL_OPEN_FIXTURE"]{
+                await MainActor.run{player.openExternalFiles([URL(fileURLWithPath:path)])}
             }
         } }
             .defaultSize(width:1060,height:680)
