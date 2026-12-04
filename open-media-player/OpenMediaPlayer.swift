@@ -16,6 +16,159 @@ import IOKit.pwr_mgt
 // the newer @State macro (its plugin is missing in some standalone CLT SDKs).
 private typealias OMPState<Value> = SwiftUI.State<Value>
 
+private enum OMPPhotoMetadataTool {
+    struct Output {
+        let code:Int32
+        let text:String
+        let errors:String
+        var message:String{[text,errors].filter{!$0.isEmpty}.joined(separator:"\n")}
+    }
+    static func executable()->URL?{
+        let fixed=["/opt/homebrew/bin/exiftool","/usr/local/bin/exiftool","/usr/bin/exiftool","/opt/local/bin/exiftool"]
+        let path=(ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator:":").map(String.init).filter{$0.hasPrefix("/")}.map{$0+"/exiftool"}
+        return (fixed+path).first(where:{FileManager.default.isExecutableFile(atPath:$0)}).map{URL(fileURLWithPath:$0)}
+    }
+    static func validTag(_ key:String)->Bool{
+        guard key.range(of:"^[A-Za-z0-9_-]+:[A-Za-z0-9_]+$",options:.regularExpression) != nil,
+              let group=key.split(separator:":").first?.lowercased(),let tag=key.split(separator:":").last?.lowercased() else{return false}
+        return !["file","system","exiftool","composite","icc_profile","quicktime","zip"].contains(group) && tag != "all"
+    }
+    static func run(_ args:[String],url:URL)->Output{
+        guard let tool=executable() else{return Output(code:-1,text:"",errors:I18n.text("ExifTool is not installed."))}
+        let process=Process(),out=Pipe(),errURL=FileManager.default.temporaryDirectory.appendingPathComponent("omp-exif-"+UUID().uuidString)
+        guard FileManager.default.createFile(atPath:errURL.path,contents:nil),let err=try? FileHandle(forWritingTo:errURL) else{return Output(code:-1,text:"",errors:"Cannot create metadata log")}
+        defer{try? err.close();try? FileManager.default.removeItem(at:errURL)}
+        process.executableURL=tool;process.arguments=args+["--",url.path];process.standardOutput=out;process.standardError=err
+        do{
+            try process.run()
+            let data=out.fileHandleForReading.readDataToEndOfFile();process.waitUntilExit()
+            let errors=(try? String(contentsOf:errURL,encoding:.utf8)) ?? ""
+            return Output(code:process.terminationStatus,text:String(decoding:data,as:UTF8.self),errors:errors)
+        }catch{return Output(code:-1,text:"",errors:error.localizedDescription)}
+    }
+    static func read(_ url:URL)->([String:String],String){
+        let result=run(["-j","-G1","-s","-n","-a","-EXIF:all","-XMP:all","-IPTC:all","-MakerNotes:all"],url:url)
+        guard result.code==0,let data=result.text.data(using:.utf8),let raw=try? JSONSerialization.jsonObject(with:data) as? [[String:Any]],let values=raw.first else{return([:],result.message)}
+        var rows:[String:String]=[:]
+        for (key,value) in values where key != "SourceFile" && key.contains(":"){
+            rows[key]=(value as? [Any])?.map{String(describing:$0)}.joined(separator:" | ") ?? String(describing:value)
+        }
+        return(rows,result.errors)
+    }
+    static func write(_ changes:[String:String],url:URL)->Output{
+        guard !changes.isEmpty,changes.keys.allSatisfy({validTag($0) || ($0=="GPS:all" && changes[$0]=="")}) else{return Output(code:-1,text:"",errors:I18n.text("Invalid metadata tag."))}
+        // Default ExifTool behavior retains the original _original backup.
+        let args=["-n","-sep"," | "]+changes.keys.sorted().map{"-"+$0+"="+(changes[$0] ?? "")}
+        return run(args,url:url)
+    }
+}
+private struct OMPAdvancedPhotoMetadata:View{
+    let item:MediaEntry
+    let onSaved:()->Void
+    @Environment(\.dismiss) private var dismiss
+    @OMPState private var rows:[String:String]=[:]
+    @OMPState private var changes:[String:String]=[:]
+    @OMPState private var search=""
+    @OMPState private var tag=""
+    @OMPState private var value=""
+    @OMPState private var latitude=""
+    @OMPState private var longitude=""
+    @OMPState private var message=""
+    @OMPState private var busy=false
+    @OMPState private var ready=false
+    @OMPState private var confirmSave=false
+    private var keys:[String]{Set(rows.keys).union(changes.keys).filter{search.isEmpty || $0.localizedCaseInsensitiveContains(search) || (changes[$0] ?? rows[$0] ?? "").localizedCaseInsensitiveContains(search)}.sorted()}
+    private func refresh() async{
+        busy=true;let url=item.url
+        let result=await Task.detached(priority:.userInitiated){OMPPhotoMetadataTool.read(url)}.value
+        rows=result.0;changes=[:];ready=OMPPhotoMetadataTool.executable() != nil && (result.1.isEmpty || !rows.isEmpty)
+        let lat=Double(rows["GPS:GPSLatitude"] ?? "")
+        let lon=Double(rows["GPS:GPSLongitude"] ?? "")
+        latitude=lat.map{String(rows["GPS:GPSLatitudeRef"]=="S" ? -abs($0):$0)} ?? ""
+        longitude=lon.map{String(rows["GPS:GPSLongitudeRef"]=="W" ? -abs($0):$0)} ?? ""
+        message=result.1;busy=false
+    }
+    private func stage(_ remove:Bool=false){
+        let key=tag.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard OMPPhotoMetadataTool.validTag(key),remove || !value.isEmpty else{message=I18n.text("Invalid metadata tag.");return}
+        if key.hasPrefix("GPS:"){changes.removeValue(forKey:"GPS:all")}
+        let newValue=remove ? "":value
+        if rows[key]==newValue || (rows[key]==nil && newValue.isEmpty){changes.removeValue(forKey:key)}else{changes[key]=newValue}
+        message=""
+    }
+    private func stageLocation(){
+        guard let lat=Double(latitude.trimmingCharacters(in:.whitespacesAndNewlines)),
+              let lon=Double(longitude.trimmingCharacters(in:.whitespacesAndNewlines)),
+              lat.isFinite,lon.isFinite,abs(lat)<=90,abs(lon)<=180 else{message=I18n.text("Enter valid decimal GPS coordinates.");return}
+        changes.removeValue(forKey:"GPS:all")
+        changes["GPS:GPSLatitude"]=String(abs(lat));changes["GPS:GPSLatitudeRef"]=lat<0 ? "S":"N"
+        changes["GPS:GPSLongitude"]=String(abs(lon));changes["GPS:GPSLongitudeRef"]=lon<0 ? "W":"E"
+        message=""
+    }
+    private func clearLocation(){
+        for key in Array(changes.keys) where key.hasPrefix("GPS:"){changes.removeValue(forKey:key)}
+        changes["GPS:all"]="";latitude="";longitude="";message=""
+    }
+    private func save() async{
+        busy=true;let url=item.url,edits=changes
+        let result=await Task.detached(priority:.userInitiated){OMPPhotoMetadataTool.write(edits,url:url)}.value
+        if result.code==0{
+            onSaved()
+            await refresh()
+            message=result.message
+        }else{message=result.message;busy=false}
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{Text(I18n.text("Advanced photo metadata")).font(.title2.bold());Spacer();Button(I18n.text("Done")){dismiss()}.disabled(busy)}
+            Text(item.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+            if OMPPhotoMetadataTool.executable()==nil{
+                Text(I18n.text("ExifTool is not installed.")).foregroundStyle(.secondary)
+                Link(I18n.text("Install ExifTool"),destination:URL(string:"https://exiftool.org/install.html")!)
+            }
+            Group{
+                Text(I18n.text("Capture location (GPS)")).font(.headline)
+                HStack{
+                    TextField(I18n.text("Latitude"),text:$latitude).textFieldStyle(.roundedBorder)
+                    TextField(I18n.text("Longitude"),text:$longitude).textFieldStyle(.roundedBorder)
+                    Button(I18n.text("Set GPS")){stageLocation()}
+                    Button(I18n.text("Remove EXIF GPS")){clearLocation()}
+                }
+                Text(I18n.text("Decimal degrees; negative latitude is south, negative longitude is west.")).font(.caption).foregroundStyle(.secondary)
+                Divider()
+                TextField(I18n.text("Search metadata tags"),text:$search).textFieldStyle(.roundedBorder)
+                ScrollView{
+                    LazyVStack(alignment:.leading,spacing:1){
+                        ForEach(keys,id:\.self){key in
+                            Button{tag=key;value=changes[key] ?? rows[key] ?? ""}label:{
+                                HStack(alignment:.top,spacing:10){
+                                    Text(key).font(.system(.caption,design:.monospaced)).frame(width:215,alignment:.leading)
+                                    Text(changes[key] == "" ? "—":(changes[key] ?? rows[key] ?? "")).font(.caption).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading)
+                                    if changes[key] != nil{Image(systemName:"pencil").foregroundStyle(.orange)}
+                                }.padding(5).contentShape(Rectangle())
+                            }.buttonStyle(.plain).background(tag==key ? Color.secondary.opacity(0.2):Color.clear)
+                        }
+                    }
+                }.frame(minHeight:210,maxHeight:330).border(Color.secondary.opacity(0.25))
+                HStack{TextField("IFD0:Make",text:$tag);TextField(I18n.text("Metadata value"),text:$value)}.textFieldStyle(.roundedBorder)
+                HStack{Button(I18n.text("Stage tag change")){stage()};Button(I18n.text("Remove tag")){stage(true)};Spacer();Text(I18n.text("Pending changes: {0}",String(changes.count))).font(.caption)}
+                Text(I18n.text("Writable tags only; binary and protected tags may be read-only. Separate list values with |.")).font(.caption).foregroundStyle(.secondary)
+                Text(I18n.text("Writes metadata to the original file without recompressing image pixels. ExifTool keeps an _original backup.")).font(.caption).foregroundStyle(.secondary)
+                HStack{Button(I18n.text("Reload metadata")){Task{await refresh()}};Spacer();Button(I18n.text("Save metadata")){confirmSave=true}.buttonStyle(.borderedProminent).disabled(changes.isEmpty)}
+            }.disabled(busy || !ready)
+            if busy{ProgressView().controlSize(.small)}
+            if !message.isEmpty{ScrollView{Text(message).font(.caption).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:85)}
+        }.padding(22).frame(width:720)
+        .task{await refresh()}
+        .interactiveDismissDisabled(busy)
+        .confirmationDialog(I18n.text("Write changes to the original photo?"),isPresented:$confirmSave){
+            Button(I18n.text("Save metadata")){Task{await save()}}
+            Button(I18n.text("Cancel"),role:.cancel){}
+        }
+    }
+}
+
+
 @MainActor private enum OMPCoverLookup {
     static let cache=NSCache<NSString,NSImage>()
     static var misses:[String:Date]=[:]
@@ -2446,6 +2599,13 @@ final class PlayerState: ObservableObject {
         playbackList.removeAll{$0.id==item.id};items.removeAll{$0.id==item.id}
         playedBack.removeAll{$0.id==item.id};playedForward.removeAll{$0.id==item.id}
         status="Removed from playlist"
+    }
+    @MainActor func refreshEditedPhoto(_ item:MediaEntry){
+        photoDecodeCache.removeObject(forKey:item.id as NSString)
+        OMPMediaThumbnail.invalidate(item.id)
+        artRevisions[item.id,default:0]+=1
+        if current?.id==item.id{load(item)}
+        rescan()
     }
     func copyPhotoToClipboard(_ item:MediaEntry){
         guard item.kind == .photos,item.url.isFileURL else{return}
@@ -7108,6 +7268,7 @@ struct PlayerView: View {
     @OMPState private var editingSong:MediaEntry?
     @OMPState private var editingMedia:MediaEntry?
     @OMPState private var showEditMedia=false
+    @OMPState private var showAdvancedPhotoMetadata=false
     @OMPState private var mediaDisplayTitle=""
     @OMPState private var showingTrackList=false
     @OMPState private var manualTitle = ""
@@ -9872,6 +10033,9 @@ struct PlayerView: View {
                 Text(I18n.text("Display name only; original file is unchanged.")).font(.caption).foregroundStyle(.secondary)
                 HStack{
                     Button(I18n.text("Cancel")){showEditMedia=false}
+                    if let item=editingMedia,item.kind == .photos,item.url.isFileURL{
+                        Button(I18n.text("Advanced…")){showAdvancedPhotoMetadata=true}
+                    }
                     Spacer()
                     Button(I18n.text("Save")){
                         if let item=editingMedia{state.editMediaInformation(item,title:mediaDisplayTitle)}
@@ -9879,6 +10043,9 @@ struct PlayerView: View {
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
+            .sheet(isPresented:$showAdvancedPhotoMetadata){
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(item:item,onSaved:{state.refreshEditedPhoto(item)})}
+            }
         }
         .allowsHitTesting(!showEditMetadata)
         .overlay { songEditorOverlay })

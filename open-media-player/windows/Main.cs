@@ -611,6 +611,7 @@ sealed class MainWindow:Window {
  }
  ContextMenu SongMenu(Entry item){var menu=new ContextMenu();void Add(string label,Action action,bool enabled=true){var entry=new MenuItem{Header=I18n.T(label),IsEnabled=enabled};entry.Click+=(_,_)=>action();menu.Items.Add(entry);}
   if(item.Kind=="Music")Add("Edit song information",()=>EditSong(item));
+  if(item.Kind=="Photos")Add("Edit media information",()=>EditPhotoInformation(item));
   if(item.Kind is "Music" or "Photos" or "Videos")menu.Items.Add(SavedCollectionMenu(item,"Add to collection"));
   Add("Open file location",()=>RevealFile(item),item.Uri.IsFile);
   if(item.Uri.IsFile){menu.Items.Add(new Separator());Add("Delete file from device",()=>TrashSong(item));}
@@ -625,9 +626,97 @@ sealed class MainWindow:Window {
   if(menu.Items.Count>0)menu.Items.Add(new Separator());
   var create=new MenuItem{Header=I18n.T("New collection")};create.Click+=(_,_)=>{var name=new TextBox{Width=280};if(!Dialog("New collection",name)||string.IsNullOrWhiteSpace(name.Text))return;var collection=new SavedCollection{Name=name.Text.Trim()};collection.Entries.Add(item);prefs.Collections.Add(collection);prefs.Save();};menu.Items.Add(create);return menu;
  }
+
+ static string? PhotoExifTool(){
+  var fixedPaths=new[]{Path.Combine(AppContext.BaseDirectory,"exiftool.exe"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ExifTool","exiftool.exe"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ExifTool","exiftool.exe")};
+  var paths=(Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator,StringSplitOptions.RemoveEmptyEntries).Select(p=>p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p=>Path.Combine(p,"exiftool.exe"));
+  return fixedPaths.Concat(paths).FirstOrDefault(File.Exists);
+ }
+ static bool ValidPhotoTag(string key){
+  if(!System.Text.RegularExpressions.Regex.IsMatch(key,@"^[A-Za-z0-9_-]+:[A-Za-z0-9_]+$"))return false;
+  var parts=key.Split(':');return !new[]{"file","system","exiftool","composite","icc_profile","quicktime","zip"}.Contains(parts[0].ToLowerInvariant())&&!parts[1].Equals("all",StringComparison.OrdinalIgnoreCase);
+ }
+ static async Task<(int code,string output,string errors)> RunPhotoExif(Entry item,IEnumerable<string> args){
+  try{
+   var tool=PhotoExifTool();if(tool==null)return(-1,"",I18n.T("ExifTool is not installed."));
+   var info=new ProcessStartInfo(tool){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+   foreach(var arg in args)info.ArgumentList.Add(arg);info.ArgumentList.Add("--");info.ArgumentList.Add(item.Uri.LocalPath);
+   using var process=Process.Start(info);if(process==null)return(-1,"","Cannot start ExifTool");
+   var output=process.StandardOutput.ReadToEndAsync();var errors=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync();return(process.ExitCode,await output,await errors);
+  }catch(Exception ex){return(-1,"",ex.Message);}
+ }
+ async void AdvancedPhotoEditor(Entry item,Window? owner=null){
+  var win=new Window{Owner=owner??this,Title=I18n.T("Advanced photo metadata"),Width=800,Height=700,MinWidth=650,MinHeight=480,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=surface,Foreground=ink};
+  var dock=new DockPanel{Margin=new Thickness(16)};win.Content=dock;
+  var header=new StackPanel();DockPanel.SetDock(header,Dock.Top);dock.Children.Add(header);
+  header.Children.Add(new TextBlock{Text=item.Uri.LocalPath,TextWrapping=TextWrapping.Wrap,Opacity=.75,Margin=new Thickness(0,0,0,8)});
+  var gps=new StackPanel{Orientation=Orientation.Horizontal};header.Children.Add(new TextBlock{Text=I18n.T("Capture location (GPS)"),FontWeight=FontWeights.SemiBold});header.Children.Add(gps);
+  var lat=new TextBox{Width=145,Margin=new Thickness(4),ToolTip=I18n.T("Latitude")};var lon=new TextBox{Width=145,Margin=new Thickness(4),ToolTip=I18n.T("Longitude")};
+  gps.Children.Add(new TextBlock{Text=I18n.T("Latitude"),VerticalAlignment=VerticalAlignment.Center});gps.Children.Add(lat);gps.Children.Add(new TextBlock{Text=I18n.T("Longitude"),VerticalAlignment=VerticalAlignment.Center});gps.Children.Add(lon);
+  var rows=new Dictionary<string,string>();var changes=new Dictionary<string,string>();bool busy=false,ready=false;
+  var search=new TextBox{Margin=new Thickness(0,8,0,8),ToolTip=I18n.T("Search metadata tags")};header.Children.Add(new TextBlock{Text=I18n.T("Search metadata tags")});header.Children.Add(search);
+  var footer=new StackPanel();DockPanel.SetDock(footer,Dock.Bottom);dock.Children.Add(footer);
+  var tag=new TextBox{Width=205,Margin=new Thickness(3),ToolTip="IFD0:Make"};var value=new TextBox{MinWidth=240,Margin=new Thickness(3),ToolTip=I18n.T("Metadata value")};
+  var edit=new StackPanel{Orientation=Orientation.Horizontal};edit.Children.Add(tag);edit.Children.Add(value);footer.Children.Add(edit);
+  var count=new TextBlock{Margin=new Thickness(0,4,0,4)};footer.Children.Add(count);
+  footer.Children.Add(new TextBlock{Text=I18n.T("Writable tags only; binary and protected tags may be read-only. Separate list values with |."),TextWrapping=TextWrapping.Wrap,Opacity=.75});
+  footer.Children.Add(new TextBlock{Text=I18n.T("Writes metadata to the original file without recompressing image pixels. ExifTool keeps an _original backup."),TextWrapping=TextWrapping.Wrap,Opacity=.75,Margin=new Thickness(0,4,0,4)});
+  var note=new TextBox{IsReadOnly=true,TextWrapping=TextWrapping.Wrap,MaxHeight=85,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,4,0,4)};footer.Children.Add(note);
+  var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(actions);
+  var list=new ListBox{Background=panel,Foreground=ink};dock.Children.Add(list);
+  Button? save=null;void Fill(){
+   var q=search.Text;list.Items.Clear();
+   foreach(var key in rows.Keys.Concat(changes.Keys).Distinct().OrderBy(k=>k,StringComparer.OrdinalIgnoreCase)){
+    var v=changes.GetValueOrDefault(key,rows.GetValueOrDefault(key,""));if(q.Length>0&&!key.Contains(q,StringComparison.OrdinalIgnoreCase)&&!v.Contains(q,StringComparison.OrdinalIgnoreCase))continue;
+    list.Items.Add(new ListBoxItem{Tag=key,Content=(changes.ContainsKey(key)?"* ":"")+key+"    "+(v.Length==0?"—":v),ToolTip=v});
+   }
+   count.Text=I18n.T("Pending changes: {0}",changes.Count.ToString());if(save!=null)save.IsEnabled=ready&&!busy&&changes.Count>0;
+  }
+  void Stage(bool remove){
+   var key=tag.Text.Trim();if(!ready||busy)return;
+   if(!ValidPhotoTag(key)||(!remove&&string.IsNullOrEmpty(value.Text))){note.Text=I18n.T("Invalid metadata tag.");return;}
+   if(key.StartsWith("GPS:",StringComparison.OrdinalIgnoreCase))changes.Remove("GPS:all");
+   var v=remove?"":value.Text;if(rows.GetValueOrDefault(key,"")==v)changes.Remove(key);else changes[key]=v;note.Text="";Fill();
+  }
+  double? Coordinate(string text){return double.TryParse(text.Trim(),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var n)&&double.IsFinite(n)?n:null;}
+  void SetGPS(){
+   if(!ready||busy)return;var a=Coordinate(lat.Text);var b=Coordinate(lon.Text);
+   if(!a.HasValue||!b.HasValue||Math.Abs(a.Value)>90||Math.Abs(b.Value)>180){note.Text=I18n.T("Enter valid decimal GPS coordinates.");return;}
+   changes.Remove("GPS:all");changes["GPS:GPSLatitude"]=Math.Abs(a.Value).ToString(System.Globalization.CultureInfo.InvariantCulture);changes["GPS:GPSLatitudeRef"]=a.Value<0?"S":"N";changes["GPS:GPSLongitude"]=Math.Abs(b.Value).ToString(System.Globalization.CultureInfo.InvariantCulture);changes["GPS:GPSLongitudeRef"]=b.Value<0?"W":"E";note.Text="";Fill();
+  }
+  void ClearGPS(){if(!ready||busy)return;foreach(var key in changes.Keys.Where(k=>k.StartsWith("GPS:",StringComparison.OrdinalIgnoreCase)).ToArray())changes.Remove(key);changes["GPS:all"]="";lat.Clear();lon.Clear();Fill();}
+  gps.Children.Add(B("Set GPS",SetGPS));gps.Children.Add(B("Remove EXIF GPS",ClearGPS));
+  edit.Children.Add(B("Stage tag change",()=>Stage(false)));edit.Children.Add(B("Remove tag",()=>Stage(true)));
+  search.TextChanged+=(_,_)=>Fill();list.SelectionChanged+=(_,_)=>{if(list.SelectedItem is ListBoxItem{Tag:string key}){tag.Text=key;value.Text=changes.GetValueOrDefault(key,rows.GetValueOrDefault(key,""));}};
+  async Task Refresh(){
+   busy=true;ready=false;Fill();var result=await RunPhotoExif(item,new[]{"-j","-G1","-s","-n","-a","-EXIF:all","-XMP:all","-IPTC:all","-MakerNotes:all"});
+   rows.Clear();changes.Clear();note.Text=result.errors;
+   try{
+    if(result.code==0){using var json=JsonDocument.Parse(result.output);foreach(var p in json.RootElement[0].EnumerateObject())if(p.Name.Contains(':'))rows[p.Name]=p.Value.ValueKind==JsonValueKind.Array?string.Join(" | ",p.Value.EnumerateArray().Select(v=>v.ToString())):p.Value.ToString();ready=true;}
+    else if(!string.IsNullOrWhiteSpace(result.output))note.Text+=result.output;
+   }catch(Exception ex){note.Text+=ex.Message;}
+   var a=Coordinate(rows.GetValueOrDefault("GPS:GPSLatitude",""));var b=Coordinate(rows.GetValueOrDefault("GPS:GPSLongitude",""));
+   lat.Text=a.HasValue?(rows.GetValueOrDefault("GPS:GPSLatitudeRef")=="S"?-Math.Abs(a.Value):a.Value).ToString(System.Globalization.CultureInfo.InvariantCulture):"";
+   lon.Text=b.HasValue?(rows.GetValueOrDefault("GPS:GPSLongitudeRef")=="W"?-Math.Abs(b.Value):b.Value).ToString(System.Globalization.CultureInfo.InvariantCulture):"";
+   busy=false;Fill();
+  }
+  actions.Children.Add(B("Install ExifTool",()=>{try{Process.Start(new ProcessStartInfo("https://exiftool.org/install.html"){UseShellExecute=true});}catch{}}));
+  actions.Children.Add(B("Reload metadata",()=>{if(!busy)_=Refresh();}));
+  save=B("Save metadata",async ()=>{
+   if(!ready||busy||changes.Count==0)return;
+   if(MessageBox.Show(win,I18n.T("Write changes to the original photo?"),I18n.T("Save metadata"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+   var edits=changes.OrderBy(p=>p.Key).Select(p=>"-"+p.Key+"="+p.Value).ToArray();busy=true;Fill();
+   var result=await RunPhotoExif(item,new[]{"-n","-sep"," | "}.Concat(edits));var report=result.output+"\n"+result.errors;
+   if(result.code==0){MediaThumbnail.Invalidate(item.Location);if(current?.Location==item.Location){try{image.Source=await Task.Run(()=>Bitmap(File.ReadAllBytes(item.Uri.LocalPath)));}catch{}}Render();await Refresh();note.Text=report;}
+   else{busy=false;note.Text=report;Fill();}
+  });actions.Children.Add(save);actions.Children.Add(B("Done",()=>{if(!busy)win.Close();}));
+  win.Closing+=(_,e)=>{if(busy)e.Cancel=true;};win.Loaded+=async (_,_)=>await Refresh();Fill();win.ShowDialog();
+ }
+
  void EditPhotoInformation(Entry item){
   var name=new TextBox{Width=340,Text=SavedSong(item) is string[] values&&values.Length>0?values[0]:item.Name};
   var pane=new StackPanel();pane.Children.Add(name);pane.Children.Add(new TextBlock{Text=I18n.T("Display name only; original file is unchanged."),TextWrapping=TextWrapping.Wrap,MaxWidth=340,Margin=new Thickness(0,8,0,0)});
+  if(item.Uri.IsFile)pane.Children.Add(B("Advanced…",()=>AdvancedPhotoEditor(item,Window.GetWindow(pane))));
   if(!Dialog("Edit media information",pane)||string.IsNullOrWhiteSpace(name.Text))return;
   prefs.MetadataOverrides[item.Location]=new[]{name.Text.Trim(),""};prefs.Save();if(current?.Location==item.Location)headline.Text=name.Text.Trim();Render();
  }
