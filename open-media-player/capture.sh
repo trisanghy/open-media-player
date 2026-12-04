@@ -84,6 +84,20 @@ PY
   PID=$!
   capture dist/home-real.png
   cleanup; PID=""
+  # Exercise the same external-open path as Finder; verify the selected photo
+  # remains current and all immediate photo/music siblings publish on main.
+  rm -f dist/external-open.json
+  CI=true OMP_EXTERNAL_OPEN_FIXTURE="$PWD/dist/library-fixture/Mountain.png" OMP_EXTERNAL_OPEN_REPORT="$PWD/dist/external-open.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/external-open.log 2>&1 &
+  PID=$!
+  for n in $(seq 1 25); do
+    test ! -s dist/external-open.json || break
+    kill -0 "$PID" 2>/dev/null || { cat dist/external-open.log; exit 1; }
+    sleep 1
+  done
+  python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["mainThread"] and r["currentPreserved"] and r["selected"]=="Mountain.png" and {"Mountain.png","Sunset.png","Garden.png","Piano.wav","Ambient.wav"}.issubset(r["entries"]),r;print(r)' dist/external-open.json
+  capture dist/external-open-real.png
+  kill -0 "$PID"
+  cleanup; PID=""
   CI=true OMP_CAPTURE_SETTINGS=1 OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/settings.log 2>&1 &
   PID=$!
   capture dist/settings-real.png
