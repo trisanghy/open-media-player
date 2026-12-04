@@ -35,6 +35,17 @@ static class Library {
   int index=rows.FindIndex(e=>e.Location==item.Location);
   return index<0?new[]{item}.Concat(rows).ToList():rows.Skip(index).Concat(rows.Take(index)).ToList();
  }
+ public const string ExportCredit="credit: Open Media Player by trisanghy";
+ public const string LrcCredit="[by:Open Media Player by trisanghy]";
+ public static string WithoutExportCredit(string text){
+  var lines=text.Replace("\r\n","\n").Replace("\r","\n").Split('\n').ToList();
+  while(lines.Count>0){var last=lines[^1].Trim();if(last.Length==0||last==ExportCredit||last==LrcCredit)lines.RemoveAt(lines.Count-1);else break;}
+  return string.Join("\n",lines);
+ }
+ public static string CreditedLyrics(string text,bool timed){
+  string clean=WithoutExportCredit(text);
+  return clean.Length==0?"":clean+(timed?"\n"+LrcCredit:"\n\n"+ExportCredit)+"\n";
+ }
  public static string ExportLyrics(IEnumerable<Lyric> lines,string plain,bool timed,double offset=0){
   if(!timed)return string.IsNullOrWhiteSpace(plain)?string.Join("\n",lines.Select(l=>l.Text)):plain;
   if(!double.IsFinite(offset))offset=0;

@@ -7367,7 +7367,7 @@ struct PlayerView: View {
         }catch{importedLyricMessage=error.localizedDescription}
     }
     private func importedLyricResult(_ input:String)->OMPManualLyric?{
-        let value=input.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        let value=OMPLyricExport.withoutCredit(input).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty,value.utf8.count<240*1024 else{return nil}
         var synced="",plain=""
         if !EnrichmentTools.lrc(value).isEmpty{synced=value}
@@ -7569,7 +7569,7 @@ struct PlayerView: View {
         let rows=imported ? EnrichmentTools.lrc(parsed?.synced ?? ""):state.lyrics
         let offset=imported ? 0:state.lyricOffset
         let synced=OMPLyricExport.lrc(rows,offset:offset)
-        let plain=OMPLyricExport.plain(rows,rows.isEmpty ? (imported ? parsed?.plain ?? "":state.plainLyrics):"").trimmingCharacters(in:.whitespacesAndNewlines)
+        let plain=OMPLyricExport.withoutCredit(OMPLyricExport.plain(rows,rows.isEmpty ? (imported ? parsed?.plain ?? "":state.plainLyrics):"")).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !title.isEmpty,!artist.isEmpty,!plain.isEmpty,plain.utf8.count+synced.utf8.count<=480*1024,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}) else{
             let alert=NSAlert();alert.messageText=vi ? "Cần lời hợp lệ, tên bài và ca sĩ":"Valid lyrics, title and artist required";alert.runModal();return
         }
@@ -7752,7 +7752,7 @@ struct PlayerView: View {
         panel.allowedContentTypes=[UTType(filenameExtension:ext) ?? .plainText]
         panel.canCreateDirectories=true
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        do{try text.write(to:url,atomically:true,encoding:.utf8)}
+        do{try OMPLyricExport.credited(text,timed:timed).write(to:url,atomically:true,encoding:.utf8)}
         catch{let alert=NSAlert(error:error);alert.runModal()}
     }
     private var lyricExportMenu:some View{

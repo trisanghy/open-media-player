@@ -35,6 +35,8 @@ static class Program {
    if(!Library.Hls("#EXTM3U\n#EXT-X-TARGETDURATION:6"))throw new Exception("HLS");
    var lyrics=Library.Lrc("[offset:500]\n[00:01.50][00:03.00]Test");if(lyrics.Count!=2||lyrics[0].Seconds!=2)throw new Exception("Lyrics");
    if(Library.ExportLyrics(lyrics,"",true,.5)!="[00:01.50]Test\n[00:03.00]Test"||Library.ExportLyrics(lyrics,"",false)!="Test\nTest"||Library.ExportLyrics(Array.Empty<Lyric>(),"Plain words",false)!="Plain words")throw new Exception("Lyrics export");
+   var credited=Library.CreditedLyrics("Plain words",false);
+   if(credited!="Plain words\n\ncredit: Open Media Player by trisanghy\n"||Library.CreditedLyrics(credited,false)!=credited||Library.WithoutExportCredit(credited)!="Plain words"||Library.Lrc(Library.CreditedLyrics("[00:01.50]Test",true)).Count!=1)throw new Exception("Lyrics export credit");
    var imported=MainWindow.ParseImportedLyrics("1\n00:00:02,500 --> 00:00:04,000\nTest","Test","Artist",10);if(imported==null||!imported.HasTiming||Library.Lrc(imported.Synced)[0].Seconds!=2.5)throw new Exception("Manual SRT to LRC");
    if(Library.TitleYear(new Uri(Path.Combine(root,"Example.Movie.2022.1080p.mkv"))).Title!="Example Movie")throw new Exception("Title");
    if(!Library.Matches("Điện ảnh Việt Nam","dien anh viet")||!Library.Resumable(15,60)||Library.Resumable(58,60))throw new Exception("Search/resume");
@@ -544,7 +546,7 @@ sealed class MainWindow:Window {
   string ext=timed?"lrc":"txt";
   var dialog=new SaveFileDialog{Title=I18n.T("Export lyrics"),FileName=Path.GetFileNameWithoutExtension(current.Name)+"."+ext,DefaultExt="."+ext,AddExtension=true,Filter=ext.ToUpperInvariant()+"|*."+ext,OverwritePrompt=true};
   if(dialog.ShowDialog(owner??this)!=true)return;
-  try{File.WriteAllText(dialog.FileName,Library.ExportLyrics(lyrics,plainLyrics,timed,lyricOffset),new UTF8Encoding(false));}
+  try{File.WriteAllText(dialog.FileName,Library.CreditedLyrics(Library.ExportLyrics(lyrics,plainLyrics,timed,lyricOffset),timed),new UTF8Encoding(false));}
   catch(Exception ex){MessageBox.Show(owner??this,ex.Message,I18n.T("Export lyrics"),MessageBoxButton.OK,MessageBoxImage.Error);}
  }
  void BuildLyrics(){
@@ -1514,7 +1516,7 @@ sealed class MainWindow:Window {
   try{Clipboard.SetText(prompt);status.Text=I18n.T("Prompt copied");}catch(Exception ex){status.Text=ex.Message;}
  }
  internal static ManualLyric? ParseImportedLyrics(string input,string title,string artist,double duration){
-  var value=input.Replace("\r\n","\n").Replace("\r","\n").Trim().TrimStart('\uFEFF');if(value.Length==0||Encoding.UTF8.GetByteCount(value)>240*1024)return null;
+  var value=Library.WithoutExportCredit(input).Trim().TrimStart('\uFEFF');if(value.Length==0||Encoding.UTF8.GetByteCount(value)>240*1024)return null;
   string synced="",plain="";
   if(Library.Lrc(value).Count>0)synced=value;
   else if(value.Contains("-->")){
@@ -1584,7 +1586,7 @@ sealed class MainWindow:Window {
   string label=vi?"Chia sẻ lời lên LRCLIB":"Share lyrics to LRCLIB";
   double duration=current?.Location==item.Location?player.Length/1000.0:0;
   title=title.Trim();artist=artist.Trim();
-  string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.ExportLyrics(rows,rows.Count==0?plainText:"",false).Trim();
+  string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.WithoutExportCredit(Library.ExportLyrics(rows,rows.Count==0?plainText:"",false)).Trim();
   if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)+Encoding.UTF8.GetByteCount(plain)>480*1024){
    MessageBox.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
   }
