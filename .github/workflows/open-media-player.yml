@@ -201,7 +201,7 @@ jobs:
             $musicUi = Get-Content "$env:RUNNER_TEMP/music-ui-win.json" -Raw | ConvertFrom-Json
             foreach ($name in @("compactSpectrum","lyricsToggle","fullscreenSpectrum","toolbarHideRestore","fullscreenRestore")) { if (!$musicUi.$name) { throw "Music GUI regression: $name" } }
             $transportUi = Get-Content "$env:RUNNER_TEMP/transport-ui-win.json" -Raw | ConvertFrom-Json
-            foreach ($name in @("next","previous","pause","resume")) { if (!$transportUi.$name) { throw "Transport regression: $name" } }
+            foreach ($name in @("next","previous","pause","resume","modeAppearance")) { if (!$transportUi.$name) { throw "Transport regression: $name" } }
             $layout = Get-Content $env:OMP_LAYOUT_REPORT -Raw | ConvertFrom-Json
             $v = $layout.viewport
             foreach ($name in @("header","transport","timeline","status")) { $r = $layout.$name; if ($r.Count -ne 4 -or $r[2] -le 0 -or $r[3] -le 0 -or $r[0] -lt -1 -or $r[1] -lt -1 -or ($r[0]+$r[2]) -gt ($v[2]+1) -or ($r[1]+$r[3]) -gt ($v[3]+1)) { throw "Window layout clipped: $name" } }
@@ -231,6 +231,7 @@ jobs:
             ${{ runner.temp }}/music-fullscreen-win.png
             ${{ runner.temp }}/music-ui-win.json
             ${{ runner.temp }}/transport-ui-win.json
+            ${{ runner.temp }}/transport-modes-win.png
             ${{ runner.temp }}/photo-win.png
             ${{ runner.temp }}/library-ui-win.json
             ${{ runner.temp }}/windows-crash.log
