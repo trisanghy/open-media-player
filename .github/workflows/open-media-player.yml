@@ -22,6 +22,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Resolve shared source version
+        shell: bash
+        run: |
+          version=$(bash open-media-player/version.sh "$GITHUB_SHA")
+          echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
       - name: Confirm native Apple Silicon runner
         run: |
           uname -a
@@ -48,15 +54,17 @@ jobs:
           cd open-media-player
           bash package-dmg.sh "$PWD/dist/Open Media Player.app" "$PWD/dist/OpenMediaPlayer-mac-arm64.dmg"
           printf '%s\n' 'verified' > dist/DMG-VALIDATION.txt
+          mkdir -p dist/downloads
+          dmg="OpenMediaPlayer-${OMP_VERSION}-mac-arm64-${OMP_SHORT_SHA}.dmg"
+          cp dist/OpenMediaPlayer-mac-arm64.dmg "dist/downloads/$dmg"
+          (cd dist/downloads && shasum -a 256 "$dmg" > "${dmg%.dmg}-SHA256SUMS.txt" && shasum -a 256 -c "${dmg%.dmg}-SHA256SUMS.txt")
+          cp dist/DMG-VALIDATION.txt "dist/downloads/OpenMediaPlayer-${OMP_VERSION}-mac-arm64-${OMP_SHORT_SHA}-DMG-VALIDATION.txt"
       - name: Upload verified macOS ARM64 DMG
         if: ${{ always() && !cancelled() && steps.dmg.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: OpenMediaPlayer-mac-arm64-DMG-${{ github.sha }}
-          path: |
-            open-media-player/dist/OpenMediaPlayer-mac-arm64.dmg
-            open-media-player/dist/SHA256SUMS.txt
-            open-media-player/dist/DMG-VALIDATION.txt
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-DMG-${{ env.OMP_SHORT_SHA }}
+          path: open-media-player/dist/downloads/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -88,10 +96,13 @@ jobs:
           ditto -c -k --keepParent "thin/Open Media Player.app" OpenMediaPlayer-mac-app.zip
           test "$(stat -f %z OpenMediaPlayer-mac-app.zip)" -lt 10000000
           shasum -a 256 OpenMediaPlayer-mac-app.zip | awk '{print $1}' > APP-SHA256.txt
+          zip="OpenMediaPlayer-${OMP_VERSION}-mac-arm64-app-${OMP_SHORT_SHA}.zip"
+          cp OpenMediaPlayer-mac-app.zip "$zip"
+          shasum -a 256 "$zip" > "${zip%.zip}-SHA256SUMS.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: open-media-player-preview-${{ github.run_id }}-${{ steps.capture.outcome }}
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-preview-${{ env.OMP_SHORT_SHA }}-${{ steps.capture.outcome }}
           path: |
             open-media-player/dist/APP-SHA256.txt
             open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt
@@ -101,7 +112,8 @@ jobs:
             open-media-player/dist/playback-failure.txt
             open-media-player/dist/DMG-VALIDATION.txt
             open-media-player/dist/SHA256SUMS.txt
-            open-media-player/dist/OpenMediaPlayer-mac-app.zip
+            open-media-player/dist/OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-app-${{ env.OMP_SHORT_SHA }}.zip
+            open-media-player/dist/OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-app-${{ env.OMP_SHORT_SHA }}-SHA256SUMS.txt
             open-media-player/dist/playback.log
             open-media-player/dist/settings-real.png
             open-media-player/dist/home-real.png
@@ -174,6 +186,7 @@ jobs:
         run: |
           version=$(bash open-media-player/version.sh "$GITHUB_SHA")
           echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
           echo "Windows preview $version ($GITHUB_SHA)"
       - uses: actions/setup-dotnet@v4
         with:
@@ -255,7 +268,16 @@ jobs:
             }
             if (!$p.HasExited) { Stop-Process -Id $p.Id }
           }
-      - uses: actions/upload-artifact@v4
+      - name: Upload versioned Windows x64 preview
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-preview-${{ env.OMP_SHORT_SHA }}
+          path: ${{ runner.temp }}/omp-win/
+          if-no-files-found: error
+      # Keep the existing artifact lookup compatible with installed Windows builds.
+      - name: Upload Windows updater compatibility artifact
+        uses: actions/upload-artifact@v4
         if: success()
         with:
           name: OpenMediaPlayer-Windows-x64-preview-${{ github.sha }}
@@ -264,7 +286,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-preview-test-evidence-${{ github.run_id }}
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-test-evidence-${{ env.OMP_SHORT_SHA }}
           path: |
             ${{ runner.temp }}/playback-win.json
             ${{ runner.temp }}/layout-win.json
