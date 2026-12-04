@@ -460,3 +460,95 @@ struct SubtitleChoice: Identifiable {
     var directURL: URL? = nil
     var guestDocumentID: String? = nil
 }
+
+
+// Conservative, lossless ID3 writer: never reinterpret unsupported tags or
+// overwrite an existing frame. Stage in the same directory before replacement.
+enum OMPMusicFileTags {
+    struct Staged {
+        let original:URL
+        let temporary:URL
+        let size:Int
+        let modified:Date
+        let inode:NSNumber
+        func discard(){try? FileManager.default.removeItem(at:temporary)}
+        func commit() throws {
+            let fm=FileManager.default
+            let attrs=try fm.attributesOfItem(atPath:original.path)
+            guard attrs[.size] as? NSNumber == NSNumber(value:size),
+                  attrs[.modificationDate] as? Date == modified,
+                  attrs[.systemFileNumber] as? NSNumber == inode,
+                  (attrs[.referenceCount] as? NSNumber)?.intValue==1 else{throw CocoaError(.fileWriteUnknown)}
+            _ = try fm.replaceItemAt(original,withItemAt:temporary)
+        }
+    }
+    private static func syncsafe(_ n:Int)->Data{Data([UInt8((n>>21)&127),UInt8((n>>14)&127),UInt8((n>>7)&127),UInt8(n&127)])}
+    private static func be(_ n:Int)->Data{Data([UInt8((n>>24)&255),UInt8((n>>16)&255),UInt8((n>>8)&255),UInt8(n&255)])}
+    private static func number(_ b:Data,sync:Bool)->Int?{
+        guard b.count==4,!sync || b.allSatisfy({$0<128}) else{return nil}
+        return b.reduce(0){($0<<(sync ? 7:8))+Int($1)}
+    }
+    private static func unicode(_ s:String)->Data{ s.data(using:.utf16) ?? Data() }
+    static func updated(_ input:Data,title:String,artist:String,album:String,artwork:Data?,plain:String,timed:String)->Data?{
+        guard input.count>=4 else{return nil}
+        var version=3,offset=0,existing=Data(),ids=Set<String>()
+        if input.prefix(3)==Data("ID3".utf8){
+            guard input.count>=10,[3,4].contains(Int(input[3])),input[4]==0,input[5]==0,
+                  let length=number(Data(input[6..<10]),sync:true),length<=16*1024*1024,10+length<input.count else{return nil}
+            version=Int(input[3]);offset=10+length
+            var cursor=10
+            while cursor<offset {
+                if input[cursor]==0{guard input[cursor..<offset].allSatisfy({$0==0}) else{return nil};break}
+                guard cursor+10<=offset,let id=String(data:input[cursor..<cursor+4],encoding:.ascii),
+                      id.utf8.allSatisfy({(65...90).contains($0)||(48...57).contains($0)}),
+                      let size=number(Data(input[cursor+4..<cursor+8]),sync:version==4),
+                      size>0,cursor+10+size<=offset else{return nil}
+                // Tag/file preservation flags, compression and encryption are
+                // deliberately unsupported by this conservative writer.
+                guard input[cursor+8]==0,input[cursor+9]==0 else{return nil}
+                ids.insert(id);existing.append(input[cursor..<cursor+10+size]);cursor+=10+size
+            }
+        }
+        guard offset+2<input.count,input[offset]==0xff,input[offset+1]&0xe0==0xe0 else{return nil}
+        var frames=existing
+        func append(_ id:String,_ data:Data){
+            guard !ids.contains(id),!data.isEmpty,data.count<8*1024*1024 else{return}
+            frames.append(Data(id.utf8));frames.append(version==4 ? syncsafe(data.count):be(data.count));frames.append(contentsOf:[0,0]);frames.append(data)
+        }
+        for (id,value) in [("TIT2",title),("TPE1",artist),("TALB",album)] where !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+            append(id,Data([1])+unicode(value))
+        }
+        if let artwork,artwork.count<4*1024*1024,artwork.prefix(3)==Data([255,216,255]){
+            append("APIC",Data([0])+Data("image/jpeg".utf8)+Data([0,3,0])+artwork)
+        }
+        let cleanPlain=OMPLyricExport.withoutCredit(plain)
+        if !cleanPlain.isEmpty{
+            append("USLT",Data([1])+Data("und".utf8)+unicode("")+Data([0,0])+unicode(cleanPlain))
+        }
+        let rows=EnrichmentTools.lrc(OMPLyricExport.withoutCredit(timed))
+        if !rows.isEmpty,!ids.contains("SYLT"){
+            var data=Data([1])+Data("und".utf8)+Data([2,1])+unicode("")+Data([0,0])
+            for row in rows where row.seconds.isFinite && row.seconds>=0 && row.seconds<86400 && !row.text.isEmpty{
+                data.append(unicode(row.text));data.append(contentsOf:[0,0]);data.append(be(Int((row.seconds*1000).rounded())))
+            }
+            append("SYLT",data)
+        }
+        guard frames.count>existing.count,frames.count<16*1024*1024 else{return nil}
+        var out=Data("ID3".utf8);out.append(contentsOf:[UInt8(version),0,0]);out.append(syncsafe(frames.count));out.append(frames);out.append(input[offset...])
+        return out
+    }
+    static func stage(_ url:URL,title:String,artist:String,album:String,artwork:URL?,plain:String,timed:String)throws->Staged?{
+        guard url.isFileURL,url.pathExtension.lowercased()=="mp3" else{return nil}
+        let fm=FileManager.default,attrs=try fm.attributesOfItem(atPath:url.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              (attrs[.referenceCount] as? NSNumber)?.intValue==1,
+              let size=(attrs[.size] as? NSNumber)?.intValue,size>0,size<=96*1024*1024,
+              let modified=attrs[.modificationDate] as? Date,let inode=attrs[.systemFileNumber] as? NSNumber,
+              fm.isWritableFile(atPath:url.path) else{return nil}
+        let input=try Data(contentsOf:url)
+        guard input.count==size,let output=updated(input,title:title,artist:artist,album:album,artwork:artwork.flatMap{try? Data(contentsOf:$0)},plain:plain,timed:timed) else{return nil}
+        let temp=url.deletingLastPathComponent().appendingPathComponent(".omp-tags-"+UUID().uuidString+".mp3")
+        do{try fm.copyItem(at:url,to:temp);try output.write(to:temp);return Staged(original:url,temporary:temp,size:size,modified:modified,inode:inode)}
+        catch{try? fm.removeItem(at:temp);throw error}
+    }
+}
