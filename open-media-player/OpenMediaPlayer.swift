@@ -1710,6 +1710,7 @@ final class PlayerState: ObservableObject {
     private var autoSubtitleAttempted=false
     @Published var reopenLastFile=UserDefaults.standard.object(forKey:"media.reopenLastFile") as? Bool ?? true{didSet{UserDefaults.standard.set(reopenLastFile,forKey:"media.reopenLastFile")}}
     @Published var restoreLastPosition=UserDefaults.standard.object(forKey:"media.restoreLastPosition") as? Bool ?? true {didSet{UserDefaults.standard.set(restoreLastPosition,forKey:"media.restoreLastPosition")}}
+    @Published var resumeUnfinishedVideos=UserDefaults.standard.bool(forKey:"media.resumeUnfinishedVideos.v1"){didSet{UserDefaults.standard.set(resumeUnfinishedVideos,forKey:"media.resumeUnfinishedVideos.v1")}}
     @Published private(set) var startupVideo:MediaEntry?={
         guard let data=UserDefaults.standard.data(forKey:"media.startupVideo.v1"),
               let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),LibraryTools.canPinStartupVideo(entry) else{return nil}
@@ -2627,7 +2628,7 @@ final class PlayerState: ObservableObject {
         if playing != visiblePlaying{playing=visiblePlaying}
         if let resume=pendingResume,running,duration>0,player.isSeekable {
             pendingResume=nil
-            if restoreLastPosition,resume.isFinite,resume>0,resume<duration-0.5 {commitSeek(resume);elapsed=resume}
+            if resume.isFinite,resume>0,resume<duration-0.5 {commitSeek(resume);elapsed=resume}
         }
         if startupPausePending{
             if startupPauseIssued && player.state == .paused{
@@ -3266,7 +3267,7 @@ final class PlayerState: ObservableObject {
             UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
         }
         autoSubtitleAttempted=false;subtitleSourceURL=nil
-        pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && restoreLastPosition && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
+        pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && resumeUnfinishedVideos && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
         if item.kind == .photos{pendingResume=nil}
         enrichmentTask?.cancel(); subtitleTask?.cancel()
         loadingSongInfo=item.kind == .music
@@ -10099,6 +10100,8 @@ struct PlayerView: View {
                 settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
                 Divider()
                 settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile).disabled(!state.reopenLastFile)
+                Divider()
+                settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos)
                 Divider()
                 settingsToggle("Show quick playback controls",value:$state.quickControls)
                 Divider()
