@@ -5222,6 +5222,7 @@ struct PlayerView: View {
     @OMPState private var pipClosedAt=Date.distantPast
     private func enterPiP(automatic:Bool=false){
         guard isVideo,!state.casting,!pipActive,!contentFullscreen,state.videoHost?.window != nil else{return}
+        cancelMediaSwipe()
         state.videoHost?.setViewportTransform(OMPViewportTransform())
         let started=pipController.open(state:state,window:playerHostWindow,onClose:{
             pipClosedAt=Date();pipActive=false;pipAutomatic=false
@@ -5317,6 +5318,7 @@ struct PlayerView: View {
         let image:NSImage?
     }
     @OMPState private var swipeOutgoingMedia:MediaSwipeSnapshot?
+    @OMPState private var videoDragSnapshot:MediaSwipeSnapshot?
     private var swipeHasOutgoing:Bool{swipeOutgoingPhoto != nil || swipeOutgoingMedia != nil}
     private struct PhotoSwipeSnapshot{
         let photo:NSImage
@@ -5342,7 +5344,7 @@ struct PlayerView: View {
         var tx=Transaction();tx.disablesAnimations=true
         swipeSession.token=UUID()
         swipeSession.pendingMusic=nil;swipeSession.pendingOrigin=nil
-        withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0;swipeOutgoingPhoto=nil;swipeOutgoingMedia=nil}
+        withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0;swipeOutgoingPhoto=nil;swipeOutgoingMedia=nil;videoDragSnapshot=nil}
     }
     private func cancelMediaSwipe(){
         let session=swipeSession
@@ -5405,10 +5407,8 @@ struct PlayerView: View {
         var image:NSImage?
         if item.kind == .music{image=state.cover}
         else if item.kind == .video || item.kind == .streams{
-            if state.useFrameOutput,let contents=state.frameOutput.layer?.contents,
-               CFGetTypeID(contents as CFTypeRef)==CGImage.typeID{
-                let frame=contents as! CGImage // CoreFoundation type checked above.
-                image=NSImage(cgImage:frame,size:.zero)
+            if state.useFrameOutput,let frame=state.frameOutput.snapshotImage(){
+                image=frame
             }else if let host=state.videoHost,host.window != nil,host.bounds.width>0,host.bounds.height>0,
                      let bitmap=host.bitmapImageRepForCachingDisplay(in:host.bounds){
                 host.cacheDisplay(in:host.bounds,to:bitmap)
@@ -5503,7 +5503,10 @@ struct PlayerView: View {
         let sign=event.isDirectionInvertedFromDevice ? 1.0:-1.0
         session.tracker.drag(dx:Double(event.scrollingDeltaX)*sign,dy:Double(event.scrollingDeltaY)*sign)
         guard session.tracker.consumesHorizontal else{return false}
-        if !session.suppressMomentum{state.pauseSlideshowForSwipe();session.suppressMomentum=true}
+        if !session.suppressMomentum{
+            state.pauseSlideshowForSwipe();session.suppressMomentum=true
+            if isVideo,let item=state.current{videoDragSnapshot=captureOutgoingMedia(item)}
+        }
         let direction=session.tracker.x<0 ? 1:-1
         if direction != session.direction{
             session.direction=direction;session.target=state.swipeNeighbor(direction)
@@ -5604,13 +5607,34 @@ struct PlayerView: View {
         let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height))
         return CGFloat(mediaViewport.zoom*mediaViewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
     }
+    private var videoSwipeSurface:some View{
+        GeometryReader{geo in
+            // The live AppKit video view must never receive a SwiftUI page offset.
+            // Animate only bitmap snapshots above the stationary video surface.
+            ZStack{
+                NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport)
+                    .frame(width:geo.size.width,height:geo.size.height)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+                if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
+                    Color.black.allowsHitTesting(false)
+                    OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image)
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .offset(x:swipeFraction*geo.size.width)
+                        .allowsHitTesting(false)
+                    if let item=swipePreview{
+                        OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item))
+                            .frame(width:geo.size.width,height:geo.size.height)
+                            .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+        }
+    }
     private var videoPanel:some View{
         ZStack(alignment:.bottom){
             VStack(spacing:0){
-                swipePage{
-                    NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport)
-                        .frame(maxWidth:.infinity,maxHeight:.infinity).background(.black).clipped()
-                }
+                videoSwipeSurface
                     .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive && !state.casting,handle:{event,size,anchor in
                         handleViewportGesture(event,size:size,anchor:anchor,photo:false)
                     }).allowsHitTesting(false))
@@ -9245,6 +9269,7 @@ struct PlayerView: View {
             }
         }
         .onChange(of:browsing){isBrowsing in
+            if isVideo{cancelMediaSwipe()}
             guard !isBrowsing,isVideo,!state.videoHostInPiP else{return}
             DispatchQueue.main.async{
                 guard let host=state.videoHost,let container=state.mainVideoContainer,!state.videoHostInPiP else{return}
@@ -9280,6 +9305,12 @@ struct PlayerView: View {
         }
         guard FileManager.default.fileExists(atPath:trigger),isVideo,state.playing,!browsing else{return}
         let before=state.frameOutput.frameCount
+        // Exercise the actual visual swipe reset without seeking or stopping VLC.
+        if let item=state.current{
+            videoDragSnapshot=captureOutgoingMedia(item);swipePreviewDirection=1;swipeFraction = -0.6
+            try? await Task.sleep(nanoseconds:250_000_000)
+            cancelMediaSwipe()
+        }
         changeSection("home")
         try? await Task.sleep(nanoseconds:450_000_000)
         changeSection("queue")

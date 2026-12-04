@@ -253,6 +253,10 @@ static void Display(void *opaque,void *picture) {
     self.latestFrame=(__bridge id)image;
     [self syncVideoLayer];
 }
+- (NSImage *)snapshotImage {
+    if (!self.latestFrame) return nil;
+    return [[NSImage alloc] initWithCGImage:(__bridge CGImageRef)self.latestFrame size:NSZeroSize];
+}
 - (void)applySizing:(NSString *)mode player:(NSObject *)player width:(double)width height:(double)height native:(BOOL)native {
     BOOL fill=[mode isEqualToString:@"fill"],stretch=[mode isEqualToString:@"stretch"];
     BOOL original=[mode isEqualToString:@"original"];
