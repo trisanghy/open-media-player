@@ -8519,8 +8519,9 @@ struct PlayerView: View {
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
         .task { await restoreStartupContent() }
     }
-    var body: some View {
-        playerContentLifecycle
+    // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
+    private var playerPrimaryPresentation: AnyView {
+        AnyView(AnyView(playerContentLifecycle)
         .sheet(isPresented:$defaultPrompt) { defaultGroupSheet }
         .alert(I18n.text("Default media player"),isPresented:$showDefaultResult) {
             Button(I18n.text("OK"),role:.cancel) {}
@@ -8553,7 +8554,10 @@ struct PlayerView: View {
             }.padding(22).frame(width:440)
         }
         .allowsHitTesting(!showEditMetadata)
-        .overlay { songEditorOverlay }
+        .overlay { songEditorOverlay })
+    }
+    var body: some View {
+        AnyView(playerPrimaryPresentation
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false})}
         .sheet(isPresented:$showMetadata) {
             metadataSheet.environment(\.locale,Locale(identifier:uiLanguage))
@@ -8562,7 +8566,7 @@ struct PlayerView: View {
             subtitleSheet
         }
         .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false})}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440) }
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440) })
     }
 }
 // Finder sends open-document Apple Events, not necessarily SwiftUI URL events.
