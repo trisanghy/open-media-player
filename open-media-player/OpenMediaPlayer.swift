@@ -4576,6 +4576,16 @@ struct PlayerView: View {
     private func transportIcon(_ name:String,_ label:String,action:@escaping()->Void)->some View{
         Button(action:action){transportSymbol(name)}.buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
     }
+    private func transportModeIcon(_ name:String,_ label:String,active:Bool,action:@escaping()->Void)->some View{
+        Button(action:action){
+            transportSymbol(name)
+                .foregroundStyle(active ? Color.primary:Color.secondary)
+                .background(RoundedRectangle(cornerRadius:9).fill(active ? accent.opacity(0.30):Color.clear))
+                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(active ? accent:Color.clear,lineWidth:1.4))
+        }.buttonStyle(OMPPressFadeStyle())
+            .help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+            .accessibilityAddTraits(active ? .isSelected:[])
+    }
     private func videoSizingMenu(fullscreen:Bool=false)->some View{
         transportIcon("aspectratio","Video sizing"){wakeFullscreen();showVideoSizing.toggle()}
             .popover(isPresented:Binding(get:{showVideoSizing && videoFullscreen==fullscreen},set:{if !$0 && videoFullscreen==fullscreen{showVideoSizing=false}}),arrowEdge:.bottom){
@@ -4858,7 +4868,7 @@ struct PlayerView: View {
                 transportIcon(state.playing ? "pause.fill":"play.fill","Play / Pause",action:state.toggle)
                 transportIcon("stop.fill","Stop",action:state.stop)
                 transportIcon("forward.end.fill","Next",action:state.next)
-                transportIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,action:state.cycleRepeat).foregroundStyle(state.repeatMode == .off ? Color.secondary:accent)
+                transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 Text(trackName).font(.caption.weight(.medium)).lineLimit(1)
                 Spacer(minLength:8)
                 transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
@@ -8106,11 +8116,11 @@ struct PlayerView: View {
             }.frame(minWidth:120,idealWidth:180,maxWidth:210,alignment:.leading)
             VStack(spacing:4){
                 HStack(spacing:5){
-                    transportIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off"){state.shuffle.toggle()}.foregroundStyle(state.shuffle ? accent:Color.secondary)
+                    transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
                     transportIcon("backward.end.fill","Previous",action:state.previous)
                     Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
-                    transportIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,action:state.cycleRepeat).foregroundStyle(state.repeatMode == .off ? Color.secondary:accent)
+                    transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 }
                 Group{
                     if state.current?.kind == .photos{
