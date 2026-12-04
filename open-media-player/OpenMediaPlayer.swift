@@ -3554,10 +3554,12 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
 struct PlayerKeyboardBridge: NSViewRepresentable {
     var handler: (NSEvent) -> Bool
     var fullscreen:Bool=false
+    var playbackVisible:Bool=false
     final class Coordinator {
         weak var view: NSView?
         var handler: ((NSEvent)->Bool)?
         var fullscreen=false
+        var playbackVisible=false
         var monitor: Any?
         var scrollMonitor:Any?
         var heldArrows=Set<UInt16>()
@@ -3573,6 +3575,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         c.view = view
         c.handler = handler
         c.fullscreen = fullscreen
+        c.playbackVisible = playbackVisible
         c.scrollMonitor=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel){[weak c] event in
             if let window=c?.view?.window,event.window === window{OMPScrollActivity.mark()}
             return event
@@ -3582,8 +3585,8 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
                   window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
             // or temporarily leave the main player without key-window status.
-            let fullscreenEscape=c.fullscreen && event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
-            if fullscreenEscape {
+            let playbackEscape=event.type == .keyDown && (c.fullscreen || c.playbackVisible) && event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
+            if playbackEscape {
                 guard event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))) else{return event}
                 return c.handler?(event) == true ? nil : event
             }
@@ -3600,7 +3603,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         }
         return view
     }
-    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler;context.coordinator.fullscreen=fullscreen }
+    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler;context.coordinator.fullscreen=fullscreen;context.coordinator.playbackVisible=playbackVisible }
     static func dismantleNSView(_ view:NSView, coordinator:Coordinator) {
         if let monitor=coordinator.monitor { NSEvent.removeMonitor(monitor); coordinator.monitor=nil }
         if let monitor=coordinator.scrollMonitor{NSEvent.removeMonitor(monitor);coordinator.scrollMonitor=nil}
@@ -7020,6 +7023,19 @@ struct PlayerView: View {
         }
         return true
     }
+    // Escape is a navigation action even when the search field still owns
+    // keyboard focus. A single press leaves playback, including fullscreen.
+    private func navigateEscape()->Bool{
+        guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult,!showSpectrumPicker,!showCastPicker,!showIPTVFolders,!showSleepTimer,!showVideoSizing,!showTransportCC,!showTransportOptions,!showPhotoMusicPicker else{return false}
+        let wasPlayingView = !browsing && state.current != nil
+        let exitedFullscreen=exitFullscreenWithEscape()
+        if wasPlayingView{
+            arrowPlayback.presses.removeAll()
+            returnToLibrary()
+            return true
+        }
+        return exitedFullscreen
+    }
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
             guard let press=arrowPlayback.presses.removeValue(forKey:event.keyCode) else{return false}
@@ -7056,7 +7072,7 @@ struct PlayerView: View {
         // Exit fullscreen before custom shortcuts or navigation can consume Esc.
         if event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{
             if event.isARepeat{return true}
-            if exitFullscreenWithEscape(){return true}
+            if navigateEscape(){return true}
         }
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
         let bindings=OMPKeyBinding.decode(shortcutData)
@@ -7097,9 +7113,7 @@ struct PlayerView: View {
             }
         }
         switch event.keyCode {
-        case 53:
-            if !browsing,state.current != nil{returnToLibrary();return true}
-            return false
+        case 53:return navigateEscape()
         case 29,82: if !browsing && (isVideo || state.current?.kind == .photos){resetMediaViewport();return true};return false
         case 36,76: if !event.isARepeat{if photoFullscreen{slideshowAction()}else if videoFullscreen || musicFullscreen{state.toggle()}else{playSelected()}};return true
         case 125: if browsing{moveItem(1);return true};return false
@@ -9725,10 +9739,10 @@ struct PlayerView: View {
         }
         .frame(minWidth:820,minHeight:540)
         .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
-        .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen).allowsHitTesting(false))
+        .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil).allowsHitTesting(false))
         .onExitCommand{
-            if anyFullscreen && playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
-                _ = exitFullscreenWithEscape()
+            if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
+                _ = navigateEscape()
             }
         }
     }
