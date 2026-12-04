@@ -1254,6 +1254,10 @@ final class PlayerState: ObservableObject {
     private var lastSaved = Date.distantPast
     private var scanTimer: Timer?
     private var pendingResume: Double?
+    // Silent decoder preparation for restoring a paused frame/track.
+    private var startupPausePending=false
+    private var startupPauseIssued=false
+    @Published var autoplayRestoredFile=UserDefaults.standard.bool(forKey:"media.autoplayRestoredFile.v1"){didSet{UserDefaults.standard.set(autoplayRestoredFile,forKey:"media.autoplayRestoredFile.v1")}}
     private var autoSubtitleAttempted=false
     @Published var reopenLastFile=UserDefaults.standard.object(forKey:"media.reopenLastFile") as? Bool ?? true{didSet{UserDefaults.standard.set(reopenLastFile,forKey:"media.reopenLastFile")}}
     @Published var restoreLastPosition=UserDefaults.standard.object(forKey:"media.restoreLastPosition") as? Bool ?? true {didSet{UserDefaults.standard.set(restoreLastPosition,forKey:"media.restoreLastPosition")}}
@@ -1312,13 +1316,15 @@ final class PlayerState: ObservableObject {
         startupRestored=true
         guard reopenLastFile,current==nil,let data=UserDefaults.standard.data(forKey:"media.lastSession"),let item=try? JSONDecoder().decode(MediaEntry.self,from:data),item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path),item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)) else{return}
         let pos=restoreLastPosition ? UserDefaults.standard.double(forKey:"media.lastSessionPosition"):0
-        setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item]);load(item);pendingResume=pos>0 && item.kind != .photos ? pos:nil
+        setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item])
+        cancelTrackTransition()
+        loadNow(item,sessionPosition:pos,pauseOnOpen:!autoplayRestoredFile)
         saveSession()
     }
     func saveSession(){
         guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.url.isFileURL,let data=try? JSONEncoder().encode(item) else{return}
         let time=max(0,Double(player.time.intValue)/1000)
-        let pos=item.kind == .photos ? 0:(pendingResume ?? (duration>0 && time>=duration-0.5 ? 0:time))
+        let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
         UserDefaults.standard.set(data,forKey:"media.lastSession")
         UserDefaults.standard.set(pos.isFinite ? pos:0,forKey:"media.lastSessionPosition")
     }
@@ -1627,7 +1633,7 @@ final class PlayerState: ObservableObject {
     private var trackPhase=0
     private var trackStarted=0.0
     private var trackFromGain=1.0
-    private func applyVolume(){player.audio?.volume=Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())}
+    private func applyVolume(){player.audio?.volume=startupPausePending ? 0:Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())}
     private func cancelTrackTransition(){trackTimer?.invalidate();trackTimer=nil;pendingTrack=nil;trackPhase=0;trackGain=1;applyVolume()}
     private func finishEffectsImmediately(){
         // Complete a requested track change or seek rather than dropping it.
@@ -1662,6 +1668,7 @@ final class PlayerState: ObservableObject {
         guard canSeek else{return}
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
         player.position=Float(target/duration)
+        if !startupPausePending{saveSession()}
     }
     private func tickSeekFade(){
         guard let target=fadeRequested,canSeek else{cancelSeekFade();return}
@@ -1922,12 +1929,23 @@ final class PlayerState: ObservableObject {
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
         if duration != length{duration=length}
         let running=player.isPlaying
-        if playing != running{playing=running}
-        if let resume=pendingResume,playing,duration>0,player.isSeekable {
+        let visiblePlaying=running && !startupPausePending
+        if playing != visiblePlaying{playing=visiblePlaying}
+        if let resume=pendingResume,running,duration>0,player.isSeekable {
             pendingResume=nil
-            if restoreLastPosition,resume.isFinite,resume>0,resume<duration-0.5 {commitSeek(resume)}
+            if restoreLastPosition,resume.isFinite,resume>0,resume<duration-0.5 {commitSeek(resume);elapsed=resume}
         }
-        if Date().timeIntervalSince(lastSaved)>=5,playing,pendingResume==nil {lastSaved=Date();saveProgress()}
+        if startupPausePending{
+            if startupPauseIssued && player.state == .paused{
+                startupPausePending=false;startupPauseIssued=false;applyVolume();saveSession()
+            }else if !startupPauseIssued && running && pendingResume==nil && seekTarget==nil &&
+                (current?.kind == .music || videoOutputReady){
+                startupPauseIssued=true;userPausedPlayback=true;player.pause()
+            }else if player.state == .error || player.state == .ended || (!pendingVideo && player.state == .stopped){
+                startupPausePending=false;startupPauseIssued=false;userPausedPlayback=true;applyVolume()
+            }
+        }
+        if Date().timeIntervalSince(lastSaved)>=2,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress()}
         if pendingVideo { startVideoIfReady() }
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
@@ -2435,7 +2453,7 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false){
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false){
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
         guard item.kind != .streams || sourceVisibility.allows(item) else{return}
         if Self.confirmedMissing(item){
@@ -2477,7 +2495,8 @@ final class PlayerState: ObservableObject {
             UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
         }
         autoSubtitleAttempted=false;subtitleSourceURL=nil
-        pendingResume = !restartFromBeginning && restoreLastPosition && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil
+        pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && restoreLastPosition && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
+        if item.kind == .photos{pendingResume=nil}
         enrichmentTask?.cancel(); subtitleTask?.cancel()
         loadingSongInfo=item.kind == .music
         cover=(item.kind == .music ? (OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id);lyrics=[];plainLyrics="";restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus="";artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? "";trackTitle=savedSong(item.id)?.first ?? EnrichmentTools.cleanTitle(item.url)
@@ -2488,6 +2507,9 @@ final class PlayerState: ObservableObject {
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         let leavingFrameSession = !casting && useFrameOutput
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession)
+        startupPausePending=pauseOnOpen && item.kind != .photos
+        startupPauseIssued=false
+        lastSaved=Date.distantPast
         useFrameOutput=false
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
@@ -2537,7 +2559,7 @@ final class PlayerState: ObservableObject {
         pendingVideo = false;videoPendingSince=nil
         videoStartedAt=Date()
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
-        armEndDetection();player.play()
+        armEndDetection();applyVolume();player.play()
         applyVolume()
         player.rate = speed
     }
@@ -2794,6 +2816,13 @@ final class PlayerState: ObservableObject {
         guard current != nil else { openFiles(); return }
         guard current?.kind != .photos else { if slideshowRunning{stopSlideshow()};return }
         cancelTrackTransition()
+        if startupPausePending{
+            let wasPausing=startupPauseIssued
+            startupPausePending=false;startupPauseIssued=false;userPausedPlayback=false;applyVolume()
+            if wasPausing{player.play();player.rate=speed}
+            else if pendingVideo{startVideoIfReady()}
+            return
+        }
         if endHandled,let current{restartFromBeginning(current);return}
         if let item=current,item.kind == .video,item.url.isFileURL,!casting,!player.isPlaying {
             userPausedPlayback=false
@@ -2812,7 +2841,7 @@ final class PlayerState: ObservableObject {
                 return
             }
         }
-        if player.isPlaying { userPausedPlayback=true;player.pause() }
+        if player.isPlaying { userPausedPlayback=true;player.pause();saveSession() }
         else if pendingVideo { userPausedPlayback=false;startVideoIfReady() }
         else { userPausedPlayback=false;audioClockChanged=Date();if current?.kind == .video{videoOutputDeadline=Date().addingTimeInterval(8)};player.play();player.rate = speed }
     }
@@ -2929,7 +2958,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();seekTarget=nil;saveProgress();pendingResume=nil;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -9379,9 +9408,11 @@ struct PlayerView: View {
         case "playback":
             Text(I18n.text("Playback")).font(.title2.bold())
             VStack(alignment:.leading,spacing:0){
-                settingsToggle("Reopen last media on startup",value:$state.reopenLastFile)
+                settingsToggle("Show last media on startup",value:$state.reopenLastFile)
                 Divider()
-                settingsToggle("Resume last playback position",value:$state.restoreLastPosition)
+                settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
+                Divider()
+                settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile).disabled(!state.reopenLastFile)
                 Divider()
                 settingsToggle("Show quick playback controls",value:$state.quickControls)
                 Divider()
@@ -9678,7 +9709,10 @@ struct PlayerView: View {
             restoringSession=true
             state.restoreSession()
             section=sections.contains(savedSection) ? savedSection:"home"
-            if section=="queue",state.current==nil{
+            if state.current != nil{
+                section="queue";mediaFilter="all";folderFilter="";expandedPlayer=true
+                fileFacts.visibleKey=""
+            }else if section=="queue"{
                 // An idle restored player uses the same full library as Home,
                 // never a stale last-played IPTV queue or folder.
                 mediaFilter="all";folderFilter="";expandedPlayer=false
