@@ -629,7 +629,13 @@
       "Resume unfinished videos": "Resume unfinished videos",
       "When opening a video again, continue from its saved position instead of the beginning.": "When opening a video again, continue from its saved position instead of the beginning.",
       "Save music tags into files": "Save music tags into files",
-      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",
+      "Copy file": "Copy file",
+      "File unavailable": "File unavailable",
+      "File copied": "File copied",
+      "Cannot copy file": "Cannot copy file",
+      "Windowed control bar height": "Windowed control bar height",
+      "Fullscreen control bar height": "Fullscreen control bar height"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1245,7 +1251,13 @@
       "Resume unfinished videos": "Xem tiếp video đang xem dở",
       "When opening a video again, continue from its saved position instead of the beginning.": "Khi mở lại video, tiếp tục từ vị trí đã lưu thay vì phát từ đầu.",
       "Save music tags into files": "Tự lưu ảnh bìa, thông tin và lời vào tệp nhạc",
-      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "Khi trình phát rảnh, bổ sung dữ liệu còn thiếu vào tệp nhạc được hỗ trợ, không mã hóa lại âm thanh."
+      "When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.": "Khi trình phát rảnh, bổ sung dữ liệu còn thiếu vào tệp nhạc được hỗ trợ, không mã hóa lại âm thanh.",
+      "Copy file": "Sao chép tệp",
+      "File unavailable": "Không tìm thấy tệp",
+      "File copied": "Đã sao chép tệp",
+      "Cannot copy file": "Không thể sao chép tệp",
+      "Windowed control bar height": "Chiều cao thanh điều khiển cửa sổ",
+      "Fullscreen control bar height": "Chiều cao thanh điều khiển toàn màn hình"
     },
     "es": {
       "Ready": "Listo",

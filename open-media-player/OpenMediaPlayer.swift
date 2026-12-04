@@ -2313,6 +2313,7 @@ final class PlayerState: ObservableObject {
     }
     @Published private(set) var seekTarget:Double?
     private var seekDeadline=Date.distantPast
+    private var pausedMusicSeek:Double?
     private var seekFadeTimer:Timer?
     private var seekGain=1.0
     private var fadeRequested:Double?
@@ -2362,6 +2363,7 @@ final class PlayerState: ObservableObject {
     private func commitSeek(_ target:Double){
         guard canSeek else{return}
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
+        pausedMusicSeek=current?.kind == .music && !player.isPlaying ? target:nil
         player.position=Float(target/duration)
         if !startupPausePending{saveSession()}
     }
@@ -2662,7 +2664,15 @@ final class PlayerState: ObservableObject {
         }
         let actual=max(0,Double(player.time.intValue) / 1000)
         var shown=actual
-        if let target=seekTarget {if fadePhase != 1 && (abs(actual-target)<0.6 || Date()>=seekDeadline){seekTarget=nil}else{shown=target}}
+        if let target=pausedMusicSeek{
+            shown=target
+            if player.isPlaying && !userPausedPlayback && !startupPausePending && canSeek{
+                pausedMusicSeek=nil;seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
+                if abs(actual-target)>0.15{player.position=Float(target/duration)}
+            }
+        }else if let target=seekTarget{
+            if fadePhase != 1 && (abs(actual-target)<(current?.kind == .music ? 0.15:0.6) || Date()>=seekDeadline){seekTarget=nil}else{shown=target}
+        }
         if abs(elapsed-shown)>0.015{elapsed=shown}
         let reportedLength=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
@@ -3002,6 +3012,11 @@ final class PlayerState: ObservableObject {
         if current?.id==item.id{load(item)}
         rescan()
     }
+    func copyMediaFile(_ item:MediaEntry){
+        guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{status=I18n.text("File unavailable");return}
+        let board=NSPasteboard.general;board.clearContents()
+        status=I18n.text(board.writeObjects([item.url as NSURL]) ? "File copied":"Cannot copy file")
+    }
     func copyPhotoToClipboard(_ item:MediaEntry){
         guard item.kind == .photos,item.url.isFileURL else{return}
         let url=item.url
@@ -3326,7 +3341,7 @@ final class PlayerState: ObservableObject {
         enrichmentTask?.cancel(); subtitleTask?.cancel()
         loadingSongInfo=item.kind == .music
         cover=(item.kind == .music ? (OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id);lyrics=[];plainLyrics="";restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus="";artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? "";trackTitle=savedSong(item.id)?.first ?? EnrichmentTools.cleanTitle(item.url)
-        seekTarget=nil;playbackGeneration = UUID(); pendingVideo = false
+        seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
@@ -3832,7 +3847,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -6569,7 +6584,7 @@ struct PlayerView: View {
                 if state.current?.kind == .video{subtitleCCMenu(fullscreen:true)}
                 transportIcon("arrow.down.right.and.arrow.up.left","Exit video fullscreen",action:leaveVideoFullscreen)
             }.foregroundStyle(.white)
-        }.environment(\.ompTransportButtonScale,buttonScale).padding(12)
+        }.environment(\.ompTransportButtonScale,buttonScale).padding(.horizontal,12).padding(.vertical,12*transportHeightPreference(true))
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
         .opacity(fullscreenControls ? 1:0)
@@ -7532,7 +7547,7 @@ struct PlayerView: View {
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
         }.foregroundStyle(.white)
         .environment(\.ompTransportButtonScale,buttonScale)
-        .padding(12)
+        .padding(.horizontal,12).padding(.vertical,12*transportHeightPreference(true))
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
         .onHover{inside in photoControlsHover=inside;if inside{wakePhotoControls()}}
@@ -7659,6 +7674,13 @@ struct PlayerView: View {
     }
     @AppStorage("media.transport.windowButtonScale.v1") private var windowTransportButtonScale=1.0
     @AppStorage("media.transport.fullscreenButtonScale.v1") private var fullscreenTransportButtonScale=1.0
+    @AppStorage("media.transport.windowHeightScale.v1") private var windowTransportHeightScale=1.0
+    @AppStorage("media.transport.fullscreenHeightScale.v1") private var fullscreenTransportHeightScale=1.0
+    private func transportHeightPreference(_ fullscreen:Bool)->CGFloat{
+        let v=fullscreen ? fullscreenTransportHeightScale:windowTransportHeightScale
+        return CGFloat(min(1.8,max(0.9,v.isFinite ? v:1)))
+    }
+    private func transportBaseHeight(_ fullscreen:Bool)->CGFloat{max(98,106*transportHeightPreference(fullscreen))}
     private func transportPreference(_ fullscreen:Bool)->CGFloat{
         let value=fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale
         return CGFloat(min(3.0,max(0.7,value.isFinite ? value:1)))
@@ -7680,16 +7702,17 @@ struct PlayerView: View {
         let width=window?.contentView?.bounds.width ?? playerHostWindow?.contentView?.bounds.width ?? 1280
         return min(transportPreference(true),max(1,width/860))
     }
-    private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat)->some View{
-        playbackControls
-            .frame(width:max(1,width/scale),height:106)
+    private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat,fullscreen:Bool=false)->some View{
+        let height=transportBaseHeight(fullscreen)
+        return playbackControls(height:height)
+            .frame(width:max(1,width/scale),height:height)
             .scaleEffect(scale)
-            .frame(width:width,height:106*scale)
+            .frame(width:width,height:height*scale)
     }
     private func musicControlOverlay(size:CGSize)->some View{
         let scale=transportScale(size,fullscreen:true)
         let width=max(1,min(size.width-36*scale,1120*scale))
-        return adaptivePlaybackControls(width:width,scale:scale)
+        return adaptivePlaybackControls(width:width,scale:scale,fullscreen:true)
             .padding(.horizontal,18*scale).padding(.bottom,16*scale)
             .opacity(musicControlsVisible ? 1:0)
             .offset(y:musicControlsVisible ? 0:14)
@@ -9095,7 +9118,8 @@ struct PlayerView: View {
                 editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true
             }
         }
-        if item.url.isFileURL{Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
+        if item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)};Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
+        else{Button(I18n.text("Copy stream URL")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
         Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
         Divider()
         Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
@@ -9114,6 +9138,7 @@ struct PlayerView: View {
     }
     @ViewBuilder private func viewedPhotoMenu(_ item:MediaEntry)->some View{
         Button(I18n.text("Copy image")){state.copyPhotoToClipboard(item)}.disabled(!item.url.isFileURL)
+        if item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)}}
         Button(I18n.text(state.favorites.contains(item.id) ? "Remove from favorites":"Favorites")){state.toggleFavorite(item)}
         savedCollectionMenu(item,label:"Add to saved playlist")
         Divider()
@@ -9147,9 +9172,7 @@ struct PlayerView: View {
         separator()
         if item.url.isFileURL{
             add("Share file…"){state.shareMediaFile(item)}
-            add("Copy video file"){
-                let board=NSPasteboard.general;board.clearContents();_ = board.writeObjects([item.url as NSURL])
-            }
+            add("Copy file"){state.copyMediaFile(item)}
         }else{add("Copy stream URL"){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
         if item.kind == .video{
             add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
@@ -9275,6 +9298,7 @@ struct PlayerView: View {
             
         }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
         .contextMenu{
+            if let item=state.current,item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)}}
             Button(I18n.text("Export lyrics")+" (LRC)"){exportLyrics(timed:true)}.disabled(!canExportLyrics || state.lyrics.isEmpty)
             Button(I18n.text("Export lyrics")+" (TXT)"){exportLyrics(timed:false)}.disabled(!canExportLyrics)
         }
@@ -9334,14 +9358,14 @@ struct PlayerView: View {
             let heightRatio:CGFloat=dramatic ? 0.29:0.16
             let visualHeight:CGFloat=geo.size.height*heightRatio
             let controlScale=transportScale(geo.size,fullscreen:musicFullscreen)
-            let reserve:CGFloat=wide ? min(122*controlScale,geo.size.height*0.24):0
+            let reserve:CGFloat=wide ? min((transportBaseHeight(true)+16)*controlScale,geo.size.height*0.38):0
             let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
             // Extend the lyrics into the upper, translucent part of the spectrum.
             // Reserve only the visible wave band, not the entire oversized canvas.
             let lyricWaveBand:CGFloat=wide ? geo.size.height*0.18:0
             let spectrumEnvelope:CGFloat=wide ? lyricWaveBand+spectrumBottom+8:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? 134*controlScale:16)):0
-            let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95*controlScale:0))
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? (transportBaseHeight(true)+28)*controlScale:16)):0
+            let usableHeight=max(100,geo.size.height-(musicFullscreen ? (transportBaseHeight(true)-11)*controlScale:0))
             let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
             ZStack(alignment:.bottom){
             if wide{
@@ -9358,7 +9382,7 @@ struct PlayerView: View {
                     if video {
                         NativeVideo(state:state,menuProvider:makeViewedVideoMenu).background(.black).clipShape(RoundedRectangle(cornerRadius:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
                     }else{
-                        musicArtwork(artSize)
+                        musicArtwork(artSize).contextMenu{if let item=state.current{songMenu(item)}}
                     }
                     Text(trackName).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center).animation(nil,value:trackName)
                     Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -9558,7 +9582,6 @@ struct PlayerView: View {
         .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(accent.opacity(state.current?.id==item.id || keyboardItemID==item.id ? 0.60:0.15),lineWidth:1).allowsHitTesting(false))
         .contextMenu{
             songMenu(item,play:{managePlay(item)})
-            if !item.url.isFileURL{Button(I18n.text("Copy stream URL")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
             if let id=savedListID{Button(I18n.text("Remove from saved playlist")){state.removeSavedEntry(id,item)}}
             else if selectedSource != nil{Button(I18n.text("Remove channel from source")){state.removeSourceEntry(sourceID,item)}}
         }.id(item.id)
@@ -9905,7 +9928,7 @@ struct PlayerView: View {
                     }
     }
 
-    private var playbackControls: some View {
+    private func playbackControls(height:CGFloat)->some View {
         HStack(spacing:12){
             HStack(spacing:9){
                 artwork(48)
@@ -9999,7 +10022,7 @@ struct PlayerView: View {
                 }
                 HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}
             }.frame(width:state.current?.kind == .photos ? 267:(isVideo ? 288:174))
-        }.padding(.horizontal,12).padding(.vertical,8).ompLayoutProbe("transportContent")
+        }.padding(.horizontal,12).padding(.vertical,max(0,min(8,(height-90)/2))).frame(height:max(1,height-16)).ompLayoutProbe("transportContent")
             .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
             .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
     }
@@ -10083,14 +10106,14 @@ struct PlayerView: View {
             control().frame(maxWidth:205,alignment:.trailing)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
     }
-    private func transportSizeSetting(_ label:String,value:Binding<Double>)->some View{
+    private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double>=0.7...3.0)->some View{
         VStack(alignment:.leading,spacing:7){
             HStack{
                 Text(I18n.text(label)).font(.system(size:13,weight:.medium))
                 Spacer()
                 Text(String(Int(value.wrappedValue*100))+"%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Slider(value:value,in:0.7...3.0,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
+            Slider(value:value,in:range,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
         }
     }
     private var transportSizeSettings:some View{
@@ -10098,12 +10121,14 @@ struct PlayerView: View {
             HStack{
                 Text(I18n.text("Playback control size")).font(.headline)
                 Spacer()
-                Button(I18n.text("Reset defaults")){windowTransportButtonScale=1;fullscreenTransportButtonScale=1}
+                Button(I18n.text("Reset defaults")){windowTransportButtonScale=1;fullscreenTransportButtonScale=1;windowTransportHeightScale=1;fullscreenTransportHeightScale=1}
                     .buttonStyle(.borderless)
             }
             transportSizeSetting("Windowed player buttons",value:$windowTransportButtonScale)
+            transportSizeSetting("Windowed control bar height",value:$windowTransportHeightScale,range:0.9...1.8)
             Divider()
             transportSizeSetting("Fullscreen player buttons",value:$fullscreenTransportButtonScale)
+            transportSizeSetting("Fullscreen control bar height",value:$fullscreenTransportHeightScale,range:0.9...1.8)
             Text(I18n.text("Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
@@ -10562,7 +10587,7 @@ struct PlayerView: View {
             let height=max(0,viewport.size.height-safeTop)
             let headerHeight:CGFloat=contentFullscreen ? 0:56
             let controlScale=transportScale(viewport.size,fullscreen:false)
-            let transportHeight:CGFloat=contentFullscreen ? 0:106*controlScale
+            let transportHeight:CGFloat=contentFullscreen ? 0:transportBaseHeight(false)*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
             VStack(spacing:0) {
                 header(compact:width<1000).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()

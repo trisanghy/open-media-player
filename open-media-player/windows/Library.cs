@@ -359,6 +359,8 @@ sealed class Preferences {
  public bool SlideshowAutoStart{get;set;}
  public bool SlideshowLoop{get;set;}=true;
  public double SlideshowSeconds{get;set;}=5;
+ public double WindowTransportHeightScale{get;set;}=1;
+ public double FullscreenTransportHeightScale{get;set;}=1;
  public double LyricFontSize{get;set;}=16;
  public double LyricLineSpacing{get;set;}=9;
  public double? FullscreenLyricFontSize{get;set;}
