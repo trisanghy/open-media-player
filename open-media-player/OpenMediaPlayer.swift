@@ -6024,10 +6024,23 @@ struct PlayerView: View {
         else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         applyAlwaysOnTop()
     }
-    private var musicControlOverlay:some View{
+    // SwiftUI dimensions are logical points (already adjusted for display DPI).
+    // Scale using available space, never raw Retina pixels.
+    private func transportScale(_ size:CGSize,fullscreen:Bool)->CGFloat{
+        let preferred=min(size.width/1280,size.height/800)
+        return max(0.78,min(fullscreen ? 1.65:1.30,preferred))
+    }
+    private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat)->some View{
         playbackControls
-            .frame(maxWidth:1120).frame(height:106)
-            .padding(.horizontal,18).padding(.bottom,16)
+            .frame(width:max(1,width/scale),height:106)
+            .scaleEffect(scale)
+            .frame(width:width,height:106*scale)
+    }
+    private func musicControlOverlay(size:CGSize)->some View{
+        let scale=transportScale(size,fullscreen:true)
+        let width=max(1,min(size.width-36*scale,1120*scale))
+        return adaptivePlaybackControls(width:width,scale:scale)
+            .padding(.horizontal,18*scale).padding(.bottom,16*scale)
             .opacity(musicControlsVisible ? 1:0)
             .offset(y:musicControlsVisible ? 0:14)
             .allowsHitTesting(musicControlsVisible)
@@ -7934,14 +7947,15 @@ struct PlayerView: View {
             let dramatic = premium && spectrumStyle != 26
             let heightRatio:CGFloat=dramatic ? 0.29:0.16
             let visualHeight:CGFloat=geo.size.height*heightRatio
-            let reserve:CGFloat=wide ? min(122,geo.size.height*0.20):0
+            let controlScale=transportScale(geo.size,fullscreen:musicFullscreen)
+            let reserve:CGFloat=wide ? min(122*controlScale,geo.size.height*0.24):0
             let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
             // Extend the lyrics into the upper, translucent part of the spectrum.
             // Reserve only the visible wave band, not the entire oversized canvas.
             let lyricWaveBand:CGFloat=wide ? geo.size.height*0.18:0
             let spectrumEnvelope:CGFloat=wide ? lyricWaveBand+spectrumBottom+8:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? 134:16)):0
-            let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95:0))
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? 134*controlScale:16)):0
+            let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95*controlScale:0))
             let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
             ZStack(alignment:.bottom){
             if wide{
@@ -7964,6 +7978,8 @@ struct PlayerView: View {
                     Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     if video {HStack{Button(I18n.text("Subtitles")){showSubtitles=true};Button(I18n.text("Import subtitles"),action:pickSubtitleFile)}}else{
                         trackActions
+                            .scaleEffect(controlScale)
+                            .frame(height:40*controlScale)
                             .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
                             .allowsHitTesting(!musicFullscreen || musicControlsVisible)
                             .accessibilityHidden(musicFullscreen && !musicControlsVisible)
@@ -8443,9 +8459,11 @@ struct PlayerView: View {
                             if photoFullscreen{photoControlOverlay}
                         }
                         else if state.current?.kind == .music {
-                            playingPanel(video:false)
-                                .padding(.top,musicFullscreen && avoidNotch ? notchTop:0)
-                                .overlay(alignment:.bottom){if musicFullscreen{musicControlOverlay}}
+                            GeometryReader{musicViewport in
+                                playingPanel(video:false)
+                                    .padding(.top,musicFullscreen && avoidNotch ? notchTop:0)
+                                    .overlay(alignment:.bottom){if musicFullscreen{musicControlOverlay(size:musicViewport.size)}}
+                            }
                         }
                         else if state.current?.kind == .photos { Text(I18n.text("Unable to open this photo")).foregroundStyle(.secondary) }
                         else if isVideo {videoPanel}
@@ -8948,7 +8966,8 @@ struct PlayerView: View {
             let width=viewport.size.width
             let height=viewport.size.height
             let headerHeight:CGFloat=contentFullscreen ? 0:56
-            let transportHeight:CGFloat=contentFullscreen ? 0:106
+            let controlScale=transportScale(viewport.size,fullscreen:false)
+            let transportHeight:CGFloat=contentFullscreen ? 0:106*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
             VStack(spacing:0) {
                 header(compact:width<1000).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
@@ -8963,7 +8982,7 @@ struct PlayerView: View {
                             .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:browsing)
                     }
                 }.frame(width:width,height:contentHeight).clipped()
-                if !musicFullscreen{playbackControls.opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
+                if !musicFullscreen{adaptivePlaybackControls(width:width,scale:controlScale).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
                 
             }.frame(width:width,height:height,alignment:.top).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
         }

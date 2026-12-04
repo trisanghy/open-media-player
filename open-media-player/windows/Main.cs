@@ -217,7 +217,7 @@ sealed class MainWindow:Window {
   var searchBox=new Border{Background=softAccent,CornerRadius=new CornerRadius(10),Margin=new Thickness(0,11,12,11),Padding=new Thickness(8,0,8,0),MaxWidth=420,HorizontalAlignment=HorizontalAlignment.Stretch};var searchRow=new DockPanel();searchBox.Child=searchRow;var magnifier=Glyph("search",mutedInk,14);magnifier.Margin=new Thickness(0,0,6,0);DockPanel.SetDock(magnifier,Dock.Left);searchRow.Children.Add(magnifier);
   search.Padding=new Thickness(0);search.VerticalContentAlignment=VerticalAlignment.Center;search.Background=Brushes.Transparent;search.Foreground=ink;search.BorderThickness=new Thickness(0);search.ToolTip=I18n.T("Search library");var searchHint=new TextBlock{Text=I18n.T("Search library"),Foreground=mutedInk,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};var searchField=new Grid();searchField.Children.Add(search);searchField.Children.Add(searchHint);search.GotKeyboardFocus+=(_,_)=>searchHint.Visibility=Visibility.Collapsed;search.LostKeyboardFocus+=(_,_)=>searchHint.Visibility=string.IsNullOrEmpty(search.Text)?Visibility.Visible:Visibility.Collapsed;search.TextChanged+=(_,_)=>{chosenIds.Clear();mediaLimit=120;if(!string.IsNullOrWhiteSpace(search.Text)&&(section!="Home"||expandedPlayer||mediaFilter!="All media"||folderFilter.Length>0||sourceScope.Length>0)){ChangeSection("Home");}else Render();};searchRow.Children.Add(searchField);top.Children.Add(searchBox);
   status.TextTrimming=TextTrimming.CharacterEllipsis;status.VerticalAlignment=VerticalAlignment.Center;var footer=new Border{Background=panel,Padding=new Thickness(12,0,12,0),Child=status};Grid.SetRow(footer,3);root.Children.Add(footer);
-  var bottom=BuildTransport();mainTransport=bottom;Grid.SetRow(bottom,2);root.Children.Add(bottom);root.PreviewMouseMove+=(_,_)=>{if(fullscreen)WakeMusicToolbar();};musicIdleTimer.Tick+=(_,_)=>{if(!fullscreen)return;var point=System.Windows.Input.Mouse.GetPosition(root);if(point!=musicLastMouse){musicLastMouse=point;WakeMusicToolbar();}if(mainTransport?.IsMouseOver==true||!player.IsPlaying)WakeMusicToolbar();else if(musicToolbarVisible&&(DateTime.UtcNow-musicActivity).TotalSeconds>=2.5)SetMusicToolbar(false);};
+  var bottom=BuildTransport();mainTransport=bottom;Grid.SetRow(bottom,2);root.Children.Add(bottom);root.SizeChanged+=(_,_)=>{UpdateTransportScale();UpdateSpectrumLayout();};DpiChanged+=(_,_)=>{Dispatcher.BeginInvoke(new Action(()=>{UpdateTransportScale();UpdateSpectrumLayout();}));};root.PreviewMouseMove+=(_,_)=>{if(fullscreen)WakeMusicToolbar();};musicIdleTimer.Tick+=(_,_)=>{if(!fullscreen)return;var point=System.Windows.Input.Mouse.GetPosition(root);if(point!=musicLastMouse){musicLastMouse=point;WakeMusicToolbar();}if(mainTransport?.IsMouseOver==true||!player.IsPlaying)WakeMusicToolbar();else if(musicToolbarVisible&&(DateTime.UtcNow-musicActivity).TotalSeconds>=2.5)SetMusicToolbar(false);};
   var grid=new Grid{ClipToBounds=true};grid.ColumnDefinitions.Add(sideCol);grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});Grid.SetRow(grid,1);root.Children.Add(grid);
   var side=new DockPanel{Background=sidebarFill,Margin=new Thickness(0,1,1,0)};grid.Children.Add(side);
   var nav=new StackPanel{Margin=new Thickness(12)};
@@ -492,7 +492,7 @@ sealed class MainWindow:Window {
   rimSpectrum.Visibility=enabled&&fullscreen&&radial?Visibility.Visible:Visibility.Collapsed;
   playbackLayout.Margin=fullscreen?new Thickness(0):new Thickness(14);
   fullSpectrum.Height=Math.Max(60,screen.ActualHeight*(style>=20&&style!=26?.30:.16));fullSpectrum.Margin=new Thickness(0);
-  double target=fullscreen&&musicToolbarVisible?-88:0;
+  double target=fullscreen&&musicToolbarVisible?-98*transportScale:0;
   if(Math.Abs(spectrumShift.Y-target)>.1){spectrumShift.BeginAnimation(TranslateTransform.YProperty,null);double from=spectrumShift.Y;spectrumShift.Y=target;if(EffectsEnabled)spectrumShift.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(230)){EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseInOut}});}
   UpdateCoverBackdrop();
  }
@@ -1349,6 +1349,28 @@ sealed class MainWindow:Window {
  void EnterPhotoFullscreen(){if(windowRoot==null||photoFocus||currentMode!="photo")return;photoPriorSide=sideCol.Width;photoPriorStyle=WindowStyle;photoPriorState=WindowState;photoPriorResize=ResizeMode;photoFocus=true;expandedPlayer=true;ResizeBrowser(false);sideCol.Width=new GridLength(0);windowRoot.RowDefinitions[0].Height=new GridLength(0);windowRoot.RowDefinitions[2].Height=new GridLength(0);windowRoot.RowDefinitions[3].Height=new GridLength(0);WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;WindowState=WindowState.Maximized;}
  void ExitPhotoFullscreen(){if(!photoFocus||windowRoot==null)return;photoFocus=false;sideCol.Width=photoPriorSide;windowRoot.RowDefinitions[0].Height=new GridLength(56);windowRoot.RowDefinitions[2].Height=new GridLength(98);windowRoot.RowDefinitions[3].Height=new GridLength(22);ResizeMode=photoPriorResize;WindowStyle=photoPriorStyle;WindowState=photoPriorState;}
  Border? mainTransport;
+ double transportScale=1;
+ void UpdateTransportScale(){
+  if(mainTransport==null||windowRoot==null)return;
+  // WPF ActualWidth/Height are device-independent pixels; WPF applies monitor DPI.
+  double width=windowRoot.ActualWidth,height=windowRoot.ActualHeight;
+  if(width<=0||height<=0)return;
+  double scale=Math.Clamp(Math.Min(width/1280.0,height/800.0),.78,fullscreen?1.65:1.30);
+  transportScale=scale;
+  if(mainTransport.LayoutTransform is not ScaleTransform old||Math.Abs(old.ScaleX-scale)>.005)
+   mainTransport.LayoutTransform=new ScaleTransform(scale,scale);
+  if(fullscreen){
+   mainTransport.Height=88;
+   mainTransport.MaxWidth=Math.Max(1,Math.Min(width/scale-36,1120));
+   mainTransport.HorizontalAlignment=HorizontalAlignment.Center;
+  }else{
+   mainTransport.Height=double.NaN;
+   mainTransport.MaxWidth=double.PositiveInfinity;
+   mainTransport.HorizontalAlignment=HorizontalAlignment.Stretch;
+   double row=98*scale;
+   if(Math.Abs(windowRoot.RowDefinitions[2].Height.Value-row)>.5)windowRoot.RowDefinitions[2].Height=new GridLength(row);
+  }
+ }
  readonly DispatcherTimer musicIdleTimer=new(){Interval=TimeSpan.FromMilliseconds(100)};
  bool musicToolbarVisible;
  DateTime musicActivity;
@@ -1365,7 +1387,7 @@ sealed class MainWindow:Window {
   SeedFullscreenLyricTypography();fullscreen=true;expandedPlayer=true;ResizeBrowser(false);sideCol.Width=new GridLength(0);
   windowRoot.RowDefinitions[0].Height=new GridLength(0);windowRoot.RowDefinitions[2].Height=new GridLength(0);windowRoot.RowDefinitions[3].Height=new GridLength(0);
   Grid.SetRow(mainTransport,1);Panel.SetZIndex(mainTransport,50);mainTransport.VerticalAlignment=VerticalAlignment.Bottom;mainTransport.Height=88;
-  WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;WakeMusicToolbar();UpdateSpectrumLayout();ApplyLyricTypography();prefs.Save();musicIdleTimer.Start();
+  WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;UpdateTransportScale();WakeMusicToolbar();UpdateSpectrumLayout();ApplyLyricTypography();prefs.Save();musicIdleTimer.Start();
  }
  void WakeMusicToolbar(){if(!fullscreen)return;musicActivity=DateTime.UtcNow;SetMusicToolbar(true);}
  void SetMusicToolbar(bool visible){
@@ -1381,7 +1403,7 @@ sealed class MainWindow:Window {
   fullscreen=false;musicIdleTimer.Stop();musicToolbarVisible=false;windowRoot.Cursor=System.Windows.Input.Cursors.Arrow;
   mainTransport.BeginAnimation(UIElement.OpacityProperty,null);mainTransport.Visibility=Visibility.Visible;mainTransport.Opacity=1;mainTransport.IsHitTestVisible=true;mainTransport.Height=double.NaN;mainTransport.VerticalAlignment=VerticalAlignment.Stretch;
   Grid.SetRow(mainTransport,2);Panel.SetZIndex(mainTransport,0);sideCol.Width=musicPriorSide;windowRoot.RowDefinitions[0].Height=new GridLength(56);windowRoot.RowDefinitions[2].Height=new GridLength(98);windowRoot.RowDefinitions[3].Height=new GridLength(22);
-  WindowStyle=musicPriorStyle;WindowState=musicPriorState;UpdateSpectrumLayout();ApplyLyricTypography();
+  WindowStyle=musicPriorStyle;WindowState=musicPriorState;UpdateTransportScale();UpdateSpectrumLayout();ApplyLyricTypography();
  }
  static string Time(long ms)=>TimeSpan.FromMilliseconds(Math.Max(0,ms)).ToString(@"hh\:mm\:ss");
  void Refresh(){UpdateCoverBackdrop();UpdateQuickControls();miniTitle.Text=current==null?I18n.T("Ready to play."):headline.Text;miniArtist.Text=artistLabel.Text;miniCover.Source=cover.Source;coverFallback.Visibility=cover.Source==null?Visibility.Visible:Visibility.Collapsed;UpdateSleepAndPower();UpdateTransportGlyphs();var playingIcon=slideshowTimer.IsEnabled?"stop":player.IsPlaying?"pause":"play";if(!Equals(transportPlay.Tag,playingIcon)){transportPlay.Tag=playingIcon;transportPlay.Content=Glyph(playingIcon,Brushes.White,21);}if(current==null)return;if(PollCast())return;if(castPosition is double cp&&player.IsPlaying&&player.IsSeekable&&player.Length>0){castPosition=null;if(cp<player.Length/1000.0-.5)player.Time=(long)(cp*1000);}var actualClock=player.Time/1000.0;var vlcState=player.State;var running=player.IsPlaying;if(vlcState==VLCState.Error&&SkipMissingLocal(current))return;if(vlcState==VLCState.Playing||vlcState==VLCState.Paused)ApplySubtitleTiming();
