@@ -419,11 +419,46 @@ sealed class MainWindow:Window {
  }
  bool EffectsEnabled=>!prefs.DisableEffects&&SystemParameters.ClientAreaAnimation;
  Brush Gradient()=>artworkGradient;
+ System.Windows.Shapes.Ellipse? liveRecord;
+ ImageSource? liveRecordSource;
+ static Brush RecordBrush(ImageSource? source){
+  var fallback=new LinearGradientBrush(Color.FromRgb(43,43,43),Color.FromRgb(12,12,12),45);
+  if(source is not BitmapSource bitmap||bitmap.PixelWidth<=0||bitmap.PixelHeight<=0)return fallback;
+  try{
+   var scaled=new TransformedBitmap(bitmap,new ScaleTransform(24.0/bitmap.PixelWidth,24.0/bitmap.PixelHeight));
+   var converted=new FormatConvertedBitmap(scaled,PixelFormats.Bgra32,null,0);
+   int stride=converted.PixelWidth*4;
+   var pixels=new byte[stride*converted.PixelHeight];converted.CopyPixels(pixels,stride,0);
+   var bins=new Dictionary<int,(double weight,double r,double g,double b,int count)>();
+   for(int i=0;i<pixels.Length;i+=4){
+    if(pixels[i+3]<=220)continue;
+    double r=pixels[i+2]/255.0,g=pixels[i+1]/255.0,b=pixels[i]/255.0;
+    double hi=Math.Max(r,Math.Max(g,b)),lo=Math.Min(r,Math.Min(g,b));
+    double weight=.15+2.5*(hi-lo)*(hi>.12?1:.3);
+    int key=(int)(r*7.99)*64+(int)(g*7.99)*8+(int)(b*7.99);
+    bins.TryGetValue(key,out var old);bins[key]=(old.weight+weight,old.r+r,old.g+g,old.b+b,old.count+1);
+   }
+   if(bins.Count==0)return fallback;
+   var best=bins.Values.OrderByDescending(x=>x.weight).First();
+   byte Channel(double value,double factor,double basis)=>(byte)Math.Clamp(Math.Round((value/best.count*factor+basis)*255),0,255);
+   Color Shade(double factor,double basis)=>Color.FromRgb(Channel(best.r,factor,basis),Channel(best.g,factor,basis),Channel(best.b,factor,basis));
+   var brush=new LinearGradientBrush{StartPoint=new Point(0,0),EndPoint=new Point(1,1)};
+   brush.GradientStops.Add(new GradientStop(Shade(.70,.06),0));
+   brush.GradientStops.Add(new GradientStop(Shade(.28,.025),.55));
+   brush.GradientStops.Add(new GradientStop(Shade(.51,.04),1));brush.Freeze();return brush;
+  }catch{return fallback;}
+ }
+ void UpdateRecordTint(){
+  if(liveRecord==null||ReferenceEquals(liveRecordSource,cover.Source))return;
+  liveRecordSource=cover.Source;liveRecord.Fill=RecordBrush(liveRecordSource);
+ }
  Grid AlbumVisual(WImage picture,FrameworkElement fallback){
   const double size=210;
   var shell=new Grid{Width=size*1.12,Height=size,HorizontalAlignment=HorizontalAlignment.Center,ClipToBounds=false};
   var record=new Grid{Width=size*.91,Height=size*.91,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(size*.20,0,0,0)};
-  record.Children.Add(new System.Windows.Shapes.Ellipse{Fill=new LinearGradientBrush(Color.FromRgb(43,43,43),Color.FromRgb(12,12,12),45)});
+  var recordFace=new System.Windows.Shapes.Ellipse{Fill=RecordBrush(picture.Source)};
+  record.Children.Add(recordFace);
+  if(ReferenceEquals(picture,cover)){liveRecord=recordFace;liveRecordSource=picture.Source;}
   for(int n=0;n<9;n++)record.Children.Add(new System.Windows.Shapes.Ellipse{Stroke=new SolidColorBrush(Color.FromArgb(18,255,255,255)),StrokeThickness=1,Margin=new Thickness((n+2)*size*.035)});
   record.Children.Add(new System.Windows.Shapes.Ellipse{Fill=panel,Width=size*.24,Height=size*.24});
   record.Children.Add(new System.Windows.Shapes.Ellipse{Fill=Brushes.Black,Width=5,Height=5});
@@ -440,6 +475,7 @@ sealed class MainWindow:Window {
   coverBackdrop.Children.Add(new Border{Background=new SolidColorBrush(Color.FromArgb(110,0,0,0))});coverBackdrop.Visibility=Visibility.Collapsed;
  }
  void UpdateCoverBackdrop(){
+  UpdateRecordTint();
   bool visible=currentMode=="music"&&!browserOpen&&cover.Source!=null;
   coverBackdrop.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
   if(!visible||ReferenceEquals(backdropSource,cover.Source))return;
@@ -1384,18 +1420,18 @@ sealed class MainWindow:Window {
   CompositionTarget.Rendering+=lyricScrollFrame;
  }
  FontFamily LyricFontFamily()=>new FontFamily(prefs.LyricFontFamily switch{"serif"=>"Georgia","rounded"=>"Segoe UI","mono"=>"Consolas",_=>"Segoe UI"});
- void StyleLyricText(TextBlock text){text.FontFamily=LyricFontFamily();text.FontSize=Math.Clamp(prefs.LyricFontSize,12,36);text.FontWeight=prefs.LyricBold?FontWeights.Bold:FontWeights.Medium;text.LineHeight=text.FontSize*1.25+Math.Clamp(prefs.LyricLineSpacing,0,24);text.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;text.TextAlignment=prefs.LyricCentered?TextAlignment.Center:TextAlignment.Left;text.TextWrapping=TextWrapping.Wrap;}
- void ApplyLyricTypography(){CancelLyricScroll();foreach(var item in lyricList.Items.OfType<ListBoxItem>()){if(item.Content is TextBlock text)StyleLyricText(text);if(item.Tag is int)item.Padding=new Thickness(12,5+Math.Clamp(prefs.LyricLineSpacing,0,24)*2/3,12,5+Math.Clamp(prefs.LyricLineSpacing,0,24)*2/3);}if(lastLyric>=0&&lastLyric<lyricList.Items.Count)lyricList.ScrollIntoView(lyricList.Items[lastLyric]);}
+ void StyleLyricText(TextBlock text){text.FontFamily=LyricFontFamily();text.FontSize=Math.Clamp(prefs.LyricFontSize,12,100);text.FontWeight=prefs.LyricBold?FontWeights.Bold:FontWeights.Medium;text.LineHeight=text.FontSize*1.25+Math.Clamp(prefs.LyricLineSpacing,0,50);text.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;text.TextAlignment=prefs.LyricCentered?TextAlignment.Center:TextAlignment.Left;text.TextWrapping=TextWrapping.Wrap;}
+ void ApplyLyricTypography(){CancelLyricScroll();foreach(var item in lyricList.Items.OfType<ListBoxItem>()){if(item.Content is TextBlock text)StyleLyricText(text);if(item.Tag is int)item.Padding=new Thickness(12,5+Math.Clamp(prefs.LyricLineSpacing,0,50)*2/3,12,5+Math.Clamp(prefs.LyricLineSpacing,0,50)*2/3);}if(lastLyric>=0&&lastLyric<lyricList.Items.Count)lyricList.ScrollIntoView(lyricList.Items[lastLyric]);}
  void ShowLyricTypography(){
   var pane=new StackPanel{Width=340};
   var family=new ComboBox{ItemsSource=new[]{("system","System font"),("serif","Serif font"),("rounded","Rounded font"),("mono","Monospaced font")}.Select(x=>new KeyValuePair<string,string>(x.Item1,I18n.T(x.Item2))),DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=prefs.LyricFontFamily};
-  var size=new Slider{Minimum=12,Maximum=36,Value=Math.Clamp(prefs.LyricFontSize,12,36),TickFrequency=1,IsSnapToTickEnabled=true};
-  var spacing=new Slider{Minimum=0,Maximum=24,Value=Math.Clamp(prefs.LyricLineSpacing,0,24),TickFrequency=1,IsSnapToTickEnabled=true};
+  var size=new Slider{Minimum=12,Maximum=100,Value=Math.Clamp(prefs.LyricFontSize,12,100),TickFrequency=1,IsSnapToTickEnabled=true};
+  var spacing=new Slider{Minimum=0,Maximum=50,Value=Math.Clamp(prefs.LyricLineSpacing,0,50),TickFrequency=1,IsSnapToTickEnabled=true};
   var bold=new CheckBox{Content=I18n.T("Bold lyrics"),IsChecked=prefs.LyricBold,Foreground=ink};var center=new CheckBox{Content=I18n.T("Center lyrics"),IsChecked=prefs.LyricCentered,Foreground=ink};
   var preview=new TextBlock{Text=I18n.T("Lyrics preview")+"\n"+I18n.T("Lyrics preview"),Margin=new Thickness(0,12,0,12)};
   var sizeLabel=new TextBlock();var spacingLabel=new TextBlock();
   void Update(){prefs.LyricFontFamily=family.SelectedValue as string??"system";prefs.LyricFontSize=size.Value;prefs.LyricLineSpacing=spacing.Value;prefs.LyricBold=bold.IsChecked==true;prefs.LyricCentered=center.IsChecked==true;sizeLabel.Text=I18n.T("Font size")+" · "+size.Value.ToString("0");spacingLabel.Text=I18n.T("Line spacing")+" · "+spacing.Value.ToString("0");StyleLyricText(preview);ApplyLyricTypography();}
-  pane.Children.Add(new TextBlock{Text=I18n.T("Font style")});pane.Children.Add(family);pane.Children.Add(sizeLabel);pane.Children.Add(size);pane.Children.Add(spacingLabel);pane.Children.Add(spacing);pane.Children.Add(bold);pane.Children.Add(center);pane.Children.Add(preview);
+  pane.Children.Add(new TextBlock{Text=I18n.T("Font style")});pane.Children.Add(family);pane.Children.Add(sizeLabel);pane.Children.Add(size);pane.Children.Add(spacingLabel);pane.Children.Add(spacing);pane.Children.Add(bold);pane.Children.Add(center);pane.Children.Add(new ScrollViewer{Content=preview,MaxHeight=210,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
   family.SelectionChanged+=(_,_)=>Update();size.ValueChanged+=(_,_)=>Update();spacing.ValueChanged+=(_,_)=>Update();bold.Checked+=(_,_)=>Update();bold.Unchecked+=(_,_)=>Update();center.Checked+=(_,_)=>Update();center.Unchecked+=(_,_)=>Update();
   pane.Children.Add(B("Reset typography",()=>{family.SelectedValue="system";size.Value=16;spacing.Value=9;bold.IsChecked=false;center.IsChecked=false;Update();}));Update();Dialog("Lyrics typography",pane);prefs.Save();
  }

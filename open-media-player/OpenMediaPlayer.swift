@@ -2872,6 +2872,43 @@ final class PlayerSystemControls: NSObject {
 // The monitor observes only events inside the media viewport, without
 // installing a hit-testing overlay over the native VLC view or the controls.
 // The live player and swipe pages use the same artwork geometry and fallback.
+// Sample a tiny image once per cover, rather than during every playback redraw.
+private enum OMPRecordTint {
+    private static let cache: NSCache<NSImage, NSColor> = {
+        let value=NSCache<NSImage, NSColor>();value.countLimit=96;return value
+    }()
+    static func color(_ image:NSImage?) -> NSColor? {
+        guard let image else{return nil}
+        if let cached=cache.object(forKey:image){return cached}
+        let side=24
+        guard let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil),
+              let ctx=CGContext(data:nil,width:side,height:side,bitsPerComponent:8,bytesPerRow:side*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let raw=ctx.data else{return nil}
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg,in:CGRect(x:0,y:0,width:side,height:side))
+        let pixels=raw.assumingMemoryBound(to:UInt8.self)
+        var bins:[Int:(weight:Double,r:Double,g:Double,b:Double,count:Double)]=[:]
+        for i in stride(from:0,to:side*side*4,by:4){
+            guard pixels[i+3]>220 else{continue}
+            let r=Double(pixels[i])/255,g=Double(pixels[i+1])/255,b=Double(pixels[i+2])/255
+            let hi=max(r,max(g,b)),lo=min(r,min(g,b))
+            let weight=0.15+2.5*(hi-lo)*(hi>0.12 ? 1:0.3)
+            let key=(Int(r*7.99)*64)+(Int(g*7.99)*8)+Int(b*7.99)
+            let old=bins[key] ?? (weight:0,r:0,g:0,b:0,count:0)
+            bins[key]=(old.weight+weight,old.r+r,old.g+g,old.b+b,old.count+1)
+        }
+        guard let best=bins.values.max(by:{$0.weight<$1.weight}),best.count>0 else{return nil}
+        let value=NSColor(srgbRed:CGFloat(best.r/best.count),green:CGFloat(best.g/best.count),blue:CGFloat(best.b/best.count),alpha:1)
+        cache.setObject(value,forKey:image);return value
+    }
+    static func gradient(_ image:NSImage?) -> [Color] {
+        guard let c=color(image) else{return [Color(white:0.19),Color(white:0.055),Color(white:0.15)]}
+        func shade(_ factor:CGFloat,_ base:CGFloat)->Color{
+            Color(red:Double(c.redComponent*factor+base),green:Double(c.greenComponent*factor+base),blue:Double(c.blueComponent*factor+base))
+        }
+        return [shade(0.70,0.06),shade(0.28,0.025),shade(0.51,0.04)]
+    }
+}
 private struct OMPAlbumArtwork:View{
     let size:CGFloat
     let cover:NSImage?
@@ -2895,7 +2932,7 @@ private struct OMPAlbumArtwork:View{
         if record{
             ZStack(alignment:.leading){
                 ZStack{
-                    Circle().fill(LinearGradient(colors:[Color(white:0.19),Color(white:0.055),Color(white:0.15)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    Circle().fill(LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing))
                     ForEach(0..<9){i in Circle().strokeBorder(Color.white.opacity(0.045),lineWidth:1).padding(CGFloat(i+2)*size*0.035)}
                     Circle().fill(panel).frame(width:size*0.24,height:size*0.24)
                     Circle().fill(Color(white:0.12)).frame(width:size*0.025,height:size*0.025)
@@ -6200,7 +6237,7 @@ struct PlayerView: View {
     @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
     @OMPState private var showLyricTypography=false
     private var lyricTypography:OMPLyricTypography{
-        OMPLyricTypography(size:min(36,max(12,lyricFontSize)),spacing:min(24,max(0,lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+        OMPLyricTypography(size:min(100,max(12,lyricFontSize)),spacing:min(50,max(0,lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
     }
     private var lyricTypographyPanel:some View{lyricTypographyControls(standalone:true)}
     private func lyricTypographyControls(standalone:Bool)->some View{
@@ -6212,15 +6249,19 @@ struct PlayerView: View {
                 Text(I18n.text("Rounded font")).tag("rounded")
                 Text(I18n.text("Monospaced font")).tag("mono")
             }
-            HStack{Text(I18n.text("Font size"));Slider(value:$lyricFontSize,in:12...36,step:1);Text(String(Int(lyricFontSize))).monospacedDigit().frame(width:30)}
-            HStack{Text(I18n.text("Line spacing"));Slider(value:$lyricLineSpacing,in:0...24,step:1);Text(String(Int(lyricLineSpacing))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Font size"));Slider(value:$lyricFontSize,in:12...100,step:1);Text(String(Int(lyricFontSize))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Line spacing"));Slider(value:$lyricLineSpacing,in:0...50,step:1);Text(String(Int(lyricLineSpacing))).monospacedDigit().frame(width:30)}
             Toggle(I18n.text("Bold lyrics"),isOn:$lyricBold)
             Toggle(I18n.text("Center lyrics"),isOn:$lyricCentered)
-            Text(I18n.text("Lyrics preview")+"\n"+I18n.text("Lyrics preview"))
-                .font(lyricTypography.font).lineSpacing(CGFloat(lyricTypography.spacing))
-                .multilineTextAlignment(lyricTypography.textAlignment)
-                .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
-                .padding(10).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+            ScrollView(.vertical){
+                Text(I18n.text("Lyrics preview")+"\n"+I18n.text("Lyrics preview"))
+                    .font(lyricTypography.font).lineSpacing(CGFloat(lyricTypography.spacing))
+                    .multilineTextAlignment(lyricTypography.textAlignment)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
+                    .padding(10)
+            }.frame(height:min(210,max(100,CGFloat(lyricTypography.size)*2.5+CGFloat(lyricTypography.spacing)+20)))
+                .background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
             HStack{Button(I18n.text("Reset typography")){lyricFontSize=16;lyricLineSpacing=9;lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
     }
