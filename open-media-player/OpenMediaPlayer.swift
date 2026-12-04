@@ -2783,6 +2783,19 @@ final class PlayerState: ObservableObject {
             }
         }
     }
+    private var fileSharePicker:NSSharingServicePicker?
+    func shareMediaFile(_ item:MediaEntry){
+        guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{return}
+        // Defer until the context menu has closed before presenting the picker.
+        DispatchQueue.main.async{[weak self] in
+            guard let self,let view=(NSApp.keyWindow ?? NSApp.mainWindow)?.contentView else{return}
+            let picker=NSSharingServicePicker(items:[item.url])
+            self.fileSharePicker=picker
+            let point=view.convert(view.window?.mouseLocationOutsideOfEventStream ?? .zero,from:nil)
+            let anchor=view.bounds.contains(point) ? point:NSPoint(x:view.bounds.midX,y:view.bounds.midY)
+            picker.show(relativeTo:NSRect(origin:anchor,size:NSSize(width:1,height:1)),of:view,preferredEdge:.minY)
+        }
+    }
     func revealSong(_ item:MediaEntry){
         guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{return}
         NSWorkspace.shared.activateFileViewerSelecting([item.url])
@@ -3993,20 +4006,51 @@ final class OMPVideoContainer:NSView{
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
 }
+private final class OMPVideoMenuItem:NSMenuItem{
+    private let invoke:()->Void
+    init(_ title:String,enabled:Bool=true,invoke:@escaping()->Void){
+        self.invoke=invoke
+        super.init(title:title,action:nil,keyEquivalent:"")
+        target=self;action=#selector(runAction);isEnabled=enabled
+    }
+    @objc private func runAction(){invoke()}
+    required init(coder:NSCoder){fatalError("init(coder:) is not supported")}
+}
 struct NativeVideo: NSViewRepresentable {
     @ObservedObject var state: PlayerState
     var sizingMode="fit"
     var viewport=OMPViewportTransform()
+    var menuProvider:(()->NSMenu?)?=nil
+    final class Coordinator{
+        weak var container:OMPVideoContainer?
+        var provider:(()->NSMenu?)?
+        var monitor:Any?
+        deinit{if let monitor{NSEvent.removeMonitor(monitor)}}
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
     func makeNSView(context:Context)->OMPVideoContainer {
         let host=state.videoHost ?? OMPVideoHost(frames:state.frameOutput)
         state.videoHost=host
         let container=OMPVideoContainer(host:host,attach:!state.videoHostInPiP)
         state.mainVideoContainer=container
         state.nativeDrawable=host.native
+        let coordinator=context.coordinator
+        coordinator.container=container;coordinator.provider=menuProvider
+        coordinator.monitor=NSEvent.addLocalMonitorForEvents(matching:[.rightMouseDown,.leftMouseDown]){[weak coordinator] event in
+            guard event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+                  let coordinator,let container=coordinator.container,let window=container.window,
+                  event.window === window,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  !container.isHiddenOrHasHiddenAncestor,container.host.superview === container else{return event}
+            let point=container.convert(event.locationInWindow,from:nil)
+            guard container.bounds.contains(point),let menu=coordinator.provider?() else{return event}
+            NSMenu.popUpContextMenu(menu,with:event,for:container)
+            return nil
+        }
         updateNSView(container,context:context)
         return container
     }
     func updateNSView(_ container:OMPVideoContainer,context:Context) {
+        context.coordinator.provider=menuProvider
         guard state.mainVideoContainer === container else{return}
         let host=container.host
         if !state.videoHostInPiP{container.restoreHost()}
@@ -4019,6 +4063,10 @@ struct NativeVideo: NSViewRepresentable {
             if !state.videoHostInPiP{container.restoreHost()}
             state.reconnectVideoSurface(host)
         }
+    }
+    static func dismantleNSView(_ container:OMPVideoContainer,coordinator:Coordinator){
+        if let monitor=coordinator.monitor{NSEvent.removeMonitor(monitor);coordinator.monitor=nil}
+        coordinator.provider=nil
     }
 }
 private final class OMPBorderlessPiPPanel:NSPanel{
@@ -6566,7 +6614,7 @@ struct PlayerView: View {
             // Keep the decoder drawable stationary. The departing frozen frame
             // slides away and reveals the new video itself, never a thumbnail.
             ZStack{
-                NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport)
+                NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport,menuProvider:makeViewedVideoMenu)
                     .frame(width:geo.size.width,height:geo.size.height)
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
                 if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
@@ -8544,6 +8592,7 @@ struct PlayerView: View {
                 editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true
             }
         }
+        if item.url.isFileURL{Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
         Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
         Divider()
         Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
@@ -8567,9 +8616,56 @@ struct PlayerView: View {
         Divider()
         Button(I18n.text("Edit media information")){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
         Button(I18n.text("View capture location")){state.openPhotoCaptureLocation(item)}.disabled(!item.url.isFileURL)
+        if item.url.isFileURL{Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
         Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
         Divider()
         Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
+    }
+    private func makeViewedVideoMenu()->NSMenu?{
+        guard let item=state.current,item.kind == .video || item.kind == .streams,!browsing,!pipActive,!viewportModalOpen else{return nil}
+        if videoFullscreen{wakeFullscreen()}
+        let menu=NSMenu();menu.autoenablesItems=false
+        func add(_ label:String,enabled:Bool=true,_ action:@escaping()->Void){
+            menu.addItem(OMPVideoMenuItem(I18n.text(label),enabled:enabled,invoke:action))
+        }
+        func separator(){menu.addItem(.separator())}
+        add(state.playing ? "Pause":"Play"){state.toggle()}
+        add(state.favorites.contains(item.id) ? "Remove from favorites":"Favorites"){state.toggleFavorite(item)}
+        if item.kind == .video{
+            let entry=NSMenuItem(title:I18n.text("Add to saved playlist"),action:nil,keyEquivalent:"")
+            let submenu=NSMenu();submenu.autoenablesItems=false
+            for list in state.savedPlaylists{
+                submenu.addItem(OMPVideoMenuItem(list.name,enabled:!list.entries.contains(where:{$0.id==item.id})){state.appendSavedPlaylist(list.id,[item])})
+            }
+            if !state.savedPlaylists.isEmpty{submenu.addItem(.separator())}
+            submenu.addItem(OMPVideoMenuItem(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true})
+            entry.submenu=submenu;menu.addItem(entry)
+        }
+        separator()
+        if item.url.isFileURL{
+            add("Share file…"){state.shareMediaFile(item)}
+            add("Copy video file"){
+                let board=NSPasteboard.general;board.clearContents();_ = board.writeObjects([item.url as NSURL])
+            }
+        }else{add("Copy stream URL"){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
+        if item.kind == .video{
+            add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
+            add("Open file location",enabled:item.url.isFileURL){state.revealSong(item)}
+            separator()
+            add("Subtitles"){showSubtitles=true}
+            add("Import subtitles"){pickSubtitleFile()}
+        }
+        let sizing=NSMenuItem(title:I18n.text("Video sizing"),action:nil,keyEquivalent:"")
+        let sizingItems=NSMenu();sizingItems.autoenablesItems=false
+        for (mode,label) in [("fit","Fit video"),("fill","Fill video"),("stretch","Stretch video"),("original","Original size (100%)")]{
+            let row=OMPVideoMenuItem(I18n.text(label)){videoSizing=mode}
+            row.state=videoSizing==mode ? .on:.off;sizingItems.addItem(row)
+        }
+        sizing.submenu=sizingItems;menu.addItem(sizing)
+        add(videoFullscreen ? "Exit fullscreen":"Fullscreen"){toggleVideoFullscreen()}
+        add("Picture in picture",enabled:!state.casting && !contentFullscreen){togglePiP()}
+        if item.url.isFileURL{separator();add("Delete file from device"){state.trashSong(item)}}
+        return menu
     }
     private func toggleTrackList(){showingTrackList.toggle()}
     private var trackListPanel:some View{
@@ -8757,7 +8853,7 @@ struct PlayerView: View {
                 swipePage(musicSize:artSize,musicCompact:compact){
                 VStack(spacing:compact ? 6:12){
                     if video {
-                        NativeVideo(state:state).background(.black).clipShape(RoundedRectangle(cornerRadius:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        NativeVideo(state:state,menuProvider:makeViewedVideoMenu).background(.black).clipShape(RoundedRectangle(cornerRadius:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
                     }else{
                         musicArtwork(artSize)
                     }
@@ -9278,7 +9374,7 @@ struct PlayerView: View {
                         }
                         else if state.current?.kind == .photos { Text(I18n.text("Unable to open this photo")).foregroundStyle(.secondary) }
                         else if isVideo {videoPanel}
-                        else if state.current != nil {NativeVideo(state:state,sizingMode:videoSizing)}
+                        else if state.current != nil {NativeVideo(state:state,sizingMode:videoSizing,menuProvider:makeViewedVideoMenu)}
                         else if section == "home" { homePanel }
                         else {
                             RadialGradient(colors:[accent.opacity(0.12),dark],center:.center,startRadius:20,endRadius:330)

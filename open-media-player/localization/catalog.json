@@ -601,7 +601,11 @@
       "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.": "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.",
       "Download size: about {0} MB": "Download size: about {0} MB",
       "Downloading and installing…": "Downloading and installing…",
-      "Download and install": "Download and install"
+      "Download and install": "Download and install",
+      "Share file…": "Share file…",
+      "Copy video file": "Copy video file",
+      "Pause": "Pause",
+      "System sharing unavailable. Open file location instead?": "System sharing unavailable. Open file location instead?"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1189,7 +1193,11 @@
       "Download once to edit photo metadata and GPS. Your photos stay on this device. No additional setup is needed.": "Chỉ tải một lần để chỉnh sửa thông tin và vị trí chụp ảnh. Ảnh luôn nằm trên thiết bị của bạn. Không cần cài thêm phần mềm.",
       "Download size: about {0} MB": "Dung lượng tải: khoảng {0} MB",
       "Downloading and installing…": "Đang tải và cài đặt…",
-      "Download and install": "Tải và cài đặt"
+      "Download and install": "Tải và cài đặt",
+      "Share file…": "Chia sẻ tệp…",
+      "Copy video file": "Sao chép tệp video",
+      "Pause": "Tạm dừng",
+      "System sharing unavailable. Open file location instead?": "Không thể mở bảng chia sẻ hệ thống. Bạn muốn mở vị trí tệp thay thế không?"
     },
     "es": {
       "Ready": "Listo",
