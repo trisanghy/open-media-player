@@ -3983,7 +3983,7 @@ private enum OMPLightLyrics {
             if repeats.count == 5 { break }
         }
         let tempoText = tempos.sorted(by:{$0.1>$1.1}).prefix(3).map{"\(fmt($0.0)):\(fmt($0.1))"}.joined(separator:",")
-        let instruction = vietnamese ? "Tạo LRC UTF-8 trong một lượt từ lời người dùng và dữ liệu tín hiệu bên dưới. Ưu tiên LRC đúng bản thu nếu tìm được trên mạng. Giữ nguyên lời và đoạn lặp, không tự bịa. FFT không nhận dạng giọng hát; spectral onset không phải mốc bắt đầu câu. Nếu chỉ đủ căn cứ theo đoạn, ghi rõ mức C; không tuyên bố đã nghe MP3. Nếu thiếu lời, tìm nguồn hợp pháp và gửi URL trực tiếp để người dùng sao chép khi không thể xuất lời. Trả về khối LRC để sao chép và tệp nếu có thể." : "Create a UTF-8 LRC in one response using the supplied lyrics and signal measurements. Prefer verified exact-recording online LRC when available. Preserve lyrics and repeated lines. FFT does not recognize vocals; spectral onsets are not lyric timestamps. Label section-only estimates as approximate; never claim to have heard the MP3. If lyrics are missing, find legitimate sources and supply direct URLs if lyrics cannot be provided. Return a copyable LRC and a file if supported."
+        let instruction = vietnamese ? "Tạo LRC UTF-8 trong một lượt từ lời người dùng và dữ liệu tín hiệu bên dưới. Ưu tiên LRC đúng bản thu nếu tìm được trên mạng. Giữ nguyên lời và đoạn lặp, không tự bịa. FFT không nhận dạng giọng hát; spectral onset không phải mốc bắt đầu câu. Nếu chỉ đủ căn cứ theo đoạn, ghi rõ mức C; không tuyên bố đã nghe MP3. Nếu thiếu lời, tìm nguồn hợp pháp và gửi URL trực tiếp để người dùng sao chép khi không thể xuất lời. Trả về khối LRC để sao chép và tệp nếu có thể. BẮT BUỘC CREDIT: cuối khối Copy và cuối tệp tải xuống phải có đúng một dòng credit. Với LRC, thêm nguyên văn [by:Open Media Player — https://trisanghy.github.io/] ở dòng cuối cùng, không gắn timestamp. Với TXT, thêm nguyên văn Shared via Open Media Player — https://trisanghy.github.io/ ở dòng cuối cùng. Giữ nguyên lời và timeline; không lặp credit, không đặt credit ngoài khối Copy. Credit là metadata hoặc ghi chú, không phải câu hát." : "Create a UTF-8 LRC in one response using the supplied lyrics and signal measurements. Prefer verified exact-recording online LRC when available. Preserve lyrics and repeated lines. FFT does not recognize vocals; spectral onsets are not lyric timestamps. Label section-only estimates as approximate; never claim to have heard the MP3. If lyrics are missing, find legitimate sources and supply direct URLs if lyrics cannot be provided. Return a copyable LRC and a file if supported. REQUIRED CREDIT: append exactly one final credit line inside the copyable block and downloadable file. For LRC, append [by:Open Media Player — https://trisanghy.github.io/] verbatim as the final line, without a timestamp. For TXT, append Shared via Open Media Player — https://trisanghy.github.io/ verbatim as the final line. Preserve all lyrics and timestamps; do not duplicate the credit or place it outside the copyable block. Credit is attribution, not sung lyrics."
         return "# Open Media Player — AI Free (experimental)\n"+instruction+"\n\nTitle: "+title+"\nArtist: "+artist+"\nDuration (s): "+fmt(duration)+"\n\n## User-provided lyrics\n"+lyrics+"\n\n## Tempo candidates (BPM:correlation)\n"+tempoText+"\n## Harmonic repeat candidates (start_s,repeat_s,offset_s,similarity; 12s window)\n"+repeats.joined(separator:"\n")+"\n## Spectral onset candidates (s)\n"+onsets.joined(separator:",")+"\n## Per-second signal (s,relative_dB,flux_x1000,pitch_class_0_C)\n"+rows.joined(separator:"\n")+"\n"
     }
     private static func fmt(_ value:Double)->String {
@@ -6888,6 +6888,8 @@ struct PlayerView: View {
 
             Không chèn giải thích, nhận xét hoặc Markdown vào bên trong nội dung LRC. Sử dụng một khối mã duy nhất cho toàn bộ bài hát, không chia nhỏ.
 
+            BẮT BUỘC CREDIT: cuối khối Copy và cuối tệp tải xuống phải có đúng một dòng credit. Với LRC, thêm nguyên văn [by:Open Media Player — https://trisanghy.github.io/] ở dòng cuối cùng, không gắn timestamp. Với TXT, thêm nguyên văn Shared via Open Media Player — https://trisanghy.github.io/ ở dòng cuối cùng. Giữ nguyên lời và timeline; không lặp credit, không đặt credit ngoài khối Copy. Credit là metadata hoặc ghi chú, không phải câu hát.
+
             ### B. TỆP LRC TẢI XUỐNG
 
             Tạo tệp thực tế để người dùng tải xuống:
@@ -7155,6 +7157,8 @@ struct PlayerView: View {
             ### A. COPYABLE LRC BLOCK
 
             Show the complete plain LRC in a code block with a Copy control directly in the chat, ready to paste into Open Media Player. Use one code block for the entire song. Do not include explanations or Markdown inside the LRC content.
+
+            REQUIRED CREDIT: append exactly one final credit line inside the copyable block and downloadable file. For LRC, append [by:Open Media Player — https://trisanghy.github.io/] verbatim as the final line, without a timestamp. For TXT, append Shared via Open Media Player — https://trisanghy.github.io/ verbatim as the final line. Preserve all lyrics and timestamps; do not duplicate the credit or place it outside the copyable block. Credit is attribution, not sung lyrics.
 
             ### B. DOWNLOADABLE LRC FILE
 

@@ -35,11 +35,11 @@ static class Library {
   int index=rows.FindIndex(e=>e.Location==item.Location);
   return index<0?new[]{item}.Concat(rows).ToList():rows.Skip(index).Concat(rows.Take(index)).ToList();
  }
- public const string ExportCredit="credit: Open Media Player by trisanghy";
- public const string LrcCredit="[by:Open Media Player by trisanghy]";
+ public const string ExportCredit="Shared via Open Media Player — https://trisanghy.github.io/";
+ public const string LrcCredit="[by:Open Media Player — https://trisanghy.github.io/]";
  public static string WithoutExportCredit(string text){
   var lines=text.Replace("\r\n","\n").Replace("\r","\n").Split('\n').ToList();
-  while(lines.Count>0){var last=lines[^1].Trim();if(last.Length==0||last==ExportCredit||last==LrcCredit)lines.RemoveAt(lines.Count-1);else break;}
+  while(lines.Count>0){var last=lines[^1].Trim();if(last.Length==0||last==ExportCredit||last==LrcCredit||last=="credit: Open Media Player by trisanghy"||last=="[by:Open Media Player by trisanghy]")lines.RemoveAt(lines.Count-1);else break;}
   return string.Join("\n",lines);
  }
  public static string CreditedLyrics(string text,bool timed){

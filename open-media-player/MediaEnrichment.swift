@@ -5,13 +5,13 @@ struct TimedLyric: Equatable {
     let text: String
 }
 enum OMPLyricExport {
-    static let credit="credit: Open Media Player by trisanghy"
-    static let lrcCredit="[by:Open Media Player by trisanghy]"
+    static let credit="Shared via Open Media Player — https://trisanghy.github.io/"
+    static let lrcCredit="[by:Open Media Player — https://trisanghy.github.io/]"
     static func withoutCredit(_ text:String)->String {
         var lines=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
         while let last=lines.last {
             let line=last.trimmingCharacters(in:.whitespacesAndNewlines)
-            if line.isEmpty || line==credit || line==lrcCredit{lines.removeLast()}else{break}
+            if line.isEmpty || line==credit || line==lrcCredit || line=="credit: Open Media Player by trisanghy" || line=="[by:Open Media Player by trisanghy]"{lines.removeLast()}else{break}
         }
         return lines.joined(separator:"\n")
     }
