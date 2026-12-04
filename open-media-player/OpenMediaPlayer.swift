@@ -2635,10 +2635,26 @@ final class PlayerState: ObservableObject {
         guard current?.kind != .photos else { if slideshowRunning{stopSlideshow()};return }
         cancelTrackTransition()
         if endHandled,let current{restartFromBeginning(current);return}
+        if let item=current,item.kind == .video,item.url.isFileURL,!casting,!player.isPlaying {
+            userPausedPlayback=false
+            if videoStartupFailed || player.state == .error || (!pendingVideo && duration==0 && player.state != .opening && player.state != .buffering){
+                let position=max(elapsed,pendingResume ?? 0,videoOutputRetryPosition ?? 0)
+                loadNow(item)
+                if position>0{pendingResume=position}
+                return
+            }
+            if pendingVideo{
+                if let host=videoHost,let container=mainVideoContainer,!videoHostInPiP{
+                    container.restoreHost();reconnectVideoSurface(host)
+                }
+                if pendingVideo,let since=videoPendingSince,Date().timeIntervalSince(since)>2{recoverLocalVideo(item)}
+                else{startVideoIfReady()}
+                return
+            }
+        }
         if player.isPlaying { userPausedPlayback=true;player.pause() }
         else if pendingVideo { userPausedPlayback=false;startVideoIfReady() }
-        else if let item=current,item.kind == .video,(videoStartupFailed || player.state == .error || (duration==0 && player.state == .stopped)){load(item)}
-        else { userPausedPlayback=false;audioClockChanged=Date();if current?.kind == .video{videoOutputDeadline=Date().addingTimeInterval(5)};player.play();player.rate = speed }
+        else { userPausedPlayback=false;audioClockChanged=Date();if current?.kind == .video{videoOutputDeadline=Date().addingTimeInterval(8)};player.play();player.rate = speed }
     }
     var canSeek:Bool {duration>0 && player.isSeekable}
     func seek(_ seconds: Double) {
