@@ -3560,6 +3560,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         var fullscreen=false
         var monitor: Any?
         var scrollMonitor:Any?
+        var heldArrows=Set<UInt16>()
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
             if let scrollMonitor{NSEvent.removeMonitor(scrollMonitor)}
@@ -3576,7 +3577,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
             if let window=c?.view?.window,event.window === window{OMPScrollActivity.mark()}
             return event
         }
-        c.monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak c] event in
+        c.monitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak c] event in
             guard let c, let window = c.view?.window, NSApp.isActive,
                   window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
@@ -3587,8 +3588,15 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
                 return c.handler?(event) == true ? nil : event
             }
             guard event.window === window,window.isKeyWindow else{return event}
+            if event.type == .keyUp{
+                guard c.heldArrows.remove(event.keyCode) != nil else{return event}
+                if window.firstResponder is NSTextView || window.firstResponder is NSTextField{return event}
+                return c.handler?(event) == true ? nil : event
+            }
             if window.firstResponder is NSTextView || window.firstResponder is NSTextField { return event }
-            return c.handler?(event) == true ? nil : event
+            let consumed=c.handler?(event)==true
+            if consumed && [UInt16(123),124].contains(event.keyCode){c.heldArrows.insert(event.keyCode)}
+            return consumed ? nil : event
         }
         return view
     }
@@ -4978,10 +4986,10 @@ private enum OMPKeyAction:String,CaseIterable,Identifiable{
     case toggle,stop,back,forward,previous,next,fullscreen,volumeUp,volumeDown,mute,lyrics,spectrum
     var id:String{rawValue}
     var title:String{switch self{
-        case .toggle:return "Play / Pause";case .stop:return "Stop";case .back:return "Seek backward 5 seconds";case .forward:return "Seek forward 5 seconds";case .previous:return "Previous";case .next:return "Next";case .fullscreen:return "Fullscreen";case .volumeUp:return "Volume up";case .volumeDown:return "Volume down";case .mute:return "Mute";case .lyrics:return "Lyrics";case .spectrum:return "Toggle spectrum"
+        case .toggle:return "Play / Pause";case .stop:return "Stop";case .back:return "Previous / hold ← to seek backward 5 seconds";case .forward:return "Next / hold → to seek forward 5 seconds";case .previous:return "Previous";case .next:return "Next";case .fullscreen:return "Fullscreen";case .volumeUp:return "Volume up";case .volumeDown:return "Volume down";case .mute:return "Mute";case .lyrics:return "Lyrics";case .spectrum:return "Toggle spectrum"
     }}
     var vi:String{switch self{
-        case .toggle:return "Phát / Tạm dừng";case .stop:return "Dừng phát";case .back:return "Tua lùi 5 giây";case .forward:return "Tua tới 5 giây";case .previous:return "Bài / tệp trước";case .next:return "Bài / tệp tiếp";case .fullscreen:return "Bật / thoát toàn màn hình";case .volumeUp:return "Tăng âm lượng";case .volumeDown:return "Giảm âm lượng";case .mute:return "Tắt / bật tiếng";case .lyrics:return "Ẩn / hiện lời nhạc";case .spectrum:return "Bật / tắt Spectrum"
+        case .toggle:return "Phát / Tạm dừng";case .stop:return "Dừng phát";case .back:return "Tệp trước / giữ ← để tua lùi 5 giây";case .forward:return "Tệp tiếp / giữ → để tua tới 5 giây";case .previous:return "Bài / tệp trước";case .next:return "Bài / tệp tiếp";case .fullscreen:return "Bật / thoát toàn màn hình";case .volumeUp:return "Tăng âm lượng";case .volumeDown:return "Giảm âm lượng";case .mute:return "Tắt / bật tiếng";case .lyrics:return "Ẩn / hiện lời nhạc";case .spectrum:return "Bật / tắt Spectrum"
     }}
     var repeats:Bool{self == .back || self == .forward || self == .volumeUp || self == .volumeDown}
 }
@@ -6984,7 +6992,44 @@ struct PlayerView: View {
         if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return true}
         return false
     }
+    private final class ArrowPlaybackSession{
+        struct Press{
+            let mediaID:String
+            let direction:Int
+            let started:Double
+            var repeated=false
+            var lastSeek=0.0
+        }
+        var presses:[UInt16:Press]=[:]
+    }
+    @OMPState private var arrowPlayback=ArrowPlaybackSession()
+    private func seekFromArrow(_ direction:Int){
+        guard state.canSeek else{return}
+        state.seek(state.elapsed+Double(direction)*5)
+    }
+    private func handlePlaybackArrow(_ event:NSEvent,direction:Int)->Bool{
+        guard let item=state.current,!browsing else{return false}
+        let now=ProcessInfo.processInfo.systemUptime
+        if !event.isARepeat{
+            arrowPlayback.presses[event.keyCode] = .init(mediaID:item.id,direction:direction,started:now)
+        }else if var press=arrowPlayback.presses[event.keyCode]{
+            guard press.mediaID==item.id else{arrowPlayback.presses.removeValue(forKey:event.keyCode);return true}
+            press.repeated=true
+            if now-press.lastSeek>=0.16{press.lastSeek=now;seekFromArrow(direction)}
+            arrowPlayback.presses[event.keyCode]=press
+        }
+        return true
+    }
     private func routeKey(_ event:NSEvent)->Bool {
+        if event.type == .keyUp{
+            guard let press=arrowPlayback.presses.removeValue(forKey:event.keyCode) else{return false}
+            guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
+            if !press.repeated{
+                if ProcessInfo.processInfo.systemUptime-press.started>=0.40{seekFromArrow(press.direction)}
+                else if press.direction<0{state.previous()}else{state.next()}
+            }
+            return true
+        }
         if showEditMetadata{if event.keyCode==53{closeSongEditor();return true};return false}
         if showSpectrumPicker{if event.keyCode==53{showSpectrumPicker=false;return true};return false}
         if showCastPicker{
@@ -7015,6 +7060,11 @@ struct PlayerView: View {
         }
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
         let bindings=OMPKeyBinding.decode(shortcutData)
+        if event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty,[UInt16(123),124].contains(event.keyCode){
+            let direction=event.keyCode==123 ? -1:1
+            let action:OMPKeyAction=direction<0 ? .back:.forward
+            if bindings[action.rawValue]?.matches(event)==true,handlePlaybackArrow(event,direction:direction){return true}
+        }
         if let action=OMPKeyAction.allCases.first(where:{bindings[$0.rawValue]?.matches(event)==true}){
             if event.isARepeat && !action.repeats{return true}
             if videoFullscreen{wakeFullscreen()};if musicFullscreen{wakeMusicControls()}
