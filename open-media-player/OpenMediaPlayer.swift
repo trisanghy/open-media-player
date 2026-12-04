@@ -3470,6 +3470,11 @@ final class PlayerState: ObservableObject {
             else if !manual,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
                 self.lyrics=EnrichmentTools.lrc(text)
             }else if !manual,let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
+            if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,item.url.pathExtension.lowercased()=="mp3"{
+                let embedded=await Task.detached(priority:.utility){OMPMusicFileTags.readLyrics(item.url)}.value
+                guard !Task.isCancelled,self.current?.id==id else{return}
+                self.lyrics=embedded.timed;self.plainLyrics=embedded.plain
+            }
             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
             let originalTitle=title,originalArtist=performer
