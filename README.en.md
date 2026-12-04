@@ -1,5 +1,5 @@
 <h1 align="center">Open Media Player</h1>
-<p align="center"><strong>Your music, movies and photos. One player, your way.</strong></p>
+<p align="center"><strong>All your media, one app. Wide codec support and lossless audio.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC</p>
 
 ## 🌐 Languages / Ngôn ngữ
@@ -11,6 +11,20 @@
 <p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Preview builds</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Report an issue</a> · <a href="https://trisanghy.github.io/">More Open Projects</a></p>
 
 > **Development preview — no Stable release yet.** Features and verification coverage may differ between macOS and Windows.
+
+## An intuitive library and a powerful player
+
+**More than playback.** Manage music, movies, photos, playlists and IPTV in one interface. Scan folders, browse files, search, sort, favorite and switch seamlessly between media types without juggling apps. Open files from the OS or library and resume your previous session.
+
+**VLC-powered decoding, an expanded library experience.** Both platforms use libVLC, the playback engine behind VLC Media Player, targeting similarly broad codec compatibility. Open Media Player adds an integrated file-management experience, synchronized lyrics, artwork, spectrum visualization and other media tools beyond basic file playback.
+
+### Lossless music and multi-format audio
+
+**Lossless / high-quality audio:** FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. The library also recognizes TAK, CAF, W64, AIFC, DSD (DSF/DFF) and TrueHD (THD). **Common audio:** MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+
+**Video:** MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. **Photos:** JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. **IPTV:** M3U/M3U8, HLS.
+
+> These are recognized library formats, not a guarantee of decoding every variant. Actual codecs depend on libVLC builds, containers, OS and hardware; no complete codec benchmark establishes superiority over VLC or bit-perfect output.
 
 ## Try or install with one command
 

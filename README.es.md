@@ -1,6 +1,6 @@
 # Open Media Player
 
-**Tu música, vídeos, fotos e IPTV en un solo reproductor.**
+**Todos tus medios en una sola aplicación. Códecs variados y audio sin pérdidas.**
 
 macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
@@ -11,6 +11,20 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 > Versión preliminar en desarrollo; aún no hay Stable. Las funciones y las pruebas pueden variar entre macOS y Windows.
+
+## Una biblioteca intuitiva, todo en uno
+
+Gestiona música, películas, fotos, listas e IPTV en una sola interfaz. Escanea carpetas, explora archivos, busca, ordena, añade favoritos y reanuda la reproducción sin cambiar de aplicación.
+
+Ambas plataformas utilizan libVLC, el motor de VLC Media Player, para ofrecer una compatibilidad de códecs igualmente amplia como objetivo. La experiencia se amplía con gestión de archivos, letras sincronizadas, carátulas y visualización de espectro.
+
+### Música sin pérdidas y audio multiformato
+
+Audio sin pérdidas y de alta calidad: FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. La biblioteca también reconoce TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD). Audio habitual: MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+
+Vídeo: MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. Fotos: JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. IPTV: M3U/M3U8, HLS.
+
+> Son formatos reconocidos por la biblioteca, no una garantía de decodificar todas las variantes. La compatibilidad depende de libVLC, contenedor, sistema y dispositivo. Aún no hay pruebas completas que demuestren una decodificación superior a VLC ni salida bit-perfect.
 
 ## Probar o instalar con un comando
 

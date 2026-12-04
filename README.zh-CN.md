@@ -1,6 +1,6 @@
 # Open Media Player
 
-**音乐、视频、照片与 IPTV，一个播放器。**
+**所有媒体，一个应用。广泛的编解码支持与无损音乐。**
 
 macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
@@ -11,6 +11,20 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 > 开发预览版，尚无 Stable 正式版。macOS 和 Windows 的功能及验证范围可能不同。
+
+## 直观的一体化媒体库
+
+在同一界面管理音乐、影片、照片、播放列表与 IPTV。扫描文件夹、浏览、搜索、排序、收藏，无需切换应用即可切换媒体并恢复播放。
+
+Mac 和 Windows 均采用 VLC Media Player 的 libVLC 播放引擎，力求提供同等广泛的编解码兼容性，并扩展文件管理、同步歌词、封面和频谱体验。
+
+### 无损音乐与多格式音频
+
+无损及高质量音频：FLAC、ALAC、WAV/PCM、AIFF/AIF、APE、WavPack (WV)、TTA。另识别 TAK、CAF、W64、AIFC、DSD (DSF/DFF)、TrueHD (THD)。常用音频：MP3、AAC、M4A、OGG、Opus、WMA、MKA、MIDI。
+
+视频：MP4、MKV、MOV、AVI、WebM、M4V、TS/M2TS、MPEG、WMV、FLV、VOB、3GP、OGV、ISO。图片：JPEG、PNG、HEIC/HEIF、GIF、TIFF、BMP、WebP。IPTV：M3U/M3U8、HLS。
+
+> 以上为媒体库识别的格式，并不保证所有变体均可解码。实际支持取决于 libVLC 版本、容器、系统与设备；尚无全面测试证明解码能力超过 VLC 或实现 bit-perfect 输出。
 
 ## 一键体验或安装
 

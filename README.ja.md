@@ -1,6 +1,6 @@
 # Open Media Player
 
-**音楽、動画、写真、IPTV をひとつのプレーヤーで。**
+**すべてのメディアを一つに。幅広いコーデックとロスレス音楽。**
 
 macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
@@ -11,6 +11,20 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 > 開発プレビューです。Stable 版は未公開です。macOS と Windows の機能や検証範囲は異なります。
+
+## 直感的なオールインワン・ライブラリ
+
+音楽、映画、写真、プレイリスト、IPTV を一つの画面で管理。フォルダーのスキャン、ファイル閲覧、検索、並べ替え、お気に入り、再開をアプリ切替なしで利用できます。
+
+両 OS は VLC Media Player の libVLC エンジンを採用し、同等に幅広い互換性を目指します。ファイル管理、同期歌詞、ジャケット、スペクトラムなどの体験を拡張します。
+
+### ロスレス音楽と多彩な音声形式
+
+ロスレス・高品質音声：FLAC、ALAC、WAV/PCM、AIFF/AIF、APE、WavPack (WV)、TTA。TAK、CAF、W64、AIFC、DSD (DSF/DFF)、TrueHD (THD) も認識。一般的な音声：MP3、AAC、M4A、OGG、Opus、WMA、MKA、MIDI。
+
+動画：MP4、MKV、MOV、AVI、WebM、M4V、TS/M2TS、MPEG、WMV、FLV、VOB、3GP、OGV、ISO。写真：JPEG、PNG、HEIC/HEIF、GIF、TIFF、BMP、WebP。IPTV：M3U/M3U8、HLS。
+
+> ライブラリが認識する形式であり、すべての変種のデコードを保証するものではありません。実際の対応は libVLC、コンテナ、OS、機器に依存します。VLC を上回るデコード性能や bit-perfect 出力を証明する網羅的な検証は未実施です。
 
 ## コマンドひとつで試用・インストール
 

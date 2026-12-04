@@ -1,6 +1,6 @@
 # Open Media Player
 
-**음악, 동영상, 사진, IPTV를 하나의 플레이어에서.**
+**모든 미디어를 하나로. 폭넓은 코덱과 무손실 음악.**
 
 macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
@@ -11,6 +11,20 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 > 개발 프리뷰이며 Stable 릴리스는 아직 없습니다. macOS와 Windows의 기능 및 테스트 범위는 다를 수 있습니다.
+
+## 직관적인 올인원 라이브러리
+
+음악, 영화, 사진, 재생 목록, IPTV를 한 화면에서 관리합니다. 폴더 스캔, 파일 탐색, 검색, 정렬, 즐겨찾기와 이어보기를 앱 전환 없이 이용하세요.
+
+Mac과 Windows 모두 VLC Media Player의 libVLC 엔진을 사용해 비슷한 수준의 폭넓은 코덱 호환성을 목표로 합니다. 파일 관리, 동기화 가사, 표지, 스펙트럼 등 통합 경험을 확장합니다.
+
+### 무손실 음악 및 다양한 오디오 형식
+
+무손실·고음질: FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD)도 라이브러리에서 인식합니다. 일반 오디오: MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+
+동영상: MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. 사진: JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. IPTV: M3U/M3U8, HLS.
+
+> 라이브러리 인식 형식이며 모든 변형의 디코딩을 보장하지 않습니다. 실제 지원은 libVLC 빌드, 컨테이너, OS와 기기에 따라 다릅니다. VLC보다 뛰어난 디코딩이나 bit-perfect 출력을 입증하는 전체 검증은 아직 없습니다.
 
 ## 명령 하나로 실행 또는 설치
 

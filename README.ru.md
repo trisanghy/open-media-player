@@ -1,6 +1,6 @@
 # Open Media Player
 
-**Музыка, видео, фотографии и IPTV — в одном плеере.**
+**Все медиа в одном приложении. Широкая поддержка кодеков и lossless-аудио.**
 
 macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 
@@ -11,6 +11,20 @@ macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 > Предварительная версия. Стабильного релиза пока нет; возможности и охват тестирования macOS и Windows могут различаться.
+
+## Удобная медиатека «всё в одном»
+
+Управляйте музыкой, фильмами, фотографиями, плейлистами и IPTV в одном интерфейсе. Сканируйте папки, просматривайте файлы, ищите, сортируйте, добавляйте в избранное и продолжайте воспроизведение без переключения приложений.
+
+Обе платформы используют libVLC — движок VLC Media Player — с целью обеспечить сопоставимую широкую совместимость кодеков. Приложение расширяет возможности управления файлами, синхронных текстов, обложек и визуализации.
+
+### Lossless и разнообразные аудиоформаты
+
+Аудио без потерь и высокого качества: FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. Медиатека также распознаёт TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD). Популярные форматы: MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+
+Видео: MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. Фото: JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. IPTV: M3U/M3U8, HLS.
+
+> Это распознаваемые медиатекой форматы, а не гарантия декодирования всех вариантов. Поддержка зависит от сборки libVLC, контейнера, ОС и устройства. Полных тестов, доказывающих превосходство над VLC по декодированию или bit-perfect вывод, пока нет.
 
 ## Запуск или установка одной командой
 

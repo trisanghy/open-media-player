@@ -1,5 +1,5 @@
 <h1 align="center">Open Media Player</h1>
-<p align="center"><strong>Nghe nhạc, xem phim, thưởng thức ảnh — mọi nội dung trong một ứng dụng.</strong></p>
+<p align="center"><strong>Tất cả media, một ứng dụng. Phát đa codec, tận hưởng nhạc lossless.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC</p>
 
 ## 🌐 Languages / Ngôn ngữ
@@ -11,6 +11,20 @@
 <p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Bản thử nghiệm</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Báo lỗi</a> · <a href="https://trisanghy.github.io/">Các dự án khác</a></p>
 
 > **Đang phát triển — chưa có Stable.** Mac và Windows có thể khác nhau về tính năng và kết quả kiểm thử.
+
+## Một thư viện trực quan, một trình phát mạnh mẽ
+
+**Không chỉ là trình phát.** Quản lý nhạc, phim, ảnh, playlist và IPTV trong cùng một giao diện. Quét thư mục, duyệt tệp, tìm kiếm thông minh, sắp xếp, yêu thích và chuyển nội dung liền mạch mà không phải đổi ứng dụng. Mở tệp từ hệ điều hành hoặc từ thư viện; tiếp tục phiên phát trước đó.
+
+**Sức mạnh giải mã của VLC, trải nghiệm thư viện được mở rộng.** Cả Mac và Windows đều sử dụng libVLC — nền tảng giải mã của VLC Media Player — để hướng tới khả năng tương thích đa codec rộng tương đương VLC. Open Media Player tập trung vượt lên ở trải nghiệm quản lý tệp, lời đồng bộ, ảnh bìa, Spectrum và các tiện ích tích hợp, thay vì chỉ phát từng tệp.
+
+### Nhạc lossless và audio đa định dạng
+
+**Lossless / âm thanh chất lượng cao:** FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. Thư viện còn nhận diện TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD). **Nhạc phổ biến:** MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+
+**Video:** MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. **Ảnh:** JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. **IPTV:** M3U/M3U8, HLS.
+
+> Đây là danh sách định dạng thư viện nhận diện, không phải cam kết giải mã mọi biến thể. Codec thực tế phụ thuộc bản libVLC, container, hệ điều hành và thiết bị; chưa có benchmark toàn bộ codec chứng minh khả năng giải mã vượt VLC hoặc đầu ra bit-perfect.
 
 ## Mở hoặc cài đặt bằng một lệnh
 
