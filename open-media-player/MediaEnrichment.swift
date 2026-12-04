@@ -537,6 +537,53 @@ enum OMPMusicFileTags {
         var out=Data("ID3".utf8);out.append(contentsOf:[UInt8(version),0,0]);out.append(syncsafe(frames.count));out.append(frames);out.append(input[offset...])
         return out
     }
+    static func readLyrics(_ url:URL)->(plain:String,timed:[TimedLyric]){
+        guard url.pathExtension.lowercased()=="mp3",let file=try? FileHandle(forReadingFrom:url) else{return ("",[])}
+        defer{try? file.close()}
+        guard let header=try? file.read(upToCount:10),header.count==10,header.prefix(3)==Data("ID3".utf8),
+              [3,4].contains(Int(header[3])),header[5]==0,
+              let length=number(Data(header[6..<10]),sync:true),length>0,length<=16*1024*1024,
+              let body=try? file.read(upToCount:length),body.count==length else{return ("",[])}
+        var plain="",timed=[TimedLyric](),cursor=0
+        func string(_ bytes:Data,_ index:inout Int,_ format:UInt8,terminated:Bool)->String?{
+            guard index<=bytes.count,format<=3 else{return nil}
+            let wide=format==1 || format==2
+            var end=index
+            if terminated{
+                while end+(wide ? 1:0)<bytes.count{
+                    if bytes[end]==0 && (!wide || bytes[end+1]==0){break}
+                    end+=wide ? 2:1
+                }
+                guard end+(wide ? 1:0)<bytes.count else{return nil}
+            }else{end=bytes.count}
+            let data=Data(bytes[index..<end])
+            index=end+(terminated ? (wide ? 2:1):0)
+            if data.isEmpty{return ""}
+            let encoding:String.Encoding=format==0 ? .isoLatin1:format==1 ? .utf16:format==2 ? .utf16BigEndian:.utf8
+            return String(data:data,encoding:encoding)
+        }
+        while cursor+10<=body.count,body[cursor] != 0 {
+            guard let id=String(data:body[cursor..<cursor+4],encoding:.ascii),
+                  let size=number(Data(body[cursor+4..<cursor+8]),sync:header[3]==4),size>0,cursor+10+size<=body.count else{break}
+            let flags=body[cursor+8] | body[cursor+9]
+            let bytes=Data(body[cursor+10..<cursor+10+size]);cursor+=10+size
+            guard flags==0,bytes.count>4 else{continue}
+            if id=="USLT",plain.isEmpty{
+                var index=4;let format=bytes[0]
+                if string(bytes,&index,format,terminated:true) != nil,let text=string(bytes,&index,format,terminated:false){plain=text}
+            }else if id=="SYLT",timed.isEmpty,bytes.count>6,bytes[4]==2{
+                var index=6;let format=bytes[0]
+                guard string(bytes,&index,format,terminated:true) != nil else{continue}
+                while index<bytes.count,timed.count<10000{
+                    guard let text=string(bytes,&index,format,terminated:true),index+4<=bytes.count,
+                          let ms=number(Data(bytes[index..<index+4]),sync:false) else{break}
+                    index+=4;timed.append(TimedLyric(seconds:Double(ms)/1000,text:text))
+                }
+            }
+        }
+        if timed.isEmpty{timed=EnrichmentTools.lrc(plain)}
+        return (plain,timed)
+    }
     static func stage(_ url:URL,title:String,artist:String,album:String,artwork:URL?,plain:String,timed:String)throws->Staged?{
         guard url.isFileURL,url.pathExtension.lowercased()=="mp3" else{return nil}
         let fm=FileManager.default,attrs=try fm.attributesOfItem(atPath:url.path)
