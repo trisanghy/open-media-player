@@ -1633,21 +1633,44 @@ sealed class MainWindow:Window {
    upload.Content=new System.Net.Http.StringContent(JsonSerializer.Serialize(new{trackName=title,artistName=artist,albumName=album,duration,plainLyrics=plain,syncedLyrics=synced}),Encoding.UTF8,"application/json");
    using var result=await http.SendAsync(upload);
    if((int)result.StatusCode!=201)throw new Exception("LRCLIB publish: HTTP "+(int)result.StatusCode);
-   status.Text=vi?"Đã chia sẻ lên LRCLIB":"Shared to LRCLIB";
-   string link=query;bool verified=false;
-   for(int attempt=0;attempt<3;attempt++){
-    if(attempt>0)await Task.Delay(1000);
-    try{
-     using var check=await http.GetAsync(query);
-     if(!check.IsSuccessStatusCode)continue;
-     using var found=JsonDocument.Parse(await check.Content.ReadAsStringAsync());
-     var key=synced.Length==0?"plainLyrics":"syncedLyrics";var expected=synced.Length==0?plain:synced;
-     if(found.RootElement.TryGetProperty(key,out var actual)&&actual.ValueKind==JsonValueKind.String&&actual.GetString()?.Trim()==expected.Trim()&&found.RootElement.TryGetProperty("id",out var id)&&id.TryGetInt64(out long number)){
-      link="https://lrclib.net/api/get/"+number;verified=true;break;
-     }
-    }catch{}
+   status.Text=vi?"LRCLIB đã tiếp nhận — đang xác minh":"LRCLIB accepted — verifying";
+   string search="https://lrclib.net/api/search?track_name="+Uri.EscapeDataString(title)+"&artist_name="+Uri.EscapeDataString(artist);
+   string link=search;bool verified=false;
+   string Normalize(string value)=>value.Replace("\r\n","\n").Trim();
+   string Field(JsonElement row,string key)=>row.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
+   bool Same(string a,string b)=>string.Equals(Normalize(a),Normalize(b),StringComparison.OrdinalIgnoreCase);
+   bool Matches(JsonElement row)=>Same(Field(row,"trackName"),title)&&Same(Field(row,"artistName"),artist)&&(album.Length==0||Same(Field(row,"albumName"),album))&&row.TryGetProperty("duration",out var d)&&d.TryGetDouble(out double seconds)&&Math.Abs(seconds-duration)<=2&&Normalize(Field(row,synced.Length==0?"plainLyrics":"syncedLyrics"))==Normalize(synced.Length==0?plain:synced);
+   http.DefaultRequestHeaders.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue{NoCache=true};
+   foreach(int delay in new[]{0,2000,5000,10000}){
+    if(delay>0)await Task.Delay(delay);
+    foreach(string lookup in new[]{query,search}){
+     try{
+      using var check=await http.GetAsync(lookup);
+      if(!check.IsSuccessStatusCode)continue;
+      using var found=JsonDocument.Parse(await check.Content.ReadAsStringAsync());
+      var candidates=found.RootElement.ValueKind==JsonValueKind.Array?found.RootElement.EnumerateArray().ToArray():new[]{found.RootElement};
+      foreach(var row in candidates){
+       if(!Matches(row)||!row.TryGetProperty("id",out var id)||!id.TryGetInt64(out long number)||number<=0)continue;
+       string candidate="https://lrclib.net/api/get/"+number;
+       using var proof=await http.GetAsync(candidate);
+       if(!proof.IsSuccessStatusCode)continue;
+       using var record=JsonDocument.Parse(await proof.Content.ReadAsStringAsync());
+       if(!Matches(record.RootElement)||!record.RootElement.TryGetProperty("id",out var proofId)||!proofId.TryGetInt64(out long actualId)||actualId!=number)continue;
+       link=candidate;verified=true;break;
+      }
+     }catch{}
+     if(verified)break;
+    }
+    if(verified)break;
    }
-   ShowCommunityReceipt(status.Text+(verified?"":(vi?" — ID chưa xác minh, dùng liên kết tra cứu.":" — ID not yet verified; lookup link.")),link,owner,vi,title,artist);
+   if(verified){
+    status.Text=vi?"Đã chia sẻ lên LRCLIB":"Shared to LRCLIB";
+    ShowCommunityReceipt(status.Text,link,owner,vi,title,artist);
+   }else{
+    status.Text=vi?"LRCLIB đã tiếp nhận — chưa xác minh":"LRCLIB accepted — not verified";
+    var pending=MessageBox.Show(owner,vi?"HTTP 201 nhưng chưa tìm thấy bản ghi công khai khớp. Chưa có liên kết chia sẻ hợp lệ. Không đăng lại chỉ vì tra cứu chưa thấy.\n\nTìm trên LRCLIB?":"HTTP 201, but no matching public record is visible yet. No verified share link. Do not republish merely because lookup is pending.\n\nSearch LRCLIB?",status.Text,MessageBoxButton.YesNo);
+    if(pending==MessageBoxResult.Yes)Process.Start(new ProcessStartInfo(search){UseShellExecute=true});
+   }
   }catch(Exception ex){status.Text=vi?"Chia sẻ thất bại":"Sharing failed";MessageBox.Show(status.Text+"\n"+ex.Message,label);}finally{sharingCommunityLyrics=false;}
  }
  void ImportSongLyrics(Entry item,string title,string artist,Window? owner=null){
