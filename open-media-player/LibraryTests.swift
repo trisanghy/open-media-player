@@ -18,6 +18,18 @@ import Foundation
     precondition(OMPExternalOpen.siblings([root.appendingPathComponent("channels.m3u")]).isEmpty)
     try FileManager.default.removeItem(at:externalNested)
     try FileManager.default.removeItem(at:root.appendingPathComponent(".hidden.jpg"))
+    // Synthetic MPEG payload: all bytes must survive tag insertion exactly.
+    let audio=Data([0xff,0xfb,0x90,0x64])+Data(repeating:0x55,count:128)
+    let tagged=OMPMusicFileTags.updated(audio,title:"Tên bài",artist:"Ca sĩ",album:"",artwork:nil,plain:"Test",timed:"[00:01.00]Test")
+    precondition(tagged != nil)
+    if let tagged{
+        precondition(tagged.suffix(audio.count)==audio)
+        precondition(tagged.range(of:Data("TIT2".utf8)) != nil)
+        precondition(tagged.range(of:Data("USLT".utf8)) != nil)
+        precondition(tagged.range(of:Data("SYLT".utf8)) != nil)
+        precondition(OMPMusicFileTags.updated(tagged,title:"Do not replace",artist:"Do not replace",album:"",artwork:nil,plain:"Other",timed:"[00:02.00]Other")==nil)
+    }
+    precondition(OMPMusicFileTags.updated(Data([1,2,3,4]),title:"Invalid",artist:"",album:"",artwork:nil,plain:"",timed:"")==nil)
     let scanned=LibraryTools.scan([root,root])
     precondition(scanned.count==4)
     precondition(Set(scanned.map{$0.kind.rawValue})==Set(["video","music","photos","playlists"]))
