@@ -6169,6 +6169,7 @@ struct PlayerView: View {
         isIPTVManager ? channelFolders.flatMap(\.entries):filteredManagementRows
     }
     private func managePlay(_ item:MediaEntry){
+        rememberLibraryReturn()
         state.select(item,context:managementRows,mixed:!isIPTVManager)
         expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()
     }
@@ -6857,6 +6858,45 @@ struct PlayerView: View {
         let date=(try? item.url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         fileFacts.dates[item.id]=date;return date
     }
+    private struct LibraryReturnContext{
+        let section:String
+        let mediaFilter:String
+        let folderFilter:String
+        let query:String
+        let grid:Bool
+        let sort:String
+        let descending:Bool
+        let savedListID:UUID?
+        let sourceID:String
+        let channelGroup:String
+        let iptvFolder:String
+        let channelFavorites:Bool
+    }
+    @OMPState private var libraryReturnContext:LibraryReturnContext?
+    @OMPState private var restoredReturnQuery:String?
+    private func rememberLibraryReturn(){
+        guard browsing else{return}
+        libraryReturnContext=LibraryReturnContext(section:section,mediaFilter:mediaFilter,folderFilter:folderFilter,query:query,grid:gridView,sort:mediaSort,descending:mediaSortDescending,savedListID:savedListID,sourceID:sourceID,channelGroup:channelGroup,iptvFolder:iptvFolder,channelFavorites:channelFavorites)
+    }
+    private func returnToLibrary(){
+        cancelMediaSwipe()
+        showingTrackList=false
+        if state.slideshowRunning{state.stopSlideshow()}
+        clearMediaSelection()
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){
+            if let previous=libraryReturnContext{
+                section=previous.section;mediaFilter=previous.mediaFilter;folderFilter=previous.folderFilter
+                gridView=previous.grid;mediaSort=previous.sort;mediaSortDescending=previous.descending
+                savedListID=previous.savedListID;sourceID=previous.sourceID;channelGroup=previous.channelGroup
+                iptvFolder=previous.iptvFolder;channelFavorites=previous.channelFavorites
+                if query != previous.query{restoredReturnQuery=previous.query;query=previous.query}
+            }else if let item=state.current{
+                changeSection(item.kind.rawValue)
+            }else{changeSection("home")}
+            expandedPlayer=false
+        }
+    }
     private func clearMediaSelection(){selectedMedia=[];selectionAnchor=nil;keyboardItemID=nil}
     private func selectMedia(_ item:MediaEntry){
         keyboardItemID=item.id
@@ -6870,15 +6910,17 @@ struct PlayerView: View {
     }
     private func revealExternalMedia(){
         guard state.current != nil else{return}
+        rememberLibraryReturn()
         cancelMediaSwipe();resetMediaViewport();defaultPrompt=false
         expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";savedListID=nil;sourceID="";channelGroup="";clearMediaSelection()
         if let window=playerHostWindow ?? NSApp.mainWindow{window.makeKeyAndOrderFront(nil)}
     }
-    private func openNativeFiles(){let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
+    private func openNativeFiles(){rememberLibraryReturn();let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
     private func openMediaSelection(_ single:MediaEntry? = nil){
         let list=visible
         let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
         guard let first=chosen.first else{return}
+        rememberLibraryReturn()
         let searching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         var context=chosen.count>1 ? chosen:list
         if searching && chosen.count==1{
@@ -6896,6 +6938,7 @@ struct PlayerView: View {
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
     private func changeSection(_ value:String) {
         state.debugEvent("section "+value)
+        if value=="queue" && state.current != nil{rememberLibraryReturn()}
         if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;iptvFolder="";showIPTVFolders=false}
         section=value
         expandedPlayer=value=="queue" && state.current != nil
@@ -7005,10 +7048,7 @@ struct PlayerView: View {
         }
         switch event.keyCode {
         case 53:
-            if state.slideshowRunning{state.stopSlideshow()}
-            if !browsing,let item=state.current{
-                showingTrackList=false;changeSection(item.kind.rawValue);keyboardItemID=item.id;return true
-            }
+            if !browsing,state.current != nil{returnToLibrary();return true}
             return false
         case 29,82: if !browsing && (isVideo || state.current?.kind == .photos){resetMediaViewport();return true};return false
         case 36,76: if !event.isARepeat{if photoFullscreen{slideshowAction()}else if videoFullscreen || musicFullscreen{state.toggle()}else{playSelected()}};return true
@@ -9072,7 +9112,7 @@ struct PlayerView: View {
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
                             }.padding(12).frame(width:260)
                         }
-                    if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){expandedPlayer.toggle()}}
+                    if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }
                 HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}
@@ -9645,6 +9685,10 @@ struct PlayerView: View {
     private var playerContentLifecycle: some View {
         playerWindowLifecycle
         .onChange(of:query){value in
+            if let restored=restoredReturnQuery{
+                restoredReturnQuery=nil
+                if restored==value{return}
+            }
             clearMediaSelection()
             guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
             // Search the whole library without interrupting the media already playing.
@@ -9673,7 +9717,7 @@ struct PlayerView: View {
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
             if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
         }
-        .onChange(of:state.current == nil){empty in if !empty && !restoringSession{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
+        .onChange(of:state.current == nil){empty in if !empty && !restoringSession{rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }
