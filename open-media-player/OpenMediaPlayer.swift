@@ -3584,15 +3584,17 @@ private struct OMPLyricTypography:Equatable {
         switch family{case "serif":design = .serif;case "rounded":design = .rounded;case "mono":design = .monospaced;default:design = .default}
         return .system(size:CGFloat(size),weight:bold ? .bold:.medium,design:design)
     }
+    var edgeLineHeight:CGFloat{max(1,CGFloat(size)*1.2+CGFloat(spacing))}
     var alignment:Alignment{centered ? .center:.leading}
     var textAlignment:TextAlignment{centered ? .center:.leading}
 }
 // A transparent viewport mask hides clipped glyphs without covering the artwork.
 private struct OMPLyricViewportFade: ViewModifier {
+    let lineHeight:CGFloat
     func body(content:Content)->some View {
         content.mask {
             GeometryReader { geo in
-                let edge=min(0.22,56/max(1,geo.size.height))
+                let edge=min(0.22,lineHeight/max(1,geo.size.height))
                 LinearGradient(stops:[
                     .init(color:.clear,location:0),
                     .init(color:.white.opacity(0.45),location:edge*0.45),
@@ -3609,12 +3611,14 @@ private struct OMPLyricViewportFade: ViewModifier {
 private struct OMPLyricEdgeBlur: ViewModifier {
     let enabled:Bool
     let viewportHeight:CGFloat
+    let lineHeight:CGFloat
     @ViewBuilder func body(content:Content)->some View {
         if #available(macOS 14.0, *),enabled {
             content.visualEffect { effect, proxy in
                 let frame=proxy.frame(in:.named("ompTimedLyricsViewport"))
-                let distance=min(frame.minY,viewportHeight-frame.maxY)
-                let fadeDepth=min(64,max(1,viewportHeight*0.22))
+                // Center-based distance limits blur to the outermost visible line.
+                let distance=min(frame.midY,viewportHeight-frame.midY)
+                let fadeDepth=min(lineHeight,max(1,viewportHeight*0.22))
                 let amount=max(0,min(1,1-distance/fadeDepth))
                 return effect.blur(radius:amount*3)
             }
@@ -3662,12 +3666,12 @@ private struct OMPTimedLyricsView: View, Equatable {
                             }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
                              .onHover{hover=$0 ? i:nil}.id(i)
                              .help(I18n.text("Seek to lyric"))
-                             .modifier(OMPLyricEdgeBlur(enabled:!reduceMotion,viewportHeight:geo.size.height))
+                             .modifier(OMPLyricEdgeBlur(enabled:!reduceMotion && !selected,viewportHeight:geo.size.height,lineHeight:typography.edgeLineHeight))
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
-                .modifier(OMPLyricViewportFade())
+                .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
                 .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
                 .onChange(of:songID){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
@@ -7568,7 +7572,7 @@ struct PlayerView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!musicFullscreen)
                 }
-                .modifier(OMPLyricViewportFade())
+                .modifier(OMPLyricViewportFade(lineHeight:lyricTypography.edgeLineHeight))
             }else if state.loadingSongInfo{
                 Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
             }else{
@@ -7700,22 +7704,6 @@ struct PlayerView: View {
                         lyricsCard
                             .frame(maxWidth:.infinity,maxHeight:.infinity)
                             .clipped()
-                            .mask{
-                                if musicFullscreen{
-                                    GeometryReader{maskGeo in
-                                        let topFade=min(0.22,CGFloat(48)/max(1,maskGeo.size.height))
-                                        let bottomFade=min(0.26,CGFloat(64)/max(1,maskGeo.size.height))
-                                        LinearGradient(stops:[
-                                            .init(color:.clear,location:0),
-                                            .init(color:.white.opacity(0.45),location:topFade*0.45),
-                                            .init(color:.white,location:topFade),
-                                            .init(color:.white,location:1-bottomFade),
-                                            .init(color:.white.opacity(0.45),location:1-bottomFade*0.45),
-                                            .init(color:.clear,location:1)
-                                        ],startPoint:.top,endPoint:.bottom)
-                                    }
-                                }else{Color.white}
-                            }
                         if smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(height:compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)}
                     }
                     .frame(width:max(220,geo.size.width*(expandedLyrics ? 0.60:0.46)))
