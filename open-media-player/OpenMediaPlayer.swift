@@ -3876,6 +3876,22 @@ private struct OMPSpectrumView:View{
     static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
     static func isRadial(_ style:Int)->Bool{[9,10,11,12,13,17].contains(style)}
     static func isWide(_ style:Int)->Bool{style == 1 || (20...26).contains(style)}
+    // Fade the entire wave (stroke, fill and glow), not just its amplitude.
+    // Leave bar and circular presets unchanged; the mask is static across frames.
+    @ViewBuilder static func edgeMask(_ style:Int)->some View{
+        if (5...8).contains(style) || (18...25).contains(style){
+            LinearGradient(stops:[
+                .init(color:.clear,location:0),
+                .init(color:.white.opacity(0.16),location:0.02),
+                .init(color:.white.opacity(0.60),location:0.045),
+                .init(color:.white,location:0.085),
+                .init(color:.white,location:0.915),
+                .init(color:.white.opacity(0.60),location:0.955),
+                .init(color:.white.opacity(0.16),location:0.98),
+                .init(color:.clear,location:1)
+            ],startPoint:.leading,endPoint:.trailing)
+        }else{Color.white}
+    }
     static func draw(_ ctx:GraphicsContext,_ size:CGSize,levels:[Double],style:Int,recordRim:Bool=false,phase:Double=0){
             if (20...26).contains(style){OMPPremiumSpectrum.draw(ctx,size,levels:levels,style:style,phase:phase);return}
             let w=size.width,h=size.height,n=levels.count
@@ -3994,7 +4010,7 @@ private struct OMPSpectrumView:View{
         }
     }
     var body:some View{
-        animatedCanvas.accessibilityHidden(true).allowsHitTesting(false)
+        animatedCanvas.mask{Self.edgeMask(style)}.accessibilityHidden(true).allowsHitTesting(false)
         .task(id:state.current?.id){
             frames=OMPSpectrumFrames()
             var lastElapsed = -1.0
@@ -4126,6 +4142,7 @@ private struct OMPSpectrumPreview:View{
     }
     var body:some View{
         Canvas{ctx,size in OMPSpectrumView.draw(ctx,size,levels:Self.levels,style:style)}
+            .mask{OMPSpectrumView.edgeMask(style)}
             .accessibilityHidden(true).allowsHitTesting(false)
     }
 }

@@ -68,12 +68,20 @@ sealed class SpectrumView:FrameworkElement {
   for(int i=0;i<colors.Length;i++)brush.GradientStops.Add(new GradientStop(colors[i],i/(double)(colors.Length-1)));brush.Freeze();return brush;
  }
  static readonly Brush rainbow=Gradient(),rainbowFill=Gradient(.24),mintBrush=Gradient(.82,true),mintFill=Gradient(.12,true);
+ // Shared immutable alpha mask for wave outlines, fills and preview tiles.
+ static readonly Brush waveEdgeMask=CreateWaveEdgeMask();
+ static Brush CreateWaveEdgeMask(){
+  var mask=new LinearGradientBrush{StartPoint=new Point(0,.5),EndPoint=new Point(1,.5)};
+  foreach(var stop in new (double offset,byte alpha)[]{(0,0),(.02,41),(.045,153),(.085,255),(.915,255),(.955,153),(.98,41),(1,0)})
+   mask.GradientStops.Add(new GradientStop(Color.FromArgb(stop.alpha,255,255,255),stop.offset));
+  mask.Freeze();return mask;
+ }
  double Level(int i)=>Preview?(.16+.75*Math.Abs(Math.Sin(i*.23)*Math.Cos(i*.37)))*(.4+.6*Math.Sin(Math.PI*i/64)):smooth[Math.Clamp(i,0,63)];
  protected override void OnRender(DrawingContext dc){
   base.OnRender(dc);double w=ActualWidth,h=ActualHeight;if(w<2||h<2)return;
   int style=Math.Clamp(StyleIndex,0,26);var brush=style>=20?(style==25?mintBrush:rainbow):Ink;
   if(Radial(style)){DrawRadial(dc,w,h,style,brush);return;}
-  if(style is 5 or 6 or 7 or 8 or 18 or 19 or >=20 and <=25){DrawWave(dc,w,h,style,brush);return;}
+  if(style is 5 or 6 or 7 or 8 or 18 or 19 or >=20 and <=25){dc.PushOpacityMask(waveEdgeMask);try{DrawWave(dc,w,h,style,brush);}finally{dc.Pop();}return;}
   double dx=w/64,bar=Math.Max(1,dx*.55),baseline=h*.84;
   var pen=new Pen(brush,Math.Max(1,bar*.8)){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
   for(int i=0;i<64;i++){
