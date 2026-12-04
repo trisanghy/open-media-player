@@ -3634,6 +3634,12 @@ final class PlayerState: ObservableObject {
         guard lyrics.indices.contains(index) else{return}
         seek(lyrics[index].seconds-lyricOffset)
     }
+    func photoFilmstrip()->[MediaEntry]{
+        guard let current,current.kind == .photos else{return []}
+        let rows=navigationList(current).filter{$0.kind == .photos}
+        guard let i=rows.firstIndex(where:{$0.id==current.id}) else{return [current]}
+        return Array(rows[max(0,i-3)...min(rows.count-1,i+3)])
+    }
     private func navigationList(_ item:MediaEntry)->[MediaEntry] {
         if explicitPlaybackList{return playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
         var seen=Set<String>()
@@ -7248,6 +7254,45 @@ struct PlayerView: View {
     @OMPState private var ownsSlideshowFullscreen=false
     @OMPState private var photoFullscreen=false
     @OMPState private var photoControlsVisible=false
+    @OMPState private var photoFilmstripVisible=false
+    @OMPState private var photoFilmstripLastID:String?
+    @OMPState private var photoFilmstripHide:Task<Void,Never>?
+    private func updatePhotoFilmstrip(){
+        let previous=photoFilmstripLastID
+        let next=state.current?.kind == .photos ? state.current?.id:nil
+        photoFilmstripLastID=next
+        photoFilmstripHide?.cancel()
+        guard previous != nil,next != nil,previous != next,!state.slideshowRunning,state.photoFilmstrip().count>1 else{
+            photoFilmstripVisible=false
+            return
+        }
+        withAnimation(reduceMotion ? nil:.easeOut(duration:0.12)){photoFilmstripVisible=true}
+        photoFilmstripHide=Task{
+            try? await Task.sleep(nanoseconds:650_000_000)
+            guard !Task.isCancelled else{return}
+            withAnimation(reduceMotion ? nil:.easeIn(duration:0.18)){photoFilmstripVisible=false}
+        }
+    }
+    private var photoFilmstripOverlay:some View{
+        VStack{
+            Spacer(minLength:0)
+            if photoFilmstripVisible && !state.slideshowRunning{
+                HStack(spacing:4){
+                    ForEach(state.photoFilmstrip()){item in
+                        let selected=item.id==state.current?.id
+                        OMPMediaThumbnail(item:item,accent:accent,online:false,revision:state.artworkRevision(item.id))
+                            .frame(width:selected ? 46:36,height:selected ? 34:27)
+                            .clipShape(RoundedRectangle(cornerRadius:4))
+                            .overlay(RoundedRectangle(cornerRadius:4).strokeBorder(.white.opacity(selected ? 0.95:0.15),lineWidth:selected ? 1.5:0.5))
+                            .opacity(selected ? 1:0.78)
+                    }
+                }
+                .padding(5).background(.black.opacity(0.58),in:RoundedRectangle(cornerRadius:7))
+                .padding(.bottom,photoFullscreen && photoControlsVisible ? 86:12)
+                .transition(.opacity)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).allowsHitTesting(false)
+    }
     @OMPState private var photoControlsHover=false
     @OMPState private var photoControlsIdle=OMPFullscreenIdle()
     private func wakePhotoControls(){
@@ -9649,6 +9694,7 @@ struct PlayerView: View {
                             .contentShape(Rectangle())
                             .contextMenu{if let item=state.current,item.kind == .photos{viewedPhotoMenu(item)}}
                             if photoFullscreen{photoControlOverlay}
+                            photoFilmstripOverlay
                         }
                         else if state.current?.kind == .music {
                             GeometryReader{musicViewport in
@@ -10485,7 +10531,7 @@ struct PlayerView: View {
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
-         .onChange(of:state.current?.id){id in arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+         .onChange(of:state.current?.id){id in updatePhotoFilmstrip();arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
