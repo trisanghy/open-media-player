@@ -3228,9 +3228,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
 // Window-scoped keyboard routing, without intercepting typing or modal dialogs.
 struct PlayerKeyboardBridge: NSViewRepresentable {
     var handler: (NSEvent) -> Bool
+    var fullscreen:Bool=false
     final class Coordinator {
         weak var view: NSView?
         var handler: ((NSEvent)->Bool)?
+        var fullscreen=false
         var monitor: Any?
         var scrollMonitor:Any?
         deinit {
@@ -3244,19 +3246,28 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         let c = context.coordinator
         c.view = view
         c.handler = handler
+        c.fullscreen = fullscreen
         c.scrollMonitor=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel){[weak c] event in
             if let window=c?.view?.window,event.window === window{OMPScrollActivity.mark()}
             return event
         }
         c.monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak c] event in
-            guard let c, let window = c.view?.window, event.window === window, window.isKeyWindow,
+            guard let c, let window = c.view?.window, NSApp.isActive,
                   window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+            // Borderless presentation may deliver Escape with no event window
+            // or temporarily leave the main player without key-window status.
+            let fullscreenEscape=c.fullscreen && event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
+            if fullscreenEscape {
+                guard event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))) else{return event}
+                return c.handler?(event) == true ? nil : event
+            }
+            guard event.window === window,window.isKeyWindow else{return event}
             if window.firstResponder is NSTextView || window.firstResponder is NSTextField { return event }
             return c.handler?(event) == true ? nil : event
         }
         return view
     }
-    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler }
+    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler;context.coordinator.fullscreen=fullscreen }
     static func dismantleNSView(_ view:NSView, coordinator:Coordinator) {
         if let monitor=coordinator.monitor { NSEvent.removeMonitor(monitor); coordinator.monitor=nil }
         if let monitor=coordinator.scrollMonitor{NSEvent.removeMonitor(monitor);coordinator.scrollMonitor=nil}
@@ -6216,6 +6227,25 @@ struct PlayerView: View {
             if isListManager{managePlay(item)}else if browsing{openMediaSelection(item)}else{state.select(item,context:visible)}
         }else if state.current != nil { state.toggle() }
     }
+    private func exitFullscreenWithEscape()->Bool {
+        let window=musicFullscreenWindow ?? videoFullscreenWindow ?? photoFullscreenWindow ?? playerHostWindow
+        if musicFullscreen{leaveMusicFullscreen();return true}
+        if photoFullscreen{
+            let inheritedNative=window?.styleMask.contains(.fullScreen)==true && !ownsPhotoWindowFullscreen
+            if state.slideshowRunning{state.stopSlideshow()}
+            leavePhotoFullscreen()
+            if inheritedNative{window?.toggleFullScreen(nil)}
+            return true
+        }
+        if videoFullscreen{
+            let inheritedNative=window?.styleMask.contains(.fullScreen)==true && !ownsVideoFullscreen
+            leaveVideoFullscreen()
+            if inheritedNative{window?.toggleFullScreen(nil)}
+            return true
+        }
+        if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return true}
+        return false
+    }
     private func routeKey(_ event:NSEvent)->Bool {
         if showEditMetadata{if event.keyCode==53{closeSongEditor();return true};return false}
         if showSpectrumPicker{if event.keyCode==53{showSpectrumPicker=false;return true};return false}
@@ -6238,6 +6268,12 @@ struct PlayerView: View {
         if showPhotoMusicPicker{
             if event.keyCode==53{closePhotoMusicPicker();return true}
             return false
+        }
+        // Real sheets/modal windows are excluded by the keyboard bridge.
+        // Exit fullscreen before custom shortcuts or navigation can consume Esc.
+        if event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{
+            if event.isARepeat{return true}
+            if exitFullscreenWithEscape(){return true}
         }
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
         let bindings=OMPKeyBinding.decode(shortcutData)
@@ -6274,14 +6310,10 @@ struct PlayerView: View {
         }
         switch event.keyCode {
         case 53:
-            if musicFullscreen{leaveMusicFullscreen();return true}
-            if photoFullscreen{if state.slideshowRunning{state.stopSlideshow()};leavePhotoFullscreen();return true}
             if state.slideshowRunning{state.stopSlideshow()}
-            if videoFullscreen{leaveVideoFullscreen();return true}
             if !browsing,let item=state.current{
                 showingTrackList=false;changeSection(item.kind.rawValue);keyboardItemID=item.id;return true
             }
-            if nativeWindowFullscreen || playerHostWindow?.styleMask.contains(.fullScreen) == true{toggleFullscreen();return true}
             return false
         case 29,82: if !browsing && (isVideo || state.current?.kind == .photos){resetMediaViewport();return true};return false
         case 36,76: if !event.isARepeat{if photoFullscreen{slideshowAction()}else if videoFullscreen || musicFullscreen{state.toggle()}else{playSelected()}};return true
@@ -8718,7 +8750,12 @@ struct PlayerView: View {
         }
         .frame(minWidth:820,minHeight:540)
         .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
-        .background(PlayerKeyboardBridge(handler:routeKey).allowsHitTesting(false))
+        .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen).allowsHitTesting(false))
+        .onExitCommand{
+            if anyFullscreen && playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
+                _ = exitFullscreenWithEscape()
+            }
+        }
     }
     private var playerContentLifecycle: some View {
         playerWindowLifecycle
