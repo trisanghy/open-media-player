@@ -3599,6 +3599,87 @@ private struct OMPThinScrollProbe: NSViewRepresentable {
     func makeNSView(context:Context)->Probe{Probe(frame:.zero)}
     func updateNSView(_ view:Probe,context:Context){}
 }
+// Persist the native viewport for each library context.
+private struct OMPLibraryScrollMemory:NSViewRepresentable{
+    let key:String
+    let ready:Bool
+    final class Probe:NSView{
+        private static let storage="media.view.scrollOffsets.v2"
+        private weak var scroll:NSScrollView?
+        private var observers:[NSObjectProtocol]=[]
+        private var key=""
+        private var ready=false
+        private var pending:Double?
+        private var restored=false
+        private var lastOffset:Double?
+        private var generation=0
+        func update(key:String,ready:Bool){
+            if self.key != key{
+                detach();self.key=key
+                pending=(UserDefaults.standard.dictionary(forKey:Self.storage)?[key] as? NSNumber)?.doubleValue
+                restored=false;lastOffset=nil
+            }
+            self.ready=ready
+            connectSoon()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window == nil{detach()}else{connectSoon()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();connectSoon()}
+        override func layout(){super.layout();connectSoon()}
+        private func connectSoon(){DispatchQueue.main.async{[weak self] in self?.connect()}}
+        private func detach(){
+            generation+=1
+            observers.forEach{NotificationCenter.default.removeObserver($0)}
+            observers.removeAll();scroll=nil
+        }
+        private func connect(){
+            guard window != nil,ready,!key.isEmpty,let view=enclosingScrollView else{return}
+            if scroll !== view{
+                detach();scroll=view
+                let clip=view.contentView
+                clip.postsBoundsChangedNotifications=true
+                observers.append(NotificationCenter.default.addObserver(forName:NSView.boundsDidChangeNotification,object:clip,queue:.main){[weak self] _ in self?.boundsChanged()})
+                observers.append(NotificationCenter.default.addObserver(forName:NSScrollView.willStartLiveScrollNotification,object:view,queue:.main){[weak self] _ in
+                    self?.pending=nil;self?.restored=true
+                })
+                let token=generation
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.35){[weak self] in
+                    guard let self=self,self.generation==token else{return}
+                    self.restore(allowClamp:true)
+                }
+            }
+            restore(allowClamp:false)
+        }
+        private func restore(allowClamp:Bool){
+            guard !restored,ready,let view=scroll,let doc=view.documentView else{return}
+            let clip=view.contentView
+            guard clip.bounds.height>0,doc.frame.height>0 else{return}
+            guard let y=pending,y.isFinite else{restored=true;lastOffset=Double(clip.bounds.origin.y);return}
+            var requested=clip.bounds;requested.origin.y=CGFloat(y)
+            let constrained=clip.constrainBoundsRect(requested)
+            guard allowClamp || abs(constrained.origin.y-requested.origin.y)<1 else{return}
+            pending=nil;restored=true;lastOffset=Double(constrained.origin.y)
+            clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
+        }
+        private func boundsChanged(){
+            guard ready,window != nil,let view=scroll else{return}
+            if !restored{restore(allowClamp:false);return}
+            let offset=Double(view.contentView.bounds.origin.y)
+            guard offset.isFinite,abs(offset-(lastOffset ?? offset))>=0.5 || lastOffset==nil else{return}
+            lastOffset=offset
+            guard let doc=view.documentView,doc.frame.height>view.contentView.bounds.height else{return}
+            var offsets=UserDefaults.standard.dictionary(forKey:Self.storage) ?? [:]
+            if offsets.count>=100,offsets[key]==nil,let old=offsets.keys.sorted().first{offsets.removeValue(forKey:old)}
+            offsets[key]=offset
+            UserDefaults.standard.set(offsets,forKey:Self.storage)
+        }
+    }
+    func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.update(key:key,ready:ready);return p}
+    func updateNSView(_ view:Probe,context:Context){view.update(key:key,ready:ready)}
+    static func dismantleNSView(_ view:Probe,coordinator:()){view.update(key:"",ready:false)}
+}
 private extension View {
     @ViewBuilder func ompThinScrollIndicator(enabled:Bool=true)->some View {
         if enabled{background(OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false))}
@@ -5806,14 +5887,9 @@ struct PlayerView: View {
     @AppStorage("media.librarySort.v1") private var mediaSort = "Name"
     @AppStorage("media.librarySortDescending.v1") private var mediaSortDescending=false
     @OMPState private var keyboardItemID: String?
-    @AppStorage("media.view.libraryAnchor.v1") private var lastLibraryAnchor=""
-    @OMPState private var restoredLibraryAnchor=false
     @OMPState private var restoringSession=false
-    private func restoreLibraryAnchor(_ proxy:ScrollViewProxy){
-        guard !restoredLibraryAnchor,!lastLibraryAnchor.isEmpty,visible.contains(where:{$0.id==lastLibraryAnchor}) else{return}
-        restoredLibraryAnchor=true
-        let target=lastLibraryAnchor
-        DispatchQueue.main.async{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(target,anchor:.center)}}
+    private var libraryScrollKey:String{
+        String(describing:[section,mediaFilter,folderFilter,gridView ? "grid":"list",mediaSort,mediaSortDescending ? "desc":"asc",query])
     }
     @OMPState private var hoveredItemID: String?
     @OMPState private var hoveredNav: String?
@@ -6669,7 +6745,6 @@ struct PlayerView: View {
     private func clearMediaSelection(){selectedMedia=[];selectionAnchor=nil;keyboardItemID=nil}
     private func selectMedia(_ item:MediaEntry){
         keyboardItemID=item.id
-        lastLibraryAnchor=item.id
         let flags=NSEvent.modifierFlags
         if flags.contains(.shift),let anchor=selectionAnchor,let a=visible.firstIndex(where:{$0.id==anchor}),let b=visible.firstIndex(where:{$0.id==item.id}){
             selectedMedia.formUnion(visible[min(a,b)...max(a,b)].map(\.id))
@@ -6689,7 +6764,6 @@ struct PlayerView: View {
         let list=visible
         let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
         guard let first=chosen.first else{return}
-        lastLibraryAnchor=first.id
         let searching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         var context=chosen.count>1 ? chosen:list
         if searching && chosen.count==1{
@@ -8635,13 +8709,7 @@ struct PlayerView: View {
                         if let source=selectedSource{state.removeStreamSource(source);sourceID=""}else{confirmListDelete=true}
                     }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
                     Divider().frame(height:22)
-                    Menu{
-                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
-                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
-                        ForEach(state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil;channelGroup=""}}
-                    }label:{Label(I18n.text("Import playlist"),systemImage:"square.and.arrow.down")}.disabled(state.importingStream)
-                    if isIPTVManager{Button{beginListEditor("channel")}label:{Label(I18n.text("Add URL"),systemImage:"plus")}.disabled(state.importingStream)}
-                    else{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
+                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
                     Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(managementRows.isEmpty)
                     // IPTV sources remain separate from personal media collections.
                     }
@@ -8721,11 +8789,11 @@ struct PlayerView: View {
                     }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0).ompThinScrollIndicator()
-                }.onAppear{restoreLibraryAnchor(proxy)}
-                .onChange(of:visible.count){_ in restoreLibraryAnchor(proxy)}
-                .onChange(of:keyboardItemID){id in if let id{lastLibraryAnchor=id;var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
+                        .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!visible.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
+                }
+                .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+            }.id(libraryScrollKey).frame(width:geo.size.width,height:geo.size.height).clipped()
             }.frame(maxHeight:.infinity)
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700))
     }
