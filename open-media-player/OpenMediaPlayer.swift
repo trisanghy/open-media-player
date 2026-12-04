@@ -6743,6 +6743,13 @@ struct PlayerView: View {
     private var dark: Color {
         switch theme {case "Midnight Blue":return Color(red:0.075,green:0.092,blue:0.13);case "Forest Green":return Color(red:0.07,green:0.14,blue:0.11);case "Pure Black":return .black;case "Light Minimal":return Color(white:0.94);default:return Color(red:0.085,green:0.08,blue:0.10)}
     }
+    // All library tabs share one theme surface, including IPTV and playlists.
+    private var libraryBackground:RadialGradient{
+        RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700)
+    }
+    private func libraryCardFill(selected:Bool=false)->LinearGradient{
+        LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
+    }
     private var visible: [MediaEntry] {
         let key=[String(state.libraryRevision),section,mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
         if key==fileFacts.visibleKey{return fileFacts.visible}
@@ -8538,7 +8545,7 @@ struct PlayerView: View {
             }.buttonStyle(OMPPressFadeStyle())
             Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hoveredItemID==item.id || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
         }.frame(width:width,height:166)
-            .background(LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:12))
+            .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
             .clipped().onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.help(item.name).id(item.id)
             .contextMenu{songMenu(item)}
@@ -8574,7 +8581,8 @@ struct PlayerView: View {
                 icon("chevron.down","Move down"){if let id=savedListID{state.moveSavedEntry(id,item,1)}else{state.moveSourceEntry(sourceID,item,1)}}
             }
         }.padding(.horizontal,8).padding(.vertical,2)
-        .background(state.current?.id==item.id ? accent.opacity(0.12):Color.primary.opacity(keyboardItemID==item.id ? 0.10:0.035),in:RoundedRectangle(cornerRadius:8))
+        .background(libraryCardFill(selected:state.current?.id==item.id || keyboardItemID==item.id),in:RoundedRectangle(cornerRadius:8))
+        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(accent.opacity(state.current?.id==item.id || keyboardItemID==item.id ? 0.60:0.15),lineWidth:1).allowsHitTesting(false))
         .contextMenu{
             songMenu(item,play:{managePlay(item)})
             if !item.url.isFileURL{Button(I18n.text("Copy stream URL")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
@@ -8635,7 +8643,8 @@ struct PlayerView: View {
                                         Image(systemName:"folder.fill").font(.system(size:30)).foregroundStyle(accent)
                                         Text(list.name).font(.headline).lineLimit(1)
                                         Text(I18n.text("{0} items",String(list.entries.filter{[.music,.video,.photos].contains($0.kind)}.count))).font(.caption).foregroundStyle(.secondary)
-                                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(panel,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(libraryCardFill(),in:RoundedRectangle(cornerRadius:10))
+                                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(accent.opacity(0.15),lineWidth:1).allowsHitTesting(false)).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                                 .contextMenu{
                                     Button(I18n.text("Rename playlist")){savedListID=list.id;beginListEditor("rename")}
@@ -8646,7 +8655,7 @@ struct PlayerView: View {
                     }
                 }
             }
-        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
         .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
     }
     private var iptvFolderToolbar:some View{
@@ -8683,7 +8692,8 @@ struct PlayerView: View {
             icon("chevron.down","Move down"){moveGroup(folder.id,1)}
             Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
                 .onDrag{NSItemProvider(object:("omp-iptv-folder:"+folder.id) as NSString)}
-        }.padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+        }.padding(8).background(libraryCardFill(),in:RoundedRectangle(cornerRadius:8))
+        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(accent.opacity(0.15),lineWidth:1).allowsHitTesting(false))
         .onDrop(of:[UTType.text],isTargeted:nil){providers in
             guard let provider=providers.first,provider.canLoadObject(ofClass:NSString.self) else{return false}
             let scope=folderScope
@@ -8811,7 +8821,7 @@ struct PlayerView: View {
             }else{
                 iptvFolderBrowser
             }
-        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
             .onChange(of:state.streamImportRevision){_ in if isIPTVManager{sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}}
     }
     private var listEditorSheet:some View{
@@ -8850,7 +8860,7 @@ struct PlayerView: View {
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }.id(libraryScrollKey).frame(width:geo.size.width,height:geo.size.height).clipped()
             }.frame(maxHeight:.infinity)
-        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700))
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
     }
     private var displayPanel: some View {
                     ZStack {
