@@ -563,7 +563,14 @@
       "Show recommendations button": "Show recommendations button",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Local Bayesian model. History and preferences stay on this device; no data is shared.",
       "More recommendations": "More recommendations",
-      "No recommendations yet. Add media to your library.": "No recommendations yet. Add media to your library."
+      "No recommendations yet. Add media to your library.": "No recommendations yet. Add media to your library.",
+      "Copy image": "Copy image",
+      "Image copied": "Image copied",
+      "Cannot copy image": "Cannot copy image",
+      "Remove from favorites": "Remove from favorites",
+      "View capture location": "View capture location",
+      "No capture location": "No capture location",
+      "This photo does not contain readable GPS coordinates.": "This photo does not contain readable GPS coordinates."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -824,7 +831,7 @@
       "New playlist": "Tạo danh sách phát",
       "Rename playlist": "Đổi tên danh sách",
       "Import playlist URL": "Nhập danh sách từ URL",
-      "Add to saved playlist": "Thêm vào danh sách đã lưu",
+      "Add to saved playlist": "Thêm vào playlist",
       "Move up": "Di chuyển lên",
       "Move down": "Di chuyển xuống",
       "Copy stream URL": "Sao chép URL kênh",
@@ -1113,7 +1120,14 @@
       "Show recommendations button": "Hiện nút Xem gì hôm nay?",
       "Local Bayesian model. History and preferences stay on this device; no data is shared.": "Mô hình Bayesian chạy cục bộ. Lịch sử và sở thích chỉ lưu trên thiết bị này, không chia sẻ dữ liệu.",
       "More recommendations": "Gợi ý khác",
-      "No recommendations yet. Add media to your library.": "Chưa có gợi ý. Hãy thêm nội dung vào thư viện."
+      "No recommendations yet. Add media to your library.": "Chưa có gợi ý. Hãy thêm nội dung vào thư viện.",
+      "Copy image": "Sao chép ảnh",
+      "Image copied": "Đã sao chép ảnh",
+      "Cannot copy image": "Không thể sao chép ảnh",
+      "Remove from favorites": "Bỏ yêu thích",
+      "View capture location": "Xem vị trí chụp ảnh",
+      "No capture location": "Không có vị trí chụp ảnh",
+      "This photo does not contain readable GPS coordinates.": "Ảnh này không có dữ liệu tọa độ GPS có thể đọc được."
     },
     "es": {
       "Ready": "Listo",

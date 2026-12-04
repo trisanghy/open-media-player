@@ -2447,6 +2447,48 @@ final class PlayerState: ObservableObject {
         playedBack.removeAll{$0.id==item.id};playedForward.removeAll{$0.id==item.id}
         status="Removed from playlist"
     }
+    func copyPhotoToClipboard(_ item:MediaEntry){
+        guard item.kind == .photos,item.url.isFileURL else{return}
+        let url=item.url
+        DispatchQueue.global(qos:.userInitiated).async{[weak self] in
+            let image=Self.decodedPhoto(url,maxPixel:nil)
+            let data=image?.tiffRepresentation
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                guard let data else{self.status=I18n.text("Cannot open image");return}
+                let pasteboard=NSPasteboard.general;pasteboard.clearContents()
+                self.status=I18n.text(pasteboard.setData(data,forType:.tiff) ? "Image copied":"Cannot copy image")
+            }
+        }
+    }
+    func openPhotoCaptureLocation(_ item:MediaEntry){
+        guard item.kind == .photos,item.url.isFileURL else{return}
+        let url=item.url
+        DispatchQueue.global(qos:.userInitiated).async{
+            var coordinates:String?
+            if let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+               let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
+               let gps=properties[kCGImagePropertyGPSDictionary as String] as? [String:Any],
+               let latitude=(gps[kCGImagePropertyGPSLatitude as String] as? NSNumber)?.doubleValue,
+               let longitude=(gps[kCGImagePropertyGPSLongitude as String] as? NSNumber)?.doubleValue {
+                let latRef=(gps[kCGImagePropertyGPSLatitudeRef as String] as? String)?.uppercased()
+                let lonRef=(gps[kCGImagePropertyGPSLongitudeRef as String] as? String)?.uppercased()
+                let lat=latRef=="S" ? -abs(latitude):latRef=="N" ? abs(latitude):latitude
+                let lon=lonRef=="W" ? -abs(longitude):lonRef=="E" ? abs(longitude):longitude
+                if lat.isFinite,lon.isFinite,abs(lat)<=90,abs(lon)<=180{
+                    coordinates=String(format:"%.7f,%.7f",locale:Locale(identifier:"en_US_POSIX"),lat,lon)
+                }
+            }
+            DispatchQueue.main.async{
+                guard let coordinates else{
+                    let alert=NSAlert();alert.messageText=I18n.text("No capture location");alert.informativeText=I18n.text("This photo does not contain readable GPS coordinates.");alert.addButton(withTitle:I18n.text("Done"));alert.runModal();return
+                }
+                var maps=URLComponents(string:"https://maps.apple.com/")
+                maps?.queryItems=[URLQueryItem(name:"ll",value:coordinates),URLQueryItem(name:"q",value:coordinates)]
+                if let url=maps?.url{NSWorkspace.shared.open(url)}
+            }
+        }
+    }
     func revealSong(_ item:MediaEntry){
         guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{return}
         NSWorkspace.shared.activateFileViewerSelecting([item.url])
@@ -6430,6 +6472,7 @@ struct PlayerView: View {
     @OMPState private var listEditor=""
     @OMPState private var showListEditor=false
     @OMPState private var listName=""
+    @OMPState private var newCollectionItem:MediaEntry?
     @OMPState private var confirmListDelete=false
     private var isIPTVManager:Bool{section=="streams"}
     private var isListManager:Bool{section=="playlists" || isIPTVManager}
@@ -8189,9 +8232,8 @@ struct PlayerView: View {
         Button(I18n.text("Play")){if let play{play()}else{openMediaSelection(item)}}
         Button(I18n.text("Favorites")){state.toggleFavorite(item)}
         Divider()
-        Button(I18n.text("Add to playlist")){state.addToPlaybackList(item)}
-        if [.music,.video,.photos].contains(item.kind) && !state.savedPlaylists.isEmpty{
-            Menu(I18n.text("Add to collection")){ForEach(state.savedPlaylists){list in Button(list.name){state.appendSavedPlaylist(list.id,[item])}}}
+        if [.music,.video,.photos].contains(item.kind){
+            savedCollectionMenu(item,label:"Add to collection")
         }
         if item.kind == .music{
             Button(I18n.text("Edit song information")){openSongEditor(item)}
@@ -8200,7 +8242,29 @@ struct PlayerView: View {
                 editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true
             }
         }
-        Button(I18n.text("Remove from playlist")){state.removeFromPlaybackList(item)}.disabled(!state.inPlaybackList(item))
+        Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
+        Divider()
+        Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
+    }
+    private func savedCollectionMenu(_ item:MediaEntry,label:String)->some View{
+        Menu(I18n.text(label)){
+            ForEach(state.savedPlaylists){list in
+                Button(list.name){state.appendSavedPlaylist(list.id,[item])}
+                    .disabled(list.entries.contains(where:{$0.id==item.id}))
+            }
+            if !state.savedPlaylists.isEmpty{Divider()}
+            Button(I18n.text("New collection")){
+                newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true
+            }
+        }
+    }
+    @ViewBuilder private func viewedPhotoMenu(_ item:MediaEntry)->some View{
+        Button(I18n.text("Copy image")){state.copyPhotoToClipboard(item)}.disabled(!item.url.isFileURL)
+        Button(I18n.text(state.favorites.contains(item.id) ? "Remove from favorites":"Favorites")){state.toggleFavorite(item)}
+        savedCollectionMenu(item,label:"Add to saved playlist")
+        Divider()
+        Button(I18n.text("Edit media information")){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
+        Button(I18n.text("View capture location")){state.openPhotoCaptureLocation(item)}.disabled(!item.url.isFileURL)
         Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
         Divider()
         Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
@@ -8838,6 +8902,7 @@ struct PlayerView: View {
                 case "url","channel":state.addURL(value,playFirst:false,forcePlaylist:listEditor=="url")
                 case "rename":if let id=savedListID{state.renameSavedPlaylist(id,value)}else if !sourceID.isEmpty{state.renameSource(sourceID,value)}
                 case "save":let rows=managementRows;let id=state.createSavedPlaylist(value,entries:rows);changeSection("playlists");savedListID=id;sourceID=""
+                case "new-item":if let item=newCollectionItem{state.createSavedPlaylist(value,entries:[item])};newCollectionItem=nil
                 default:savedListID=state.createSavedPlaylist(value);sourceID=""
                 }
                 showListEditor=false
@@ -8899,6 +8964,8 @@ struct PlayerView: View {
                             .background(OMPViewportGestureProbe(enabled:trackpadGestures,handle:{event,size,anchor in
                                 handleViewportGesture(event,size:size,anchor:anchor,photo:true)
                             }).allowsHitTesting(false))
+                            .contentShape(Rectangle())
+                            .contextMenu{if let item=state.current,item.kind == .photos{viewedPhotoMenu(item)}}
                             if photoFullscreen{photoControlOverlay}
                         }
                         else if state.current?.kind == .music {
@@ -9792,7 +9859,7 @@ struct PlayerView: View {
             if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
         }
         .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
-        .sheet(isPresented:$showListEditor){listEditorSheet}
+        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet}
         .alert(I18n.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(I18n.text("Cancel"),role:.cancel){}
             Button(I18n.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}

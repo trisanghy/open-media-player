@@ -602,18 +602,67 @@ sealed class MainWindow:Window {
  void RemoveFromPlaybackList(Entry item){CancelTrackTransition();if(!explicitPlaybackList&&current?.Kind=="Music"){var list=NavigationList().ToList();playbackList.Clear();playbackList.AddRange(list);}explicitPlaybackList=true;playbackList.RemoveAll(e=>e.Location==item.Location);queue.RemoveAll(e=>e.Location==item.Location);playedBack.RemoveAll(e=>e.Location==item.Location);playedForward.RemoveAll(e=>e.Location==item.Location);Render();status.Text=I18n.T("Removed from playlist");}
  void RevealFile(Entry item){if(!item.Uri.IsFile||!File.Exists(item.Uri.LocalPath))return;try{var launch=new ProcessStartInfo("explorer.exe"){UseShellExecute=false};launch.Arguments="/select,\""+item.Uri.LocalPath+"\"";Process.Start(launch);}catch(Exception ex){status.Text=ex.Message;}}
  void TrashSong(Entry item){
-  if(item.Kind!="Music"||!item.Uri.IsFile)return;
+  if(!item.Uri.IsFile)return;
   if(MessageBox.Show(this,item.Uri.LocalPath+"\n\n"+I18n.T("Move this file to the Trash?"),I18n.T("Delete file from device"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
   CancelTrackTransition();if(current?.Location==item.Location){Stop();media?.Dispose();media=null;}
   try{Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(item.Uri.LocalPath,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin,Microsoft.VisualBasic.FileIO.UICancelOption.ThrowException);
-   RemoveFromPlaybackList(item);library.RemoveAll(e=>e.Location==item.Location);history.RemoveAll(e=>e.Location==item.Location);prefs.History.RemoveAll(e=>e.Location==item.Location);prefs.Favorites.Remove(item.Location);prefs.MetadataOverrides.Remove(item.Location);prefs.Resume.Remove(item.Location);prefs.Save();Render();_=Scan();
+   RemoveFromPlaybackList(item);library.RemoveAll(e=>e.Location==item.Location);history.RemoveAll(e=>e.Location==item.Location);prefs.History.RemoveAll(e=>e.Location==item.Location);foreach(var collection in prefs.Collections)collection.Entries.RemoveAll(e=>e.Location==item.Location);prefs.Favorites.Remove(item.Location);prefs.MetadataOverrides.Remove(item.Location);prefs.Resume.Remove(item.Location);prefs.Save();Render();_=Scan();
   }catch(Exception ex){status.Text=ex.Message;}
  }
  ContextMenu SongMenu(Entry item){var menu=new ContextMenu();void Add(string label,Action action,bool enabled=true){var entry=new MenuItem{Header=I18n.T(label),IsEnabled=enabled};entry.Click+=(_,_)=>action();menu.Items.Add(entry);}
-  if(item.Kind=="Music"){Add("Add to playlist",()=>AddToPlaybackList(item));Add("Edit song information",()=>EditSong(item));Add("Remove from playlist",()=>RemoveFromPlaybackList(item),playbackList.Any(e=>e.Location==item.Location)||queue.Any(e=>e.Location==item.Location));}
+  if(item.Kind=="Music")Add("Edit song information",()=>EditSong(item));
+  if(item.Kind is "Music" or "Photos" or "Videos")menu.Items.Add(SavedCollectionMenu(item,"Add to collection"));
   Add("Open file location",()=>RevealFile(item),item.Uri.IsFile);
-  if(item.Kind=="Music"){menu.Items.Add(new Separator());Add("Delete file from device",()=>TrashSong(item),item.Uri.IsFile);}
+  if(item.Uri.IsFile){menu.Items.Add(new Separator());Add("Delete file from device",()=>TrashSong(item));}
   return menu;
+ }
+ MenuItem SavedCollectionMenu(Entry item,string label){
+  var menu=new MenuItem{Header=I18n.T(label)};
+  foreach(var collection in prefs.Collections){
+   var row=new MenuItem{Header=collection.Name,IsEnabled=!collection.Entries.Any(e=>e.Location==item.Location)};
+   row.Click+=(_,_)=>{if(!collection.Entries.Any(e=>e.Location==item.Location)){collection.Entries.Add(item);prefs.Save();}};menu.Items.Add(row);
+  }
+  if(menu.Items.Count>0)menu.Items.Add(new Separator());
+  var create=new MenuItem{Header=I18n.T("New collection")};create.Click+=(_,_)=>{var name=new TextBox{Width=280};if(!Dialog("New collection",name)||string.IsNullOrWhiteSpace(name.Text))return;var collection=new SavedCollection{Name=name.Text.Trim()};collection.Entries.Add(item);prefs.Collections.Add(collection);prefs.Save();};menu.Items.Add(create);return menu;
+ }
+ void EditPhotoInformation(Entry item){
+  var name=new TextBox{Width=340,Text=SavedSong(item) is string[] values&&values.Length>0?values[0]:item.Name};
+  var pane=new StackPanel();pane.Children.Add(name);pane.Children.Add(new TextBlock{Text=I18n.T("Display name only; original file is unchanged."),TextWrapping=TextWrapping.Wrap,MaxWidth=340,Margin=new Thickness(0,8,0,0)});
+  if(!Dialog("Edit media information",pane)||string.IsNullOrWhiteSpace(name.Text))return;
+  prefs.MetadataOverrides[item.Location]=new[]{name.Text.Trim(),""};prefs.Save();if(current?.Location==item.Location)headline.Text=name.Text.Trim();Render();
+ }
+ async void CopyViewedPhoto(Entry item){
+  try{var bitmap=await Task.Run(()=>Bitmap(File.ReadAllBytes(item.Uri.LocalPath)));Clipboard.SetImage(bitmap);status.Text=I18n.T("Image copied");}catch{status.Text=I18n.T("Cannot copy image");}
+ }
+ static (double lat,double lon)? ReadPhotoGPS(Entry item){
+  try{
+   using var stream=File.OpenRead(item.Uri.LocalPath);
+   var decoder=BitmapDecoder.Create(stream,BitmapCreateOptions.PreservePixelFormat|BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
+   if(decoder.Frames[0].Metadata is not BitmapMetadata metadata)return null;
+   foreach(var root in new[]{"/app1/ifd/gps/","/ifd/gps/"}){
+    try{
+     double? Read(int tag){if(metadata.GetQuery(root+"{ushort="+tag+"}") is not ulong[] values||values.Length<3)return null;double Rational(ulong v){uint denominator=(uint)(v>>32);return denominator==0?double.NaN:(uint)v/(double)denominator;}return Rational(values[0])+Rational(values[1])/60+Rational(values[2])/3600;}
+     var lat=Read(2);var lon=Read(4);if(!lat.HasValue||!lon.HasValue)continue;
+     var latRef=metadata.GetQuery(root+"{ushort=1}")?.ToString()?.TrimEnd('\0');var lonRef=metadata.GetQuery(root+"{ushort=3}")?.ToString()?.TrimEnd('\0');
+     if(string.Equals(latRef,"S",StringComparison.OrdinalIgnoreCase))lat=-lat;if(string.Equals(lonRef,"W",StringComparison.OrdinalIgnoreCase))lon=-lon;
+     if(double.IsFinite(lat.Value)&&double.IsFinite(lon.Value)&&Math.Abs(lat.Value)<=90&&Math.Abs(lon.Value)<=180)return(lat.Value,lon.Value);
+    }catch{}
+   }
+  }catch{}return null;
+ }
+ async void ViewPhotoCaptureLocation(Entry item){
+  var coordinates=await Task.Run(()=>ReadPhotoGPS(item));
+  if(coordinates is not { } point){MessageBox.Show(this,I18n.T("This photo does not contain readable GPS coordinates."),I18n.T("No capture location"));return;}
+  var query=FormattableString.Invariant($"{point.lat:F7},{point.lon:F7}");try{Process.Start(new ProcessStartInfo("https://www.google.com/maps/search/?api=1&query="+Uri.EscapeDataString(query)){UseShellExecute=true});}catch(Exception ex){status.Text=ex.Message;}
+ }
+ ContextMenu ViewedPhotoMenu(Entry item){
+  var menu=new ContextMenu();
+  void Add(string label,Action action,bool enabled=true){var row=new MenuItem{Header=I18n.T(label),IsEnabled=enabled};row.Click+=(_,_)=>action();menu.Items.Add(row);}
+  Add("Copy image",()=>CopyViewedPhoto(item),item.Uri.IsFile);
+  Add(prefs.Favorites.Contains(item.Location)?"Remove from favorites":"Favorites",()=>{if(!prefs.Favorites.Add(item.Location))prefs.Favorites.Remove(item.Location);prefs.Save();Render();});
+  menu.Items.Add(SavedCollectionMenu(item,"Add to saved playlist"));menu.Items.Add(new Separator());
+  Add("Edit media information",()=>EditPhotoInformation(item));Add("View capture location",()=>ViewPhotoCaptureLocation(item),item.Uri.IsFile);Add("Open file location",()=>RevealFile(item),item.Uri.IsFile);
+  menu.Items.Add(new Separator());Add("Delete file from device",()=>TrashSong(item),item.Uri.IsFile);return menu;
  }
  bool CanExportLyrics=>current?.Kind=="Music"&&(lyrics.Count>0||!string.IsNullOrWhiteSpace(plainLyrics));
  void ExportLyrics(bool timed,Window? owner=null){
@@ -1467,6 +1516,7 @@ sealed class MainWindow:Window {
   image.PreviewMouseMove+=(_,e)=>{if(!photoDragging||!image.IsMouseCaptured)return;var p=e.GetPosition(screen);PanPhoto(p.X-photoDragStart.X,p.Y-photoDragStart.Y);photoDragStart=p;};
   image.PreviewMouseLeftButtonUp+=(_,_)=>{photoDragging=false;image.ReleaseMouseCapture();};
   image.LostMouseCapture+=(_,_)=>photoDragging=false;
+  image.MouseRightButtonUp+=(_,e)=>{if(current is Entry item&&item.Kind=="Photos"){image.ContextMenu=ViewedPhotoMenu(item);image.ContextMenu.PlacementTarget=image;image.ContextMenu.IsOpen=true;e.Handled=true;}};
   slideshowTimer.Tick+=(_,_)=>{if(current?.Kind!="Photos"){StopSlideshow();return;}var list=NavigationList().Where(e=>e.Kind=="Photos").ToList();int index=list.FindIndex(x=>x.Location==current.Location);if(index<0||list.Count<2){StopSlideshow();return;}if(index+1>=list.Count&&!prefs.SlideshowLoop){StopSlideshow();return;}var next=prefs.SlideshowShuffle?list.Where(x=>x.Location!=current.Location).OrderBy(_=>Random.Shared.Next()).First():list[(index+1)%list.Count];Play(next);if(EffectsEnabled&&prefs.SlideshowEffect!="none"){image.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.4,1,TimeSpan.FromMilliseconds(240)));}};
  }
  void SetPhotoZoom(double zoom){photoScale.ScaleX=photoScale.ScaleY=Math.Clamp(zoom,1,10);if(photoScale.ScaleX==1)photoPan.X=photoPan.Y=0;else PanPhoto(0,0);}
