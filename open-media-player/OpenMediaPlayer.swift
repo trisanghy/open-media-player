@@ -7565,10 +7565,11 @@ struct PlayerView: View {
             let visualHeight:CGFloat=geo.size.height*heightRatio
             let reserve:CGFloat=wide ? min(122,geo.size.height*0.20):0
             let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
-            // Use the highest possible spectrum envelope, including its raised
-            // position when transport controls are visible. Never chase each audio peak.
-            let spectrumEnvelope:CGFloat=wide ? visualHeight*1.32+reserve+8:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? max(134,spectrumEnvelope):0
+            // Follow the spectrum's fixed upper envelope in each controls state.
+            // Keep the original clearance with controls visible; reclaim the
+            // transport space when hidden without chasing individual audio peaks.
+            let spectrumEnvelope:CGFloat=wide ? visualHeight*1.32+spectrumBottom+8:0
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide && !musicControlsVisible ? spectrumEnvelope:max(134,spectrumEnvelope)):0
             let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95:0))
             let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
             ZStack(alignment:.bottom){
@@ -7636,6 +7637,7 @@ struct PlayerView: View {
                     .frame(maxHeight:.infinity)
                     .clipped()
                     .padding(.bottom,lyricBottomClearance)
+                    .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
                 }
             }.padding(compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
             }.frame(width:geo.size.width,height:geo.size.height)
