@@ -3,6 +3,11 @@ using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Net.Http;
 namespace OpenMediaPlayer;
+sealed class MediaHabit {
+ public double Count{get;set;}
+ public double Last{get;set;}
+ public Dictionary<int,double> Hours{get;set;}=new();
+}
 record Entry(string Location,string Title,string Kind,string Group="") {
  public Uri Uri => new(Location);
  public string Name => string.IsNullOrWhiteSpace(Title) ? (Uri.IsFile?Path.GetFileName(Uri.LocalPath):Uri.Host) : Title;
@@ -254,6 +259,7 @@ sealed class Preferences {
  public int SpectrumStyle{get;set;}=1;
  public bool KeepDisplayAwake{get;set;}=true;
  public bool KeepDisplayAwakeForMusic{get;set;}
+ public Dictionary<string,MediaHabit> LocalHabits{get;set;}=new();
  public string LibrarySort{get;set;}="Name";
  public bool LibrarySortDescending{get;set;}
  public Entry? StartupVideo{get;set;}

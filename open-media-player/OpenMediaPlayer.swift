@@ -1087,6 +1087,64 @@ final class PlayerState: ObservableObject {
         guard panel.runModal() == .OK else{return}
         add(panel.urls,playFirst:false)
     }
+    // Local, bounded implicit-feedback model. A view/open is positive evidence, not a rating.
+    private struct Habit:Codable {
+        var count:Double=0
+        var last:Double=0
+        var hours:[Int:Double]=[:]
+    }
+    private var habits:[String:Habit] = {
+        guard let data=UserDefaults.standard.data(forKey:"media.localHabits.v1"),let rows=try? JSONDecoder().decode([String:Habit].self,from:data) else{return [:]}
+        return rows
+    }()
+    private func habitWeight(_ row:Habit,now:Double)->Double{
+        exp(-max(0,now-row.last)/(30*86400))*row.count
+    }
+    private func noteHabit(_ item:MediaEntry){
+        guard ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL else{return}
+        let now=Date().timeIntervalSince1970
+        var row=habits[item.id] ?? Habit()
+        if now-row.last<30{return}
+        let decay=exp(-max(0,now-row.last)/(30*86400))
+        row.count=min(100,habitWeight(row,now:now)+1)
+        row.hours=row.hours.mapValues{$0*decay}
+        let slot=Calendar.current.component(.hour,from:Date())/6
+        row.hours[slot,default:0]+=1;row.last=now;habits[item.id]=row
+        if habits.count>2000{habits=Dictionary(uniqueKeysWithValues:habits.sorted{$0.value.last>$1.value.last}.prefix(2000).map{($0.key,$0.value)})}
+        if let data=try? JSONEncoder().encode(habits){UserDefaults.standard.set(data,forKey:"media.localHabits.v1")}
+        libraryRevision &+= 1
+    }
+    func resetLocalHabits(){habits.removeAll();UserDefaults.standard.removeObject(forKey:"media.localHabits.v1");libraryRevision &+= 1}
+    func recommendationScores(_ candidates:[MediaEntry])->[String:Double]{
+        let now=Date().timeIntervalSince1970,slot=Calendar.current.component(.hour,from:Date())/6
+        var known=[String:MediaEntry]()
+        for item in library+items+savedHistory+history+candidates{known[item.id]=item}
+        var folder=[String:Double](),artist=[String:Double](),kind=[String:Double](),personal=[String:Double]()
+        func features(_ item:MediaEntry)->(String,String,String){
+            (item.url.isFileURL ? item.url.deletingLastPathComponent().path:"",item.kind == .music ? songArtist(item).trimmingCharacters(in:.whitespacesAndNewlines).lowercased():"",item.kind.rawValue)
+        }
+        var recent=[String:Double]()
+        for (i,item) in savedHistory.enumerated(){recent[item.id]=1.0/Double(1+i)}
+        for item in known.values{
+            let row=habits[item.id]
+            let count=row.map{habitWeight($0,now:now)} ?? (recent[item.id] ?? 0)
+            let favorite=favorites.contains(item.id) ? 4.0:0
+            let time=row.map{($0.hours[slot] ?? 0)*exp(-max(0,now-$0.last)/(30*86400))} ?? 0
+            let evidence=count+favorite
+            personal[item.id]=evidence+0.5*time
+            let (f,a,k)=features(item)
+            if !f.isEmpty{folder[f,default:0]+=evidence};if !a.isEmpty{artist[a,default:0]+=evidence};kind[k,default:0]+=evidence
+        }
+        // Dirichlet-smoothed predictive weights, blended across independent feature groups.
+        let total=personal.values.reduce(0,+),n=Double(max(1,known.count))
+        let ft=folder.values.reduce(0,+)+Double(max(1,folder.count)),at=artist.values.reduce(0,+)+Double(max(1,artist.count)),kt=kind.values.reduce(0,+)+Double(max(1,kind.count))
+        var scores=[String:Double]()
+        for item in candidates{
+            let (f,a,k)=features(item)
+            scores[item.id]=0.65*(1+(personal[item.id] ?? 0))/(n+total)+0.15*(1+(folder[f] ?? 0))/ft+0.15*(1+(artist[a] ?? 0))/at+0.05*(1+(kind[k] ?? 0))/kt
+        }
+        return scores
+    }
     @Published var history: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
     @Published var library: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
     @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey:"media.favorites") ?? []) {didSet{libraryRevision &+= 1}}
@@ -2227,6 +2285,7 @@ final class PlayerState: ObservableObject {
                 current=item;photo=NSImage(contentsOf:item.url)
                 playing=false;elapsed=0;duration=0;pendingResume=nil
                 status=photo == nil ? "Cannot open image":"Photo"
+                if photo != nil{noteHabit(item)}
                 history.removeAll{$0.id==item.id};history.insert(item,at:0)
                 if ProcessInfo.processInfo.environment["CI"] != "true"{
                     savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0);savedHistory=Array(savedHistory.prefix(200))
@@ -2260,6 +2319,7 @@ final class PlayerState: ObservableObject {
         photo=nil
         current = item
         if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+        noteHabit(item)
         history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
         if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
             savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
@@ -6353,10 +6413,14 @@ struct PlayerView: View {
             guard let rank=LibraryTools.matchRank(item.name+" "+state.mediaDisplay(item)+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,query) else{return false}
             ranks[item.id]=rank;return true
         }
+        let recommendation=mediaSort=="Recommended for you" ? state.recommendationScores(filtered):[:]
         let sorted=filtered.sorted{a,b in
             let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
             if ar != br{return ar<br}
-            if mediaSort=="Date modified"{
+            if mediaSort=="Recommended for you"{
+                let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
+                if lhs != rhs{return lhs>rhs}
+            }else if mediaSort=="Date modified"{
                 let lhs=mediaFileDate(a),rhs=mediaFileDate(b)
                 if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
             }else if mediaSort=="Size"{
@@ -8050,6 +8114,9 @@ struct PlayerView: View {
     }
     private var librarySortMenu:some View{
         Menu{
+            Button{selectMediaSort("Recommended for you",false)}label:{HStack{Text(I18n.text("Recommended for you"));if mediaSort=="Recommended for you"{Image(systemName:"checkmark")}}}
+            Button(I18n.text("Reset recommendation history")){state.resetLocalHabits();clearMediaSelection()}
+            Divider()
             mediaSortOption("Name",false)
             mediaSortOption("Name",true)
             Divider()

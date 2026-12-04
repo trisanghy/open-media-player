@@ -546,7 +546,9 @@
       "Copy prompt + music + lyrics": "Copy prompt + music + lyrics",
       "Prompt, music and lyrics copied.": "Prompt, music and lyrics copied.",
       "Prompt and music copied; no lyrics available.": "Prompt and music copied; no lyrics available.",
-      "Could not copy lyrics package.": "Could not copy lyrics package."
+      "Could not copy lyrics package.": "Could not copy lyrics package.",
+      "Recommended for you": "Recommended for you",
+      "Reset recommendation history": "Reset recommendation history"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1079,7 +1081,9 @@
       "Copy prompt + music + lyrics": "Sao chép prompt + nhạc + lời",
       "Prompt, music and lyrics copied.": "Đã sao chép prompt, nhạc và tệp lời.",
       "Prompt and music copied; no lyrics available.": "Đã sao chép prompt và nhạc; chưa có tệp lời.",
-      "Could not copy lyrics package.": "Không thể sao chép bộ tệp lời."
+      "Could not copy lyrics package.": "Không thể sao chép bộ tệp lời.",
+      "Recommended for you": "Gợi ý cho bạn",
+      "Reset recommendation history": "Đặt lại lịch sử học sở thích"
     },
     "es": {
       "Ready": "Listo",
