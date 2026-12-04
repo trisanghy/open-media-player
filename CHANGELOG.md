@@ -1,5 +1,9 @@
 # Changelog / Nhật ký thay đổi
 
+## 2026-12-04 — AI Free button clarification (Lab)
+
+- Added a compact secondary line to the AI Free TXT export button on macOS and Windows, in Vietnamese and English, clarifying its intended use for free AI or when limits are reached. Export behavior is unchanged; external service limits still apply. Native build and screenshot verification pending.
+
 ## 2026-12-04 — Softer spectrum edges (Lab)
 
 - Added a symmetric alpha fade over the outer 8.5% of wave-style spectra on macOS and Windows, including preset previews. Stroke, fill and glow blend into the existing background; center, size, colors and audio response remain unchanged. Bar and radial presets are untouched.

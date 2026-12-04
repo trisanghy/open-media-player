@@ -1530,7 +1530,10 @@ sealed class MainWindow:Window {
   tools.Children.Add(B("Choose lyrics file",()=>{var f=new OpenFileDialog{Filter="LRC / SRT / TXT|*.lrc;*.srt;*.txt"};if(f.ShowDialog(dialog)!=true)return;try{if(new FileInfo(f.FileName).Length>240*1024){note.Text=I18n.T("Lyrics file is too large");return;}editor.Text=File.ReadAllText(f.FileName);}catch(Exception ex){note.Text=ex.Message;}}));
   var combined=B("Copy prompt + music + lyrics",()=>note.Text=CopyLyricsPackage(item,title,artist,editor.Text));combined.IsEnabled=item.Uri.IsFile;tools.Children.Add(combined);
   var lightCancel=new CancellationTokenSource();dialog.Closed+=(_,_)=>lightCancel.Cancel();
-  var light=new Button{Content=I18n.Language=="vi"?"Xuất TXT AI Free":"Export AI Free TXT",Margin=new Thickness(3),Padding=new Thickness(8,4,8,4),IsEnabled=item.Uri.IsFile};
+  var lightLabel=new StackPanel();
+  lightLabel.Children.Add(new TextBlock{Text=I18n.Language=="vi"?"Xuất TXT AI Free":"Export AI Free TXT"});
+  lightLabel.Children.Add(new TextBlock{Text=I18n.Language=="vi"?"(Dùng cho AI bản free hoặc hết hạn mức)":"(For free AI or when limits are reached)",FontSize=10,Opacity=.75,TextWrapping=TextWrapping.Wrap});
+  var light=new Button{Content=lightLabel,Margin=new Thickness(3),Padding=new Thickness(8,4,8,4),IsEnabled=item.Uri.IsFile};
   light.Click+=async(_,_e)=>{
    var save=new SaveFileDialog{Filter="Text file|*.txt",FileName=Path.GetFileNameWithoutExtension(item.Uri.LocalPath)+".AI-Free.txt"};
    if(save.ShowDialog(dialog)!=true)return;

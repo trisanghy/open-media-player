@@ -7220,7 +7220,16 @@ struct PlayerView: View {
                     if let item=editingSong{copyLyricsPackage(item)}
                 }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill")}
                     .buttonStyle(.borderedProminent).disabled(editingSong?.url.isFileURL != true)
-                Button{if let item=editingSong{exportLightLyricsPackage(item)}}label:{Label(uiLanguage == "vi" ? "Xuất TXT AI Free":"Export AI Free TXT",systemImage:"waveform.path")}.disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
+                Button{if let item=editingSong{exportLightLyricsPackage(item)}}label:{
+                    HStack(spacing:6){
+                        Image(systemName:"waveform.path")
+                        VStack(alignment:.leading,spacing:2){
+                            Text(uiLanguage == "vi" ? "Xuất TXT AI Free":"Export AI Free TXT")
+                            Text(uiLanguage == "vi" ? "(Dùng cho AI bản free hoặc hết hạn mức)":"(For free AI or when limits are reached)")
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
+                }.disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
                 if lightLyricsBusy{ProgressView().controlSize(.small)}
                 Spacer()
             }
