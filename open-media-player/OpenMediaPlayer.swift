@@ -7261,7 +7261,7 @@ struct PlayerView: View {
     @AppStorage("media.transport.fullscreenButtonScale.v1") private var fullscreenTransportButtonScale=1.0
     private func transportPreference(_ fullscreen:Bool)->CGFloat{
         let value=fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale
-        return CGFloat(min(1.5,max(0.7,value.isFinite ? value:1)))
+        return CGFloat(min(3.0,max(0.7,value.isFinite ? value:1)))
     }
     // SwiftUI dimensions are logical points (already adjusted for display DPI).
     // Preserve the existing automatic layout at 100%; cap enlargement only
@@ -9682,7 +9682,7 @@ struct PlayerView: View {
                 Spacer()
                 Text(String(Int(value.wrappedValue*100))+"%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Slider(value:value,in:0.7...1.5,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
+            Slider(value:value,in:0.7...3.0,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
         }
     }
     private var transportSizeSettings:some View{
