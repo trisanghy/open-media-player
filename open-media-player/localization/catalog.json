@@ -611,7 +611,11 @@
       "Default density": "Default density",
       "Low density": "Low density",
       "Very low density": "Very low density",
-      "Display density": "Display density"
+      "Display density": "Display density",
+      "Playback control size": "Playback control size",
+      "Windowed player buttons": "Windowed player buttons",
+      "Fullscreen player buttons": "Fullscreen player buttons",
+      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1209,7 +1213,11 @@
       "Default density": "Mật độ mặc định",
       "Low density": "Mật độ thấp",
       "Very low density": "Mật độ rất thấp",
-      "Display density": "Mật độ hiển thị"
+      "Display density": "Mật độ hiển thị",
+      "Playback control size": "Kích thước nút điều khiển",
+      "Windowed player buttons": "Trình phát cửa sổ",
+      "Fullscreen player buttons": "Trình phát toàn màn hình",
+      "Adjust the two modes independently. Small windows may limit enlargement to keep every control visible.": "Điều chỉnh độc lập hai chế độ. Cửa sổ nhỏ có thể giới hạn mức phóng to để các nút vẫn hiển thị đầy đủ."
     },
     "es": {
       "Ready": "Listo",

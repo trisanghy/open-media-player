@@ -4518,17 +4518,38 @@ private struct OMPTransportGlyph:Shape{
         return p.applying(CGAffineTransform(scaleX:scale,y:scale)).offsetBy(dx:rect.midX-12*scale,dy:rect.midY-12*scale)
     }
 }
+private struct OMPTransportButtonScaleKey:EnvironmentKey{
+    static let defaultValue:CGFloat=1
+}
+private extension EnvironmentValues{
+    var ompTransportButtonScale:CGFloat{
+        get{self[OMPTransportButtonScaleKey.self]}
+        set{self[OMPTransportButtonScaleKey.self]=newValue}
+    }
+}
 private struct OMPTransportSymbol:View{
     let name:String
+    @Environment(\.ompTransportButtonScale) private var scale
     var body:some View{
         Group{
             if OMPTransportGlyph.names.contains(name){
-                OMPTransportGlyph(name:name).stroke(style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
-                    .frame(width:24,height:24)
+                OMPTransportGlyph(name:name).stroke(style:StrokeStyle(lineWidth:1.8*scale,lineCap:.round,lineJoin:.round))
+                    .frame(width:24*scale,height:24*scale)
             }else{
-                Image(systemName:name).resizable().scaledToFit().frame(width:20,height:20)
+                Image(systemName:name).resizable().scaledToFit().frame(width:20*scale,height:20*scale)
             }
-        }.frame(width:34,height:34).contentShape(Rectangle())
+        }.frame(width:34*scale,height:34*scale).contentShape(Rectangle())
+    }
+}
+private struct OMPTransportModeSymbol:View{
+    let name:String
+    let active:Bool
+    @Environment(\.ompTransportButtonScale) private var scale
+    var body:some View{
+        Image(systemName:name)
+            .font(.system(size:20*scale,weight:active ? .medium:.regular))
+            .frame(width:34*scale,height:34*scale)
+            .contentShape(Rectangle())
     }
 }
 private struct OMPSourceVersion:Identifiable{
@@ -5887,11 +5908,8 @@ struct PlayerView: View {
     }
     private func transportModeIcon(_ name:String,_ label:String,active:Bool,action:@escaping()->Void)->some View{
         Button(action:action){
-            Image(systemName:name)
-                .font(.system(size:20,weight:active ? .medium:.regular))
+            OMPTransportModeSymbol(name:name,active:active)
                 .foregroundStyle(active ? accent:Color.secondary)
-                .frame(width:34,height:34)
-                .contentShape(Rectangle())
         }.buttonStyle(OMPPressFadeStyle())
             .help(I18n.text(label)).accessibilityLabel(I18n.text(label))
             .accessibilityAddTraits(active ? .isSelected:[])
@@ -6167,7 +6185,8 @@ struct PlayerView: View {
         }
     }
     private var fullscreenToolbar:some View{
-        VStack(spacing:7){
+        let buttonScale=fullscreenToolbarScale(photo:false)
+        return VStack(spacing:7){
             HStack(spacing:8){
                 Text(time(state.elapsed)).monospacedDigit()
                 Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
@@ -6189,7 +6208,7 @@ struct PlayerView: View {
                 if state.current?.kind == .video{subtitleCCMenu(fullscreen:true)}
                 transportIcon("arrow.down.right.and.arrow.up.left","Exit video fullscreen",action:leaveVideoFullscreen)
             }.foregroundStyle(.white)
-        }.padding(12)
+        }.environment(\.ompTransportButtonScale,buttonScale).padding(12)
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
         .opacity(fullscreenControls ? 1:0)
@@ -7091,7 +7110,8 @@ struct PlayerView: View {
         }
     }
     private var photoFullscreenToolbar:some View{
-        HStack(spacing:6){
+        let buttonScale=fullscreenToolbarScale(photo:true)
+        return HStack(spacing:6){
             transportIcon("backward.end.fill","Previous"){wakePhotoControls();state.previous()}
             transportIcon(state.slideshowRunning ? "stop.fill":"play.fill",state.slideshowRunning ? "Stop slideshow":"Slideshow"){wakePhotoControls();slideshowAction()}
             transportIcon("forward.end.fill","Next"){wakePhotoControls();state.next()}
@@ -7111,6 +7131,7 @@ struct PlayerView: View {
             Slider(value:$state.volume,in:0...1).frame(width:85).tint(accent)
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
         }.foregroundStyle(.white)
+        .environment(\.ompTransportButtonScale,buttonScale)
         .padding(12)
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
@@ -7236,11 +7257,28 @@ struct PlayerView: View {
         else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         applyAlwaysOnTop()
     }
+    @AppStorage("media.transport.windowButtonScale.v1") private var windowTransportButtonScale=1.0
+    @AppStorage("media.transport.fullscreenButtonScale.v1") private var fullscreenTransportButtonScale=1.0
+    private func transportPreference(_ fullscreen:Bool)->CGFloat{
+        let value=fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale
+        return CGFloat(min(1.5,max(0.7,value.isFinite ? value:1)))
+    }
     // SwiftUI dimensions are logical points (already adjusted for display DPI).
-    // Scale using available space, never raw Retina pixels.
+    // Preserve the existing automatic layout at 100%; cap enlargement only
+    // when the available area cannot accommodate the controls.
     private func transportScale(_ size:CGSize,fullscreen:Bool)->CGFloat{
         let preferred=min(size.width/1280,size.height/800)
-        return max(0.78,min(fullscreen ? 1.65:1.30,preferred))
+        let automatic=max(0.78,min(fullscreen ? 1.65:1.30,preferred))
+        let requested=automatic*transportPreference(fullscreen)
+        let ceiling=max(automatic,min(size.width/790,size.height/310))
+        return min(requested,ceiling)
+    }
+    // Video and photo fullscreen toolbars have independent native layout,
+    // so scale their symbols and click targets rather than the entire overlay.
+    private func fullscreenToolbarScale(photo:Bool)->CGFloat{
+        let window=photo ? photoFullscreenWindow:videoFullscreenWindow
+        let width=window?.contentView?.bounds.width ?? playerHostWindow?.contentView?.bounds.width ?? 1280
+        return min(transportPreference(true),max(1,width/860))
     }
     private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat)->some View{
         playbackControls
@@ -9637,6 +9675,31 @@ struct PlayerView: View {
             control().frame(maxWidth:205,alignment:.trailing)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
     }
+    private func transportSizeSetting(_ label:String,value:Binding<Double>)->some View{
+        VStack(alignment:.leading,spacing:7){
+            HStack{
+                Text(I18n.text(label)).font(.system(size:13,weight:.medium))
+                Spacer()
+                Text(String(Int(value.wrappedValue*100))+"%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Slider(value:value,in:0.7...1.5,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
+        }
+    }
+    private var transportSizeSettings:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Text(I18n.text("Playback control size")).font(.headline)
+                Spacer()
+                Button(I18n.text("Reset defaults")){windowTransportButtonScale=1;fullscreenTransportButtonScale=1}
+                    .buttonStyle(.borderless)
+            }
+            transportSizeSetting("Windowed player buttons",value:$windowTransportButtonScale)
+            Divider()
+            transportSizeSetting("Fullscreen player buttons",value:$fullscreenTransportButtonScale)
+            Text(I18n.text("Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
     private func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
         HStack{Spacer(minLength:0);control()}.frame(maxWidth:.infinity,alignment:.trailing)
     }
@@ -9680,6 +9743,7 @@ struct PlayerView: View {
                 Divider()
                 settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled)
             }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+            transportSizeSettings
         case "playback":
             Text(I18n.text("Playback")).font(.title2.bold())
             VStack(alignment:.leading,spacing:0){
