@@ -3576,6 +3576,21 @@ private struct OMPLyricTypography:Equatable {
     var alignment:Alignment{centered ? .center:.leading}
     var textAlignment:TextAlignment{centered ? .center:.leading}
 }
+// Blur only the lyric rows approaching the viewport edges, not the whole panel.
+private struct OMPLyricEdgeBlur: ViewModifier {
+    let enabled:Bool
+    let viewportHeight:CGFloat
+    @ViewBuilder func body(content:Content)->some View {
+        if #available(macOS 14.0, *),enabled {
+            content.visualEffect { effect, proxy in
+                let y=proxy.frame(in:.named("ompTimedLyricsViewport")).midY
+                let distance=min(y,viewportHeight-y)
+                let amount=max(0,min(1,1-distance/64))
+                return effect.blur(radius:amount*3)
+            }
+        }else{content}
+    }
+}
 private struct OMPTimedLyricsView: View, Equatable {
     let typography:OMPLyricTypography
     let songID:String
@@ -3617,9 +3632,11 @@ private struct OMPTimedLyricsView: View, Equatable {
                             }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
                              .onHover{hover=$0 ? i:nil}.id(i)
                              .help(I18n.text("Seek to lyric"))
+                             .modifier(OMPLyricEdgeBlur(enabled:hideScroller && !reduceMotion,viewportHeight:geo.size.height))
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
+                .coordinateSpace(name:"ompTimedLyricsViewport")
                 .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
                 .onChange(of:songID){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
@@ -7565,11 +7582,11 @@ struct PlayerView: View {
             let visualHeight:CGFloat=geo.size.height*heightRatio
             let reserve:CGFloat=wide ? min(122,geo.size.height*0.20):0
             let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
-            // Follow the spectrum's fixed upper envelope in each controls state.
-            // Keep the original clearance with controls visible; reclaim the
-            // transport space when hidden without chasing individual audio peaks.
-            let spectrumEnvelope:CGFloat=wide ? visualHeight*1.32+spectrumBottom+8:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide && !musicControlsVisible ? spectrumEnvelope:max(134,spectrumEnvelope)):0
+            // Extend the lyrics into the upper, translucent part of the spectrum.
+            // Reserve only the visible wave band, not the entire oversized canvas.
+            let lyricWaveBand:CGFloat=wide ? geo.size.height*0.18:0
+            let spectrumEnvelope:CGFloat=wide ? lyricWaveBand+spectrumBottom+8:0
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? 134:16)):0
             let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95:0))
             let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
             ZStack(alignment:.bottom){
@@ -7622,10 +7639,14 @@ struct PlayerView: View {
                             .mask{
                                 if musicFullscreen{
                                     GeometryReader{maskGeo in
-                                        let fade=min(1,CGFloat(28)/max(1,maskGeo.size.height))
+                                        let topFade=min(0.22,CGFloat(48)/max(1,maskGeo.size.height))
+                                        let bottomFade=min(0.26,CGFloat(64)/max(1,maskGeo.size.height))
                                         LinearGradient(stops:[
-                                            .init(color:.white,location:0),
-                                            .init(color:.white,location:max(0,1-fade)),
+                                            .init(color:.clear,location:0),
+                                            .init(color:.white.opacity(0.45),location:topFade*0.45),
+                                            .init(color:.white,location:topFade),
+                                            .init(color:.white,location:1-bottomFade),
+                                            .init(color:.white.opacity(0.45),location:1-bottomFade*0.45),
                                             .init(color:.clear,location:1)
                                         ],startPoint:.top,endPoint:.bottom)
                                     }
