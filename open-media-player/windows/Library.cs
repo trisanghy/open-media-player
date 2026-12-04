@@ -221,28 +221,54 @@ static class LyricsLookup {
   if(ts<(a.Length==0?.99:.82)||(a.Length==0?(!known||diff>4):ars<.78)||known&&diff>Math.Max(12,duration*.08))return null;
   return ts*60+ars*30+(known?Math.Max(0,10-diff):0)+(synced?.5:0);
  }
+ public static string[] ManualQueries(string title,string artist,string? searchQuery=null){
+  title=Clean(title);artist=Repair(artist).Trim();var terms=(searchQuery??title).Split(new[]{';','|','\n'},StringSplitOptions.RemoveEmptyEntries).Select(t=>t.Trim()).Where(t=>t.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray();
+  var urls=new List<string>();void Add(params (string,string)[] pairs){if(pairs.Any(p=>string.IsNullOrWhiteSpace(p.Item2)))return;var u=Providers.Query("https://lrclib.net/api/search",pairs);if(!urls.Contains(u,StringComparer.OrdinalIgnoreCase))urls.Add(u);}
+  foreach(var term in terms)Add(("q",term));
+  foreach(var a in new[]{artist,Artist(artist)}.Where(x=>x.Length>0).Distinct(StringComparer.OrdinalIgnoreCase)){
+   Add(("q",title+" "+a));Add(("track_name",title),("artist_name",a));Add(("track_name",Key(title)),("artist_name",a));Add(("q",Key(title)+" "+Key(a)));
+  }
+  foreach(var term in terms)Add(("q",Key(term)));
+  Add(("track_name",title));Add(("q",title));Add(("q",Key(title)));
+  foreach(var term in terms){var target=Key(term)==Key(title+" "+artist)||Key(term)==Key(artist+" "+title)?title:term;Add(("track_name",target));Add(("track_name",target),("artist_name",artist));var words=Key(target).Split(' ',StringSplitOptions.RemoveEmptyEntries);if(words.Length>=4){Add(("q",string.Join(" ",words.Take(3))));Add(("q",string.Join(" ",words.TakeLast(4))));}}
+  return urls.Take(32).ToArray();
+ }
+ public static List<ManualLyric> MergeManual(IEnumerable<ManualLyric> rows,string title,string artist,double duration,string? searchQuery=null){
+  var t=Key(title);var a=Artist(artist);var terms=(searchQuery??title).Split(new[]{';','|','\n'},StringSplitOptions.RemoveEmptyEntries).Select(Key).ToArray();
+  double Rank(ManualLyric row){
+   string rt=Key(row.Title),ra=Artist(row.Artist);double diff=duration>0&&row.Duration>0?Math.Abs(duration-row.Duration):999;
+   double target=Math.Max(Similarity(t,rt),terms.Select(q=>Math.Max(Similarity(q,rt),Similarity(q,Key(row.Title+" "+row.Artist)))).DefaultIfEmpty(0).Max());
+   return target*100+Similarity(a,ra)*60+(t.Length>0&&t==rt?45:0)+(a.Length>0&&a==ra?65:0)+(diff<=4?35:Math.Max(0,15-diff))+(row.HasTiming?12:0);
+  }
+  return rows.GroupBy(x=>x.Id).Select(g=>g.OrderByDescending(x=>x.HasTiming).LastOrDefault(x=>x.HasTiming)??g.Last()).OrderByDescending(Rank).ThenBy(x=>x.Id,StringComparer.Ordinal).ToList();
+ }
  public static async Task<List<ManualLyric>> SearchManual(string title,string artist,double duration,CancellationToken token,string? searchQuery=null){
-  title=title.Trim();var query=(searchQuery??title).Trim();if(query.Length==0)return new();var found=new Dictionary<string,ManualLyric>();bool success=false;
-  bool isDefault=searchQuery==null||query==(title+" "+artist).Trim()||query==title;var rankTitle=isDefault?title:query;
-  foreach(var q in new[]{query,isDefault?title:"",Key(rankTitle)}.Where(x=>x.Length>0).Distinct()){
-   token.ThrowIfCancellationRequested();
-   try{using var data=await Providers.Json(Providers.Query("https://lrclib.net/api/search",("q",q)),token);if(data.RootElement.ValueKind!=JsonValueKind.Array)continue;success=true;
-    foreach(var row in data.RootElement.EnumerateArray()){
-     if(row.TryGetProperty("instrumental",out var instrumental)&&instrumental.ValueKind==JsonValueKind.True)continue;
+  var urls=ManualQueries(title,artist,searchQuery).ToList();
+  if(double.IsFinite(duration)&&duration>=1&&duration<=3600&&artist.Length>0)foreach(var name in new[]{Clean(title),Key(title)}.Distinct(StringComparer.OrdinalIgnoreCase))urls.Insert(0,Providers.Query("https://lrclib.net/api/get-cached",("track_name",name),("artist_name",artist),("album_name",""),("duration",Math.Round(duration).ToString(System.Globalization.CultureInfo.InvariantCulture))));
+  async Task<List<ManualLyric>?> Fetch(string url){
+   try{
+    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(TimeSpan.FromSeconds(8));
+    using var data=await Providers.Json(url,timeout.Token,new Dictionary<string,string>{{"Cache-Control","no-cache"}});
+    var candidates=data.RootElement.ValueKind==JsonValueKind.Array?data.RootElement.EnumerateArray().ToArray():new[]{data.RootElement};var found=new List<ManualLyric>();
+    foreach(var row in candidates){
+     if(row.ValueKind!=JsonValueKind.Object||(row.TryGetProperty("instrumental",out var instrumental)&&instrumental.ValueKind==JsonValueKind.True))continue;
      var name=row.Text("trackName");var performer=row.Text("artistName");var album=row.Text("albumName");var synced=row.Text("syncedLyrics");var plain=row.Text("plainLyrics");var length=Duration(row);
      if(name.Length==0||(synced.Length==0&&plain.Length==0)||synced.Length+plain.Length>256*1024)continue;
      var id=row.TryGetProperty("id",out var key)?key.ToString():name+"|"+performer+"|"+album+"|"+length;
-     found[id]=new(id,name,performer,album,double.IsFinite(length)&&length>0?length:0,synced,plain);
+     found.Add(new(id,name,performer,album,double.IsFinite(length)&&length>0?length:0,synced,plain));
     }
-   }catch when(!token.IsCancellationRequested){}
+    return found;
+   }catch when(!token.IsCancellationRequested){return null;}
   }
-  if(!success)throw new IOException("Lyric search failed");
-  return found.Values.OrderByDescending(x=>Math.Max(Similarity(Key(rankTitle),Key(x.Title)),Similarity(Key(rankTitle),Key(x.Title+" "+x.Artist)))*100+Similarity(Artist(artist),Artist(x.Artist))*15+(duration>0&&x.Duration>0?Math.Max(0,10-Math.Abs(duration-x.Duration)):0)+(x.HasTiming?2:0)).Take(60).ToList();
+  var all=new List<ManualLyric>();bool success=false;
+  foreach(var batch in urls.Distinct().Chunk(4)){token.ThrowIfCancellationRequested();foreach(var rows in await Task.WhenAll(batch.Select(Fetch)))if(rows!=null){success=true;all.AddRange(rows);}}
+  token.ThrowIfCancellationRequested();if(!success)throw new IOException("Lyric search failed");
+  return MergeManual(all,title,artist,duration,searchQuery);
  }
  public static async Task<JsonElement?> Find(string title,string file,string artist,string album,double duration,CancellationToken token){
   var titles=Titles(title,file,artist);if(titles.Length==0)return null;
-  if(artist.Length>0){var p=new List<(string,string)>{("track_name",titles[0]),("artist_name",artist)};if(album.Length>0)p.Add(("album_name",album));if(double.IsFinite(duration)&&duration>=1&&duration<=3600)p.Add(("duration",Math.Round(duration).ToString(System.Globalization.CultureInfo.InvariantCulture)));try{using var data=await Providers.Json(Providers.Query("https://lrclib.net/api/get",p.ToArray()),token);if(Score(titles,artist,duration,data.RootElement)!=null)return data.RootElement.Clone();}catch when(!token.IsCancellationRequested){}}
-  var queries=new List<string>();void Add(params (string,string)[] p){var q=Providers.Query("https://lrclib.net/api/search",p);if(!queries.Contains(q))queries.Add(q);}
+  if(artist.Length>0){var p=new List<(string,string)>{("track_name",titles[0]),("artist_name",artist)};if(album.Length>0)p.Add(("album_name",album));if(double.IsFinite(duration)&&duration>=1&&duration<=3600)p.Add(("duration",Math.Round(duration).ToString(System.Globalization.CultureInfo.InvariantCulture)));try{using var data=await Providers.Json(Providers.Query("https://lrclib.net/api/get",p.ToArray()),token);if(Score(titles,artist,duration,data.RootElement)!=null&&data.RootElement.Text("syncedLyrics").Length>0)return data.RootElement.Clone();}catch when(!token.IsCancellationRequested){}}
+  var queries=ManualQueries(titles[0],artist).ToList();void Add(params (string,string)[] p){var q=Providers.Query("https://lrclib.net/api/search",p);if(!queries.Contains(q))queries.Add(q);}
   var words=Key(titles[0]).Split(' ',StringSplitOptions.RemoveEmptyEntries);
   if(artist.Length>0&&words.Length>0&&!token.IsCancellationRequested){
    var q="recording:("+string.Join(" AND ",words.Select(w=>w+"~1"))+") AND artist:("+Artist(artist)+")";
@@ -251,7 +277,7 @@ static class LyricsLookup {
   foreach(var t in titles.Take(3)){if(artist.Length>0){Add(("track_name",t),("artist_name",artist));Add(("track_name",Key(t)),("artist_name",Artist(artist)));}Add(("q",t));}
   if(artist.Length>0)Add(("q",Artist(artist)));
   JsonElement? best=null;double bestScore=double.NegativeInfinity;
-  foreach(var q in queries.Take(10)){token.ThrowIfCancellationRequested();try{using var data=await Providers.Json(q,token);foreach(var row in data.RootElement.EnumerateArray()){var score=Score(titles,artist,duration,row);if(score is double v&&v>bestScore){bestScore=v;best=row.Clone();}}if(bestScore>=98)return best;}catch when(!token.IsCancellationRequested){}}
+  foreach(var q in queries.Take(10)){token.ThrowIfCancellationRequested();try{using var data=await Providers.Json(q,token);foreach(var row in data.RootElement.EnumerateArray()){var score=Score(titles,artist,duration,row);if(score is double v&&v>bestScore){bestScore=v;best=row.Clone();}}if(bestScore>=98&&best is JsonElement candidate&&candidate.Text("syncedLyrics").Length>0&&Key(candidate.Text("trackName"))==Key(titles[0])&&Artist(candidate.Text("artistName"))==Artist(artist))return best;}catch when(!token.IsCancellationRequested){}}
   return best;
  }
 }

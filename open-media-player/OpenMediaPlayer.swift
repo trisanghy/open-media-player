@@ -8155,13 +8155,14 @@ struct PlayerView: View {
         let query=lyricQuery.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !query.isEmpty,!lyricSearching else{return}
         manualLyricTask?.cancel()
-        lyricResults=[];lyricSelectedID=nil;lyricSearchMessage="";lyricSearching=true
+        lyricSearchMessage="";lyricSearching=true
         let title=manualTitle,artist=manualArtist,duration=editingSong?.id==state.current?.id ? state.duration:0
         manualLyricTask=Task { @MainActor in
             do{
                 let results=try await EnrichmentTools.manualLyrics(title:title,artist:artist,duration:duration,searchQuery:query)
                 guard !Task.isCancelled else{return}
-                lyricResults=results;lyricSearchMessage=results.isEmpty ? "No lyric versions found":""
+                lyricResults=EnrichmentTools.mergedManualLyrics(lyricResults+results,title:title,artist:artist,duration:duration,searchQuery:query)
+                lyricSearchMessage=lyricResults.isEmpty ? "No lyric versions found":""
             }catch{guard !Task.isCancelled else{return};lyricSearchMessage="Lyric search failed"}
             lyricSearching=false
         }
@@ -8204,6 +8205,8 @@ struct PlayerView: View {
                     manualCoverPanel
                 }else if editorTab=="import"{
                     manualLyricImportPanel
+                }else if editorTab=="lyrics"{
+                    songEditorLyricsSearch
                 }else{
                     ScrollView{
                         songEditorTabContent.frame(maxWidth:.infinity,alignment:.topLeading)
@@ -8239,18 +8242,24 @@ struct PlayerView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(lyricQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || lyricSearching)
                 if lyricSearching{ProgressView().controlSize(.small)}
-                Text(I18n.text("Search all artists and versions")).font(.caption).foregroundStyle(.secondary)
+                Text(uiLanguage=="vi" ? "Nhiều từ khóa: cách nhau bằng ;":"Multiple keywords: separate with ;").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if !lyricResults.isEmpty{
+                    Text("\(lyricResults.count)").font(.caption).monospacedDigit()
+                    Button(uiLanguage=="vi" ? "Xóa kết quả":"Clear results"){lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false}.disabled(lyricSearching)
+                }
             }
+            Toggle(I18n.text("Use synced timestamps"),isOn:$lyricUseTiming)
+                .disabled(lyricResults.first(where:{$0.id==lyricSelectedID})?.hasTiming != true)
+            Text(I18n.text("Other recordings may need lyric timing adjustments.")).font(.caption).foregroundStyle(.secondary)
             if !lyricSearchMessage.isEmpty{Text(I18n.text(lyricSearchMessage)).font(.caption)}
             if !lyricResults.isEmpty{
-                LazyVStack(alignment:.leading,spacing:5){
-                    ForEach(lyricResults){row in songEditorLyricRow(row)}
-                }
-                if let row=lyricResults.first(where:{$0.id==lyricSelectedID}){
-                    Toggle(I18n.text("Use synced timestamps"),isOn:$lyricUseTiming).disabled(!row.hasTiming)
-                    Text(I18n.text("Other recordings may need lyric timing adjustments.")).font(.caption).foregroundStyle(.secondary)
-                }
+                ScrollView{
+                    LazyVStack(alignment:.leading,spacing:5){
+                        ForEach(lyricResults){row in songEditorLyricRow(row)}
+                    }
+                }.ompThinScrollIndicator()
+ 
             }
         }
     }

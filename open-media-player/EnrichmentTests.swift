@@ -52,6 +52,12 @@ import Foundation
     precondition(EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quoc Thien",title:"Chia Cách Bình Yên",performer:"Quốc Thiên"))
     precondition(!EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quốc Thiên",title:"Chia Cách Bình Yên (Live)",performer:"Quốc Thiên"))
     precondition(!EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quốc Thiên",title:"Chia Cách Bình Yên",performer:"Other Artist"))
+    let searches=EnrichmentTools.lyricSearchQueries(title:"Hy Vong",artist:"Tang Nhat Tue",searchQuery:"hy vong tang nhat tue; Hy Vong; Tăng Nhật Tuệ")
+    precondition(searches.contains{$0.contains{ $0.0=="q" && $0.1=="hy vong tang nhat tue"}})
+    precondition(searches.contains{$0.contains{ $0.0=="track_name" && $0.1=="Hy Vong"} && $0.contains{ $0.0=="artist_name" && $0.1=="Tang Nhat Tue"}})
+    let wrong=OMPManualLyric(row:["id":1,"trackName":"Hy Vọng","artistName":"Other Artist","duration":181,"plainLyrics":"test"])!
+    let exact=OMPManualLyric(row:["id":2,"trackName":"Hy Vong","artistName":"Tang Nhat Tue","duration":181,"syncedLyrics":"[00:01.00]test"])!
+    precondition(EnrichmentTools.mergedManualLyrics([wrong,exact,exact],title:"Hy Vong",artist:"Tăng Nhật Tuệ",duration:180.7).map{$0.id}==["2","1"])
     print("Enrichment: regression checks passed")
  }
 }

@@ -73,67 +73,93 @@ struct OMPSelectedLyric:Codable {
 enum EnrichmentTools {
     // LRCLIB's full-text search can miss long titles or combined metadata.
     // Use separate fields, folded spelling and distinctive short title fragments.
+    static func lyricKeywords(_ query:String)->[String]{
+        var seen=Set<String>()
+        return query.components(separatedBy:CharacterSet(charactersIn:";|\n")).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty && seen.insert($0.lowercased()).inserted}
+    }
     static func lyricSearchQueries(title:String,artist:String,searchQuery:String?=nil)->[[(String,String)]] {
         let title=songTitle(title), artist=repairMetadata(artist).trimmingCharacters(in:.whitespacesAndNewlines)
-        let query=(searchQuery ?? title).trimmingCharacters(in:.whitespacesAndNewlines)
-        let combined=songKey(title+" "+artist)
-        let isDefault=searchQuery==nil || songKey(query)==combined || songKey(query)==songKey(title)
-        let target=isDefault ? title:query
-        let folded=songKey(target), a=artistKey(artist)
+        let terms=lyricKeywords(searchQuery ?? title)
         var result:[[(String,String)]]=[], seen=Set<String>()
         func add(_ pairs:[(String,String)]){
             guard !pairs.isEmpty,pairs.allSatisfy({!$0.1.isEmpty}) else{return}
             let key=pairs.map{$0.0+"="+$0.1.lowercased()}.joined(separator:"&")
             if seen.insert(key).inserted{result.append(pairs)}
         }
-        add([("q",query)])
-        add([("q",target)])
-        add([("q",folded)])
-        if isDefault && !artist.isEmpty{
-            add([("track_name",target),("artist_name",artist)])
-            add([("track_name",folded),("artist_name",a)])
+        // Preserve the exact website-style combined query and structured
+        // metadata lookups before broad title searches can fill the list.
+        for term in terms.prefix(8){add([("q",term)])}
+        for alias in artistQueries(artist).prefix(3){
+            add([("q",title+" "+alias)])
+            add([("track_name",title),("artist_name",alias)])
+            add([("track_name",songKey(title)),("artist_name",songKey(alias))])
+            add([("q",songKey(title)+" "+songKey(alias))])
         }
-        add([("track_name",target)])
-        let words=folded.split(separator:" ").map(String.init)
-        if words.count>=4{
-            // Include first and last words without forcing every middle token.
-            let fragments=[Array(words.prefix(3))+Array(words.suffix(2)),Array(words.prefix(4)),Array(words.suffix(4)),Array(words.prefix(3))]
-            for fragment in fragments{
-                let short=fragment.joined(separator:" ")
-                add([("q",short)])
-                if isDefault && !a.isEmpty{add([("track_name",short),("artist_name",a)])}
+        for term in terms.prefix(8){add([("q",songKey(term))])}
+        add([("track_name",title)]);add([("q",title)]);add([("q",songKey(title))])
+        for term in terms.prefix(8){
+            let k=songKey(term)
+            let target=k==songKey(title+" "+artist) || k==songKey(artist+" "+title) ? title:term
+            add([("track_name",target)])
+            if !artist.isEmpty{add([("track_name",target),("artist_name",artist)])}
+            let words=songKey(target).split(separator:" ").map(String.init)
+            if words.count>=4{
+                for fragment in [Array(words.prefix(3)),Array(words.suffix(4)),Array(words.prefix(3))+Array(words.suffix(2))]{
+                    add([("q",fragment.joined(separator:" "))])
+                }
             }
         }
-        return result
+        return Array(result.prefix(32))
     }
-    // Artist and duration are ranking hints for manual search, never filters.
-    static func manualLyrics(title:String,artist:String,duration:Double,searchQuery:String?=nil) async throws -> [OMPManualLyric] {
-        let query=(searchQuery ?? title).trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !query.isEmpty else{return []}
-        let isDefault=searchQuery==nil || songKey(query)==songKey(title+" "+artist) || songKey(query)==songKey(title)
-        let rankTitle=isDefault ? title:query
-        let queries=lyricSearchQueries(title:title,artist:artist,searchQuery:searchQuery)
+    static func mergedManualLyrics(_ rows:[OMPManualLyric],title:String,artist:String,duration:Double,searchQuery:String?=nil)->[OMPManualLyric]{
+        let titleKey=songKey(title),a=artistKey(artist)
+        let terms=lyricKeywords(searchQuery ?? title).map(songKey)
         var found:[String:OMPManualLyric]=[:]
-        var succeeded=false
-        for (index,params) in queries.enumerated(){
+        for row in rows{
+            if let old=found[row.id],old.hasTiming && !row.hasTiming{continue}
+            found[row.id]=row
+        }
+        func rank(_ row:OMPManualLyric)->Double{
+            let t=songKey(row.title),ar=artistKey(row.artist)
+            let exactTitle=t==titleKey && !titleKey.isEmpty,exactArtist=ar==a && !a.isEmpty
+            let diff=duration>0 && row.duration>0 ? abs(duration-row.duration):999
+            let target=max(similarity(titleKey,t),terms.map{max(similarity($0,t),similarity($0,songKey(row.title+" "+row.artist)))}.max() ?? 0)
+            return target*100 + similarity(a,ar)*60 + (exactTitle ? 45:0) + (exactArtist ? 65:0) +
+                (diff<=4 ? 35:max(0,15-diff)) + (row.hasTiming ? 12:0)
+        }
+        return found.values.sorted{let l=rank($0),r=rank($1);return l==r ? $0.id<$1.id:l>r}
+    }
+    // Bounded concurrent requests; no early exit on a title-only hit.
+    static func manualLyrics(title:String,artist:String,duration:Double,searchQuery:String?=nil) async throws -> [OMPManualLyric] {
+        var urls=lyricSearchQueries(title:title,artist:artist,searchQuery:searchQuery).compactMap{url("https://lrclib.net/api/search",$0)}
+        if duration.isFinite,duration>=1,duration<=3600,!artist.isEmpty{
+            let length=String(Int(duration.rounded()))
+            for name in [songTitle(title),songKey(title)]{
+                if let u=url("https://lrclib.net/api/get-cached",[("track_name",name),("artist_name",artist),("album_name",""),("duration",length)]),!urls.contains(u){urls.insert(u,at:0)}
+            }
+        }
+        var rows:[OMPManualLyric]=[],succeeded=false
+        for start in stride(from:0,to:urls.count,by:4){
             try Task.checkCancellation()
-            guard let u=url("https://lrclib.net/api/search",params) else{continue}
-            do{
-                let data=try await request(u,timeout:8)
-                guard let rows=try JSONSerialization.jsonObject(with:data) as? [[String:Any]] else{continue}
-                succeeded=true
-                for row in rows{if let item=OMPManualLyric(row:row){found[item.id]=item}}
-            }catch{try Task.checkCancellation()}
-            // Avoid unnecessary broad requests once a title-only lookup has
-            // already returned a matching title (including alternate artists).
-            if index>=2 && found.values.contains(where:{songKey($0.title)==songKey(rankTitle)}){break}
+            let batch=Array(urls[start..<min(start+4,urls.count)])
+            await withTaskGroup(of:[OMPManualLyric]?.self){group in
+                for u in batch{
+                    group.addTask{
+                        do{
+                            let data=try await request(u,headers:["Cache-Control":"no-cache"],timeout:8)
+                            let value=try JSONSerialization.jsonObject(with:data)
+                            if let list=value as? [[String:Any]]{return list.compactMap{OMPManualLyric(row:$0)}}
+                            if let row=value as? [String:Any],let item=OMPManualLyric(row:row){return [item]}
+                        }catch{}
+                        return nil
+                    }
+                }
+                for await result in group{if let result{succeeded=true;rows.append(contentsOf:result)}}
+            }
         }
+        try Task.checkCancellation()
         guard succeeded else{throw URLError(.cannotLoadFromNetwork)}
-        func rank(_ x:OMPManualLyric)->Double{
-            max(similarity(songKey(rankTitle),songKey(x.title)),similarity(songKey(rankTitle),songKey(x.title+" "+x.artist)))*100 + similarity(artistKey(artist),artistKey(x.artist))*15 +
-            (duration>0 && x.duration>0 ? max(0,10-abs(duration-x.duration)):0) + (x.hasTiming ? 2:0)
-        }
-        return Array(found.values.sorted{rank($0)>rank($1)}.prefix(60))
+        return mergedManualLyrics(rows,title:title,artist:artist,duration:duration,searchQuery:searchQuery)
     }
     static func lrc(_ text:String)->[TimedLyric] {
         let pattern = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]"#)
@@ -289,7 +315,8 @@ enum EnrichmentTools {
             if !album.isEmpty{params.append(("album_name",album))}
             if duration.isFinite,duration>=1,duration<=3600{params.append(("duration",String(Int(duration.rounded()))))}
             if let u=url("https://lrclib.net/api/get",params),let row=try? await json(u),
-               lyricScore(titles:titles,artist:artist,duration:duration,row:row) != nil{return row}
+               lyricScore(titles:titles,artist:artist,duration:duration,row:row) != nil,
+               !(row["syncedLyrics"] as? String ?? "").isEmpty{return row}
         }
         var queries:[[ (String,String) ]]=[]
         var plainCandidate:[String:Any]?
@@ -337,7 +364,9 @@ enum EnrichmentTools {
                 guard let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row) else{continue}
                 if best == nil || score>best!.1{best=(row,score)}
             }
-            if let b=best,b.1>=98{return b.0}
+            if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
+               songKey(b.0["trackName"] as? String ?? "")==songKey(titles[0]),
+               artistKey(b.0["artistName"] as? String ?? "")==artistKey(artist){return b.0}
         }
         if let result=best?.0{return result}
         if let result=plainCandidate{return result}
