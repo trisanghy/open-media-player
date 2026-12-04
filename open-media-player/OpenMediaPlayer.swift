@@ -7023,18 +7023,18 @@ struct PlayerView: View {
         }
         return true
     }
-    // Escape is a navigation action even when the search field still owns
-    // keyboard focus. A single press leaves playback, including fullscreen.
+    // Escape works even when the search field owns keyboard focus.
+    // Fullscreen exit and return to the library are separate key presses.
     private func navigateEscape()->Bool{
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult,!showSpectrumPicker,!showCastPicker,!showIPTVFolders,!showSleepTimer,!showVideoSizing,!showTransportCC,!showTransportOptions,!showPhotoMusicPicker else{return false}
-        let wasPlayingView = !browsing && state.current != nil
-        let exitedFullscreen=exitFullscreenWithEscape()
-        if wasPlayingView{
+        if exitFullscreenWithEscape(){
             arrowPlayback.presses.removeAll()
-            returnToLibrary()
             return true
         }
-        return exitedFullscreen
+        guard !browsing,state.current != nil else{return false}
+        arrowPlayback.presses.removeAll()
+        returnToLibrary()
+        return true
     }
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
