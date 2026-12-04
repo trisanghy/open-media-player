@@ -1,0 +1,13 @@
+{
+  "videoOutput" : true,
+  "lyricSeekTarget" : 12,
+  "elapsed" : 12.237,
+  "presentedFrames" : 17,
+  "playing" : true,
+  "duration" : 30.021000000000001,
+  "lyricSeekBefore" : 0.28799999999999998,
+  "engine" : "VLCKit",
+  "lyricSeekActual" : 12.237,
+  "renderer" : "cpu-frame-output",
+  "framesBeforeSeek" : 9
+}

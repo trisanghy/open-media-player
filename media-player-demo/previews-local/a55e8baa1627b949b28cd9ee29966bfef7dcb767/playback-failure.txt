@@ -1,0 +1,2 @@
+Both VLC native renderer attempts failed.
+VLC reported Failure to create CGL context (OpenGL).

@@ -1,0 +1,4 @@
+.DS_Store
+media-player-demo/dist/
+media-player-demo/windows/bin/
+media-player-demo/windows/obj/

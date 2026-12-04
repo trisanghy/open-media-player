@@ -1,0 +1,8606 @@
+import SwiftUI
+import AppKit
+import CoreFoundation
+import VLCKit
+import UniformTypeIdentifiers
+import AVFoundation
+import MediaPlayer
+import QuickLookThumbnailing
+import CryptoKit
+import ImageIO
+import ServiceManagement
+import QuartzCore
+import IOKit.pwr_mgt
+
+// Explicitly name SwiftUI's existing property-wrapper type instead of invoking
+// the newer @State macro (its plugin is missing in some standalone CLT SDKs).
+private typealias OMPState<Value> = SwiftUI.State<Value>
+
+@MainActor private enum OMPCoverLookup {
+    static let cache=NSCache<NSString,NSImage>()
+    static var misses:[String:Date]=[:]
+    static var nextRequest=Date.distantPast
+    static var pending=0
+    private static func storeLookup(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
+        let a=EnrichmentTools.artistKey(artist)
+        let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
+        guard !titles.isEmpty,!a.isEmpty else{return nil}
+        let terms=Array(EnrichmentTools.artistQueries(artist).prefix(3)).map{title+" "+$0}+[EnrichmentTools.songKey(title)+" "+a]
+        for (term,country) in terms.prefix(2).flatMap({term in ["VN","US"].map{(term,$0)}}) {
+            guard !Task.isCancelled,let u=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","20")]),
+                  let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
+            for row in rows {
+                guard let name=row["trackName"] as? String,
+                      let performer=row["artistName"] as? String,EnrichmentTools.artworkMatches(titles:titles,artist:artist,title:name,performer:performer),
+                      let art=row["artworkUrl100"] as? String,let url=URL(string:art),url.scheme=="https",
+                      let host=url.host,host.hasSuffix(".mzstatic.com") else{continue}
+                let large=URL(string:art.replacingOccurrences(of:"100x100bb",with:"300x300bb")) ?? url
+                for candidate in [large,url] {
+                    if let bytes=try? await EnrichmentTools.request(candidate,limit:2*1024*1024,timeout:8),let image=NSImage(data:bytes),image.isValid,!Task.isCancelled{return image}
+                }
+            }
+        }
+        // Album search catches single releases not exposed by the song search.
+        for country in ["VN","US"] {
+            guard !Task.isCancelled,let u=EnrichmentTools.url("https://itunes.apple.com/search",[("term",title+" "+artist),("country",country),("entity","album"),("limit","15")]),
+                  let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
+            for row in rows {
+                guard let name=row["collectionName"] as? String,let performer=row["artistName"] as? String,
+                      let raw=row["artworkUrl100"] as? String,let url=URL(string:raw),url.scheme=="https",url.host?.hasSuffix(".mzstatic.com")==true else{continue}
+                let albumTitle=name.replacingOccurrences(of:#"(?i)\s*[-–]\s*(single|ep)$"#,with:"",options:.regularExpression)
+                guard EnrichmentTools.artworkMatches(titles:titles,artist:artist,title:albumTitle,performer:performer) else{continue}
+                if let data=try? await EnrichmentTools.request(url,limit:2*1024*1024,timeout:8),let image=NSImage(data:data),image.isValid,!Task.isCancelled{return image}
+            }
+        }
+        return nil
+    }
+    private static func deezerTrack(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
+        let a=EnrichmentTools.artistKey(artist)
+        let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
+        guard !a.isEmpty,!titles.isEmpty else{return nil}
+        for term in Array(EnrichmentTools.artistQueries(artist).prefix(3)).map({title+" "+$0})+[EnrichmentTools.songKey(title)+" "+a] {
+            guard !Task.isCancelled,let u=EnrichmentTools.url("https://api.deezer.com/search",[("q",term),("limit","15")]),
+                  let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]] else{continue}
+            for row in rows {
+                guard let name=row["title"] as? String,titles.contains(EnrichmentTools.songKey(name)),
+                      let ar=row["artist"] as? [String:Any],let performer=ar["name"] as? String,EnrichmentTools.similarity(a,EnrichmentTools.artistKey(performer))>=0.92,
+                      let album=row["album"] as? [String:Any] else{continue}
+                if let image=await deezerImage(album["cover_medium"] as? String){return image}
+            }
+        }
+        return nil
+    }
+    private static func deezerImage(_ raw:String?) async -> NSImage? {
+        guard let raw,let u=URL(string:raw),u.scheme=="https",let host=u.host,
+              host=="api.deezer.com" || host.hasSuffix(".dzcdn.net") else{return nil}
+        guard let data=try? await EnrichmentTools.request(u,limit:2*1024*1024,timeout:8),!Task.isCancelled else{return nil}
+        return NSImage(data:data)
+    }
+    static func artistFallback(_ artist:String) async -> NSImage? {
+        let a=EnrichmentTools.artistKey(artist)
+        guard !a.isEmpty,!Task.isCancelled else{return nil}
+        let key="artist|"+a
+        if let image=cache.object(forKey:key as NSString){return image}
+        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image}
+        for term in EnrichmentTools.artistQueries(artist).prefix(4) {
+            guard let u=EnrichmentTools.url("https://api.deezer.com/search/artist",[("q",term),("limit","15")]),
+                  let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]],!Task.isCancelled else{continue}
+            let exact=rows.filter{EnrichmentTools.artistKey($0["name"] as? String ?? "")==a}
+            guard exact.count==1,let image=await deezerImage(exact[0]["picture_medium"] as? String) else{continue}
+            cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image
+        }
+        // Wikimedia portrait only for an exact artist title and musician description.
+        for lang in ["vi","en"] {
+            guard let u=EnrichmentTools.url("https://"+lang+".wikipedia.org/w/api.php",[("action","query"),("format","json"),("prop","pageimages|pageterms"),("piprop","thumbnail"),("pithumbsize","320"),("wbptterms","description"),("titles",EnrichmentTools.preferredArtist(artist))]),
+                  let data=try? await EnrichmentTools.json(u,timeout:8),let query=data["query"] as? [String:Any],let pages=query["pages"] as? [String:Any],!Task.isCancelled else{continue}
+            for value in pages.values {
+                guard let page=value as? [String:Any],EnrichmentTools.artistKey(page["title"] as? String ?? "")==a,
+                      let terms=page["terms"] as? [String:Any],let descriptions=terms["description"] as? [String],
+                      descriptions.contains(where:{d in let k=EnrichmentTools.songKey(d);return ["ca si","nhac si","singer","musician","rapper","vocalist","songwriter"].contains(where:{k.contains($0)})}),
+                      let thumb=page["thumbnail"] as? [String:Any],let raw=thumb["source"] as? String,let url=URL(string:raw),url.host=="upload.wikimedia.org",
+                      let bytes=try? await EnrichmentTools.request(url,limit:2*1024*1024,timeout:8),let image=NSImage(data:bytes),!Task.isCancelled else{continue}
+                cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image
+            }
+        }
+        return nil
+    }
+    static func find(title:String,artist:String,filename:String,duration:Double=0) async -> NSImage?{
+        let clean=EnrichmentTools.songTitle(title.isEmpty ? filename:title)
+        let artistKey=EnrichmentTools.artistKey(artist)
+        let titleKey=EnrichmentTools.songKey(clean)
+        guard !titleKey.isEmpty,ProcessInfo.processInfo.environment["CI"] != "true" else{return nil}
+        let key=titleKey+"|"+artistKey
+        if let image=cache.object(forKey:key as NSString){return image}
+        if let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
+        guard pending<10 else{return nil}
+        pending+=1;defer{pending-=1}
+        let start=max(Date(),nextRequest);nextRequest=start.addingTimeInterval(1.1)
+        let wait=max(0,start.timeIntervalSinceNow)
+        if wait>0{try? await Task.sleep(nanoseconds:UInt64(wait*1_000_000_000))}
+        guard !Task.isCancelled else{return nil}
+        if let image=cache.object(forKey:key as NSString){return image}
+        if let image=await storeLookup(title:clean,artist:artist,filename:filename,duration:duration),!Task.isCancelled{
+            cache.countLimit=300;cache.setObject(image,forKey:key as NSString);return image
+        }
+        if let image=await deezerTrack(title:clean,artist:artist,filename:filename,duration:duration),!Task.isCancelled{
+            cache.countLimit=300;cache.setObject(image,forKey:key as NSString);return image
+        }
+        let quoted=clean.replacingOccurrences(of:"\"",with:"")
+        var q="recording:\""+quoted+"\""
+        if !artistKey.isEmpty{q+=" AND artist:\""+EnrichmentTools.preferredArtist(artist).replacingOccurrences(of:"\"",with:"")+"\""}
+        guard let url=EnrichmentTools.url("https://musicbrainz.org/ws/2/recording",[("query",q),("fmt","json"),("limit","10")]),
+              let data=try? await EnrichmentTools.json(url,timeout:8),let rows=data["recordings"] as? [[String:Any]],!Task.isCancelled else{return nil}
+        let candidates=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
+        func artists(_ row:[String:Any])->[String]{
+            (row["artist-credit"] as? [[String:Any]] ?? []).compactMap{($0["artist"] as? [String:Any])?["name"] as? String ?? $0["name"] as? String}.map{EnrichmentTools.artistKey($0)}
+        }
+        let matches=rows.filter{row in
+            guard (row["score"] as? Int ?? 0)>=90,let name=row["title"] as? String,candidates.contains(EnrichmentTools.songKey(name)) else{return false}
+            return artistKey.isEmpty || artists(row).contains{EnrichmentTools.similarity($0,artistKey)>=0.92}
+        }
+        if artistKey.isEmpty,Set(matches.flatMap{artists($0)}).count != 1{return nil}
+        var ids=Set<String>()
+        for row in matches{
+            for release in (row["releases"] as? [[String:Any]] ?? []){
+                guard !Task.isCancelled,ids.count<3,let id=release["id"] as? String,UUID(uuidString:id) != nil,ids.insert(id).inserted,let url=URL(string:"https://coverartarchive.org/release/"+id+"/front-250") else{continue}
+                if let bytes=try? await EnrichmentTools.request(url,limit:2*1024*1024,timeout:8),let image=NSImage(data:bytes),!Task.isCancelled{
+                    cache.countLimit=300;cache.setObject(image,forKey:key as NSString);return image
+                }
+            }
+        }
+        if !Task.isCancelled{if misses.count>1000{misses.removeAll()};misses[key]=Date()}
+        return nil
+    }
+}
+
+private struct OMPManualCover:Identifiable{
+    let id:String
+    let title:String
+    let artist:String
+    let thumbURL:URL
+    let fullURL:URL
+    static func search(_ query:String)async throws->[Self]{
+        var results:[Self]=[]
+        var seen=Set<String>()
+        for country in ["vn","us"]{
+            guard !Task.isCancelled else{return []}
+            guard let url=EnrichmentTools.url("https://itunes.apple.com/search",[("term",query),("entity","song"),("country",country),("limit","30")]) else{continue}
+            let response=try await EnrichmentTools.json(url)
+            for row in response["results"] as? [[String:Any]] ?? []{
+                guard let raw=row["artworkUrl100"] as? String,let thumb=URL(string:raw),thumb.scheme=="https",seen.insert(raw).inserted else{continue}
+                let full=URL(string:raw.replacingOccurrences(of:"100x100",with:"600x600")) ?? thumb
+                results.append(Self(id:raw,title:row["trackName"] as? String ?? row["collectionName"] as? String ?? "",artist:row["artistName"] as? String ?? "",thumbURL:thumb,fullURL:full))
+            }
+            if results.count>=24{break}
+        }
+        return Array(results.prefix(36))
+    }
+}
+
+private enum OMPSongArt {
+    static func file(_ id:String)->URL {
+        let hash=SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()
+        return FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/SongArtwork",isDirectory:true).appendingPathComponent(hash+".jpg")
+    }
+    static func manualFile(_ id:String)->URL{
+        let name=file(id).lastPathComponent
+        return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/ManualArtwork",isDirectory:true).appendingPathComponent(name)
+    }
+    static func fallbackFile(_ id:String)->URL{file(id).appendingPathExtension("artist.jpg")}
+    static func loadFallback(_ id:String)->NSImage?{NSImage(contentsOf:fallbackFile(id))}
+    static func thumbnailURL(_ id:String)->URL?{
+        [manualFile(id),file(id),fallbackFile(id)].first{FileManager.default.fileExists(atPath:$0.path)}
+    }
+    static func stamp(_ url:URL)->String{
+        let facts=try? url.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+        return url.path+"|"+String(facts?.fileSize ?? 0)+"|"+String(facts?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+    }
+    static func hasManual(_ id:String)->Bool{FileManager.default.fileExists(atPath:manualFile(id).path)}
+    static func load(_ id:String)->NSImage?{NSImage(contentsOf:manualFile(id)) ?? NSImage(contentsOf:file(id))}
+    static func saveManual(_ image:NSImage,_ id:String)throws{
+        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.88]) else{throw CocoaError(.fileWriteUnknown)}
+        let url=manualFile(id)
+        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try data.write(to:url,options:.atomic)
+    }
+    static func save(_ image:NSImage,_ id:String){saveCached(image,to:file(id))}
+    static func saveFallback(_ image:NSImage,_ id:String){saveCached(image,to:fallbackFile(id))}
+    private static func saveCached(_ image:NSImage,to url:URL){
+        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]),data.count<=4*1024*1024 else{return}
+        try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try? data.write(to:url,options:.atomic)
+    }
+}
+// Observes native wheel/trackpad input without consuming or changing events.
+private enum OMPScrollActivity {
+    private static let lock=NSLock()
+    private static var last=Double(-100)
+    static func mark(){
+        lock.lock();last=ProcessInfo.processInfo.systemUptime;lock.unlock()
+    }
+    static var busy:Bool {
+        lock.lock();defer{lock.unlock()}
+        return ProcessInfo.processInfo.systemUptime-last<0.18
+    }
+    static func idle() async -> Bool {
+        while busy && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds:60_000_000)
+        }
+        return !Task.isCancelled
+    }
+}
+private enum OMPLocalThumb {
+    // Decode directly at display resolution on a utility thread.
+    static func decode(_ source:CGImageSource)->CGImage?{
+        let options:[CFString:Any]=[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:320,
+            kCGImageSourceShouldCacheImmediately:true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
+    }
+    static func fromFile(_ url:URL)->CGImage?{
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        return decode(source)
+    }
+    static func fromData(_ data:Data)->CGImage?{
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+        return decode(source)
+    }
+    static func musicFile(_ url:URL,_ cached:URL)->CGImage?{
+        if let image=fromFile(cached){return image}
+        let stem=url.deletingPathExtension()
+        for ext in ["jpg","jpeg","png"]{
+            if let image=fromFile(stem.appendingPathExtension(ext)){return image}
+        }
+        if let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first{return fromFile(side)}
+        return nil
+    }
+}
+private struct OMPCachedFile:Codable,Equatable {
+    let size:Int64
+    let modified:Date
+    static func read(_ item:MediaEntry)->Self{
+        let v=try? item.url.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+        return Self(size:Int64(v?.fileSize ?? 0),modified:v?.contentModificationDate ?? .distantPast)
+    }
+}
+private struct OMPLibrarySnapshot:Codable,Equatable {
+    let roots:[String]
+    let excluded:[String]
+    let entries:[MediaEntry]
+    let facts:[String:OMPCachedFile]
+    static var file:URL{FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/LibraryIndex-v2.json")}
+    static func read(roots:[String],excluded:Set<String>)->Self?{
+        guard let data=try? Data(contentsOf:file),data.count<32*1024*1024,
+              let value=try? JSONDecoder().decode(Self.self,from:data),
+              value.roots==roots.sorted(),value.excluded==excluded.sorted(),value.entries.count<=30000 else{return nil}
+        return value
+    }
+    func save(){guard let data=try? JSONEncoder().encode(self) else{return};try? FileManager.default.createDirectory(at:Self.file.deletingLastPathComponent(),withIntermediateDirectories:true);try? data.write(to:Self.file,options:.atomic)}
+}
+private enum OMPThumbnailDisk {
+    struct Record:Codable{
+        let facts:OMPCachedFile
+        let duration:Double
+        let jpeg:Data?
+        let created:Date
+    }
+    static var directory:URL{FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/Thumbnails-v1",isDirectory:true)}
+    static func file(_ id:String)->URL{directory.appendingPathComponent(SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()+".json")}
+    static func read(_ id:String,facts:OMPCachedFile)->Record?{
+        guard let data=try? Data(contentsOf:file(id)),data.count<2*1024*1024,
+              let record=try? JSONDecoder().decode(Record.self,from:data),record.facts==facts,
+              Date().timeIntervalSince(record.created)<(record.jpeg==nil ? 86400:30*86400) else{return nil}
+        return record
+    }
+    static func save(_ id:String,record:Record){
+        guard let data=try? JSONEncoder().encode(record),data.count<2*1024*1024 else{return}
+        try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        try? data.write(to:file(id),options:.atomic)
+    }
+    static func prune(){
+        let keys:Set<URLResourceKey>=[.fileSizeKey,.contentModificationDateKey]
+        let rows=(try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles])) ?? []
+        let sorted=rows.compactMap{u -> (URL,Int,Date)? in guard let v=try? u.resourceValues(forKeys:keys) else{return nil};return(u,v.fileSize ?? 0,v.contentModificationDate ?? .distantPast)}.sorted{$0.2>$1.2}
+        var bytes=0
+        for (url,size,date) in sorted{bytes+=size;if bytes>512*1024*1024 || Date().timeIntervalSince(date)>45*86400{try? FileManager.default.removeItem(at:url)}}
+    }
+}
+private struct OMPMediaThumbnail:View {
+    let item:MediaEntry
+    let accent:Color
+    let online:Bool
+    var revision:Int=0
+    @OMPState private var image:NSImage?
+    @OMPState private var duration:Double?
+    private static let cache:NSCache<NSString,NSImage>={
+        let c=NSCache<NSString,NSImage>();c.countLimit=1200;c.totalCostLimit=128*1024*1024;return c
+    }()
+    @MainActor private static var activeLoads=0
+    @MainActor private static var completedDurations:[String:Double]=[:]
+    @MainActor private static var localMisses:[String:Double]=[:]
+    @MainActor private static var coverStamps:[String:String]=[:]
+    @OMPState private var loadedID:String?
+    static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
+    static func remember(_ image:NSImage,id:String){
+        let pixels=image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)}.max() ?? 102400
+        cache.setObject(image,forKey:id as NSString,cost:pixels*4)
+    }
+    @MainActor static func rememberSongArtwork(_ image:NSImage,id:String){
+        remember(image,id:id)
+        localMisses.removeValue(forKey:id)
+        coverStamps[id]=OMPSongArt.thumbnailURL(id).map{OMPSongArt.stamp($0)}
+    }
+    @MainActor private static func syncSavedCover(_ id:String) async {
+        guard let url=OMPSongArt.thumbnailURL(id) else{return}
+        let stamp=OMPSongArt.stamp(url)
+        if coverStamps[id]==stamp,cached(id) != nil{return}
+        guard let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromFile(url)}).value,!Task.isCancelled else{return}
+        guard let current=OMPSongArt.thumbnailURL(id),OMPSongArt.stamp(current)==stamp else{return}
+        rememberSongArtwork(NSImage(cgImage:cg,size:.zero),id:id)
+    }
+    var body:some View{
+        GeometryReader{geo in
+            ZStack(alignment:.bottomTrailing){
+                LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity).opacity(image == nil ? 1:0)
+                if let image {
+                    Image(nsImage:image).resizable().scaledToFill()
+                        .frame(width:geo.size.width,height:geo.size.height).clipped()
+                        .id(ObjectIdentifier(image))
+                }
+                if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                if let duration,duration.isFinite,duration>0,duration<8640000{
+                    Text(String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
+                }
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+        }.task(id:item.id+"|"+String(revision)){
+            if loadedID != item.id{loadedID=item.id;image=Self.cached(item.id);duration=nil}
+            else if let cached=Self.cached(item.id){image=cached}
+            let result=await Self.prepare(item)
+            guard !Task.isCancelled,loadedID==item.id else{return}
+            image=result.0 ?? Self.cached(item.id) ?? image
+            duration=result.1 ?? duration
+        }
+    }
+    @MainActor static func invalidate(_ id:String){
+        cache.removeObject(forKey:id as NSString);completedDurations.removeValue(forKey:id);localMisses.removeValue(forKey:id);coverStamps.removeValue(forKey:id)
+    }
+    @MainActor static func prepare(_ item:MediaEntry,knownFacts:OMPCachedFile?=nil) async -> (NSImage?,Double?) {
+        guard item.url.isFileURL else{return(nil,nil)}
+        let id=item.id
+        if item.kind == .music{await syncSavedCover(id)}
+        if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
+        if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+        guard await OMPScrollActivity.idle() else{return(nil,nil)}
+        while activeLoads>=2 && !Task.isCancelled{try? await Task.sleep(nanoseconds:60_000_000)}
+        guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
+        if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
+        activeLoads+=1;defer{activeLoads-=1}
+        let facts=await Task.detached(priority:.utility){knownFacts ?? OMPCachedFile.read(item)}.value
+        let disk=await Task.detached(priority:.utility){OMPThumbnailDisk.read(id,facts:facts)}.value
+        var found=cached(id)
+        var length=completedDurations[id]
+        if let disk{
+            length=disk.duration
+            if found==nil,let bytes=disk.jpeg,let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromData(bytes)}).value{found=NSImage(cgImage:cg,size:.zero)}
+        }else if item.kind == .music {
+            let url=item.url,cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
+            if found==nil,let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.musicFile(url,cachedURL)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            let asset=AVURLAsset(url:url)
+            if found==nil{
+                let tags=(try? await asset.load(.commonMetadata)) ?? []
+                for tag in tags where tag.commonKey == .commonKeyArtwork{
+                    if let data=try? await tag.load(.dataValue),let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromData(data)}).value{found=NSImage(cgImage:cg,size:.zero);break}
+                }
+            }
+            if length==nil{length=(try? await asset.load(.duration))?.seconds}
+        }else{
+            if found==nil{
+                let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
+                if let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request){found=result.nsImage}
+            }
+            if item.kind == .video,length==nil{length=(try? await AVURLAsset(url:item.url).load(.duration))?.seconds}
+        }
+        guard !Task.isCancelled,await OMPScrollActivity.idle() else{return(nil,nil)}
+        if let latest=cached(id){found=latest}
+        let safeLength=(length?.isFinite == true) ? (length ?? 0):0
+        if completedDurations.count>=30000{completedDurations.removeAll();localMisses.removeAll()}
+        completedDurations[id]=safeLength
+        if let found{remember(found,id:id);localMisses.removeValue(forKey:id)}
+        else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
+        if disk==nil || (disk?.jpeg==nil && found != nil){
+            let bytes=found.flatMap{$0.tiffRepresentation}.flatMap{NSBitmapImageRep(data:$0)}?.representation(using:.jpeg,properties:[.compressionFactor:0.72])
+            let record=OMPThumbnailDisk.Record(facts:facts,duration:safeLength,jpeg:bytes,created:Date())
+            _=await Task.detached(priority:.utility){OMPThumbnailDisk.save(id,record:record)}.value
+        }
+        return(found,safeLength)
+    }
+}
+
+
+private struct OMPFolderRow:View{
+    @ObservedObject var state:PlayerState
+    let path:String
+    let depth:Int
+    let onChange:()->Void
+    let onRemove:(()->Void)?
+    @OMPState private var expanded=false
+    @OMPState private var children:[String]=[]
+    var body:some View{
+        VStack(alignment:.leading,spacing:5){
+            HStack(spacing:8){
+                Button{if !expanded{children=state.childFolders(path)};expanded.toggle()}label:{Image(systemName:expanded ? "chevron.down":"chevron.right").frame(width:22,height:28).contentShape(Rectangle())}.buttonStyle(.plain)
+                Image(systemName:"folder").foregroundStyle(.purple)
+                VStack(alignment:.leading,spacing:3){Text(URL(fileURLWithPath:path).lastPathComponent).font(.system(size:13,weight:.medium)).lineLimit(1);if depth==0{Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)}}
+                Spacer(minLength:5)
+                Toggle(I18n.text("Show folder"),isOn:Binding(get:{state.folderVisible(path) && !state.folderHiddenByParent(path)},set:{state.setFolderVisible(path,$0);onChange()})).toggleStyle(.switch).labelsHidden().disabled(state.folderHiddenByParent(path)).help(I18n.text("Show folder"))
+                if let onRemove{Button(action:onRemove){Image(systemName:"minus.circle")}.buttonStyle(.plain).help(I18n.text("Remove folder"))}
+            }.padding(7).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+            if expanded{ForEach(children,id:\.self){child in OMPFolderRow(state:state,path:child,depth:depth+1,onChange:onChange,onRemove:nil).padding(.leading,14)}}
+        }
+    }
+}
+private struct OMPPhotoMusicChoice:Identifiable{
+    let entry:MediaEntry
+    let title:String
+    let artist:String
+    let favorite:Bool
+    var id:String{entry.id}
+    var searchText:String{title+" "+artist+" "+entry.name}
+}
+private struct OMPPhotoMusicPicker:View{
+    let rows:[OMPPhotoMusicChoice]
+    let initialSelection:[String]
+    let accent:Color
+    let cancel:()->Void
+    let importFiles:()->Void
+    let play:([MediaEntry])->Void
+    var collectionMode=false
+    @OMPState private var kindFilter="all"
+    @OMPState private var query=""
+    @OMPState private var selected:[String]=[]
+    @OMPState private var favoritesOnly=false
+    @FocusState private var searchFocused:Bool
+    private var visible:[OMPPhotoMusicChoice]{
+        rows.filter{(!favoritesOnly || $0.favorite) && (kindFilter=="all" || $0.entry.kind.rawValue==kindFilter) && LibraryTools.matches($0.searchText,query)}
+    }
+    private func toggle(_ id:String){
+        if let index=selected.firstIndex(of:id){selected.remove(at:index)}else{selected.append(id)}
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Label(I18n.text(collectionMode ? "Add files from library":"Choose background music…"),systemImage:collectionMode ? "folder.badge.plus":"music.note.list").font(.title2.bold())
+                Spacer()
+                Button(action:cancel){Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)}.buttonStyle(.plain)
+            }
+            HStack(spacing:8){
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                TextField(I18n.text(collectionMode ? "Search library files":"Search songs or artists"),text:$query).textFieldStyle(.plain).focused($searchFocused)
+                if !query.isEmpty{Button{query=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}
+            }.padding(9).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+            if collectionMode{
+                Picker("",selection:$kindFilter){
+                    Text(I18n.text("All media")).tag("all")
+                    ForEach([MediaKind.music,.video,.photos],id:\.rawValue){kind in Text(I18n.text(kind.label)).tag(kind.rawValue)}
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            HStack{
+                Toggle(I18n.text("Favorites"),isOn:$favoritesOnly).toggleStyle(.checkbox)
+                Spacer()
+                Button(I18n.text(collectionMode ? "Select all visible files":"Select all visible songs")){
+                    var ids=Set(selected)
+                    for row in visible where ids.insert(row.id).inserted{selected.append(row.id)}
+                }.disabled(visible.isEmpty)
+                Button(I18n.text("Clear selection")){selected=[]}.disabled(selected.isEmpty)
+            }.font(.caption)
+            Divider()
+            if visible.isEmpty{
+                VStack(spacing:8){
+                    Image(systemName:"music.note.list").font(.largeTitle).foregroundStyle(.secondary)
+                    Text(I18n.text(collectionMode ? "No media found":"No songs found")).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{
+                ScrollView{
+                    LazyVStack(spacing:3){
+                        ForEach(visible){row in
+                            let checked=selected.contains(row.id)
+                            Button{toggle(row.id)}label:{
+                                HStack(spacing:10){
+                                    Image(systemName:checked ? "checkmark.circle.fill":"circle").foregroundStyle(checked ? accent:Color.secondary).font(.system(size:17))
+                                    ZStack{
+                                        RoundedRectangle(cornerRadius:6).fill(Color.secondary.opacity(0.15))
+                                        if let art=OMPMediaThumbnail.cached(row.id){Image(nsImage:art).resizable().scaledToFill()}
+                                        else{Image(systemName:row.entry.kind.icon).foregroundStyle(.secondary)}
+                                    }.frame(width:38,height:38).clipShape(RoundedRectangle(cornerRadius:6))
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text(row.title).font(.system(size:13,weight:.medium)).lineLimit(1)
+                                        if !row.artist.isEmpty{Text(row.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                                    }
+                                    Spacer()
+                                    if row.favorite{Image(systemName:"heart.fill").font(.caption).foregroundStyle(accent)}
+                                }.padding(6).frame(maxWidth:.infinity,alignment:.leading)
+                                    .background(checked ? accent.opacity(0.15):Color.clear,in:RoundedRectangle(cornerRadius:7))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }.frame(maxHeight:.infinity)
+            }
+            Divider()
+            HStack{
+                Button(action:importFiles){Label(I18n.text("Choose files…"),systemImage:"folder")}
+                Spacer()
+                Text(I18n.text(collectionMode ? "{0} files selected":"{0} songs selected",String(selected.count))).font(.caption).foregroundStyle(.secondary)
+                Button(I18n.text("Cancel"),action:cancel)
+                Button{
+                    if collectionMode{play(OMPPlaylistTools.collectionFiles(rows.map(\.entry),selectedIDs:selected))}
+                    else{play(LibraryTools.selectedBackgroundMusic(rows.map(\.entry),ids:selected))}
+                }label:{
+                    Label(I18n.text(collectionMode ? "Add selected files":"Play background music"),systemImage:collectionMode ? "plus":"play.fill")
+                }.buttonStyle(.borderedProminent).tint(accent).disabled(selected.isEmpty)
+            }
+        }.padding(18)
+        .frame(maxWidth:660,maxHeight:500)
+        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:16))
+        .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.25),lineWidth:1))
+        .shadow(color:.black.opacity(0.35),radius:22,y:10)
+        .onAppear{selected=initialSelection.filter{key in rows.contains{$0.id==key}};searchFocused=true}
+        .onExitCommand(perform:cancel)
+    }
+}
+private struct OMPSlideshowColorWheel:View{
+    @Binding var hue:Double
+    @Binding var saturation:Double
+    @Binding var brightness:Double
+    @OMPState private var showing=false
+    private var selected:Color{Color(hue:hue,saturation:saturation,brightness:brightness)}
+    private func preset(_ h:Double,_ s:Double,_ b:Double){hue=h;saturation=s;brightness=b}
+    private var wheel:some View{
+        GeometryReader{geo in
+            let radius=min(geo.size.width,geo.size.height)/2
+            let angle=hue*2*Double.pi
+            let distance=Double(radius)*saturation
+            ZStack{
+                Circle().fill(AngularGradient(colors:[.red,.yellow,.green,.cyan,.blue,.purple,.red],center:.center))
+                Circle().fill(RadialGradient(colors:[.white,.white.opacity(0)],center:.center,startRadius:0,endRadius:radius))
+                Circle().fill(Color.black.opacity(1-brightness))
+                Circle().fill(selected).overlay(Circle().strokeBorder(.white,lineWidth:2))
+                    .shadow(color:.black.opacity(0.65),radius:2).frame(width:15,height:15)
+                    .offset(x:CGFloat(cos(angle)*distance),y:CGFloat(sin(angle)*distance))
+            }.contentShape(Circle())
+                .gesture(DragGesture(minimumDistance:0).onChanged{value in
+                    let position=LibraryTools.slideshowWheelSelection(x:Double(value.location.x-geo.size.width/2),y:Double(value.location.y-geo.size.height/2),radius:Double(radius))
+                    hue=position.hue;saturation=position.saturation
+                    if brightness<0.05{brightness=0.8}
+                })
+        }.frame(width:148,height:148)
+        .accessibilityLabel(I18n.text("Color wheel"))
+    }
+    var body:some View{
+        Button{showing.toggle()}label:{
+            HStack(spacing:7){
+                Circle().fill(selected).overlay(Circle().strokeBorder(Color.secondary.opacity(0.55),lineWidth:1)).frame(width:19,height:19)
+                Image(systemName:"chevron.down").font(.caption)
+            }.padding(.horizontal,4)
+        }.buttonStyle(.bordered).accessibilityLabel(I18n.text("Slideshow background"))
+        .popover(isPresented:$showing,arrowEdge:.bottom){
+            VStack(alignment:.center,spacing:12){
+                Text(I18n.text("Slideshow background")).font(.headline)
+                wheel
+                HStack{
+                    Image(systemName:"sun.min")
+                    Slider(value:$brightness,in:0...1).accessibilityLabel(I18n.text("Brightness"))
+                    Image(systemName:"sun.max")
+                }.foregroundStyle(.secondary)
+                HStack(spacing:8){
+                    ForEach([0.0,0.16,0.5,1.0],id:\.self){v in
+                        Button{preset(0,0,v)}label:{
+                            Circle().fill(Color(white:v)).overlay(Circle().strokeBorder(Color.secondary.opacity(0.55),lineWidth:1)).frame(width:24,height:24)
+                        }.buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Button(I18n.text("Done")){showing=false}
+                }
+            }.padding(16).frame(width:220)
+        }
+    }
+}
+private struct OMPPhotoTransitionModifier:AnimatableModifier{
+    var angle:Double
+    let vertical:Bool
+    var blur:Double
+    var animatableData:AnimatablePair<Double,Double>{
+        get{AnimatablePair(angle,blur)}
+        set{angle=newValue.first;blur=newValue.second}
+    }
+    func body(content:Content)->some View{
+        content.rotation3DEffect(.degrees(angle),axis:(x:vertical ? 1:0,y:vertical ? 0:1,z:0),perspective:0.7).blur(radius:blur)
+    }
+}
+private struct OMPMusicFlip:AnimatableModifier{
+    var angle:Double
+    var enabled:Bool
+    var front:Bool
+    var animatableData:Double{get{angle}set{angle=newValue}}
+    func body(content:Content)->some View{
+        let visible=front ? angle<90:angle>=90
+        return content.rotation3DEffect(.degrees(enabled ? (front ? angle:angle-180):0),axis:(x:0,y:1,z:0),perspective:0.55)
+            .opacity(visible ? 1:0).accessibilityHidden(!visible)
+    }
+}
+private struct OMPLayoutBounds: PreferenceKey {
+    static var defaultValue:[String:CGRect]=[:]
+    static func reduce(value:inout [String:CGRect],nextValue:()->[String:CGRect]){value.merge(nextValue(),uniquingKeysWith:{_,new in new})}
+}
+private extension View {
+    @ViewBuilder func ompLayoutProbe(_ name:String)->some View {
+        if ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"] != nil{background(GeometryReader{geo in Color.clear.preference(key:OMPLayoutBounds.self,value:[name:geo.frame(in:.named("ompViewport"))])})}else{self}
+    }
+}
+private final class OMPPhotoWindowAnchor:NSView{
+    var report:((NSWindow)->Void)?
+    override func viewDidMoveToWindow(){
+        super.viewDidMoveToWindow()
+        if let window{DispatchQueue.main.async{[weak self,weak window] in if let window{self?.report?(window)}}}
+    }
+}
+private struct OMPPhotoWindowReader:NSViewRepresentable{
+    var report:(NSWindow)->Void
+    func makeNSView(context:Context)->OMPPhotoWindowAnchor{
+        let view=OMPPhotoWindowAnchor(frame:.zero);view.report=report;return view
+    }
+    func updateNSView(_ view:OMPPhotoWindowAnchor,context:Context){view.report=report}
+}
+private final class OMPPhotoWindowSnapshot{
+    weak var window:NSWindow?
+    let frame:NSRect
+    let style:NSWindow.StyleMask
+    let level:NSWindow.Level
+    let behavior:NSWindow.CollectionBehavior
+    let titleVisibility:NSWindow.TitleVisibility
+    let titlebarTransparent:Bool
+    let movable:Bool
+    let shadow:Bool
+    let backgroundColor:NSColor
+    let buttonsHidden:[Bool]
+    let presentation:NSApplication.PresentationOptions
+    init(_ window:NSWindow){
+        self.window=window;frame=window.frame;style=window.styleMask;level=window.level;behavior=window.collectionBehavior
+        titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;movable=window.isMovable
+        shadow=window.hasShadow;backgroundColor=window.backgroundColor ?? .windowBackgroundColor
+        buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
+        presentation=NSApp.presentationOptions
+    }
+    func fillScreen(borderless:Bool=false){
+        guard let window,let screen=window.screen ?? NSScreen.main else{return}
+        let target=screen.frame
+        if borderless{
+            // Keep the existing NSWindow and video surface, but remove .titled
+            // entirely. fullSizeContentView alone does not remove window chrome.
+            // .resizable allows the borderless window to remain key for Esc.
+            window.styleMask=[.borderless,.resizable]
+            window.hasShadow=false;window.backgroundColor = .black
+            window.level = .normal
+            NSApp.presentationOptions=[.hideDock,.hideMenuBar]
+        }else{
+            window.styleMask.insert(.fullSizeContentView)
+            NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
+            window.level=NSWindow.Level(rawValue:NSWindow.Level.mainMenu.rawValue+1)
+        }
+        window.titleVisibility = .hidden;window.titlebarAppearsTransparent=true
+        window.isMovable=false
+        for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{window.standardWindowButton(type)?.isHidden=true}
+        window.setFrame(target,display:true,animate:false)
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+    func restore(){
+        NSApp.presentationOptions=presentation
+        guard let window else{return}
+        window.level=level;window.collectionBehavior=behavior;window.styleMask=style
+        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;window.isMovable=movable
+        window.hasShadow=shadow;window.backgroundColor=backgroundColor
+        for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
+        window.setFrame(frame,display:true,animate:false)
+    }
+}
+private struct OMPLayoutTestWindow: NSViewRepresentable {
+    final class ResizeView:NSView {
+        private var resized=false
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            guard !resized,let window,ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"] != nil else{return}
+            resized=true
+            DispatchQueue.main.async{[weak window] in window?.setContentSize(NSSize(width:840,height:560));window?.center()}
+        }
+    }
+    func makeNSView(context:Context)->ResizeView{ResizeView(frame:.zero)}
+    func updateNSView(_ nsView:ResizeView,context:Context){}
+}
+
+enum OMPSleepAction: String, CaseIterable {
+    case stop, display, shutdown
+}
+final class OMPDisplayAssertion {
+    private let type: CFString
+    private let name: CFString
+    init(type: CFString = kIOPMAssertionTypeNoDisplaySleep as CFString, name: CFString = "Open Media Player visual playback" as CFString) {self.type=type;self.name=name}
+    private var id: IOPMAssertionID = 0
+    var active: Bool { id != 0 }
+    func update(_ enabled: Bool) {
+        if enabled && !active {
+            var token: IOPMAssertionID = 0
+            if IOPMAssertionCreateWithName(type, IOPMAssertionLevel(kIOPMAssertionLevelOn), name, &token) == kIOReturnSuccess { id = token }
+        } else if !enabled && active {
+            if IOPMAssertionRelease(id) == kIOReturnSuccess { id = 0 }
+        }
+    }
+    deinit { if active { IOPMAssertionRelease(id) } }
+}
+final class PlayerState: ObservableObject {
+    private let displayAssertion = OMPDisplayAssertion()
+    // A timer must run even when the display is allowed to sleep. Never prevent explicit sleep.
+    private let sleepTimerAssertion = OMPDisplayAssertion(type:kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,name:"Open Media Player sleep timer" as CFString)
+    @Published private(set) var displayAssertionActive = false
+    @Published private(set) var systemDisplayAssertion: Bool?
+    @Published var keepDisplayAwake = UserDefaults.standard.object(forKey:"media.keepDisplayAwake") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(keepDisplayAwake,forKey:"media.keepDisplayAwake");updateDisplayPower() }
+    }
+    @Published var keepDisplayAwakeForMusic = UserDefaults.standard.bool(forKey:"media.keepDisplayAwakeForMusic") {
+        didSet { UserDefaults.standard.set(keepDisplayAwakeForMusic,forKey:"media.keepDisplayAwakeForMusic");updateDisplayPower() }
+    }
+    @Published private(set) var sleepDeadline: Date?
+    @Published private(set) var sleepRemaining = 0
+    @Published private(set) var sleepAction: OMPSleepAction = .stop
+    @Published private(set) var sleepResult = ""
+    private var sleepTimer: Timer?
+    private var assertionProbeRunning = false
+    private var lastAssertionAttempt = Date.distantPast
+    private func updateDisplayPower(forceRelease: Bool = false) {
+        let kind = current?.kind
+        let visual = !casting && ((kind == .video || kind == .streams) && (playing || player.isPlaying || pendingVideo) && !userPausedPlayback || kind == .photos && slideshowRunning)
+        let music = keepDisplayAwakeForMusic && (kind == .music && (playing || player.isPlaying) && !userPausedPlayback || kind == .photos && photoMusicPlaying)
+        let desired = !forceRelease && keepDisplayAwake && (visual || music) && ProcessInfo.processInfo.environment["CI"] != "true"
+        if desired != displayAssertion.active {
+            if !desired || Date().timeIntervalSince(lastAssertionAttempt) >= 3 {
+                lastAssertionAttempt = Date();displayAssertion.update(desired)
+            }
+        }
+        if displayAssertionActive != displayAssertion.active {displayAssertionActive = displayAssertion.active;systemDisplayAssertion = nil;refreshSystemDisplayAssertion()}
+    }
+    func refreshSystemDisplayAssertion() {
+        guard !assertionProbeRunning else{return}
+        assertionProbeRunning = true
+        let pid = ProcessInfo.processInfo.processIdentifier
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath:"/usr/bin/pmset")
+            process.arguments = ["-g","assertions"];process.standardOutput = pipe;process.standardError = FileHandle.nullDevice
+            var active: Bool?
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0,let output = String(data:data,encoding:.utf8) {
+                    active = output.split(separator:"\n").contains { line in
+                        line.trimmingCharacters(in:.whitespaces).hasPrefix("pid \(pid)(") &&
+                        (line.contains("PreventUserIdleDisplaySleep") || line.contains("NoDisplaySleep"))
+                    }
+                }
+            } catch {}
+            let result = active
+            DispatchQueue.main.async { [weak self] in self?.assertionProbeRunning = false;self?.systemDisplayAssertion = result }
+        }
+    }
+    func startSleepTimer(minutes: Int, action: OMPSleepAction) {
+        guard (1...720).contains(minutes) else{return}
+        cancelSleepTimer()
+        sleepAction = action;sleepResult = "";sleepDeadline = Date().addingTimeInterval(Double(minutes)*60);sleepRemaining = minutes*60
+        if ProcessInfo.processInfo.environment["CI"] != "true" {sleepTimerAssertion.update(true)}
+        let timer = Timer(timeInterval:1,repeats:true){[weak self] _ in self?.tickSleepTimer()}
+        sleepTimer = timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate();sleepTimer = nil;sleepDeadline = nil;sleepRemaining = 0;sleepTimerAssertion.update(false)
+    }
+    private func tickSleepTimer() {
+        guard let deadline = sleepDeadline else{return}
+        let seconds = max(0,Int(ceil(deadline.timeIntervalSinceNow)))
+        if sleepRemaining != seconds {sleepRemaining = seconds}
+        guard seconds == 0 else{return}
+        let action = sleepAction
+        cancelSleepTimer()
+        saveProgress();stop();updateDisplayPower(forceRelease:true)
+        sleepResult = "Sleep timer finished"
+        guard action != .stop else{return}
+        let process = Process()
+        switch action {
+        case .stop: return
+        case .display:
+            process.executableURL = URL(fileURLWithPath:"/usr/bin/pmset");process.arguments = ["displaysleepnow"]
+        case .shutdown:
+            process.executableURL = URL(fileURLWithPath:"/usr/bin/osascript")
+            process.arguments = ["-e","tell application \"System Events\" to shut down"]
+        }
+        process.standardOutput = FileHandle.nullDevice;process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] task in
+            let ok = task.terminationStatus == 0
+            DispatchQueue.main.async { self?.sleepResult = ok ? "Power request sent" : "Power request failed; playback stopped" }
+        }
+        do {try process.run()} catch {sleepResult = "Power request failed; playback stopped"}
+    }
+    func prepareForTermination() {cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()}
+
+    // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
+    // on an individual media does not by itself exclude that module.
+    let player: VLCMediaPlayer = ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil
+        ? VLCMediaPlayer(options: ["--codec=avcodec", "--avcodec-hw=none"])
+        : VLCMediaPlayer()
+    struct CastDevice:Identifiable,Equatable{
+        let id:String
+        let name:String
+        let flags:Int
+    }
+    private let castDiscovery=OMPCastDiscovery()
+    private let castPhotoPlayer=VLCMediaPlayer()
+    @Published private(set) var castDevices:[CastDevice]=[]
+    @Published private(set) var castScanning=false
+    @Published private(set) var castName=""
+    @Published private(set) var castDeviceID=""
+    @Published private(set) var castConnecting=false
+    private var castConnectionDeadline:Date?
+    private var castStartPosition:Double=0
+    @Published private(set) var castStatus=""
+    @Published private(set) var castPhotoMode=false
+    var casting:Bool{!castName.isEmpty}
+    private var castScanTimer:Timer?
+    private var castScanStarted=Date()
+    private var castPhotoURL:URL?
+    private var castResume:Double?
+    func scanCastDevices(){
+        guard castScanTimer==nil else{return}
+        guard castDiscovery.start() else{castStatus="Cast discovery unavailable";return}
+        castScanning=true;castScanStarted=Date()
+        if !casting{castStatus="Searching for Cast devices"}
+        let timer=Timer(timeInterval:1,repeats:true){[weak self] _ in self?.refreshCastDevices()}
+        castScanTimer=timer;RunLoop.main.add(timer,forMode:.common);refreshCastDevices()
+    }
+    private func refreshCastDevices(){
+        let devices=castDiscovery.devices().compactMap{row -> CastDevice? in
+            guard let id=row["id"],let name=row["name"] else{return nil}
+            return CastDevice(id:id,name:name,flags:Int(row["flags"] ?? "0") ?? 0)
+        }.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
+        if devices != castDevices{castDevices=devices}
+        if Date().timeIntervalSince(castScanStarted)>=12{
+            castScanning=false
+            if !casting,castStatus=="Searching for Cast devices"{castStatus=devices.isEmpty ? "No Cast devices found":"Choose a Cast device"}
+            castScanTimer?.invalidate();castScanTimer=nil
+        }
+    }
+    func canCast(to device:CastDevice)->Bool{
+        guard let item=current,item.kind != .playlists else{return false}
+        return device.flags & (item.kind == .music ? 1:2) != 0
+    }
+    func connectCast(_ device:CastDevice){
+        guard let item=current,item.kind != .playlists else{return}
+        guard canCast(to:device) else{castStatus="Unsupported media type on device";return}
+        if castDeviceID==device.id{return}
+        let position=castConnecting ? max(elapsed,castStartPosition):elapsed
+        let switching=casting
+        if switching{disconnectCast(resumeLocal:false)}
+        guard castDiscovery.select(device.id) else{
+            if switching,item.kind != .photos{restoreLocalAfterCast(item,position:position)}
+            castStatus="Cast device unavailable";return
+        }
+        castPhotoMode=item.kind == .photos
+        if castPhotoMode{
+            guard castDiscovery.apply(to:castPhotoPlayer) else{castPhotoMode=false;castDiscovery.clearSelection();castStatus="Cannot start Cast";return}
+            castName=device.name;castDeviceID=device.id;castConnecting=true;castConnectionDeadline=Date().addingTimeInterval(25);sendCastPhoto()
+        }else{
+            cancelTrackTransition();cancelSeekFade();resetEndDetection();player.stop()
+            guard castDiscovery.apply(to:player) else{_ = castDiscovery.clear(player);castDiscovery.clearSelection();restoreLocalAfterCast(item,position:position);castStatus="Cannot start Cast";return}
+            castName=device.name;castDeviceID=device.id;castConnecting=true;castStartPosition=position;castConnectionDeadline=Date().addingTimeInterval(25);castStatus="Connecting to Cast device"
+            loadNow(item,restartFromBeginning:true)
+            if item.url.isFileURL && position>0{castResume=position}
+        }
+    }
+    func disconnectCast(resumeLocal:Bool=true){
+        guard casting else{return}
+        let wasPhoto=castPhotoMode,position=castConnecting ? max(elapsed,castStartPosition):elapsed,item=current
+        castName="";castDeviceID="";castConnecting=false;castConnectionDeadline=nil;castStartPosition=0;castPhotoMode=false;castResume=nil
+        if wasPhoto{
+            castPhotoPlayer.stop();_ = castDiscovery.clear(castPhotoPlayer);castPhotoPlayer.media=nil
+            if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};castPhotoURL=nil
+        }else{
+            resetEndDetection();player.stop();_ = castDiscovery.clear(player)
+            if resumeLocal,let item,item.kind != .photos{
+                restoreLocalAfterCast(item,position:position)
+            }
+        }
+        castDiscovery.clearSelection();castStatus="Cast disconnected"
+    }
+    private func restoreLocalAfterCast(_ item:MediaEntry,position:Double){
+        loadNow(item,restartFromBeginning:true)
+        if item.url.isFileURL && position>0{castResume=position}
+    }
+    private func failCast(_ message:String){
+        disconnectCast()
+        castStatus=message
+    }
+    private func updateCastConnection(running:Bool,failed:Bool,photo:Bool){
+        guard casting else{return}
+        if failed || (castConnecting && !running && (castConnectionDeadline.map{Date()>=$0} ?? false)){
+            failCast(photo ? "Photo Cast failed":"Cast playback failed");return
+        }
+        if running && castConnecting{
+            castConnecting=false;castConnectionDeadline=nil
+            castStatus=photo ? "Sending photo (experimental)":"Sending media to Cast device"
+        }
+    }
+    private func sendCastPhoto(){
+        guard casting,castPhotoMode else{return}
+        guard let photo else{failCast("Cannot prepare Cast photo");return}
+        let canvas=NSImage(size:NSSize(width:1920,height:1080))
+        canvas.lockFocus()
+        NSColor.black.setFill();NSBezierPath(rect:NSRect(x:0,y:0,width:1920,height:1080)).fill()
+        let pictures=[photo]+(slideshowCompanion.map{[$0]} ?? [])
+        let width:CGFloat=pictures.count==2 ? 950:1920
+        for (index,image) in pictures.enumerated(){
+            guard image.size.width>0,image.size.height>0 else{continue}
+            let scale=min(width/image.size.width,1080/image.size.height)
+            let w=image.size.width*scale,h=image.size.height*scale
+            image.draw(in:NSRect(x:CGFloat(index)*(width+20)+(width-w)/2,y:(1080-h)/2,width:w,height:h),from:.zero,operation:.sourceOver,fraction:1)
+        }
+        canvas.unlockFocus()
+        guard let data=canvas.tiffRepresentation,let bitmap=NSBitmapImageRep(data:data),
+              let jpeg=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.9]) else{failCast("Cannot prepare Cast photo");return}
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("omp-cast-"+UUID().uuidString+".jpg")
+        do{try jpeg.write(to:url,options:.atomic)}catch{failCast(error.localizedDescription);return}
+        castPhotoPlayer.stop()
+        if let old=castPhotoURL{try? FileManager.default.removeItem(at:old)}
+        castPhotoURL=url
+        let media=VLCMedia(url:url)
+        media.addOption(":image-duration=-1");media.addOption(":image-fps=25/1")
+        castPhotoPlayer.media=media;castPhotoPlayer.play()
+        castConnecting=true;castConnectionDeadline=Date().addingTimeInterval(25);castStatus="Connecting to Cast device"
+    }
+    private(set) var libraryRevision:UInt64=0
+    fileprivate private(set) var indexedFacts:[String:OMPCachedFile]=[:]
+    private var warmupTask:Task<Void,Never>?
+    @Published var items: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
+    @Published private(set) var streamSources:[OMPStreamSource]={
+        guard let data=UserDefaults.standard.data(forKey:"media.streamSources.v1"),let sources=try? JSONDecoder().decode([OMPStreamSource].self,from:data) else{return []}
+        return sources
+    }(){didSet{rebuildSourceVisibility()}}
+    @Published private(set) var disabledSourceIDs=Set(UserDefaults.standard.stringArray(forKey:"media.disabledSourceIDs.v1") ?? [])
+    private var sourceVisibility=OMPSourceVisibility(sources:[],disabled:[])
+    var enabledStreamSources:[OMPStreamSource]{streamSources.filter{sourceEnabled($0.id)}}
+    func sourceEnabled(_ id:String)->Bool{!disabledSourceIDs.contains(id)}
+    private func rebuildSourceVisibility(){sourceVisibility=OMPSourceVisibility(sources:streamSources,disabled:disabledSourceIDs);libraryRevision &+= 1}
+    func setSourceEnabled(_ id:String,_ enabled:Bool){
+        guard streamSources.contains(where:{$0.id==id}),sourceEnabled(id) != enabled else{return}
+        if enabled{disabledSourceIDs.remove(id)}else{disabledSourceIDs.insert(id)}
+        UserDefaults.standard.set(Array(disabledSourceIDs),forKey:"media.disabledSourceIDs.v1")
+        rebuildSourceVisibility()
+        if !enabled,let current,!sourceVisibility.allows(current){stop()}
+        if !enabled{
+            cancelTrackTransition()
+            playedBack.removeAll{!sourceVisibility.allows($0)}
+            playedForward.removeAll{!sourceVisibility.allows($0)}
+        }
+    }
+    @Published private(set) var savedPlaylists:[OMPSavedPlaylist]={
+        guard let data=UserDefaults.standard.data(forKey:"media.savedPlaylists.v1"),let rows=try? JSONDecoder().decode([OMPSavedPlaylist].self,from:data) else{return []}
+        return rows
+    }(){didSet{
+        libraryRevision &+= 1
+        if let data=try? JSONEncoder().encode(savedPlaylists){UserDefaults.standard.set(data,forKey:"media.savedPlaylists.v1")}
+    }}
+    @discardableResult func createSavedPlaylist(_ name:String,entries:[MediaEntry]=[])->UUID{
+        let list=OMPSavedPlaylist(name:name,entries:OMPPlaylistTools.unique(entries.filter{$0.kind != .playlists}))
+        savedPlaylists.append(list);return list.id
+    }
+    func renameSavedPlaylist(_ id:UUID,_ name:String){if let i=savedPlaylists.firstIndex(where:{$0.id==id}){savedPlaylists[i].name=name}}
+    func deleteSavedPlaylist(_ id:UUID){savedPlaylists.removeAll{$0.id==id}}
+    func appendSavedPlaylist(_ id:UUID,_ entries:[MediaEntry]){
+        guard let i=savedPlaylists.firstIndex(where:{$0.id==id}) else{return}
+        savedPlaylists[i].entries=OMPPlaylistTools.unique(savedPlaylists[i].entries+entries.filter{$0.kind != .playlists})
+    }
+    func removeSavedEntry(_ id:UUID,_ item:MediaEntry){
+        if let i=savedPlaylists.firstIndex(where:{$0.id==id}){savedPlaylists[i].entries.removeAll{$0.id==item.id}}
+    }
+    func moveSavedEntry(_ id:UUID,_ item:MediaEntry,_ delta:Int){
+        guard let i=savedPlaylists.firstIndex(where:{$0.id==id}),let from=savedPlaylists[i].entries.firstIndex(where:{$0.id==item.id}),savedPlaylists[i].entries.indices.contains(from+delta) else{return}
+        var rows=savedPlaylists[i].entries;rows.swapAt(from,from+delta);savedPlaylists[i].entries=rows
+    }
+    func renameSource(_ id:String,_ name:String){
+        guard let i=streamSources.firstIndex(where:{$0.id==id}) else{return}
+        streamSources[i].customName=name;persistSources()
+    }
+    func removeSourceEntry(_ sourceID:String,_ item:MediaEntry){
+        guard let i=streamSources.firstIndex(where:{$0.id==sourceID}) else{return}
+        streamSources[i].entries.removeAll{$0.id==item.id}
+        removeOrphanedStreams(Set([item.id]));persistSources()
+    }
+    func moveSourceEntry(_ sourceID:String,_ item:MediaEntry,_ delta:Int){
+        guard let i=streamSources.firstIndex(where:{$0.id==sourceID}),let from=streamSources[i].entries.firstIndex(where:{$0.id==item.id}),streamSources[i].entries.indices.contains(from+delta) else{return}
+        var rows=streamSources[i].entries;rows.swapAt(from,from+delta);streamSources[i].entries=rows;persistSources()
+    }
+    func exportPlaylist(_ entries:[MediaEntry]){
+        let panel=NSSavePanel();panel.nameFieldStringValue="playlist.m3u8";panel.allowedContentTypes=[UTType(filenameExtension:"m3u8") ?? .plainText]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        do{try OMPPlaylistTools.export(entries).write(to:url,atomically:true,encoding:.utf8)}
+        catch{status=error.localizedDescription}
+    }
+    @Published private(set) var importingStream=false
+    private func sourceAccepted(_ item:MediaEntry)->Bool{streamSources.contains{source in source.entries.contains{$0.id==item.id}}}
+    private func consentToSource()->Bool{
+        let alert=NSAlert()
+        alert.messageText=I18n.text("IPTV / M3U usage terms")
+        alert.informativeText=I18n.text("Only import streams and playlists you have permission to use. You are responsible for checking copyright and provider terms. This app does not supply channels or bypass access restrictions.")
+        alert.addButton(withTitle:I18n.text("Accept and import"))
+        alert.addButton(withTitle:I18n.text("Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    private func storeSource(_ url:URL,entries:[MediaEntry],remoteManifest:Bool?=nil){
+        let old=Set(streamSources.first(where:{$0.id==url.absoluteString})?.entries.map(\.id) ?? [])
+        let name=streamSources.first(where:{$0.id==url.absoluteString})?.customName
+        streamSources.removeAll{$0.id==url.absoluteString}
+        streamSources.append(OMPStreamSource(url:url,entries:entries,customName:name,remoteManifest:remoteManifest))
+        removeOrphanedStreams(old)
+        let replacement=Dictionary(entries.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+        items=items.map{replacement[$0.id] ?? $0}
+        enqueue(entries)
+        persistSources()
+    }
+    private func persistSources(){if let data=try? JSONEncoder().encode(streamSources){UserDefaults.standard.set(data,forKey:"media.streamSources.v1")}}
+    private func removeOrphanedStreams(_ ids:Set<String>){
+        let remaining=Set(streamSources.flatMap{$0.entries.map(\.id)})
+        let removed=ids.subtracting(remaining)
+        guard !removed.isEmpty else{return}
+        if let current,removed.contains(current.id){stop()}
+        items.removeAll{removed.contains($0.id)}
+        playbackList.removeAll{removed.contains($0.id)}
+        playedBack.removeAll{removed.contains($0.id)}
+        playedForward.removeAll{removed.contains($0.id)}
+        history.removeAll{removed.contains($0.id)}
+        savedHistory.removeAll{removed.contains($0.id)}
+        if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+    }
+    func removeStreamSource(_ source:OMPStreamSource){
+        guard !importingStream else{return}
+        let alert=NSAlert();alert.messageText=I18n.text("Remove source?");alert.informativeText=I18n.text("Remove the saved source and its exclusive channels. Original files are not deleted.")
+        alert.addButton(withTitle:I18n.text("Remove source"));alert.addButton(withTitle:I18n.text("Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        disabledSourceIDs.remove(source.id);UserDefaults.standard.set(Array(disabledSourceIDs),forKey:"media.disabledSourceIDs.v1")
+        streamSources.removeAll{$0.id==source.id};removeOrphanedStreams(Set(source.entries.map(\.id)));persistSources()
+    }
+    func chooseStreamFiles(){
+        let panel=NSOpenPanel();panel.allowsMultipleSelection=true;panel.canChooseDirectories=false
+        panel.allowedContentTypes=[UTType(filenameExtension:"m3u"),UTType(filenameExtension:"m3u8")].compactMap{$0}
+        guard panel.runModal() == .OK else{return}
+        add(panel.urls,playFirst:false)
+    }
+    @Published var history: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
+    @Published var library: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
+    @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey:"media.favorites") ?? []) {didSet{libraryRevision &+= 1}}
+    @Published var scanning = false
+    @Published var resumePositions: [String:Double] = UserDefaults.standard.dictionary(forKey:"media.resumePositions") as? [String:Double] ?? [:]
+    @Published var savedHistory: [MediaEntry] = {
+        guard let data=UserDefaults.standard.data(forKey:"media.history"),let list=try? JSONDecoder().decode([MediaEntry].self,from:data) else{return []}
+        return list
+    }()
+    @Published var effectsEnabled = UserDefaults.standard.object(forKey:"media.effectsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(effectsEnabled,forKey:"media.effectsEnabled")
+            if !effectsEnabled && oldValue{finishEffectsImmediately()}
+        }
+    }
+    @Published var autoRefresh = UserDefaults.standard.object(forKey:"media.autoRefresh") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoRefresh,forKey:"media.autoRefresh") }
+    }
+    private var lastSaved = Date.distantPast
+    private var scanTimer: Timer?
+    private var pendingResume: Double?
+    private var autoSubtitleAttempted=false
+    @Published var reopenLastFile=UserDefaults.standard.bool(forKey:"media.reopenLastFile"){didSet{UserDefaults.standard.set(reopenLastFile,forKey:"media.reopenLastFile")}}
+    @Published var restoreLastPosition=UserDefaults.standard.object(forKey:"media.restoreLastPosition") as? Bool ?? true {didSet{UserDefaults.standard.set(restoreLastPosition,forKey:"media.restoreLastPosition")}}
+    @Published private(set) var startupVideo:MediaEntry?={
+        guard let data=UserDefaults.standard.data(forKey:"media.startupVideo.v1"),
+              let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),LibraryTools.canPinStartupVideo(entry) else{return nil}
+        return entry
+    }()
+    func setStartupVideo(_ item:MediaEntry?){
+        if let item,LibraryTools.canPinStartupVideo(item),let data=try? JSONEncoder().encode(item){
+            startupVideo=item;UserDefaults.standard.set(data,forKey:"media.startupVideo.v1")
+        }else if item==nil{
+            startupVideo=nil;UserDefaults.standard.removeObject(forKey:"media.startupVideo.v1")
+        }
+    }
+    func restorePinnedStartupVideo()->Bool{
+        guard !startupRestored,current==nil,ProcessInfo.processInfo.environment["CI"] != "true",
+              let item=startupVideo,FileManager.default.fileExists(atPath:item.url.path) else{return false}
+        startupRestored=true
+        setPlaybackList([item],for:item);enqueue([item]);load(item);pendingResume=nil
+        return true
+    }
+    private var startupRestored=false
+    @Published private(set) var externalOpenRevision=0
+    func openExternalFiles(_ urls:[URL]){
+        let files=OMPExternalOpen.files(urls)
+        guard !files.isEmpty else{return}
+        // Explicit Finder requests take precedence over pinned media, slideshow and last session.
+        startupRestored=true
+        stopSlideshow()
+        add(files,playFirst:true)
+        externalOpenRevision &+= 1
+    }
+    func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
+        guard !startupRestored,ProcessInfo.processInfo.environment["CI"] != "true",current==nil else{return false}
+        let candidates:[MediaEntry]
+        if source=="last"{
+            guard let data=UserDefaults.standard.data(forKey:"media.slideshow.lastPhotos.v1"),
+                  let rows=try? JSONDecoder().decode([MediaEntry].self,from:data) else{return false}
+            candidates=rows
+        }else{
+            guard let id=UUID(uuidString:source),let collection=savedPlaylists.first(where:{$0.id==id}) else{return false}
+            candidates=collection.entries
+        }
+        let photos=OMPPlaylistTools.unique(candidates.filter{
+            $0.kind == .photos && $0.url.isFileURL && isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)
+        })
+        guard photos.count>1,let first=photos.first(where:{NSImage(contentsOf:$0.url) != nil}) else{return false}
+        startupRestored=true
+        select(first,context:photos)
+        startSlideshow(interval:interval,random:random,loop:loop,pairPortraits:pairPortraits,effect:effect)
+        return slideshowRunning
+    }
+    func restoreSession(){
+        guard !startupRestored,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        startupRestored=true
+        guard reopenLastFile,current==nil,let data=UserDefaults.standard.data(forKey:"media.lastSession"),let item=try? JSONDecoder().decode(MediaEntry.self,from:data),item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path),item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)) else{return}
+        let pos=restoreLastPosition ? UserDefaults.standard.double(forKey:"media.lastSessionPosition"):0
+        setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item]);load(item);pendingResume=pos>0 && item.kind != .photos ? pos:nil
+        saveSession()
+    }
+    func saveSession(){
+        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.url.isFileURL,let data=try? JSONEncoder().encode(item) else{return}
+        let time=max(0,Double(player.time.intValue)/1000)
+        let pos=item.kind == .photos ? 0:(pendingResume ?? (duration>0 && time>=duration-0.5 ? 0:time))
+        UserDefaults.standard.set(data,forKey:"media.lastSession")
+        UserDefaults.standard.set(pos.isFinite ? pos:0,forKey:"media.lastSessionPosition")
+    }
+    func saveProgress() {
+        saveSession()
+        guard ProcessInfo.processInfo.environment["CI"] != "true", let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
+        if LibraryTools.resumable(elapsed,duration) { resumePositions[item.id]=elapsed }
+        else if elapsed >= duration - 8 {resumePositions.removeValue(forKey:item.id)}
+        if resumePositions.count > 500 {resumePositions=resumePositions.filter{key,_ in savedHistory.contains{$0.id==key}}}
+        UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+    }
+
+    @Published var hiddenFolders=Set(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []) {didSet{libraryRevision &+= 1}}
+    func folderVisible(_ path:String)->Bool{!hiddenFolders.contains(path)}
+    func folderHiddenByParent(_ path:String)->Bool{hiddenFolders.contains{root in path != root && path.hasPrefix(root.hasSuffix("/") ? root:root+"/")}}
+    func childFolders(_ path:String)->[String]{let keys:Set<URLResourceKey>=[.isDirectoryKey,.isSymbolicLinkKey,.isPackageKey];return ((try? FileManager.default.contentsOfDirectory(at:URL(fileURLWithPath:path),includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles])) ?? []).filter{let values=try? $0.resourceValues(forKeys:keys);return values?.isDirectory==true && values?.isSymbolicLink != true && values?.isPackage != true}.map{$0.standardizedFileURL.path}.sorted{ $0.localizedStandardCompare($1) == .orderedAscending }}
+    func setFolderVisible(_ path:String,_ visible:Bool){if visible{hiddenFolders.remove(path)}else{hiddenFolders.insert(path)};UserDefaults.standard.set(Array(hiddenFolders),forKey:"media.hiddenFolders");rescan()}
+    func removeFolder(_ path:String){folderPaths.removeAll{$0==path};hiddenFolders.remove(path);UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders");UserDefaults.standard.set(Array(hiddenFolders),forKey:"media.hiddenFolders");rescan()}
+    func isVisibleInLibrary(_ item:MediaEntry)->Bool{
+        if item.kind == .streams && !sourceVisibility.allows(item){return false}
+        guard item.url.isFileURL else{return true}
+        let path=item.url.standardizedFileURL.path
+        return !hiddenFolders.contains{root in path.hasPrefix(root.hasSuffix("/") ? root:root+"/")}
+    }
+    @Published var folderPaths: [String] = UserDefaults.standard.stringArray(forKey:"media.scanFolders") ?? []
+    @Published var repeatMode=OMPRepeatMode(rawValue:UserDefaults.standard.integer(forKey:"media.repeatMode")) ?? .off {
+        didSet{UserDefaults.standard.set(repeatMode.rawValue,forKey:"media.repeatMode")}
+    }
+    private var endHandled=false
+    private let endObserver=OMPPlaybackEndObserver()
+    private var endEventGeneration=UUID()
+    private var userPausedPlayback=false
+    private var audioClockPosition=0.0
+    private var audioClockChanged=Date()
+    private var audioSeekUntil=Date.distantPast
+    private func resetEndDetection(){
+        endObserver.invalidate();endEventGeneration=UUID()
+        userPausedPlayback=false;audioClockPosition=0;audioClockChanged=Date();audioSeekUntil = .distantPast
+    }
+    private func armEndDetection(){
+        resetEndDetection()
+        let generation=endEventGeneration
+        let registered=endObserver.observe(player,completion:{[weak self] in
+            guard let self,self.endEventGeneration==generation else{return}
+            self.consumeNativeEnd()
+        })
+        if !registered{NSLog("OMP: native EOF observer unavailable; using state and clock fallback")}
+    }
+    private func consumeNativeEnd(){
+        guard !userPausedPlayback,!pendingVideo else{return}
+        if current?.kind == .photos{
+            guard photoMusic != nil,!photoMusicEndHandled else{return}
+            NSLog("OMP: background music native EOF")
+            photoMusicEndHandled=true;nextPhotoMusic(automatic:true)
+        }else if current != nil,!endHandled{
+            NSLog("OMP: native EOF")
+            handlePlaybackEnd()
+        }
+    }
+    private func audioClockStalled(_ actual:Double)->Double{
+        // Preserve the final position if VLC resets its clock at EOF.
+        if actual>0 && abs(actual-audioClockPosition)>0.035{
+            audioClockPosition=actual;audioClockChanged=Date()
+        }
+        return max(0,Date().timeIntervalSince(audioClockChanged))
+    }
+    private var repeatRewindDeadline=Date.distantPast
+    private var observedPlayback=false
+    private var lastPlayingPosition=0.0
+    private var lastPlayingLength=0.0
+    func cycleRepeat(){repeatMode=repeatMode.next}
+    @Published var shuffle = false
+    @Published var photo: NSImage?
+    @Published private(set) var photoMusic:MediaEntry?
+    @Published private(set) var photoMusicPlaying=false
+    @Published private(set) var photoMusicElapsed=0.0
+    @Published private(set) var photoMusicDuration=0.0
+    private var photoMusicQueue:[MediaEntry]=[]
+    private var photoMusicObserved=false
+    private var photoMusicEndHandled=false
+    private var photoMusicStart=Date.distantPast
+    private func preserveMusicForPhotos(){
+        guard photoMusic==nil,let current,current.kind == .music else{return}
+        cancelTrackTransition();cancelSeekFade()
+        photoMusic=current;photoMusicQueue=LibraryTools.backgroundMusicQueue(navigationList(current),current:current)
+        photoMusicPlaying=player.isPlaying;photoMusicElapsed=elapsed;photoMusicDuration=duration
+        photoMusicObserved=observedPlayback || player.isPlaying;photoMusicEndHandled=endHandled;photoMusicStart=Date()
+    }
+    private func clearPhotoMusic(){
+        photoMusic=nil;photoMusicQueue=[];photoMusicPlaying=false;photoMusicElapsed=0;photoMusicDuration=0
+        photoMusicObserved=false;photoMusicEndHandled=false
+    }
+    func stopPhotoMusic(){
+        guard photoMusic != nil else{return}
+        resetEndDetection();clearPhotoMusic();player.stop();player.media=nil
+    }
+    var selectedPhotoMusicIDs:[String]{photoMusicQueue.map(\.id)}
+    func setPhotoMusicQueue(_ entries:[MediaEntry]){
+        guard current?.kind == .photos else{return}
+        let rows=OMPPlaylistTools.unique(entries.filter{$0.kind == .music && $0.url.isFileURL && FileManager.default.fileExists(atPath:$0.url.path)})
+        guard let first=rows.first else{return}
+        photoMusicQueue=rows;playPhotoMusic(first)
+    }
+    func choosePhotoMusic(){
+        guard current?.kind == .photos else{return}
+        let picker=NSOpenPanel();picker.allowsMultipleSelection=true;picker.canChooseDirectories=false
+        picker.allowedContentTypes=[.audio]
+        guard picker.runModal() == .OK else { return }
+        let rows=OMPPlaylistTools.unique(picker.urls.map{MediaEntry(url:$0)}.filter{$0.kind == .music})
+        setPhotoMusicQueue(rows)
+    }
+    private func playPhotoMusic(_ item:MediaEntry){
+        guard current?.kind == .photos,item.kind == .music else{return}
+        resetEndDetection();player.stop();photoMusic=item;photoMusicObserved=false;photoMusicEndHandled=false;photoMusicStart=Date()
+        photoMusicElapsed=0;photoMusicDuration=0
+        player.media=makeMedia(item);armEndDetection();player.play();player.rate=speed;applyVolume()
+        photoMusicPlaying=true
+    }
+    func togglePhotoMusic(){
+        guard let item=photoMusic else{choosePhotoMusic();return}
+        if photoMusicEndHandled{playPhotoMusic(item)}
+        else if player.isPlaying{userPausedPlayback=true;player.pause();photoMusicPlaying=false}
+        else{userPausedPlayback=false;audioClockChanged=Date();player.play();player.rate=speed;photoMusicPlaying=true}
+    }
+    func seekPhotoMusic(_ value:Double){
+        guard photoMusic != nil,photoMusicDuration>0,player.isSeekable,value.isFinite else{return}
+        audioSeekUntil=Date().addingTimeInterval(1.5);audioClockPosition=value;audioClockChanged=Date()
+        player.position=Float(max(0,min(1,value/photoMusicDuration)))
+    }
+    func nextPhotoMusic(automatic:Bool=false){
+        guard let item=photoMusic else{return}
+        if automatic && repeatMode == .one{playPhotoMusic(item);return}
+        let candidates=LibraryTools.shuffleCandidates(photoMusicQueue,current:item)
+        if shuffle,let target=candidates.randomElement(){playPhotoMusic(target);return}
+        if let target=LibraryTools.nextEntry(photoMusicQueue,current:item,repeatMode:repeatMode,automatic:automatic){playPhotoMusic(target)}
+        else if repeatMode == .all{playPhotoMusic(item)}
+        else if automatic{photoMusicEndHandled=true;photoMusicPlaying=false}
+    }
+    func previousPhotoMusic(){
+        guard let item=photoMusic,let index=photoMusicQueue.firstIndex(where:{$0.id==item.id}) else{return}
+        if index>0{playPhotoMusic(photoMusicQueue[index-1])}
+        else if repeatMode == .all,let last=photoMusicQueue.last{playPhotoMusic(last)}
+        else{playPhotoMusic(item)}
+    }
+    private func refreshPhotoMusic(){
+        guard photoMusic != nil else{return}
+        let actual=max(0,Double(player.time.intValue)/1000)
+        let length=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
+        if abs(photoMusicElapsed-actual)>0.015{photoMusicElapsed=actual}
+        if length>0,photoMusicDuration != length{photoMusicDuration=length}
+        let running=player.isPlaying
+        if photoMusicPlaying != running{photoMusicPlaying=running}
+        if running{photoMusicObserved=true}
+        let state=player.state
+        let stalled=audioClockStalled(actual)
+        let terminal=state == .ended || (state == .stopped && photoMusicObserved)
+        let fallback=LibraryTools.audioEndFallback(observed:photoMusicObserved,handled:photoMusicEndHandled,userPaused:userPausedPlayback,seeking:Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:photoMusicDuration,stalledFor:stalled)
+        if !photoMusicEndHandled,!userPausedPlayback,Date().timeIntervalSince(photoMusicStart)>0.3,(!running && terminal) || fallback{
+            photoMusicEndHandled=true;nextPhotoMusic(automatic:true)
+        }
+    }
+    @Published private(set) var slideshowRunning=false
+    @Published private(set) var slideshowIndex=0
+    @Published private(set) var slideshowCount=0
+    @Published private(set) var slideshowCompanion:NSImage?
+    @Published private(set) var slideshowCurrentEffect="fade"
+    private var slideshowEffectPreference="fade"
+    private var slideshowPairPortraits=false
+    private var slideshowPortraitCache:[String:Bool]=[:]
+    private var slideshowFrameStarts:[Int]=[]
+    private var slideshowFrameSpan=1
+    private var slideshowTimer:Timer?
+    private var slideshowRows:[MediaEntry]=[]
+    private var slideshowInterval=5.0
+    private var slideshowLoop=true
+    var availableSlideshowPhotos:Int{
+        guard let current,current.kind == .photos else{return 0}
+        return LibraryTools.slideshowPhotos(navigationList(current),current:current).count
+    }
+    func startSlideshow(interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String){
+        guard let current,current.kind == .photos else{return}
+        stopSlideshow()
+        var rows=LibraryTools.slideshowPhotos(navigationList(current),current:current)
+        rows=rows.filter{$0.url.isFileURL && FileManager.default.fileExists(atPath:$0.url.path)}
+        guard rows.count>1 else{return}
+        if let data=try? JSONEncoder().encode(rows){UserDefaults.standard.set(data,forKey:"media.slideshow.lastPhotos.v1")}
+        slideshowEffectPreference=effect
+        slideshowCurrentEffect=LibraryTools.slideshowEffect(effect)
+        if random{rows=[current]+rows.filter{$0.id != current.id}.shuffled()}
+        slideshowRows=rows
+        slideshowIndex=rows.firstIndex(where:{$0.id==current.id}) ?? 0
+        slideshowCount=rows.count;slideshowInterval=max(1,min(60,interval));slideshowLoop=loop
+        slideshowPairPortraits=pairPortraits;slideshowFrameStarts=[]
+        slideshowRunning=true;prepareSlideshowFrame();armSlideshow()
+    }
+    private func isPortrait(_ entry:MediaEntry)->Bool{
+        if let cached=slideshowPortraitCache[entry.id]{return cached}
+        var portrait=false
+        if let source=CGImageSourceCreateWithURL(entry.url as CFURL,nil),
+           let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
+           let w=props[kCGImagePropertyPixelWidth as String] as? NSNumber,
+           let h=props[kCGImagePropertyPixelHeight as String] as? NSNumber{
+            let orientation=(props[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
+            portrait=LibraryTools.portraitPhoto(width:w.doubleValue,height:h.doubleValue,orientation:orientation)
+        }else if let image=NSImage(contentsOf:entry.url){
+            portrait=image.size.height>image.size.width
+        }
+        slideshowPortraitCache[entry.id]=portrait
+        return portrait
+    }
+    func setSlideshowPairing(_ enabled:Bool){
+        slideshowPairPortraits=enabled
+        if slideshowRunning{prepareSlideshowFrame()}
+    }
+    private func prepareSlideshowFrame(){
+        defer{if castPhotoMode{sendCastPhoto()}}
+        slideshowCompanion=nil;slideshowFrameSpan=1
+        guard slideshowPairPortraits,slideshowRows.indices.contains(slideshowIndex),let photo else{return}
+        let a=slideshowRows[slideshowIndex]
+        guard isPortrait(a) || photo.size.height>photo.size.width else{return}
+        // Pull the next available portrait into this frame. Keep every intervening
+        // landscape in the queue; never consume the companion a second time.
+        let next=slideshowIndex+1
+        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}),
+              let companion=NSImage(contentsOf:slideshowRows[match].url) else{return}
+        if match != next{
+            let entry=slideshowRows.remove(at:match)
+            slideshowRows.insert(entry,at:next)
+        }
+        slideshowCompanion=companion;slideshowFrameSpan=2
+    }
+    private func armSlideshow(){
+        slideshowTimer?.invalidate()
+        let timer=Timer(timeInterval:slideshowInterval,repeats:false){[weak self] _ in self?.stepSlideshow(1)}
+        slideshowTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    func stopSlideshow(){
+        slideshowTimer?.invalidate();slideshowTimer=nil
+        slideshowRunning=false;slideshowRows=[];slideshowCount=0;slideshowIndex=0
+        slideshowCompanion=nil;slideshowFrameSpan=1;slideshowFrameStarts=[];slideshowPortraitCache=[:]
+    }
+    private func stepSlideshow(_ delta:Int){
+        guard slideshowRunning,!slideshowRows.isEmpty,current?.kind == .photos else{stopSlideshow();return}
+        let count=slideshowRows.count
+        var i:Int
+        if delta<0{
+            if let previous=slideshowFrameStarts.popLast(){i=previous}
+            else if slideshowIndex>0{i=slideshowIndex-1}
+            else if slideshowLoop{i=count-1}
+            else{armSlideshow();return}
+        }else{
+            i=slideshowIndex+slideshowFrameSpan
+            if i>=count{guard slideshowLoop else{stopSlideshow();return};i=0}
+            slideshowFrameStarts.append(slideshowIndex)
+            if slideshowFrameStarts.count>count{slideshowFrameStarts.removeFirst()}
+        }
+        slideshowIndex=i;slideshowCompanion=nil
+        slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
+        load(slideshowRows[i]);prepareSlideshowFrame();armSlideshow()
+    }
+    @Published var cover: NSImage?
+    @Published var lyrics: [TimedLyric] = []
+    @Published var plainLyrics = ""
+    @Published var loadingSongInfo=false
+    @Published private(set) var lyricOffset: Double = 0
+    @Published private(set) var subtitleOffset: Double = 0
+    private var lyricOffsets = UserDefaults.standard.dictionary(forKey:"media.lyricOffsets.v1") as? [String:Double] ?? [:]
+    private var subtitleOffsets = UserDefaults.standard.dictionary(forKey:"media.subtitleOffsets.v1") as? [String:Double] ?? [:]
+    private func restoreTiming(_ item:MediaEntry){
+        lyricOffset = item.kind == .music ? (lyricOffsets[item.id] ?? 0) : 0
+        subtitleOffset = item.kind == .video ? (subtitleOffsets[item.id] ?? 0) : 0
+    }
+    func adjustLyricTiming(_ delta:Double,reset:Bool=false){
+        guard let item=current,item.kind == .music else{return}
+        lyricOffset = reset ? 0 : max(-3600,min(3600,lyricOffset+delta))
+        if lyricOffset == 0{lyricOffsets.removeValue(forKey:item.id)}else{lyricOffsets[item.id]=lyricOffset}
+        UserDefaults.standard.set(lyricOffsets,forKey:"media.lyricOffsets.v1")
+    }
+    func adjustSubtitleTiming(_ delta:Double,reset:Bool=false){
+        guard let item=current,item.kind == .video else{return}
+        subtitleOffset = reset ? 0 : max(-3600,min(3600,subtitleOffset+delta))
+        if subtitleOffset == 0{subtitleOffsets.removeValue(forKey:item.id)}else{subtitleOffsets[item.id]=subtitleOffset}
+        UserDefaults.standard.set(subtitleOffsets,forKey:"media.subtitleOffsets.v1")
+        applySubtitleTiming()
+    }
+    private func applySubtitleTiming(){
+        guard current?.kind == .video,subtitleOffset.isFinite else{return}
+        // Match lyrics: positive offset advances the text; VLC delay uses the opposite sign.
+        let delay = Int((-subtitleOffset*1_000_000).rounded())
+        if player.currentVideoSubTitleDelay != delay{player.currentVideoSubTitleDelay=delay}
+    }
+    @Published private(set) var seekTarget:Double?
+    private var seekDeadline=Date.distantPast
+    private var seekFadeTimer:Timer?
+    private var seekGain=1.0
+    private var fadeRequested:Double?
+    private var fadePhase=0
+    private var fadeStart=ProcessInfo.processInfo.systemUptime
+    private var fadeStartGain=1.0
+    private var completedSeekFades=0
+    private let seekFadeOut=0.24
+    private let seekFadeIn=0.36
+    private var trackTimer:Timer?
+    private var trackGain=1.0
+    private var pendingTrack:MediaEntry?
+    private var trackPhase=0
+    private var trackStarted=0.0
+    private var trackFromGain=1.0
+    private func applyVolume(){player.audio?.volume=Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())}
+    private func cancelTrackTransition(){trackTimer?.invalidate();trackTimer=nil;pendingTrack=nil;trackPhase=0;trackGain=1;applyVolume()}
+    private func finishEffectsImmediately(){
+        // Complete a requested track change or seek rather than dropping it.
+        let next=pendingTrack
+        let target=fadePhase==1 ? fadeRequested:nil
+        cancelTrackTransition();cancelSeekFade()
+        if let next{loadNow(next)}
+        else if let target{commitSeek(target)}
+    }
+    private func transitionTrack(_ item:MediaEntry){
+        guard effectsEnabled,current?.kind == .music,item.kind == .music,volume>0,player.isPlaying || trackPhase != 0 else{load(item);return}
+        cancelSeekFade();pendingTrack=item
+        trackFromGain=trackGain;trackPhase=1;trackStarted=ProcessInfo.processInfo.systemUptime
+        if trackTimer==nil{let timer=Timer(timeInterval:0.02,repeats:true){[weak self] _ in self?.tickTrackTransition()};trackTimer=timer;RunLoop.main.add(timer,forMode:.common)}
+    }
+    private func tickTrackTransition(){
+        let now=ProcessInfo.processInfo.systemUptime
+        let t=now-trackStarted
+        switch trackPhase{
+        case 1:
+            let p=min(1,t/0.22);trackGain=trackFromGain*(1-p*p*(3-2*p));applyVolume()
+            if p>=1,let item=pendingTrack{pendingTrack=nil;trackPhase=2;trackStarted=now;loadNow(item);applyVolume()}
+        case 2:
+            if player.isPlaying {trackPhase=3;trackStarted=now}else if t>4{cancelTrackTransition()}
+        case 3:
+            let p=min(1,t/0.32);trackGain=p*p*(3-2*p);applyVolume();if p>=1{cancelTrackTransition()}
+        default:cancelTrackTransition()
+        }
+    }
+    private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
+    private func commitSeek(_ target:Double){
+        guard canSeek else{return}
+        seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
+        player.position=Float(target/duration)
+    }
+    private func tickSeekFade(){
+        guard let target=fadeRequested,canSeek else{cancelSeekFade();return}
+        let now=ProcessInfo.processInfo.systemUptime
+        let elapsedPhase=now-fadeStart
+        switch fadePhase {
+        case 1:
+            let p=min(1,max(0,elapsedPhase/seekFadeOut))
+            seekGain=fadeStartGain*(1-p*p*(3-2*p));applyVolume()
+            if p>=1{commitSeek(target);fadePhase=2;fadeStart=now}
+        case 2:
+            let actual=Double(player.time.intValue)/1000
+            if abs(actual-target)<0.7 || elapsedPhase>=0.4 || !player.isPlaying{fadePhase=3;fadeStart=now}
+        case 3:
+            let p=min(1,max(0,elapsedPhase/seekFadeIn))
+            seekGain=p*p*(3-2*p);applyVolume()
+            if p>=1{completedSeekFades+=1;cancelSeekFade()}
+        default:cancelSeekFade()
+        }
+    }
+    @Published var autoFindSubtitles = UserDefaults.standard.object(forKey:"media.autoFindSubtitles") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoFindSubtitles,forKey:"media.autoFindSubtitles") }
+    }
+    @Published var subtitleChoices: [SubtitleChoice] = []
+    @Published var localSubtitles: [URL] = []
+    @Published var subtitleLanguage = UserDefaults.standard.string(forKey:"media.subtitleLanguage") ?? "vi" { didSet { UserDefaults.standard.set(subtitleLanguage,forKey:"media.subtitleLanguage") } }
+    @Published var onlineMetadata = UserDefaults.standard.bool(forKey:"media.onlineMetadata") { didSet { UserDefaults.standard.set(onlineMetadata,forKey:"media.onlineMetadata") } }
+    @Published var tmdbKey = ""
+    @Published var subtitleKey = ""
+    @Published var subdlKey = ""
+    @Published var subtitleToken = ""
+    @Published var metadataStatus = ""
+    @Published var artist = ""
+    @Published var trackTitle = ""
+    @Published var quickControls = UserDefaults.standard.bool(forKey:"media.quickControls") {
+        didSet { UserDefaults.standard.set(quickControls,forKey:"media.quickControls");syncSystemControls() }
+    }
+    @Published private var artRevisions:[String:Int]=[:]
+    private var libraryMetadataTask:Task<Void,Never>?
+    private var metadataAttempts:[String:Date]=[:]
+    @Published private var resolvedSongs = UserDefaults.standard.dictionary(forKey:"media.resolvedSongs") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
+    @Published private var metadataOverrides = UserDefaults.standard.dictionary(forKey:"media.metadataOverrides") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
+    @Published private var playbackList:[MediaEntry]=[]
+    private var explicitPlaybackList=false
+    private var mixedPlaylist=false
+    private var playedBack:[MediaEntry]=[]
+    private var playedForward:[MediaEntry]=[]
+    private let systemControls=PlayerSystemControls()
+    @Published var selectedSubtitle = ""
+    private var subtitleSourceURL:URL?
+    func disableSubtitles(){
+        player.currentVideoSubTitleIndex = -1;selectedSubtitle="";autoSubtitleAttempted=true;subtitleSourceURL=nil
+    }
+    func applySubtitleStyle(){
+        guard let source=subtitleSourceURL else{metadataStatus="Select an SRT subtitle to apply custom style";return}
+        attachSubtitle(source)
+    }
+    private var enrichmentTask: Task<Void,Never>?
+    private var subtitleTask: Task<Void,Never>?
+    private var tempSubtitles: [URL] = []
+    var activeLyric: Int? { EnrichmentTools.activeLine(lyrics,elapsed+lyricOffset) }
+    private var scanGeneration = UUID()
+    private var remoteTask: Task<Void,Never>?
+    @Published var current: MediaEntry?
+    @Published var playing = false
+    @Published var elapsed: Double = 0
+    @Published var duration: Double = 0
+    @Published var volume: Double = 0.8 { didSet { applyVolume() } }
+    @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }
+    @Published var status = "Ready to play"
+    private var timer: Timer?
+    private var previousState: VLCMediaPlayerState?
+    private var smokeRecorded = false
+    private var smokeSeekFrames:UInt?
+    private var smokeSeekBefore:Double?
+    private var smokeTicks = 0
+    private var playbackGeneration = UUID()
+    private var pendingVideo = false
+    private var softwareDecode = false
+    @Published private(set) var useFrameOutput = false
+    let frameOutput = OMPFrameView(frame:.zero)
+    weak var nativeDrawable: VLCVideoView?
+    var videoHost:OMPVideoHost?
+    weak var mainVideoContainer:OMPVideoContainer?
+    var videoHostInPiP=false
+    private var videoSurfaceGeneration=UUID()
+    func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false){
+        guard !casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
+        nativeDrawable=host.native
+        host.needsLayout=true;host.layoutSubtreeIfNeeded()
+        host.native.needsDisplay=true;host.frames.needsDisplay=true
+        if useFrameOutput{startVideoIfReady();return}
+        if afterWindowMove{
+            // libVLC's macOS output can retain the former NSWindow even though
+            // the drawable NSView itself did not change.
+            player.drawable=nil;player.drawable=host.native
+            host.invalidateSizing()
+            let generation=UUID();videoSurfaceGeneration=generation
+            let playback=playbackGeneration
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host] in
+                guard let self,let host,self.videoSurfaceGeneration==generation,
+                      self.playbackGeneration==playback,self.videoHost === host,
+                      host.window != nil,!self.useFrameOutput else{return}
+                self.player.drawable=host.native
+                // Recreate only the native video output. Keep the audio decoder,
+                // playback position, subtitles and current media untouched.
+                let track=self.player.currentVideoTrackIndex
+                if track>=0,self.player.isPlaying{
+                    self.player.currentVideoTrackIndex = -1
+                    self.player.currentVideoTrackIndex = track
+                }
+                host.invalidateSizing()
+                host.native.needsDisplay=true
+                if self.player.isPlaying{self.videoOutputDeadline=Date().addingTimeInterval(5)}
+                self.startVideoIfReady()
+            }
+        }else if (player.drawable as? NSView) !== host.native{player.drawable=host.native}
+        startVideoIfReady()
+    }
+    private var videoOutputDeadline: Date?
+    private var videoOutputRetryPosition: Double?
+    private var outputFailureReported = false
+    private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
+    init() {
+        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil {
+            let logger = VLCConsoleLogger()
+            logger.level = .debug
+            player.libraryInstance.loggers = [logger]
+        }
+        if ProcessInfo.processInfo.environment["CI"] != "true" {
+            // First launch scans only standard user media folders. An explicit
+            // empty saved list means the user disabled scanning; never re-enable it.
+            if UserDefaults.standard.object(forKey:"media.scanFolders") == nil {
+                folderPaths = Self.defaultMediaFolders()
+                UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders")
+            }
+            if !folderPaths.isEmpty {
+                let roots=folderPaths,excluded=hiddenFolders
+                Task { @MainActor [weak self] in
+                    let cached=await Task.detached(priority:.utility){OMPLibrarySnapshot.read(roots:roots,excluded:excluded)}.value
+                    guard let self,self.folderPaths==roots,self.hiddenFolders==excluded else{return}
+                    if let cached,self.library.isEmpty{self.indexedFacts=cached.facts;self.library=cached.entries;self.warmThumbnails()}
+                    self.rescan()
+                }
+            }
+        }
+        history=savedHistory
+        rebuildSourceVisibility()
+        enqueue(streamSources.flatMap{$0.entries})
+        if folderPaths.isEmpty && ProcessInfo.processInfo.environment["CI"] != "true"{rescan()}
+        scanTimer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
+            guard let self,self.autoRefresh,!self.scanning,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+            self.rescan()
+        }
+        let playbackTimer=Timer(timeInterval:0.15,repeats:true){[weak self] _ in self?.refresh()}
+        timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
+        if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
+    }
+    deinit { sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    private func refresh() {
+        defer { syncSystemControls();updateDisplayPower() }
+        guard current != nil else{return}
+        if current?.kind == .photos{
+            refreshPhotoMusic()
+            if castPhotoMode{updateCastConnection(running:castPhotoPlayer.isPlaying,failed:castPhotoPlayer.state == .error,photo:true)}
+            return
+        }
+        let actual=max(0,Double(player.time.intValue) / 1000)
+        var shown=actual
+        if let target=seekTarget {if fadePhase != 1 && (abs(actual-target)<0.6 || Date()>=seekDeadline){seekTarget=nil}else{shown=target}}
+        if abs(elapsed-shown)>0.015{elapsed=shown}
+        let reportedLength=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
+        let length=reportedLength>0 ? reportedLength:lastPlayingLength
+        if duration != length{duration=length}
+        let running=player.isPlaying
+        if playing != running{playing=running}
+        if let resume=pendingResume,playing,duration>0,player.isSeekable {
+            pendingResume=nil
+            if restoreLastPosition,resume.isFinite,resume>0,resume<duration-0.5 {commitSeek(resume)}
+        }
+        if Date().timeIntervalSince(lastSaved)>=5,playing,pendingResume==nil {lastSaved=Date();saveProgress()}
+        if pendingVideo { startVideoIfReady() }
+        if let position=castResume,running,player.isSeekable,length>0{
+            castResume=nil
+            if position<length-0.5{commitSeek(position)}
+        }
+        if casting && !castPhotoMode{
+            updateCastConnection(running:running,failed:player.state == .error,photo:false)
+            if !casting{return} // local player was reloaded; do not reuse remote clock state
+        }
+        if casting{videoOutputDeadline=nil}
+        else if videoOutputReady {
+            videoOutputDeadline = nil
+            if let position = videoOutputRetryPosition, playing, player.isSeekable, duration > 0 {
+                videoOutputRetryPosition = nil
+                seek(position)
+            }
+        } else if let deadline = videoOutputDeadline, Date() >= deadline,!userPausedPlayback,
+                  let item = current, item.kind == .video, item.url.isFileURL {
+            videoOutputDeadline = nil
+            if useFrameOutput && !outputFailureReported{
+                outputFailureReported=true;videoOutputRetryPosition=max(elapsed,pendingResume ?? 0)
+                cancelSeekFade();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;resetEndDetection();player.stop()
+                frameOutput.detach(player);useFrameOutput=false;softwareDecode=false
+                player.drawable=nativeDrawable;player.media=makeMedia(item);pendingVideo=true;startVideoIfReady();return
+            }
+            if !useFrameOutput && !outputFailureReported {
+                outputFailureReported=true;videoOutputRetryPosition = elapsed
+                cancelSeekFade();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;resetEndDetection();player.stop()
+                player.drawable = nil
+                useFrameOutput = frameOutput.attach(player)
+                if useFrameOutput {
+                    softwareDecode = true
+                    player.media = makeMedia(item)
+                    pendingVideo = true
+                    startVideoIfReady()
+                    return
+                }
+                player.drawable = nativeDrawable
+            }
+            if !outputFailureReported {
+                outputFailureReported = true
+                NSLog("OMP video output failed: no presented frames after renderer attempts")
+            }
+        }
+        if playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
+        let state = player.state
+        if state == .playing || state == .paused{applySubtitleTiming()}
+        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil, !smokeRecorded {
+            smokeTicks += 1
+            if smokeTicks % 4 == 1 { NSLog("VLC smoke state=%@ time=%f duration=%f playing=%@ video=%@ drawable=%@ track=%d tracks=%@ size=%@", String(describing:state),elapsed,duration,String(playing),String(player.hasVideoOut),String(describing:player.drawable),player.currentVideoTrackIndex,String(describing:player.videoTrackIndexes),NSStringFromSize(player.videoSize)) }
+        }
+        switch state {
+        case .playing: if status != "Playing · libVLC"{status="Playing · libVLC"}
+        case .paused: if status != "Paused"{status="Paused"}
+        case .opening, .buffering: if status != "Buffering…"{status="Buffering…"}
+        case .error:
+            if let item=current,Self.confirmedMissing(item){loadNow(item);return}
+            if status != "libVLC could not play this media"{status="libVLC could not play this media"}
+        case .ended: if status != "Finished"{status="Finished"}
+        case .stopped: if status != "Stopped"{status="Stopped"}
+        default: break
+        }
+        // VLC may reset its clock or move directly from playing to stopped.
+        // Keep the last real playback position and consume EOF only once.
+        if running {
+            observedPlayback=true
+            if actual>0{lastPlayingPosition=actual}
+            if length>0{lastPlayingLength=length}
+        }
+        // Rewind a seekable local video just before EOF; terminal-state handling
+        // below remains the fallback if VLC has already ended or stopped.
+        if repeatMode == .one,current?.kind == .video,current?.url.isFileURL == true,
+           running,player.isSeekable,!pendingVideo,pendingResume==nil,seekTarget==nil,
+           Date()>=repeatRewindDeadline,LibraryTools.repeatVideoNearEnd(actual,length){
+            repeatRewindDeadline=Date().addingTimeInterval(0.8)
+            cancelTrackTransition();cancelSeekFade()
+            player.position=0;elapsed=0;lastPlayingPosition=0
+            return
+        }
+        let finiteLocal=(current?.url.isFileURL == true) && (current?.kind == .video || current?.kind == .music) && lastPlayingLength>0
+        let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended,stopped:state == .stopped,localFinite:finiteLocal,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
+        let stalled=audioClockStalled(actual)
+        let audioEOF=current?.kind == .music && current?.url.isFileURL == true && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
+        previousState = state
+        if !smokeRecorded, ProcessInfo.processInfo.environment["CI"] == "true",
+           let output = ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"],
+           playing, actual > 0.2, videoOutputReady {
+            if smokeSeekBefore == nil {
+                if canSeek,!selectedSubtitle.isEmpty,lyrics.isEmpty {
+                    smokeSeekBefore=actual;smokeSeekFrames=UInt(frameOutput.frameCount)
+                    seek(12)
+                }
+                return
+            }
+            guard let before=smokeSeekBefore,let frames=smokeSeekFrames,
+                  before<8,actual>=11.5,actual<16,UInt(frameOutput.frameCount)>frames,completedSeekFades>0,seekGain==1 else{return}
+            smokeRecorded = true
+            let report: [String:Any] = ["engine":"VLCKit","playing":true,"videoOutput":true,"elapsed":elapsed,"duration":duration,"renderer":useFrameOutput ? "cpu-frame-output":"native","presentedFrames":frameOutput.frameCount,"videoSeekBefore":before,"videoSeekTarget":12,"videoSeekActual":actual,"localSubtitleLoaded":true,"videoLyricsEmpty":lyrics.isEmpty,"framesBeforeSeek":frames,"seekFadeCompleted":true,"seekFadeOutMs":240,"seekFadeInMs":360]
+            if let data = try? JSONSerialization.data(withJSONObject:report,options:.prettyPrinted) {
+                try? data.write(to:URL(fileURLWithPath:output),options:.atomic)
+            }
+        }
+        if !userPausedPlayback && (ended || audioEOF){handlePlaybackEnd()}
+    }
+    private func handlePlaybackEnd(){
+        guard !endHandled,let item=current,item.kind != .photos else{return}
+        endHandled=true
+        endObserver.invalidate();endEventGeneration=UUID()
+        NSLog("OMP EOF: %@ repeat=%d queue=%d",item.name,repeatMode.rawValue,navigationList(item).count)
+        cancelTrackTransition();cancelSeekFade()
+        resumePositions.removeValue(forKey:item.id)
+        UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+        pendingResume=nil
+        if repeatMode == .one{restartFromBeginning(item);return}
+        next(automatic:true)
+    }
+    func openFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK { add(panel.urls) }
+    }
+    func add(_ urls: [URL],playFirst:Bool=true) {
+        var added: [MediaEntry] = []
+        for url in urls {
+            if !url.isFileURL {addURL(url.absoluteString,playFirst:playFirst);continue}
+            if MediaKind.classify(url) == .playlists {
+                guard consentToSource() else{continue}
+                do {
+                    let text = try LibraryTools.readLocalPlaylist(url)
+                    let entries=LibraryTools.isHLS(text) ? [MediaEntry(url:url,title:url.lastPathComponent,kindOverride:.streams)]:LibraryTools.parse(text,base:url)
+                    guard !entries.isEmpty else{status="No media found";continue}
+                    storeSource(url,entries:entries);added.append(contentsOf:entries)
+                } catch { status = "Cannot read playlist: " + error.localizedDescription }
+            } else { added.append(MediaEntry(url:url)) }
+        }
+        enqueue(added)
+        if playFirst,let first=added.first {
+            setPlaybackList(added,for:first)
+            if added.count==1 && first.kind != .streams && urls.count==1 && MediaKind.classify(urls[0]) != .playlists{explicitPlaybackList=false}
+            load(first)
+        }
+    }
+    func enqueue(_ added: [MediaEntry]) {
+        var seen=Set(items.map(\.id))
+        items.append(contentsOf:added.filter{ $0.kind != .playlists && ($0.kind != .streams || sourceAccepted($0)) && seen.insert($0.id).inserted })
+    }
+    func chooseFolders() {
+        let panel=NSOpenPanel(); panel.canChooseFiles=false; panel.canChooseDirectories=true; panel.allowsMultipleSelection=true
+        panel.message=I18n.text("Select folders to scan locally. Files are not uploaded or modified.")
+        if panel.runModal() == .OK {
+            folderPaths=Array(Set(folderPaths+panel.urls.map(\.path))).sorted()
+            UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders")
+            rescan()
+        }
+    }
+    private static func defaultMediaFolders() -> [String] {
+        let fm = FileManager.default
+        let dirs: [FileManager.SearchPathDirectory] = [.moviesDirectory,.musicDirectory,.picturesDirectory,.downloadsDirectory]
+        return dirs.compactMap { fm.urls(for:$0,in:.userDomainMask).first?.path }.filter { fm.fileExists(atPath:$0) }
+    }
+    func scanMediaFolders() {
+        folderPaths = Array(Set(folderPaths + Self.defaultMediaFolders())).sorted()
+        UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders"); rescan()
+    }
+    // Only prune confirmed missing local files. A failed decoder, an offline
+    // volume, or a denied directory listing is not proof of deletion.
+    private static func confirmedMissing(_ item:MediaEntry)->Bool{
+        guard item.url.isFileURL else{return false}
+        let url=item.url.standardizedFileURL
+        let fm=FileManager.default
+        do{_ = try fm.attributesOfItem(atPath:url.path);return false}
+        catch{
+            let e=error as NSError
+            guard e.domain == NSCocoaErrorDomain,
+                  e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError else{return false}
+        }
+        // Require the containing directory to be accessible and the name absent.
+        // Preserve entries on disconnected drives or inaccessible folders.
+        let parent=url.deletingLastPathComponent()
+        guard let names=try? fm.contentsOfDirectory(atPath:parent.path) else{return false}
+        return !names.contains(url.lastPathComponent)
+    }
+    private func pruneMissingLocal(_ ids:Set<String>){
+        guard !ids.isEmpty else{return}
+        if let pendingTrack,ids.contains(pendingTrack.id){cancelTrackTransition()}
+        if let current,ids.contains(current.id){stop()}
+        if let photoMusic,ids.contains(photoMusic.id){stopPhotoMusic()}
+        if slideshowRows.contains(where:{ids.contains($0.id)}){stopSlideshow()}
+        library.removeAll{ids.contains($0.id)}
+        items.removeAll{ids.contains($0.id)}
+        playbackList.removeAll{ids.contains($0.id)}
+        playedBack.removeAll{ids.contains($0.id)}
+        playedForward.removeAll{ids.contains($0.id)}
+        photoMusicQueue.removeAll{ids.contains($0.id)}
+        history.removeAll{ids.contains($0.id)}
+        savedHistory.removeAll{ids.contains($0.id)}
+        for i in savedPlaylists.indices where savedPlaylists[i].entries.contains(where:{ids.contains($0.id)}){
+            savedPlaylists[i].entries.removeAll{ids.contains($0.id)}
+        }
+        favorites.subtract(ids)
+        if let startupVideo,ids.contains(startupVideo.id){setStartupVideo(nil)}
+        for id in ids{
+            indexedFacts.removeValue(forKey:id)
+            resumePositions.removeValue(forKey:id)
+        }
+        Task { @MainActor in
+            for id in ids{OMPMediaThumbnail.invalidate(id)}
+        }
+        let defaults=UserDefaults.standard
+        defaults.set(Array(favorites),forKey:"media.favorites")
+        defaults.set(resumePositions,forKey:"media.resumePositions")
+        if let data=try? JSONEncoder().encode(savedHistory){defaults.set(data,forKey:"media.history")}
+        if let data=defaults.data(forKey:"media.lastSession"),
+           let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),ids.contains(entry.id){
+            defaults.removeObject(forKey:"media.lastSession")
+            defaults.removeObject(forKey:"media.lastSessionPosition")
+        }
+        if let data=defaults.data(forKey:"media.slideshow.lastPhotos.v1"),
+           let rows=try? JSONDecoder().decode([MediaEntry].self,from:data),
+           let cleaned=try? JSONEncoder().encode(rows.filter{!ids.contains($0.id)}){
+            defaults.set(cleaned,forKey:"media.slideshow.lastPhotos.v1")
+        }
+        status=I18n.text("Removed from playlist")
+    }
+    func rescan() {
+        let generation=UUID(); scanGeneration=generation; scanning=true
+        let roots=folderPaths.map{URL(fileURLWithPath:$0,isDirectory:true)}
+        let excluded=hiddenFolders
+        var rememberedRows:[MediaEntry]=library
+        rememberedRows.append(contentsOf:items)
+        rememberedRows.append(contentsOf:playbackList)
+        rememberedRows.append(contentsOf:history)
+        rememberedRows.append(contentsOf:savedHistory)
+        for playlist in savedPlaylists{rememberedRows.append(contentsOf:playlist.entries)}
+        if let current{rememberedRows.append(current)}
+        if let startupVideo{rememberedRows.append(startupVideo)}
+        let remembered:[MediaEntry]=OMPPlaylistTools.unique(rememberedRows)
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let found=LibraryTools.scan(roots,excluding:excluded)
+            let foundIDs=Set(found.map(\.id))
+            let missingRows:[MediaEntry]=remembered.filter{row in
+                !foundIDs.contains(row.id) && Self.confirmedMissing(row)
+            }
+            let missing:Set<String>=Set(missingRows.map{$0.id})
+            let facts=Dictionary(uniqueKeysWithValues:found.map{($0.id,OMPCachedFile.read($0))})
+            let snapshot=OMPLibrarySnapshot(roots:roots.map(\.path).sorted(),excluded:excluded.sorted(),entries:found,facts:facts)
+            DispatchQueue.main.async {
+                guard let self, self.scanGeneration==generation else{return}
+                Task { @MainActor [weak self] in
+                    guard await OMPScrollActivity.idle(),let self,self.scanGeneration==generation else{return}
+                    let changed=self.library != found || self.indexedFacts != facts
+                    if changed{
+                        for (id,old) in self.indexedFacts where facts[id] != old{OMPMediaThumbnail.invalidate(id);self.artRevisions[id,default:0]+=1}
+                        self.indexedFacts=facts;self.library=found
+                    }
+                    self.pruneMissingLocal(missing)
+                    self.scanning=false
+                    if changed || self.warmupTask==nil{self.warmThumbnails()}
+                    self.status="Library: \(found.count) items";self.scheduleLibraryMetadata()
+                    if changed{_ = await Task.detached(priority:.utility){snapshot.save();OMPThumbnailDisk.prune()}.value}
+                }
+            }
+        }
+    }
+    @MainActor private func warmThumbnails(){
+        warmupTask?.cancel()
+        let entries=library,facts=indexedFacts
+        warmupTask=Task { @MainActor [weak self] in
+            for item in entries where item.kind == .music || item.kind == .video || item.kind == .photos {
+                guard !Task.isCancelled else{return}
+                _=await OMPMediaThumbnail.prepare(item,knownFacts:facts[item.id])
+                try? await Task.sleep(nanoseconds:15_000_000)
+            }
+            if !Task.isCancelled{self?.warmupTask=nil}
+        }
+    }
+    func clearFolders() {
+        warmupTask?.cancel();warmupTask=nil;indexedFacts=[:]
+        libraryMetadataTask?.cancel()
+        scanGeneration=UUID(); scanning=false; folderPaths=[]; library=[]
+        UserDefaults.standard.set([String](),forKey:"media.scanFolders")
+    }
+    func toggleFavorite(_ item: MediaEntry) {
+        if favorites.contains(item.id){favorites.remove(item.id)}else{favorites.insert(item.id)}
+        UserDefaults.standard.set(Array(favorites),forKey:"media.favorites")
+    }
+    private func setPlaybackList(_ source:[MediaEntry],for item:MediaEntry,mixed:Bool=false) {
+        if item.kind == .photos{preserveMusicForPhotos()}
+        var seen=Set<String>()
+        explicitPlaybackList=true
+        mixedPlaylist=mixed
+        playbackList=source.filter{(mixed || $0.kind==item.kind) && seen.insert($0.id).inserted}
+        if !playbackList.contains(where:{$0.id==item.id}){playbackList.insert(item,at:0)}
+        playedBack=[];playedForward=[]
+    }
+    var musicPlaybackList:[MediaEntry] {
+        if let current,current.kind == .music{return navigationList(current).filter{$0.kind == .music}}
+        return playbackList.filter{$0.kind == .music}
+    }
+    func inPlaybackList(_ item:MediaEntry)->Bool{playbackList.contains{$0.id==item.id} || items.contains{$0.id==item.id} || (!explicitPlaybackList && current.map{navigationList($0).contains{$0.id==item.id}} == true)}
+    func addToPlaybackList(_ item:MediaEntry){
+        if !explicitPlaybackList,let current{playbackList=navigationList(current);mixedPlaylist=false}
+        explicitPlaybackList=true
+        if !playbackList.contains(where:{$0.id==item.id}){playbackList.append(item)}
+        enqueue([item]);status="Added to playlist"
+    }
+    func playFromList(_ item:MediaEntry){addToPlaybackList(item);transitionTrack(item)}
+    func removeFromPlaybackList(_ item:MediaEntry){
+        cancelTrackTransition()
+        if !explicitPlaybackList,let current{playbackList=navigationList(current);mixedPlaylist=false}
+        explicitPlaybackList=true
+        playbackList.removeAll{$0.id==item.id};items.removeAll{$0.id==item.id}
+        playedBack.removeAll{$0.id==item.id};playedForward.removeAll{$0.id==item.id}
+        status="Removed from playlist"
+    }
+    func revealSong(_ item:MediaEntry){
+        guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{return}
+        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+    }
+    func trashSong(_ item:MediaEntry){
+        guard item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path) else{return}
+        let alert=NSAlert();alert.messageText=I18n.text("Delete file from device");alert.informativeText=item.url.path+"\n\n"+I18n.text("Move this file to the Trash?");alert.alertStyle = .warning
+        alert.addButton(withTitle:I18n.text("Move to Trash"));alert.addButton(withTitle:I18n.text("Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        cancelTrackTransition()
+        if current?.id==item.id{stop()}
+        if photoMusic?.id==item.id{stopPhotoMusic()}
+        do{
+            try FileManager.default.trashItem(at:item.url,resultingItemURL:nil)
+            for id in savedPlaylists.map(\.id){removeSavedEntry(id,item)}
+            removeFromPlaybackList(item);library.removeAll{$0.id==item.id};history.removeAll{$0.id==item.id};savedHistory.removeAll{$0.id==item.id}
+            favorites.remove(item.id);metadataOverrides.removeValue(forKey:item.id);resumePositions.removeValue(forKey:item.id)
+            UserDefaults.standard.set(Array(favorites),forKey:"media.favorites");UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides");UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+            if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+            rescan()
+        }catch{status=error.localizedDescription}
+    }
+    func artworkRevision(_ id:String)->Int{artRevisions[id] ?? 0}
+    @MainActor private func rememberArtwork(_ image:NSImage,_ item:MediaEntry){
+        guard !OMPSongArt.hasManual(item.id) else{return}
+        OMPSongArt.save(image,item.id);OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
+        artRevisions[item.id,default:0]+=1
+        if current?.id==item.id{cover=image}
+    }
+    @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry)throws{
+        try OMPSongArt.saveManual(image,item.id)
+        OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
+        artRevisions[item.id,default:0]+=1
+        if current?.id==item.id{cover=image}
+    }
+    @MainActor private func rememberArtistArtwork(_ image:NSImage,_ item:MediaEntry){
+        // Do not persist a portrait as an exact song cover; retry exact art later.
+        guard OMPSongArt.load(item.id)==nil else{return}
+        OMPSongArt.saveFallback(image,item.id)
+        OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
+        artRevisions[item.id,default:0]+=1
+        if current?.id==item.id,cover==nil{cover=image}
+    }
+    func scheduleLibraryMetadata(){
+        guard onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
+        guard !candidates.isEmpty else{return}
+        libraryMetadataTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            defer{self.libraryMetadataTask=nil}
+            for item in candidates {
+                guard await OMPScrollActivity.idle(),!Task.isCancelled,self.onlineMetadata else{return}
+                if OMPSongArt.load(item.id) != nil && self.savedSong(item.id) != nil {continue}
+                let asset=AVURLAsset(url:item.url)
+                let tags=(try? await asset.load(.commonMetadata)) ?? []
+                var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
+                var embedded:NSImage?
+                for tag in tags{
+                    if tag.commonKey == .commonKeyTitle,let value=try? await tag.load(.stringValue),!value.isEmpty{title=value}
+                    if tag.commonKey == .commonKeyArtist{artist=(try? await tag.load(.stringValue)) ?? ""}
+                    if tag.commonKey == .commonKeyAlbumName{album=(try? await tag.load(.stringValue)) ?? ""}
+                    if tag.commonKey == .commonKeyArtwork,let data=try? await tag.load(.dataValue){embedded=NSImage(data:data)}
+                }
+                guard !Task.isCancelled,self.onlineMetadata else{return}
+                title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist)
+                if let saved=self.savedSong(item.id),saved.count==2{title=saved[0];artist=saved[1]}
+                let duration=(try? await asset.load(.duration))?.seconds ?? 0
+                if OMPSongArt.load(item.id)==nil {
+                    if let embedded{self.rememberArtwork(embedded,item)}
+                    else if let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first,let image=NSImage(contentsOf:side){self.rememberArtwork(image,item)}
+                    else if let art=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtwork(art,item)}}
+                }
+                if self.metadataOverrides[item.id]==nil,self.resolvedSongs[item.id]==nil {
+                    if let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
+                       let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),!Task.isCancelled,self.onlineMetadata{
+                        title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
+                    }
+                }
+                if OMPSongArt.load(item.id)==nil,!Task.isCancelled,self.onlineMetadata{
+                    if let embedded{self.rememberArtwork(embedded,item)}
+                    else if let art=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtwork(art,item)}}
+                }
+                if OMPSongArt.load(item.id)==nil,!Task.isCancelled,self.onlineMetadata,let image=await OMPCoverLookup.artistFallback(artist),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtistArtwork(image,item)}}
+                guard !Task.isCancelled else{return}
+                self.metadataAttempts[item.id]=Date()
+                try? await Task.sleep(nanoseconds:1_500_000_000)
+            }
+        }
+    }
+    private func savedSong(_ id:String)->[String]?{metadataOverrides[id] ?? resolvedSongs[id]}
+    private func rememberSong(_ item:MediaEntry,_ pair:[String]){
+        guard metadataOverrides[item.id]==nil,pair.count==2,!pair[0].isEmpty else{return}
+        if resolvedSongs[item.id] != pair {
+            resolvedSongs[item.id]=pair
+            UserDefaults.standard.set(resolvedSongs,forKey:"media.resolvedSongs")
+        }
+        if current?.id==item.id{trackTitle=pair[0];artist=pair[1]}
+    }
+    func songDisplay(_ item:MediaEntry)->String{
+        if current?.id==item.id,!trackTitle.isEmpty{return trackTitle}
+        return savedSong(item.id)?.first ?? EnrichmentTools.songTitle(item.name)
+    }
+    func mediaDisplay(_ item:MediaEntry)->String{
+        if item.kind == .music{return songDisplay(item)}
+        return metadataOverrides[item.id]?.first ?? item.name
+    }
+    func editMediaInformation(_ item:MediaEntry,title:String){
+        let name=title.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,item.kind != .music else{return}
+        metadataOverrides[item.id]=[name,savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? ""]
+        UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides")
+        if current?.id==item.id{
+            enrichmentTask?.cancel()
+            trackTitle=name
+        }
+    }
+    func songArtist(_ item:MediaEntry)->String{
+        if current?.id==item.id,!artist.isEmpty{return artist}
+        return savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? ""
+    }
+    private var selectedLyrics:[String:OMPSelectedLyric]={
+        guard let data=UserDefaults.standard.data(forKey:"media.selectedLyrics"),let rows=try? JSONDecoder().decode([String:OMPSelectedLyric].self,from:data) else{return [:]}
+        return rows
+    }()
+    private func applySelectedLyrics(_ selection:OMPSelectedLyric){
+        lyrics=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
+        plainLyrics=selection.result.displayText
+        loadingSongInfo=false
+    }
+    func selectManualLyrics(_ item:MediaEntry,result:OMPManualLyric,timed:Bool){
+        let selection=OMPSelectedLyric(result:result,timed:timed && result.hasTiming)
+        selectedLyrics[item.id]=selection
+        if let data=try? JSONEncoder().encode(selectedLyrics){UserDefaults.standard.set(data,forKey:"media.selectedLyrics")}
+        if current?.id==item.id{enrichmentTask?.cancel();applySelectedLyrics(selection)}
+    }
+    func editMetadata(_ item:MediaEntry,title:String,artist:String,findLyrics:Bool=false) {
+        guard item.kind == .music,!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+        metadataOverrides[item.id]=[title.trimmingCharacters(in:.whitespacesAndNewlines),artist.trimmingCharacters(in:.whitespacesAndNewlines)]
+        UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides")
+        if current?.id==item.id{
+            if findLyrics{onlineMetadata=true}
+            lyrics=[];plainLyrics="";enrich(item,manual:true)
+        }
+    }
+    func syncSystemControls(){
+        if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.update(self)}
+    }
+    func select(_ item: MediaEntry,context:[MediaEntry]? = nil,mixed:Bool=false) {
+        if item.kind == .playlists && item.url.isFileURL { add([item.url]); return }
+        stopSlideshow()
+        setPlaybackList(context ?? (library+items),for:item,mixed:mixed)
+        enqueue([item]); load(item)
+    }
+    func addURL(_ text:String,playFirst:Bool=true,forcePlaylist:Bool=false){
+        guard let url=URL(string:text.trimmingCharacters(in:.whitespacesAndNewlines)),LibraryTools.networkURL(url) else{status="Enter a valid HTTP(S), RTSP or RTMP URL";return}
+        importStream(url,playFirst:playFirst,forcePlaylist:forcePlaylist)
+    }
+    func refreshStreamSource(_ source:OMPStreamSource){
+        if source.url.isFileURL{add([source.url],playFirst:false)}else{importStream(source.url,playFirst:false,forcePlaylist:source.remoteManifest == true || source.entries.contains{$0.url != source.url})}
+    }
+    private func importStream(_ url:URL,playFirst:Bool,forcePlaylist:Bool=false){
+        guard !importingStream,consentToSource() else{return}
+        if (forcePlaylist || ["m3u","m3u8"].contains(url.pathExtension.lowercased())),["http","https"].contains(url.scheme?.lowercased() ?? ""){
+            remoteTask?.cancel();importingStream=true;status="Reading playlist…"
+            remoteTask=Task { @MainActor [weak self] in
+                guard let self else{return}
+                defer{self.importingStream=false}
+                do{
+                    let (bytes,response)=try await URLSession.shared.bytes(from:url)
+                    guard let http=response as? HTTPURLResponse,(200...299).contains(http.statusCode),let base=response.url,LibraryTools.networkURL(base) else{throw URLError(.badServerResponse)}
+                    var data=Data()
+                    for try await byte in bytes{try Task.checkCancellation();guard data.count<25*1024*1024 else{throw CocoaError(.fileReadTooLarge)};data.append(byte)}
+                    let text=String(decoding:data,as:UTF8.self)
+                    guard !Task.isCancelled else{return}
+                    let hls=LibraryTools.isHLS(text)
+                    let entries=hls ? [MediaEntry(url:url,kindOverride:.streams)]:LibraryTools.parse(text,base:base)
+                    guard !entries.isEmpty else{self.status="No media found";return}
+                    self.storeSource(url,entries:entries,remoteManifest:true);self.status="Imported \(entries.count) streams"
+                    if playFirst && hls,let first=entries.first{self.setPlaybackList(entries,for:first);self.load(first)}
+                }catch{if !Task.isCancelled{self.status=error.localizedDescription}}
+            }
+        }else{
+            let item=MediaEntry(url:url,kindOverride:.streams)
+            storeSource(url,entries:[item])
+            if playFirst{setPlaybackList([item],for:item);load(item)}
+        }
+    }
+    func load(_ item: MediaEntry) {cancelTrackTransition();loadNow(item)}
+    private func restartFromBeginning(_ item:MediaEntry){
+        cancelTrackTransition()
+        loadNow(item,restartFromBeginning:true)
+    }
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false){
+        guard item.kind != .streams || sourceVisibility.allows(item) else{return}
+        if Self.confirmedMissing(item){
+            let rows=navigationList(item)
+            let index=rows.firstIndex(where:{$0.id==item.id})
+            let following=index.map{Array(rows.dropFirst($0+1))} ?? []
+            let candidates=following + (repeatMode == .all ? Array(rows.prefix(index ?? 0)):[])
+            let next=candidates.first{ !$0.url.isFileURL || FileManager.default.fileExists(atPath:$0.url.path) }
+            pruneMissingLocal(Set([item.id]))
+            cancelTrackTransition()
+            if let next{loadNow(next)}
+            return
+        }
+        if casting,castPhotoMode != (item.kind == .photos){disconnectCast(resumeLocal:item.kind == .photos)}
+        if item.kind == .photos{
+            preserveMusicForPhotos()
+            if current?.kind == .photos || photoMusic != nil{
+                // Viewing and advancing photos must never reset the audio decoder.
+                enrichmentTask?.cancel();subtitleTask?.cancel()
+                current=item;photo=NSImage(contentsOf:item.url)
+                playing=false;elapsed=0;duration=0;pendingResume=nil
+                status=photo == nil ? "Cannot open image":"Photo"
+                history.removeAll{$0.id==item.id};history.insert(item,at:0)
+                if ProcessInfo.processInfo.environment["CI"] != "true"{
+                    savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0);savedHistory=Array(savedHistory.prefix(200))
+                    if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+                    saveSession()
+                }
+                if castPhotoMode && !slideshowRunning{sendCastPhoto()}
+                return
+            }
+        }else{stopSlideshow();clearPhotoMusic()}
+        if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
+        if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
+        cancelSeekFade()
+        if !restartFromBeginning{saveProgress()}else{
+            resumePositions.removeValue(forKey:item.id)
+            UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+        }
+        autoSubtitleAttempted=false;subtitleSourceURL=nil
+        pendingResume = !restartFromBeginning && restoreLastPosition && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil
+        enrichmentTask?.cancel(); subtitleTask?.cancel()
+        loadingSongInfo=item.kind == .music
+        cover=(item.kind == .music ? (OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id);lyrics=[];plainLyrics="";restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus="";artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? "";trackTitle=savedSong(item.id)?.first ?? EnrichmentTools.cleanTitle(item.url)
+        seekTarget=nil;playbackGeneration = UUID(); pendingVideo = false
+        softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
+        videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
+        resetEndDetection();player.stop()
+        frameOutput.detach(player)
+        useFrameOutput=false
+        player.drawable = nativeDrawable
+        tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
+        photo=nil
+        current = item
+        if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+        history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
+        if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
+            savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
+            savedHistory=Array(savedHistory.prefix(200))
+            if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+        }
+        elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
+        if item.kind == .photos {
+            photo=NSImage(contentsOf:item.url)
+            playing=false; status=photo == nil ? "Cannot open image" : "Photo"
+            player.media=nil
+            return
+        }
+        if item.kind != .music && !casting && softwareDecode {
+            player.drawable = nil
+            useFrameOutput = frameOutput.attach(player)
+            if !useFrameOutput { player.drawable = nativeDrawable;softwareDecode=false }
+        }
+        player.media = makeMedia(item)
+        if item.kind == .music || casting {
+            beginPlayback()
+        } else {
+            pendingVideo = true
+            let generation = playbackGeneration
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.3) { [weak self] in
+                guard let self,self.playbackGeneration == generation,self.pendingVideo else{return}
+                self.startVideoIfReady()
+            }
+        }
+        if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
+    }
+    private func makeMedia(_ item: MediaEntry) -> VLCMedia {
+        let media = VLCMedia(url:item.url)
+        if item.kind != .music {
+            // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
+            if !useFrameOutput && !casting { media.addOption(":vout=macosx") }
+            if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
+        }
+        return media
+    }
+    private func beginPlayback() {
+        pendingVideo = false
+        if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(5) }
+        armEndDetection();player.play()
+        applyVolume()
+        player.rate = speed
+    }
+    func startVideoIfReady() {
+        guard pendingVideo, current != nil else{return}
+        let view: NSView? = useFrameOutput ? frameOutput : nativeDrawable
+        guard let view, let window = view.window, window.isVisible,
+              view.bounds.width > 1, view.bounds.height > 1 else {return}
+        beginPlayback()
+    }
+    @MainActor private func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double) async {
+        guard OMPSongArt.load(item.id)==nil,current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
+        if let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
+           current?.id==item.id,onlineMetadata,!Task.isCancelled{rememberArtwork(image,item)}
+    }
+    @MainActor private func refreshPlayingPortrait(_ item:MediaEntry,artist:String) async {
+        guard cover==nil,current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
+        if let image=await OMPCoverLookup.artistFallback(artist),current?.id==item.id,onlineMetadata,!Task.isCancelled{
+            rememberArtistArtwork(image,item)
+        }
+    }
+    func enrich(_ item:MediaEntry,manual:Bool = false) {
+        enrichmentTask?.cancel()
+        let id=item.id
+        enrichmentTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            defer{if self.current?.id==id,!Task.isCancelled{self.loadingSongInfo=false}}
+            let asset=AVURLAsset(url:item.url)
+            let tags=(try? await asset.load(.commonMetadata)) ?? []
+            var title=EnrichmentTools.cleanTitle(item.url), performer="", album=""
+            for tag in tags {
+                switch tag.commonKey {
+                case .commonKeyTitle: if let v=try? await tag.load(.stringValue), !v.isEmpty{title=v}
+                case .commonKeyArtist: performer=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyArtwork:
+                    if let data=try? await tag.load(.dataValue),let image=NSImage(data:data),self.current?.id==id,!Task.isCancelled{if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}}
+                default: break
+                }
+            }
+            guard !Task.isCancelled,self.current?.id==id else{return}
+            // Do not assume filename order: title - artist is equally common. Keep both parts for fuzzy lookup.
+            title=EnrichmentTools.repairMetadata(title);performer=EnrichmentTools.repairMetadata(performer);album=EnrichmentTools.repairMetadata(album)
+            if let edited=self.savedSong(id),edited.count==2 {title=edited[0];performer=edited[1]}
+            performer=EnrichmentTools.preferredArtist(performer)
+            self.artist=performer;self.trackTitle=title
+            if self.cover==nil {
+                let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first
+                let folder=item.url.deletingLastPathComponent()
+                for candidate in [side,folder.appendingPathComponent("cover.jpg"),folder.appendingPathComponent("folder.jpg"),folder.appendingPathComponent("poster.jpg")].compactMap({$0}) {
+                    if let image=NSImage(contentsOf:candidate){if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image};break}
+                }
+            }
+            if item.kind == .video {
+                self.localSubtitles=EnrichmentTools.sidecars(item.url,extensions:["srt","ass","ssa","vtt","sub"])
+                if !self.localSubtitles.isEmpty { self.metadataStatus="Local subtitles found" }
+                if self.onlineMetadata, !self.tmdbKey.isEmpty,self.cover==nil {
+                    let (movie,year)=EnrichmentTools.titleYear(item.url)
+                    var params=[("query",movie),("include_adult","false"),("language","en-US")]
+                    if let year{params.append(("year",year))}
+                    if let url=EnrichmentTools.url("https://api.themoviedb.org/3/search/movie",params),
+                       let data=try? await EnrichmentTools.json(url,headers:["Authorization":"Bearer "+self.tmdbKey]),
+                       let rows=data["results"] as? [[String:Any]],
+                       let match=rows.first(where:{($0["title"] as? String)?.caseInsensitiveCompare(movie) == .orderedSame}),
+                       let path=match["poster_path"] as? String,path.hasPrefix("/"),let imageURL=URL(string:"https://image.tmdb.org/t/p/w500"+path),
+                       let art=try? await EnrichmentTools.request(imageURL,limit:8*1024*1024),self.current?.id==id,!Task.isCancelled {
+                        self.cover=NSImage(data:art)
+                    }
+                }
+                if self.onlineMetadata,self.autoFindSubtitles,self.localSubtitles.isEmpty,!Task.isCancelled,self.current?.id==id { self.searchSubtitles() }
+                return
+            }
+            if let selection=self.selectedLyrics[id]{self.applySelectedLyrics(selection)}
+            else if !manual,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
+                self.lyrics=EnrichmentTools.lrc(text)
+            }
+            guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
+            let duration=(try? await asset.load(.duration))?.seconds ?? 0
+            let originalTitle=title,originalArtist=performer
+            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration)
+            async let portrait:Void=self.refreshPlayingPortrait(item,artist:originalArtist)
+            if self.lyrics.isEmpty,self.plainLyrics.isEmpty {
+                let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
+                if let row=await EnrichmentTools.findLyrics(title:title,filename:filename,artist:performer,album:album,duration:duration),
+                   self.current?.id==id,!Task.isCancelled {
+                    if self.metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:filename,artist:performer,duration:duration,row:row){
+                        title=pair[0];performer=pair[1];self.rememberSong(item,pair)
+                    }
+                    let synced=EnrichmentTools.lrc(row["syncedLyrics"] as? String ?? "")
+                    let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
+                    self.plainLyrics=row["plainLyrics"] as? String ?? ""
+                    if duration.isFinite,duration>0,actual>0,abs(duration-actual)<=4 {
+                        self.lyrics=synced
+                    }else if self.plainLyrics.isEmpty{
+                        self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")
+                    }
+                }
+            }
+            _ = await artwork
+            _ = await portrait
+            if OMPSongArt.load(id)==nil,!Task.isCancelled,(title != originalTitle || performer != originalArtist){
+                await self.refreshPlayingArtwork(item,title:title,artist:performer,duration:duration)
+            }
+            if self.cover==nil,!Task.isCancelled,self.onlineMetadata,let portrait=await OMPCoverLookup.artistFallback(performer),self.current?.id==id,!Task.isCancelled{self.rememberArtistArtwork(portrait,item)}
+            if self.current?.id==id,!Task.isCancelled{self.metadataStatus=self.lyrics.isEmpty ? (self.plainLyrics.isEmpty ? "No timed lyrics found":""):"Timed lyrics ready"}
+        }
+    }
+    func searchSubtitles(query:String = "") {
+        guard let item=current,item.kind == .video,item.url.isFileURL,onlineMetadata else{metadataStatus="Enable online lookup to find subtitles";return}
+        subtitleTask?.cancel();subtitleChoices=[];metadataStatus="Searching subtitles…"
+        let (defaultTitle,defaultYear)=EnrichmentTools.titleYear(item.url)
+        let entered=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let title=entered.isEmpty ? defaultTitle:entered
+        let year=entered.isEmpty ? defaultYear:nil
+        let lang=subtitleLanguage,key=subtitleKey,token=subtitleToken,backupKey=subdlKey
+        subtitleTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            var collected:[SubtitleChoice]=[]
+            if !key.isEmpty { do {
+                var params=[("query",title),("languages",lang),("order_by","download_count"),("order_direction","desc")]
+                if let year{params.append(("year",year))}
+                guard let url=EnrichmentTools.url("https://api.opensubtitles.com/api/v1/subtitles",params) else{return}
+                var headers=["Api-Key":key,"Accept":"application/json"]
+                if !token.isEmpty{headers["Authorization"]="Bearer "+token}
+                let data=try await EnrichmentTools.json(url,headers:headers)
+                let rows=data["data"] as? [[String:Any]] ?? []
+                let choices=rows.flatMap { row -> [SubtitleChoice] in
+                    guard let a=row["attributes"] as? [String:Any],let files=a["files"] as? [[String:Any]] else{return[]}
+                    return files.compactMap { f in
+                        guard let id=f["file_id"] as? Int else{return nil}
+                        return SubtitleChoice(id:id,name:f["file_name"] as? String ?? "Subtitle",language:a["language"] as? String ?? lang,release:a["release"] as? String ?? "",downloads:a["download_count"] as? Int ?? 0,hearingImpaired:a["hearing_impaired"] as? Bool ?? false)
+                    }
+                }
+                guard self.current?.id==item.id,!Task.isCancelled else{return}
+                collected=choices
+            }catch{if Task.isCancelled{return}}
+            }
+            if !backupKey.isEmpty,!Task.isCancelled {
+                let codes=["vi":"VI","en":"EN","zh":"ZH","ja":"JA","ko":"KO","fr":"FR","de":"DE","es":"ES","ru":"RU","th":"TH","id":"ID","ar":"AR"]
+                var params=[("api_key",backupKey),("film_name",title),("languages",codes[lang] ?? lang.uppercased()),("subs_per_page","20"),("unpack","1"),("client","custom_integration")]
+                if let year{params.append(("year",year))}
+                let episodePattern = #"(?i)S(\d{1,2})E(\d{1,3})"#
+                let file=item.url.deletingPathExtension().lastPathComponent
+                var season:Int?,episode:Int?
+                if let match=try? NSRegularExpression(pattern:episodePattern).firstMatch(in:file,range:NSRange(file.startIndex...,in:file)),
+                   let sr=Range(match.range(at:1),in:file),let er=Range(match.range(at:2),in:file){
+                    season=Int(file[sr]);episode=Int(file[er])
+                }
+                if let season,let episode {params.append(("type","tv"));params.append(("season_number",String(season)));params.append(("episode_number",String(episode)))}
+                else{params.append(("type","movie"))}
+                if let u=EnrichmentTools.url("https://api.subdl.com/api/v1/subtitles",params),
+                   let row=try? await EnrichmentTools.json(u),let results=row["results"] as? [[String:Any]],let first=results.first,
+                   EnrichmentTools.songKey(first["name"] as? String ?? "")==EnrichmentTools.songKey(title),
+                   year==nil || (first["year"] as? NSNumber)?.stringValue==year,
+                   let subs=row["subtitles"] as? [[String:Any]] {
+                    var seen=Set<String>()
+                    for sub in subs {
+                        for file in sub["unpack_files"] as? [[String:Any]] ?? [] {
+                            guard let name=file["name"] as? String,name.lowercased().hasSuffix(".srt"),
+                                  let rel=file["url"] as? String,rel.hasPrefix("/subtitle/"),!rel.contains(".."),seen.insert(rel).inserted,
+                                  let url=URL(string:"https://dl.subdl.com"+rel),url.host=="dl.subdl.com" else{continue}
+                            if let season,let episode {
+                                guard (file["season"] as? Int)==season,(file["episode"] as? Int)==episode else{continue}
+                            }
+                            let language=file["language"] as? String ?? ""
+                            guard language.uppercased()==(codes[lang] ?? lang.uppercased()) else{continue}
+                            collected.append(SubtitleChoice(id:-1-seen.count,name:"[SubDL] "+name,language:language,release:file["release_name"] as? String ?? "",downloads:0,hearingImpaired:file["hi"] as? Bool ?? false,directURL:url))
+                        }
+                    }
+                }
+            }
+            // Documented guest API: no registration or credentials, bounded requests.
+            if collected.isEmpty,!Task.isCancelled,!title.isEmpty,
+               let endpoint=EnrichmentTools.url("https://subtitles.website/strapi/api/search/subtitles",[("title",title),("language",lang),("format","srt")]){
+                if let payload=try? await EnrichmentTools.json(endpoint,timeout:12),
+                   let rows=payload["data"] as? [[String:Any]]{
+                    var ids=Set<String>()
+                    let rawFile=item.url.deletingPathExtension().lastPathComponent
+                    let episodePattern = #"(?i)S\d{1,2}E\d{1,3}"#
+                    let episode=rawFile.range(of:episodePattern,options:.regularExpression).map{String(rawFile[$0]).lowercased()}
+                    for row in rows.prefix(100){
+                        guard let doc=row["id"] as? String,doc.range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil,ids.insert(doc).inserted,
+                              let film=row["film_title"] as? String,EnrichmentTools.songKey(film)==EnrichmentTools.songKey(title),
+                              let language=row["language"] as? [String:Any],let code=language["code"] as? String,code.lowercased()==lang.lowercased(),
+                              (row["format"] as? String)?.lowercased()=="srt" else{continue}
+                        let release=row["release"] as? String ?? film
+                        if let episode,!release.lowercased().contains(episode){continue}
+                        if let year,let range=release.range(of:#"\b(?:19|20)\d{2}\b"#,options:.regularExpression),String(release[range]) != year{continue}
+                        collected.append(SubtitleChoice(id:-100000-ids.count,name:"[Subtitle Search] "+release,language:code,release:release,downloads:row["downloads"] as? Int ?? 0,hearingImpaired:false,guestDocumentID:doc))
+                    }
+                }
+            }
+            guard self.current?.id==item.id,!Task.isCancelled else{return}
+            var seen=Set<Int>();self.subtitleChoices=collected.filter{seen.insert($0.id).inserted}
+            self.metadataStatus="Found \(self.subtitleChoices.count) subtitle versions"
+        }
+    }
+    func attachSubtitle(_ url:URL) {
+        guard current?.kind == .video else{return}
+        var target=url
+        if url.pathExtension.lowercased()=="srt",let data=try? Data(contentsOf:url),
+           let text=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16){
+            let d=UserDefaults.standard
+            if let ass=LibraryTools.styledSRT(text,font:d.string(forKey:"media.cc.font") ?? "Helvetica Neue",size:d.object(forKey:"media.cc.size") as? Int ?? 48,foreground:d.string(forKey:"media.cc.foreground") ?? "FFFFFF",background:d.string(forKey:"media.cc.background") ?? "000000",opacity:d.object(forKey:"media.cc.opacity") as? Int ?? 0,bold:d.bool(forKey:"media.cc.bold")){
+                let file=FileManager.default.temporaryDirectory.appendingPathComponent("omp-style-"+UUID().uuidString+".ass")
+                if (try? Data(ass.utf8).write(to:file,options:.atomic)) != nil{target=file;tempSubtitles.append(file)}
+            }
+        }
+        let code=player.addPlaybackSlave(target,type:.subtitle,enforce:true)
+        if code==0{subtitleSourceURL=url;selectedSubtitle=url.lastPathComponent;metadataStatus="Subtitle loaded";applySubtitleTiming()}
+        else{metadataStatus="VLC could not attach subtitle (\(code))"}
+    }
+    func downloadSubtitle(_ choice:SubtitleChoice) {
+        guard let item=current,onlineMetadata,(choice.guestDocumentID != nil || choice.directURL != nil || !subtitleKey.isEmpty) else{return}
+        subtitleTask?.cancel();metadataStatus="Downloading selected subtitle…"
+        let key=subtitleKey,token=subtitleToken
+        subtitleTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            do {
+                let data:Data
+                if let doc=choice.guestDocumentID {
+                    guard doc.range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil,
+                          let endpoint=URL(string:"https://subtitles.website/strapi/api/search/download/"+doc) else{throw URLError(.badURL)}
+                    let response=try await EnrichmentTools.json(endpoint,timeout:12)
+                    guard let path=response["download_url"] as? String,path.hasPrefix("/uploads/"),!path.contains(".."),
+                          let url=URL(string:"https://subtitles.website/strapi"+path),url.host=="subtitles.website",url.scheme=="https" else{throw URLError(.badURL)}
+                    data=try await EnrichmentTools.request(url,timeout:15)
+                }else if let direct=choice.directURL {
+                    guard direct.scheme=="https",direct.host=="dl.subdl.com" else{throw URLError(.badURL)}
+                    data=try await EnrichmentTools.request(direct)
+                }else{
+                var headers=["Api-Key":key,"Content-Type":"application/json","Accept":"application/json"]
+                if !token.isEmpty{headers["Authorization"]="Bearer "+token}
+                let body=try JSONSerialization.data(withJSONObject:["file_id":choice.id,"sub_format":"srt"])
+                let row=try await EnrichmentTools.json(URL(string:"https://api.opensubtitles.com/api/v1/download")!,headers:headers,body:body)
+                guard let link=row["link"] as? String,let url=URL(string:link),let host=url.host?.lowercased(),host=="opensubtitles.com" || host.hasSuffix(".opensubtitles.com") else{throw URLError(.badURL)}
+                data=try await EnrichmentTools.request(url)
+                }
+                guard let text=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16),
+                      text.range(of:#"\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}"#,options:.regularExpression) != nil else{throw URLError(.cannotDecodeContentData)}
+                guard self.current?.id==item.id,!Task.isCancelled else{return}
+                let out=FileManager.default.temporaryDirectory.appendingPathComponent("omp-"+UUID().uuidString+".srt")
+                try Data(text.utf8).write(to:out,options:.atomic)
+                self.tempSubtitles.append(out);self.attachSubtitle(out)
+                self.selectedSubtitle=choice.name
+            }catch{if !Task.isCancelled,self.current?.id==item.id{self.metadataStatus="Subtitle download: "+error.localizedDescription}}
+        }
+    }
+    func toggle() {
+        guard current != nil else { openFiles(); return }
+        guard current?.kind != .photos else { if slideshowRunning{stopSlideshow()};return }
+        cancelTrackTransition()
+        if endHandled,let current{restartFromBeginning(current);return}
+        if player.isPlaying { userPausedPlayback=true;player.pause() }
+        else if pendingVideo { userPausedPlayback=false;startVideoIfReady() }
+        else if let item=current,item.kind == .video,player.state == .error{load(item)}
+        else { userPausedPlayback=false;audioClockChanged=Date();if current?.kind == .video{videoOutputDeadline=Date().addingTimeInterval(5)};player.play();player.rate = speed }
+    }
+    var canSeek:Bool {duration>0 && player.isSeekable}
+    func seek(_ seconds: Double) {
+        guard canSeek,seconds.isFinite else{return}
+        let target=max(0,min(duration,seconds))
+        audioSeekUntil=Date().addingTimeInterval(2);audioClockPosition=target;audioClockChanged=Date()
+        seekTarget=target;seekDeadline=Date().addingTimeInterval(2);elapsed=target
+        if !effectsEnabled || current?.kind == .music || !player.isPlaying || volume<=0{cancelTrackTransition();cancelSeekFade();commitSeek(target);return}
+        fadeRequested=target
+        if fadePhase != 1 {fadePhase=1;fadeStart=ProcessInfo.processInfo.systemUptime;fadeStartGain=seekGain}
+        if seekFadeTimer==nil{
+            let timer=Timer(timeInterval:0.02,repeats:true){[weak self] _ in self?.tickSeekFade()}
+            seekFadeTimer=timer;RunLoop.main.add(timer,forMode:.common)
+        }
+    }
+    func seekLyric(_ index:Int){
+        guard lyrics.indices.contains(index) else{return}
+        seek(lyrics[index].seconds-lyricOffset)
+    }
+    private func navigationList(_ item:MediaEntry)->[MediaEntry] {
+        if explicitPlaybackList{return playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
+        var seen=Set<String>()
+        let candidates=(library+items).filter{$0.kind==item.kind && isVisibleInLibrary($0) && seen.insert($0.id).inserted}
+        return candidates.contains(where:{$0.id==item.id}) ? candidates : [item]+candidates
+    }
+    // Resolve the actual neighbor once per direction, including shuffle history.
+    func swipeNeighbor(_ direction:Int)->MediaEntry?{
+        guard let current else{return nil}
+        if slideshowRunning,!slideshowRows.isEmpty{
+            let n=slideshowRows.count
+            var i=direction<0 ? (slideshowFrameStarts.last ?? slideshowIndex-1):slideshowIndex+slideshowFrameSpan
+            if i<0 || i>=n{guard slideshowLoop else{return nil};i=i<0 ? n-1:0}
+            return slideshowRows[i].id==current.id ? nil:slideshowRows[i]
+        }
+        let list=navigationList(current)
+        if shuffle{
+            if direction<0,let prior=playedBack.last{return prior.id==current.id ? nil:prior}
+            if direction>0{
+                let forward=playedForward.last
+                let item=(mixedPlaylist || forward?.kind==current.kind ? forward:nil) ?? LibraryTools.shuffleCandidates(list,current:current,mixed:mixedPlaylist).randomElement()
+                return item?.id==current.id ? nil:item
+            }
+        }
+        guard let index=list.firstIndex(where:{$0.id==current.id}) else{return nil}
+        let i=index+direction
+        if list.indices.contains(i){return list[i]}
+        if repeatMode == .all,list.count>1{return direction<0 ? list.last:list.first}
+        return nil
+    }
+    func musicSwipeWarmupCandidates()->[MediaEntry]{
+        guard let current,current.kind == .music,!shuffle else{return []}
+        return [-1,1].compactMap{swipeNeighbor($0)}.filter{$0.kind == .music && $0.url.isFileURL}
+    }
+    func pauseSlideshowForSwipe(){if slideshowRunning{slideshowTimer?.invalidate();slideshowTimer=nil}}
+    func resumeSlideshowAfterSwipe(){if slideshowRunning{armSlideshow()}}
+    func commitMediaSwipe(_ item:MediaEntry,direction:Int){
+        guard let current,item.id != current.id,isVisibleInLibrary(item) else{resumeSlideshowAfterSwipe();return}
+        if slideshowRunning{stepSlideshow(direction);return}
+        if shuffle{
+            if direction>0{
+                if playedForward.last?.id==item.id{_ = playedForward.popLast()}
+                else{playedForward.removeAll()}
+                playedBack.append(current)
+            }else if playedBack.last?.id==item.id{
+                _ = playedBack.popLast();playedForward.append(current)
+            }
+        }
+        enqueue([item]);load(item)
+    }
+    func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
+    private func next(automatic:Bool) {
+        guard let current else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
+        let list=navigationList(current)
+        if automatic && repeatMode == .one{restartFromBeginning(current);return}
+        if shuffle {
+            let candidates=LibraryTools.shuffleCandidates(list,current:current,mixed:mixedPlaylist)
+            let forward=playedForward.popLast()
+            if let target=(mixedPlaylist || forward?.kind==current.kind ? forward:nil) ?? candidates.randomElement(){playedBack.append(current);enqueue([target]);if automatic{load(target)}else{transitionTrack(target)}}
+            else if repeatMode == .all{restartFromBeginning(current)}
+            return
+        }
+        if let target=LibraryTools.nextEntry(list,current:current,repeatMode:repeatMode,automatic:automatic,mixed:mixedPlaylist){
+            enqueue([target]);if automatic{if target.id==current.id{restartFromBeginning(target)}else{load(target)}}else{transitionTrack(target)}
+        }
+    }
+    func previous() {
+        if slideshowRunning{stepSlideshow(-1);return}
+        guard let current else{return}
+        let list=navigationList(current)
+        if shuffle,let prior=playedBack.popLast(){playedForward.append(current);transitionTrack(prior);return}
+        if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
+        else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
+    }
+    func stop() { disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();seekTarget=nil;saveProgress();pendingResume=nil;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+}
+
+final class PlayerSystemControls: NSObject {
+    weak var state:PlayerState?
+    private var items:[NSStatusItem]=[]
+    private var lastTrackID:String?
+    private var lastIcons:[String]=[]
+    private var titleVisible=false
+    private var transitionID=UUID()
+    private let normalWidth:CGFloat=28
+    private var remoteTargets:[(MPRemoteCommand,Any)]=[]
+    private var nowPlayingKey=""
+    private var lastNowPlayingTime=0.0
+    private var lastNowPlayingRate = -1.0
+    func bind(_ state:PlayerState){self.state=state;bindMediaCommands()}
+
+    // macOS Touch Bar / Control Center / media keys use the same public
+    // MediaPlayer command center. Never install a global keyboard event tap.
+    private func bindMediaCommands(){
+        guard remoteTargets.isEmpty else{return}
+        let center=MPRemoteCommandCenter.shared()
+        func register(_ command:MPRemoteCommand,_ action:@escaping(PlayerState,MPRemoteCommandEvent)->Void){
+            let target=command.addTarget{[weak self] event in
+                guard self?.state != nil else{return .noSuchContent}
+                DispatchQueue.main.async{[weak self] in
+                    guard let state=self?.state else{return}
+                    action(state,event);state.syncSystemControls()
+                }
+                return .success
+            }
+            remoteTargets.append((command,target))
+        }
+        register(center.playCommand){state,_ in
+            if state.current?.kind == .photos{if !state.photoMusicPlaying{state.togglePhotoMusic()}}
+            else if !state.player.isPlaying{state.toggle()}
+        }
+        register(center.pauseCommand){state,_ in
+            if state.current?.kind == .photos{if state.photoMusicPlaying{state.togglePhotoMusic()}}
+            else if state.player.isPlaying{state.toggle()}
+        }
+        register(center.togglePlayPauseCommand){state,_ in
+            if state.current?.kind == .photos{state.togglePhotoMusic()}else{state.toggle()}
+        }
+        register(center.nextTrackCommand){state,_ in
+            if state.current?.kind == .photos{state.nextPhotoMusic()}else{state.next()}
+        }
+        register(center.previousTrackCommand){state,_ in
+            if state.current?.kind == .photos{state.previousPhotoMusic()}else{state.previous()}
+        }
+        register(center.changePlaybackPositionCommand){state,event in
+            guard let e=event as? MPChangePlaybackPositionCommandEvent,state.current?.kind != .photos else{return}
+            state.seek(e.positionTime)
+        }
+        register(center.stopCommand){state,_ in state.stop()}
+    }
+    private func updateNowPlaying(_ state:PlayerState){
+        let photos=state.current?.kind == .photos
+        let item=photos ? state.photoMusic:state.current
+        let center=MPRemoteCommandCenter.shared()
+        let info=MPNowPlayingInfoCenter.default()
+        let active=item != nil
+        for command in [center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.nextTrackCommand,center.previousTrackCommand,center.stopCommand]{command.isEnabled=active}
+        center.changePlaybackPositionCommand.isEnabled=active && !photos && state.canSeek
+        guard let item else{
+            if !nowPlayingKey.isEmpty{info.nowPlayingInfo=nil;info.playbackState = .stopped}
+            nowPlayingKey="";lastNowPlayingRate = -1
+            return
+        }
+        let title=state.songDisplay(item)
+        let artist=state.songArtist(item)
+        let rate=(photos ? state.photoMusicPlaying:state.player.isPlaying) ? Double(state.speed):0
+        let time=max(0,Double(state.player.time.intValue)/1000)
+        let length=photos ? max(0,Double(state.player.media?.length.intValue ?? 0)/1000):state.duration
+        let revision=state.artworkRevision(item.id)
+        let key="\(item.id)|\(title)|\(artist)|\(revision)|\(length)"
+        let changed=key != nowPlayingKey
+        guard changed || rate != lastNowPlayingRate || abs(time-lastNowPlayingTime)>0.85 else{return}
+        var data=changed ? [:]:(info.nowPlayingInfo ?? [:])
+        data[MPMediaItemPropertyTitle]=title
+        data[MPMediaItemPropertyArtist]=artist
+        data[MPMediaItemPropertyPlaybackDuration]=length
+        data[MPNowPlayingInfoPropertyElapsedPlaybackTime]=time
+        data[MPNowPlayingInfoPropertyPlaybackRate]=rate
+        data[MPNowPlayingInfoPropertyDefaultPlaybackRate]=Double(state.speed)
+        data[MPNowPlayingInfoPropertyMediaType]=MPNowPlayingInfoMediaType.audio.rawValue
+        if changed,let image=photos ? OMPSongArt.load(item.id):state.cover{
+            data[MPMediaItemPropertyArtwork]=MPMediaItemArtwork(boundsSize:image.size){_ in image}
+        }
+        info.nowPlayingInfo=data
+        info.playbackState=rate>0 ? .playing:.paused
+        nowPlayingKey=key;lastNowPlayingTime=time;lastNowPlayingRate=rate
+    }
+
+    private var animated:Bool{state?.effectsEnabled != false && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
+    private func pulse(_ sender:NSStatusBarButton){
+        guard animated else{sender.alphaValue=1;return}
+        sender.alphaValue=0.42
+        NSAnimationContext.runAnimationGroup{context in context.duration=0.20;sender.animator().alphaValue=1}
+    }
+    // Each icon has its own native status item. Never nest NSButtons inside a
+    // status-bar button: AppKit can route their mouse events to the host.
+    @objc private func prev(_ sender:NSStatusBarButton){
+        guard items.first?.button === sender else{return}
+        if titleVisible{restoreControls(immediate:true)}
+        pulse(sender)
+        if state?.current?.kind == .photos{state?.previousPhotoMusic()}else{state?.previous()}
+    }
+    @objc private func toggle(_ sender:NSStatusBarButton){
+        guard items.count==3,items[1].button === sender else{return}
+        if titleVisible{restoreControls(immediate:true);return}
+        pulse(sender)
+        if state?.current?.kind == .photos{state?.togglePhotoMusic()}else{state?.toggle()}
+    }
+    @objc private func next(_ sender:NSStatusBarButton){
+        guard items.last?.button === sender else{return}
+        if titleVisible{restoreControls(immediate:true)}
+        pulse(sender)
+        if state?.current?.kind == .photos{state?.nextPhotoMusic()}else{state?.next()}
+    }
+    private func createItems(){
+        // NSStatusBar inserts new items to the left; insert right-to-left.
+        for action in [#selector(next(_:)),#selector(toggle(_:)),#selector(prev(_:))]{
+            let item=NSStatusBar.system.statusItem(withLength:normalWidth)
+            item.button?.target=self
+            item.button?.action=action
+            item.button?.sendAction(on:[.leftMouseUp])
+            item.button?.imagePosition = .imageOnly
+            items.insert(item,at:0)
+        }
+        lastIcons=[]
+    }
+    private func removeItems(){
+        transitionID=UUID();titleVisible=false;lastTrackID=nil;lastIcons=[]
+        items.forEach{NSStatusBar.system.removeStatusItem($0)};items=[]
+    }
+    private func fade(_ buttons:[NSStatusBarButton],to alpha:CGFloat,duration:Double,completion:@escaping()->Void={}){
+        NSAnimationContext.runAnimationGroup({context in
+            context.duration=animated ? duration:0
+            for button in buttons{button.animator().alphaValue=alpha}
+        },completionHandler:completion)
+    }
+    private func showTitle(_ title:String){
+        guard items.count==3,!title.isEmpty,let center=items[1].button else{return}
+        let token=UUID();transitionID=token;titleVisible=true
+        let font=NSFont.systemFont(ofSize:12,weight:.medium)
+        let measured=(title as NSString).size(withAttributes:[.font:font]).width
+        let width=max(84,min(240,ceil(measured)+18))
+        let sides=[items[0],items[2]]
+        let oldButtons=items.compactMap(\.button)
+        fade(oldButtons,to:0,duration:0.12){[weak self] in
+            guard let self,self.transitionID==token,self.items.count==3 else{return}
+            // Keep the native items and their ordering, only collapse the sides.
+            for item in sides{item.button?.isEnabled=false;item.length=0}
+            self.items[1].length=width
+            center.image=nil;center.imagePosition = .noImage
+            center.font=font;center.title=title;center.toolTip=title
+            center.setAccessibilityLabel(title)
+            self.fade([center],to:1,duration:0.16)
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.75){[weak self] in
+                guard let self,self.transitionID==token else{return}
+                self.restoreControls()
+            }
+        }
+    }
+    private func restoreControls(immediate:Bool=false){
+        guard titleVisible,items.count==3,let center=items[1].button else{return}
+        let token=UUID();transitionID=token
+        let restore:()->Void = {[weak self] in
+            guard let self,self.transitionID==token,self.items.count==3 else{return}
+            self.titleVisible=false
+            center.title="";center.imagePosition = .imageOnly
+            for item in self.items{item.length=self.normalWidth}
+            self.lastIcons=[]
+            if let state=self.state{self.update(state)}
+            let buttons=self.items.compactMap(\.button)
+            if immediate{buttons.forEach{$0.alphaValue=1}}
+            else{self.fade(buttons,to:1,duration:0.16)}
+        }
+        if immediate{restore()}
+        else{fade([center],to:0,duration:0.14,completion:restore)}
+    }
+    func update(_ state:PlayerState){
+        updateNowPlaying(state)
+        let photoMode=state.current?.kind == .photos
+        let active=state.current != nil && (!photoMode || state.photoMusic != nil)
+        let audioPlaying=photoMode ? state.photoMusicPlaying:state.playing
+        guard state.quickControls else{if !items.isEmpty{removeItems()};return}
+        if items.isEmpty{createItems()}
+        guard items.count==3 else{return}
+        let icons=["backward.end.fill",audioPlaying ? "pause.fill":"play.fill","forward.end.fill"]
+        let labels=["Previous","Play / Pause","Next"]
+        if !titleVisible{
+            if icons != lastIcons{
+                for (i,item) in items.enumerated(){
+                    let image=NSImage(systemSymbolName:icons[i],accessibilityDescription:I18n.text(labels[i]));image?.isTemplate=true
+                    item.button?.image=image
+                }
+                lastIcons=icons
+            }
+            for (i,item) in items.enumerated(){
+                item.button?.toolTip=I18n.text(labels[i]);item.button?.setAccessibilityLabel(I18n.text(labels[i]))
+                item.button?.isEnabled=active
+            }
+        }
+        let song=photoMode ? state.photoMusic:(state.current?.kind == .music ? state.current:nil)
+        let id=song?.id
+        if id != lastTrackID{
+            let previous=lastTrackID;lastTrackID=id
+            if let song,previous != nil{showTitle(state.songDisplay(song))}
+            else if id==nil{restoreControls(immediate:true)}
+        }
+    }
+    deinit{for (command,target) in remoteTargets{command.removeTarget(target)};items.forEach{NSStatusBar.system.removeStatusItem($0)}}
+}
+// The monitor observes only events inside the media viewport, without
+// installing a hit-testing overlay over the native VLC view or the controls.
+// The live player and swipe pages use the same artwork geometry and fallback.
+private struct OMPAlbumArtwork:View{
+    let size:CGFloat
+    let cover:NSImage?
+    let accent:Color
+    let panel:Color
+    var record=false
+    var spectrum:AnyView?=nil
+    private var sleeve:some View{
+        ZStack{
+            RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            if let cover{
+                Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
+            }else{
+                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
+                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+            }
+        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
+            .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
+    }
+    var body:some View{
+        if record{
+            ZStack(alignment:.leading){
+                ZStack{
+                    Circle().fill(LinearGradient(colors:[Color(white:0.19),Color(white:0.055),Color(white:0.15)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    ForEach(0..<9){i in Circle().strokeBorder(Color.white.opacity(0.045),lineWidth:1).padding(CGFloat(i+2)*size*0.035)}
+                    Circle().fill(panel).frame(width:size*0.24,height:size*0.24)
+                    Circle().fill(Color(white:0.12)).frame(width:size*0.025,height:size*0.025)
+                }.frame(width:size*0.91,height:size*0.91)
+                    .overlay{if let spectrum{spectrum.frame(width:size*1.13,height:size*1.13)}}
+                    .offset(x:size*0.20)
+                sleeve.shadow(color:.black.opacity(0.23),radius:10,x:0,y:5)
+            }.frame(width:size*(spectrum == nil ? 1.12:1.24),height:size,alignment:.leading).accessibilityHidden(true)
+        }else{sleeve}
+    }
+}
+private struct OMPSwipePreview:View{
+    let item:MediaEntry
+    let accent:Color
+    let title:String
+    let artist:String
+    var photoBackground:Color = .black
+    var photoInset:CGFloat = 0
+    var photoRadius:CGFloat = 0
+    var initialImage:NSImage? = nil
+    var musicSize:CGFloat? = nil
+    var musicCompact=false
+    var musicPanel:Color = .black
+    var favorite=false
+    @OMPState private var image:NSImage?
+    var body:some View{
+        GeometryReader{geo in
+            ZStack{
+                if item.kind == .photos{photoBackground}else if item.kind == .music{Color.clear}else{Color.black}
+                if item.kind == .music{
+                    let side=musicSize ?? min(geo.size.width*0.62,geo.size.height*0.57)
+                    VStack(spacing:musicCompact ? 6:12){
+                        OMPAlbumArtwork(size:side,cover:initialImage ?? image,accent:accent,panel:musicPanel,record:true)
+                        Text(title).font(.system(size:musicCompact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                        Text(artist.isEmpty ? " ":artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing:7){ForEach([favorite ? "heart.fill":"heart","list.bullet","pencil"],id:\.self){glyph in Image(systemName:glyph).font(.system(size:17,weight:.medium)).frame(width:40,height:40)}}
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                }else if let image=initialImage ?? image{
+                    Image(nsImage:image).resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius:item.kind == .photos ? photoRadius:0))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .padding(item.kind == .photos ? photoInset:0)
+                }else{
+                    VStack(spacing:10){
+                        Image(systemName:item.kind.icon).font(.system(size:42)).foregroundStyle(accent)
+                        Text(title).font(.headline).lineLimit(2)
+                    }.foregroundStyle(.white)
+                }
+            }
+        }.task(id:item.id){
+            guard initialImage==nil else{return}
+            image=OMPMediaThumbnail.cached(item.id)
+            if item.kind == .music,image==nil{
+                let prepared=await OMPMediaThumbnail.prepare(item)
+                if !Task.isCancelled{image=prepared.0}
+            }
+            if item.kind == .photos,item.url.isFileURL{
+                let url=item.url
+                let decoded=await Task.detached(priority:.userInitiated){()->CGImage? in
+                    guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+                    let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1600,kCGImageSourceShouldCacheImmediately:true]
+                    return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
+                }.value
+                if !Task.isCancelled,let decoded{image=NSImage(cgImage:decoded,size:.zero)}
+            }
+        }
+    }
+}
+private struct OMPViewportGestureProbe:NSViewRepresentable{
+    let enabled:Bool
+    let handle:(NSEvent,CGSize,CGPoint)->Bool
+    final class Coordinator{
+        weak var view:NSView?
+        var enabled=false
+        var handle:((NSEvent,CGSize,CGPoint)->Bool)?
+        var monitor:Any?
+        func detach(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
+        deinit{detach()}
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->NSView{
+        let view=NSView(frame:.zero),c=context.coordinator
+        c.view=view;c.enabled=enabled;c.handle=handle
+        c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
+            guard let c,c.enabled,let view=c.view,let window=view.window,
+                  event.window === window,window.isKeyWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  !view.isHiddenOrHasHiddenAncestor,view.bounds.width>0,view.bounds.height>0 else{return event}
+            let p=view.convert(event.locationInWindow,from:nil)
+            guard view.bounds.contains(p) else{return event}
+            let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
+            return c.handle?(event,view.bounds.size,anchor)==true ? nil:event
+        }
+        return view
+    }
+    func updateNSView(_ view:NSView,context:Context){context.coordinator.enabled=enabled;context.coordinator.handle=handle}
+    static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.detach()}
+}
+final class OMPVideoHost: NSView {
+    let native = VLCVideoView(frame:.zero)
+    var sizingMode="fit"
+    var nativeOutput=true
+    weak var sizingPlayer:VLCMediaPlayer?
+    private var lastSizing=""
+    private var viewportTransform=OMPViewportTransform()
+    private var viewportKey=""
+    func setViewportTransform(_ value:OMPViewportTransform){
+        if viewportTransform != value{viewportTransform=value;viewportKey=""}
+        applyViewportTransform()
+    }
+    private func applyViewportTransform(){
+        guard let layer,bounds.width>0,bounds.height>0 else{return}
+        let size=sizingPlayer?.videoSize ?? .zero
+        let key="\(viewportTransform)|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)"
+        guard key != viewportKey else{return};viewportKey=key
+        var value=viewportTransform
+        let w=Double(bounds.width),h=Double(bounds.height)
+        let fitted=OMPViewportTransform.fittedSize(width:Double(size.width),height:Double(size.height),viewportWidth:w,viewportHeight:h,mode:sizingMode)
+        value.constrain(width:fitted.0,height:fitted.1,viewportWidth:w,viewportHeight:h)
+        let fit=value.degrees==0 ? 1:value.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:w,viewportHeight:h)
+        let scale=CGFloat(value.zoom*fit)
+        let angle=CGFloat(value.radians)*(isFlipped ? 1:-1)
+        let transform=CGAffineTransform(translationX:CGFloat(value.x),y:CGFloat(value.y)*(isFlipped ? 1:-1)).rotated(by:angle).scaledBy(x:scale,y:scale)
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        layer.setAffineTransform(transform)
+        CATransaction.commit()
+    }
+    func invalidateSizing(){lastSizing="";needsLayout=true;applySizingIfNeeded()}
+    override func layout(){super.layout();applySizingIfNeeded();applyViewportTransform()}
+    func applySizingIfNeeded(){
+        guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
+        let key=sizingMode+"|"+String(Int(bounds.width))+":"+String(Int(bounds.height))+"|"+String(nativeOutput)+"|"+String(player.hasVideoOut)+"|"+String(describing:player.media)
+        guard key != lastSizing else{return};lastSizing=key
+        frames.applySizing(sizingMode,player:player,width:Double(bounds.width),height:Double(bounds.height),native:nativeOutput)
+    }
+    let frames: OMPFrameView
+    init(frames:OMPFrameView) {
+        self.frames=frames
+        super.init(frame:.zero)
+        wantsLayer=true
+        for view in [native as NSView,frames as NSView] {
+            view.frame=bounds
+            view.autoresizingMask=[.width,.height]
+            addSubview(view)
+        }
+    }
+    required init?(coder:NSCoder) { fatalError("init(coder:) is not supported") }
+}
+final class OMPVideoContainer:NSView{
+    let host:OMPVideoHost
+    init(host:OMPVideoHost,attach:Bool){
+        self.host=host
+        super.init(frame:.zero)
+        wantsLayer=true;layer?.backgroundColor=NSColor.black.cgColor;layer?.masksToBounds=true
+        if attach{restoreHost()}
+    }
+    func restoreHost(){
+        if host.superview !== self{
+            host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
+            host.frame=bounds;host.autoresizingMask=[.width,.height];addSubview(host)
+        }
+        needsLayout=true;layoutSubtreeIfNeeded()
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+}
+struct NativeVideo: NSViewRepresentable {
+    @ObservedObject var state: PlayerState
+    var sizingMode="fit"
+    var viewport=OMPViewportTransform()
+    func makeNSView(context:Context)->OMPVideoContainer {
+        let host=state.videoHost ?? OMPVideoHost(frames:state.frameOutput)
+        state.videoHost=host
+        let container=OMPVideoContainer(host:host,attach:!state.videoHostInPiP)
+        state.mainVideoContainer=container
+        state.nativeDrawable=host.native
+        updateNSView(container,context:context)
+        return container
+    }
+    func updateNSView(_ container:OMPVideoContainer,context:Context) {
+        guard state.mainVideoContainer === container else{return}
+        let host=container.host
+        if !state.videoHostInPiP{container.restoreHost()}
+        host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput;host.applySizingIfNeeded()
+        host.native.isHidden=state.useFrameOutput
+        host.frames.isHidden = !state.useFrameOutput
+        if !state.videoHostInPiP{host.setViewportTransform(viewport)}
+        DispatchQueue.main.async{[weak host] in
+            guard let host,state.videoHost === host else{return}
+            state.reconnectVideoSurface(host)
+        }
+    }
+}
+private final class OMPBorderlessPiPPanel:NSPanel{
+    override var canBecomeKey:Bool{true}
+    override var canBecomeMain:Bool{false}
+}
+private final class OMPPiPRoot:NSView{
+    weak var controls:NSView?
+    override func hitTest(_ point:NSPoint)->NSView?{
+        guard let hit=super.hitTest(point) else{return nil}
+        if let controls,!controls.isHidden,(hit === controls || hit.isDescendant(of:controls)){return hit}
+        return self
+    }
+    override func mouseDown(with event:NSEvent){
+        guard let window else{return}
+        if event.clickCount==2{
+            let name=Notification.Name("OMPReturnFromPiP")
+            NotificationCenter.default.post(name:name,object:window)
+        }else{window.performDrag(with:event)}
+    }
+}
+private struct OMPPiPControls:View{
+    @ObservedObject var state:PlayerState
+    let restore:()->Void
+    var body:some View{
+        HStack(spacing:9){
+            Button(action:restore){Image(systemName:"xmark")}.help(I18n.text("Return to player"))
+            Button{state.previous()}label:{Image(systemName:"backward.end.fill")}
+            Button{state.toggle()}label:{Image(systemName:state.playing ? "pause.fill":"play.fill")}
+            Button{state.next()}label:{Image(systemName:"forward.end.fill")}
+            if state.canSeek{
+                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration))
+            }else{Spacer(minLength:2)}
+            Button{state.volume=state.volume==0 ? 0.8:0}label:{Image(systemName:state.volume==0 ? "speaker.slash":"speaker.wave.2")}
+            Button(action:restore){Image(systemName:"pip.exit")}.help(I18n.text("Return to player"))
+        }.buttonStyle(.borderless).font(.system(size:17,weight:.medium)).foregroundStyle(.white).padding(.horizontal,10)
+            .frame(height:38).background(Color.black.opacity(0.72))
+    }
+}
+private final class OMPPiPController:NSObject,NSWindowDelegate{
+    private var panel:NSPanel?
+    private weak var parent:NSView?
+    private weak var host:OMPVideoHost?
+    private weak var state:PlayerState?
+    private weak var mainWindow:NSWindow?
+    private var closing=false
+    private var bringMainForward=false
+    private var onClose:(()->Void)?
+    private var hoverTimer:Timer?
+    private var returnObserver:NSObjectProtocol?
+    private weak var controls:NSView?
+    var active:Bool{panel != nil}
+    func open(state:PlayerState,window:NSWindow?,onClose:@escaping()->Void)->Bool{
+        guard panel==nil,let host=state.videoHost,let parent=host.superview,host.window != nil,
+              let screen=window?.screen ?? NSScreen.main else{return false}
+        self.parent=parent;self.host=host;self.onClose=onClose
+        self.state=state;self.mainWindow=window;closing=false;bringMainForward=false
+        state.videoHostInPiP=true
+        let size=state.player.videoSize
+        let aspect=size.width>0 && size.height>0 ? max(0.5,min(2.4,size.width/size.height)):16.0/9.0
+        let available=screen.visibleFrame
+        let width=min(CGFloat(420),available.width*0.42)
+        let height=min(width/aspect,available.height*0.55)
+        let frame=NSRect(x:available.maxX-width-20,y:available.minY+20,width:width,height:height)
+        let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.resizable,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
+        floating.title=I18n.text("Picture in picture")
+        floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=true
+        floating.contentAspectRatio=NSSize(width:aspect,height:1)
+        floating.isReleasedWhenClosed=false;floating.hidesOnDeactivate=false;floating.isFloatingPanel=true
+        floating.level = .floating;floating.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        floating.minSize=NSSize(width:240,height:100);floating.backgroundColor = .clear
+        floating.delegate=self
+        let root=OMPPiPRoot(frame:NSRect(origin:.zero,size:frame.size))
+        root.wantsLayer=true;root.layer?.backgroundColor=NSColor.black.cgColor
+        root.layer?.cornerRadius=12;root.layer?.masksToBounds=true
+        floating.contentView=root
+        host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=false
+        root.addSubview(host)
+        let controls=NSHostingView(rootView:OMPPiPControls(state:state,restore:{[weak self] in self?.close(returnToMain:true)}))
+        controls.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(controls)
+        root.controls=controls;self.controls=controls;controls.isHidden=true
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo:root.topAnchor),host.leadingAnchor.constraint(equalTo:root.leadingAnchor),host.trailingAnchor.constraint(equalTo:root.trailingAnchor),
+            host.bottomAnchor.constraint(equalTo:root.bottomAnchor),
+            controls.leadingAnchor.constraint(equalTo:root.leadingAnchor),controls.trailingAnchor.constraint(equalTo:root.trailingAnchor),controls.bottomAnchor.constraint(equalTo:root.bottomAnchor),controls.heightAnchor.constraint(equalToConstant:38)
+        ])
+        panel=floating
+        returnObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPReturnFromPiP"),object:floating,queue:.main){[weak self] _ in self?.close(returnToMain:true)}
+        let hover=Timer(timeInterval:0.15,repeats:true){[weak self] _ in
+            guard let self,let panel=self.panel,let controls=self.controls else{return}
+            let inside=panel.frame.contains(NSEvent.mouseLocation)
+            if controls.isHidden==inside{controls.isHidden = !inside}
+        }
+        hoverTimer=hover;RunLoop.main.add(hover,forMode:.common)
+        floating.orderFrontRegardless()
+        host.needsLayout=true
+        state.reconnectVideoSurface(host)
+        return true
+    }
+    func close(returnToMain:Bool=false){
+        guard let panel,!closing else{return}
+        bringMainForward=returnToMain
+        // Restore before the PiP NSWindow destroys its rendering surface.
+        finishClose(panel)
+        panel.close()
+    }
+    func windowWillClose(_ notification:Notification){
+        guard let window=notification.object as? NSPanel,window === panel else{return}
+        finishClose(window)
+    }
+    private func finishClose(_ window:NSPanel){
+        guard !closing else{return};closing=true
+        hoverTimer?.invalidate();hoverTimer=nil
+        if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
+        let owner=state,video=host,main=mainWindow
+        owner?.videoHostInPiP=false
+        if let video{
+            if let container=owner?.mainVideoContainer{container.restoreHost()}
+            else if let parent{
+                video.removeFromSuperview();video.translatesAutoresizingMaskIntoConstraints=true
+                video.frame=parent.bounds;video.autoresizingMask=[.width,.height];parent.addSubview(video)
+            }
+        }
+        if bringMainForward,let main{
+            if main.isMiniaturized{main.deminiaturize(nil)}
+            NSApp.activate(ignoringOtherApps:true);main.makeKeyAndOrderFront(nil)
+        }
+        controls=nil;window.delegate=nil;panel=nil;host=nil;parent=nil;state=nil;mainWindow=nil
+        let callback=onClose;onClose=nil;callback?()
+        if let owner,let video{
+            DispatchQueue.main.async{[weak owner,weak video] in
+                guard let owner,let video,!owner.videoHostInPiP,owner.videoHost === video else{return}
+                owner.mainVideoContainer?.restoreHost()
+                owner.reconnectVideoSurface(video,afterWindowMove:true)
+            }
+        }
+        closing=false
+    }
+}
+
+// Window-scoped keyboard routing, without intercepting typing or modal dialogs.
+struct PlayerKeyboardBridge: NSViewRepresentable {
+    var handler: (NSEvent) -> Bool
+    final class Coordinator {
+        weak var view: NSView?
+        var handler: ((NSEvent)->Bool)?
+        var monitor: Any?
+        var scrollMonitor:Any?
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            if let scrollMonitor{NSEvent.removeMonitor(scrollMonitor)}
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame:.zero)
+        let c = context.coordinator
+        c.view = view
+        c.handler = handler
+        c.scrollMonitor=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel){[weak c] event in
+            if let window=c?.view?.window,event.window === window{OMPScrollActivity.mark()}
+            return event
+        }
+        c.monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak c] event in
+            guard let c, let window = c.view?.window, event.window === window, window.isKeyWindow,
+                  window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+            if window.firstResponder is NSTextView || window.firstResponder is NSTextField { return event }
+            return c.handler?(event) == true ? nil : event
+        }
+        return view
+    }
+    func updateNSView(_ view:NSView, context:Context) { context.coordinator.handler = handler }
+    static func dismantleNSView(_ view:NSView, coordinator:Coordinator) {
+        if let monitor=coordinator.monitor { NSEvent.removeMonitor(monitor); coordinator.monitor=nil }
+        if let monitor=coordinator.scrollMonitor{NSEvent.removeMonitor(monitor);coordinator.scrollMonitor=nil}
+    }
+}
+// Keep the native scroller's interaction and accessibility while drawing a quiet 3pt thumb.
+private final class OMPThinScroller: NSScroller {
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+    override func drawKnob() {
+        let r=rect(for:.knob)
+        guard r.height>0,r.width>0 else{return}
+        let w=min(3,r.width)
+        let thumb=NSRect(x:r.midX-w/2,y:r.minY+1,width:w,height:max(1,r.height-2))
+        NSColor.labelColor.withAlphaComponent(0.42).setFill()
+        NSBezierPath(roundedRect:thumb,xRadius:w/2,yRadius:w/2).fill()
+    }
+}
+private struct OMPThinScrollProbe: NSViewRepresentable {
+    final class Probe: NSView {
+        private weak var configured: NSScrollView?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configureSoon()
+        }
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            configureSoon()
+        }
+        private func configureSoon() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self,let scroll=self.enclosingScrollView,
+                      scroll !== self.configured,scroll.hasVerticalScroller,
+                      let old=scroll.verticalScroller else{return}
+                self.configured=scroll
+                scroll.scrollerStyle = .overlay
+                if scroll.verticalScroller is OMPThinScroller{return}
+                let thin=OMPThinScroller(frame:old.frame)
+                thin.scrollerStyle = .overlay
+                thin.controlSize = .mini
+                thin.knobStyle=old.knobStyle
+                thin.target=old.target;thin.action=old.action
+                thin.doubleValue=old.doubleValue;thin.knobProportion=old.knobProportion
+                scroll.verticalScroller=thin
+            }
+        }
+    }
+    func makeNSView(context:Context)->Probe{Probe(frame:.zero)}
+    func updateNSView(_ view:Probe,context:Context){}
+}
+private extension View {
+    @ViewBuilder func ompThinScrollIndicator(enabled:Bool=true)->some View {
+        if enabled{background(OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false))}
+        else{self}
+    }
+}
+// A common optical grid, not an SF Symbol point-size approximation.
+private struct OMPTransportGlyph:Shape{
+    let name:String
+    static let names:Set<String>=["captions.bubble","aspectratio","pip.enter","pip.exit","ellipsis.circle","rectangle.split.1x2","rectangle","arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left"]
+    func path(in rect:CGRect)->Path{
+        var p=Path()
+        func line(_ points:[CGPoint]){
+            guard let first=points.first else{return};p.move(to:first)
+            for point in points.dropFirst(){p.addLine(to:point)}
+        }
+        func pt(_ x:CGFloat,_ y:CGFloat)->CGPoint{CGPoint(x:x,y:y)}
+        func box(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat,_ r:CGFloat=2){
+            p.addRoundedRect(in:CGRect(x:x,y:y,width:w,height:h),cornerSize:CGSize(width:r,height:r))
+        }
+        switch name{
+        case "captions.bubble":
+            box(2,3,20,18)
+            for x:CGFloat in [5,13]{
+                line([pt(x+5,9),pt(x+1,9),pt(x,10),pt(x,14),pt(x+1,15),pt(x+5,15)])
+            }
+        case "aspectratio":
+            box(2,3,20,18)
+            line([pt(5,10),pt(5,6),pt(10,6)])
+            line([pt(14,18),pt(19,18),pt(19,14)])
+        case "pip.enter","pip.exit":
+            box(2,3,20,18)
+            box(11,12,8,6,1)
+            if name=="pip.enter"{line([pt(5,6),pt(9,10),pt(9,6)]);line([pt(5,10),pt(9,10)])}
+            else{line([pt(10,11),pt(5,6),pt(5,10)]);line([pt(5,6),pt(9,6)])}
+        case "ellipsis.circle":
+            p.addEllipse(in:CGRect(x:2,y:2,width:20,height:20))
+            for x:CGFloat in [7,12,17]{p.addEllipse(in:CGRect(x:x-0.5,y:11.5,width:1,height:1))}
+        case "rectangle.split.1x2","rectangle":
+            box(2,3,20,18)
+            if name=="rectangle.split.1x2"{line([pt(2,12),pt(22,12)])}
+        case "arrow.up.left.and.arrow.down.right":
+            line([pt(10,10),pt(3,3),pt(3,9)])
+            line([pt(3,3),pt(9,3)])
+            line([pt(14,14),pt(21,21),pt(21,15)])
+            line([pt(21,21),pt(15,21)])
+        case "arrow.down.right.and.arrow.up.left":
+            line([pt(3,3),pt(10,10),pt(10,4)])
+            line([pt(10,10),pt(4,10)])
+            line([pt(21,21),pt(14,14),pt(14,20)])
+            line([pt(14,14),pt(20,14)])
+        default:break
+        }
+        let scale=min(rect.width,rect.height)/24
+        return p.applying(CGAffineTransform(scaleX:scale,y:scale)).offsetBy(dx:rect.midX-12*scale,dy:rect.midY-12*scale)
+    }
+}
+private struct OMPTransportSymbol:View{
+    let name:String
+    var body:some View{
+        Group{
+            if OMPTransportGlyph.names.contains(name){
+                OMPTransportGlyph(name:name).stroke(style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
+                    .frame(width:24,height:24)
+            }else{
+                Image(systemName:name).resizable().scaledToFit().frame(width:20,height:20)
+            }
+        }.frame(width:34,height:34).contentShape(Rectangle())
+    }
+}
+private struct OMPSourceVersion:Identifiable{
+    let version:String
+    let sha:String
+    let date:String
+    let summary:String
+    var id:String{sha}
+}
+private final class OMPVersionUpdater:ObservableObject{
+    @Published private(set) var versions:[OMPSourceVersion]=[]
+    @Published private(set) var checking=false
+    @Published private(set) var updating=false
+    @Published private(set) var error=""
+    @Published var selection=""
+    private var worker:Process?
+    var currentSHA:String{Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? ""}
+    var currentVersion:String{Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"}
+    var latest:OMPSourceVersion?{versions.first}
+    var chosen:OMPSourceVersion?{versions.first{$0.sha==selection}}
+    var logURL:URL{
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/OpenMediaPlayer-Update.log")
+    }
+    private func start(arguments:[String],listing:Bool){
+        guard worker==nil else{return}
+        error=""
+        let fm=FileManager.default
+        guard let resource=Bundle.main.url(forResource:"omp-updater",withExtension:"sh") else{
+            error="Updater is unavailable in this build";return
+        }
+        let temp=fm.temporaryDirectory.appendingPathComponent("omp-updater-"+UUID().uuidString,isDirectory:true)
+        do{
+            try fm.createDirectory(at:temp,withIntermediateDirectories:false)
+            let script=temp.appendingPathComponent("update.sh")
+            try fm.copyItem(at:resource,to:script)
+            let output=listing ? temp.appendingPathComponent("versions.txt"):logURL
+            try fm.createDirectory(at:output.deletingLastPathComponent(),withIntermediateDirectories:true)
+            _=fm.createFile(atPath:output.path,contents:nil)
+            let handle=try FileHandle(forWritingTo:output)
+            let process=Process()
+            process.executableURL=URL(fileURLWithPath:"/bin/bash")
+            // The staged script lives outside the bundle being replaced.
+            // Remove it when the helper exits, even if the app has quit.
+            process.arguments=["-c","script=\"$1\"; shift; trap 'rm -f \"$script\"' EXIT; /bin/bash \"$script\" \"$@\"","omp-updater",script.path]+arguments
+            process.standardInput=FileHandle.nullDevice
+            process.standardOutput=handle;process.standardError=handle
+            var env=ProcessInfo.processInfo.environment
+            env["OMP_GUI_UPDATE"]="1";process.environment=env
+            process.terminationHandler={[weak self] p in
+                try? handle.close()
+                let result=(try? String(contentsOf:output,encoding:.utf8)) ?? ""
+                let status=p.terminationStatus
+                DispatchQueue.main.async{
+                    guard let self else{try? fm.removeItem(at:temp);return}
+                    self.worker=nil;self.checking=false;self.updating=false
+                    if status != 0{
+                        self.error=String(result.split(separator:"\n").suffix(5).joined(separator:"\n"))
+                        if self.error.isEmpty{self.error="Update failed"}
+                    }else if listing{
+                        var seen=Set<String>()
+                        self.versions=result.split(separator:"\n").compactMap{line in
+                            let fields=line.split(separator:"\t",maxSplits:4,omittingEmptySubsequences:false).map(String.init)
+                            guard fields.count==5,fields[0]=="OMP_VERSION",fields[2].count==40,seen.insert(fields[2]).inserted else{return nil}
+                            return OMPSourceVersion(version:fields[1],sha:fields[2],date:fields[3],summary:fields[4])
+                        }
+                        self.selection=self.latest?.sha ?? ""
+                        if self.versions.isEmpty{self.error="No versions found"}
+                    }
+                    try? fm.removeItem(at:temp)
+                }
+            }
+            checking=listing;updating = !listing
+            worker=process
+            do{try process.run()}catch{worker=nil;checking=false;updating=false;try? handle.close();try? fm.removeItem(at:temp);throw error}
+        }catch{self.error=error.localizedDescription;try? fm.removeItem(at:temp)}
+    }
+    func check(){start(arguments:["list"],listing:true)}
+    func install(_ sha:String){
+        guard versions.contains(where:{$0.sha==sha}),sha != currentSHA else{return}
+        start(arguments:["install",sha,Bundle.main.bundleURL.standardizedFileURL.path],listing:false)
+    }
+}
+private struct OMPUpdateSettings:View{
+    @ObservedObject var updater:OMPVersionUpdater
+    let accent:Color
+    let installed:Bool
+    let beforeUpdate:()->Void
+    @OMPState private var confirm=false
+    private var busy:Bool{updater.checking || updater.updating}
+    private var canInstall:Bool{installed && !busy && updater.chosen != nil && updater.selection != updater.currentSHA}
+    private var currentHeader:some View{
+        HStack{
+            VStack(alignment:.leading,spacing:4){
+                Text(I18n.text("Current version")).foregroundStyle(.secondary).font(.caption)
+                Text(updater.currentVersion).font(.title2.bold())
+                Text(String(updater.currentSHA.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(I18n.text("Check for updates"),action:updater.check).disabled(busy)
+            if updater.checking{ProgressView().controlSize(.small)}
+        }
+    }
+    private var versionPicker:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text(I18n.text("Experimental versions")).font(.headline)
+            latestVersionRow
+            availableVersionRows
+        }
+    }
+    @ViewBuilder private var latestVersionRow:some View{
+        if let latest=updater.latest{
+            HStack{
+                Text(latestVersionText(latest)).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if latest.sha==updater.currentSHA{
+                    Text(I18n.text("You are up to date")).font(.caption)
+                }else{
+                    Button(I18n.text("Update to latest")){
+                        updater.selection=latest.sha
+                        confirm=true
+                    }.disabled(!installed || busy)
+                }
+            }
+        }
+    }
+    private func latestVersionText(_ latest:OMPSourceVersion)->String{
+        I18n.text("Latest version")+": "+latest.version+" · "+String(latest.sha.prefix(8))
+    }
+    @ViewBuilder private var availableVersionRows:some View{
+        if !updater.versions.isEmpty{
+            versionSelection
+            selectedVersionDetail
+        }
+    }
+    private var versionSelection:some View{
+        Picker(I18n.text("Choose version"),selection:$updater.selection){
+            ForEach(updater.versions){v in
+                Text(versionLabel(v)).tag(v.sha)
+            }
+        }.disabled(updater.updating)
+    }
+    @ViewBuilder private var selectedVersionDetail:some View{
+        if let v=updater.chosen{
+            Text(v.date+" · "+v.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+    private func versionLabel(_ v:OMPSourceVersion)->String{
+        let suffix=v.sha==updater.currentSHA ? " · "+I18n.text("Current version"):""
+        return v.version+" · "+String(v.sha.prefix(8))+suffix
+    }
+    @ViewBuilder private var installControls:some View{
+        if !installed{Text(I18n.text("Install the app in Applications before updating.")).font(.caption).foregroundStyle(.secondary)}
+        HStack{
+            if updater.updating{ProgressView().controlSize(.small);Text(I18n.text("Building update…")).font(.caption)}
+            Spacer()
+            Button(I18n.text("Install selected version")){confirm=true}.buttonStyle(.borderedProminent).tint(accent).disabled(!canInstall)
+        }
+        if updater.updating{
+            Text(I18n.text("The current app remains open until the new build is verified. It then restarts automatically.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
+        Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            currentHeader
+            Divider()
+            versionPicker
+            installControls
+        }.padding(14).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+        .onAppear{if updater.versions.isEmpty && !busy{updater.check()}}
+        .alert(I18n.text("Install selected version"),isPresented:$confirm){
+            Button(I18n.text("Cancel"),role:.cancel){}
+            Button(I18n.text("Install selected version")){beforeUpdate();updater.install(updater.selection)}
+        }message:{Text(I18n.text("This may install an older experimental version. Your library and settings are kept."))}
+    }
+}
+private struct OMPPressFadeStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label
+            .opacity(configuration.isPressed && !reduceMotion ? 0.66:1)
+            .animation(reduceMotion ? nil : .easeOut(duration:configuration.isPressed ? 0.07:0.16),value:configuration.isPressed)
+    }
+}
+// Equatable boundary prevents playback-clock updates from re-laying out lyrics.
+private struct OMPLyricTypography:Equatable {
+    var size:Double=16
+    var spacing:Double=9
+    var bold=false
+    var centered=false
+    var family="system"
+    var font:Font{
+        let design:Font.Design
+        switch family{case "serif":design = .serif;case "rounded":design = .rounded;case "mono":design = .monospaced;default:design = .default}
+        return .system(size:CGFloat(size),weight:bold ? .bold:.medium,design:design)
+    }
+    var alignment:Alignment{centered ? .center:.leading}
+    var textAlignment:TextAlignment{centered ? .center:.leading}
+}
+private struct OMPTimedLyricsView: View, Equatable {
+    let typography:OMPLyricTypography
+    let songID:String
+    let lines:[TimedLyric]
+    let active:Int?
+    let canSeek:Bool
+    let hideScroller:Bool
+    let accent:Color
+    let seek:(Int)->Void
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    @OMPState private var hover:Int?
+    static func ==(lhs:Self,rhs:Self)->Bool {
+        lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
+    }
+    var body:some View {
+        GeometryReader{geo in
+            ScrollViewReader{proxy in
+                ScrollView(.vertical,showsIndicators:!hideScroller){
+                    // Lyrics are a short document; stable eager layout avoids
+                    // estimated lazy row heights jumping while scrollTo animates.
+                    VStack(alignment:.leading,spacing:3){
+                        ForEach(lines.indices,id:\.self){i in
+                            let selected=active==i
+                            Button{seek(i)}label:{
+                                Text(lines[i].text)
+                                    .font(typography.font)
+                                    .multilineTextAlignment(typography.textAlignment)
+                                    .lineSpacing(CGFloat(typography.spacing))
+                                    .fixedSize(horizontal:false,vertical:true)
+                                    .padding(.horizontal,10).padding(.vertical,CGFloat(5+typography.spacing*2/3))
+                                    // Selection changes only opacity, never font metrics or wrapping.
+                                    .frame(maxWidth:.infinity,alignment:typography.alignment)
+                                    .foregroundStyle(Color.primary)
+                                    .opacity(selected ? 1.0:0.48)
+                                    .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:selected)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
+                             .onHover{hover=$0 ? i:nil}.id(i)
+                             .help(I18n.text("Seek to lyric"))
+                        }
+                    }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
+                }
+                .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
+                .onChange(of:songID){_ in
+                    var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                    withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
+                }
+                .onChange(of:typography){_ in if let active{proxy.scrollTo(active,anchor:.center)}}
+                .onChange(of:active){i in
+                    guard let i else{return}
+                    withAnimation(reduceMotion ? nil:.timingCurve(0.25,0.1,0.25,1,duration:0.62)){proxy.scrollTo(i,anchor:.center)}
+                }
+            }
+        }
+    }
+}
+private final class OMPFileFacts {
+    var visibleKey=""
+    var visible:[MediaEntry]=[]
+    var sizes:[String:Int64]=[:]
+    var dates:[String:Date]=[:]
+}
+
+private struct OMPCoverBackdrop:View{
+    let cover:NSImage?
+    let songID:String?
+    let reduceMotion:Bool
+    @OMPState private var retained:NSImage?
+    var body:some View{
+        GeometryReader{geo in
+            ZStack{
+                Color(white:0.075)
+                if let image=retained{
+                    Image(nsImage:image).resizable().scaledToFill()
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .clipped().scaleEffect(1.24).blur(radius:85,opaque:true)
+                        .id(ObjectIdentifier(image)).transition(.opacity)
+                }
+                Color.black.opacity(0.48)
+                LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+                .animation(reduceMotion ? nil:.easeInOut(duration:1.15),value:retained.map{ObjectIdentifier($0)})
+        }.allowsHitTesting(false).accessibilityHidden(true)
+        .onAppear{retained=cover}
+        .onChange(of:cover.map{ObjectIdentifier($0)}){_ in if let cover{retained=cover}}
+        .task(id:"\(songID ?? ""):\(cover.map{ObjectIdentifier($0).hashValue} ?? 0)"){
+            if let cover{retained=cover;return}
+            try? await Task.sleep(nanoseconds:1_500_000_000)
+            if !Task.isCancelled,cover==nil{retained=nil}
+        }
+    }
+}
+
+// Decode local PCM independently of VLC; no microphone permission, no synthetic
+// animation. Unsupported formats and remote streams remain at rest.
+private actor OMPSpectrumReader{
+    private var file:AVAudioFile?
+    private var lastURL:URL?
+    private var pcmBuffer:AVAudioPCMBuffer?
+    private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
+    func bands(url:URL,time:Double)->[Double]{
+        let count=64,n=2048
+        let zero=Array(repeating:0.0,count:count)
+        guard url.isFileURL,time.isFinite else{return zero}
+        if lastURL != url{
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil
+            if let file{pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(n))}
+        }
+        guard let file else{return zero}
+        let rate=file.processingFormat.sampleRate
+        guard rate>0,file.length>0,let buffer=pcmBuffer else{return zero}
+        file.framePosition=min(max(0,AVAudioFramePosition(time*rate)),max(0,file.length-1))
+        do{try file.read(into:buffer,frameCount:AVAudioFrameCount(n))}catch{return zero}
+        guard let pcm=buffer.floatChannelData,buffer.frameLength>0 else{return zero}
+        let length=Int(buffer.frameLength),channels=max(1,Int(buffer.format.channelCount))
+        var samples=Array(repeating:0.0,count:n)
+        for j in 0..<length{
+            var x=0.0
+            for c in 0..<channels{x+=Double(pcm[c][j])}
+            samples[j]=x/Double(channels)*Self.window[j]
+        }
+        // Logarithmic Goertzel bands, normalized against PCM full scale.
+        let upper=min(16000.0,rate*0.45)
+        return (0..<count).map{i in
+            let hz=45*pow(upper/45,Double(i)/Double(count-1))
+            let coeff=2*cos(2*Double.pi*hz/rate)
+            var q1=0.0,q2=0.0
+            for x in samples{let q=x+coeff*q1-q2;q2=q1;q1=q}
+            let amplitude=sqrt(max(0,q1*q1+q2*q2-coeff*q1*q2))*4/Double(n)
+            return min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
+        }
+    }
+}
+private struct OMPSpectrumView:View{
+    @ObservedObject var state:PlayerState
+    let style:Int
+    let reduceMotion:Bool
+    var recordRim=false
+    var refreshRate=60
+    @OMPState private var frames=OMPSpectrumFrames()
+    @OMPState private var reader=OMPSpectrumReader()
+    static let names=["Classic bars","Rounded bars","Mirror bars","Dot matrix","Segmented bars","Smooth wave","Twin waves","Frequency line","Filled wave","Radial spokes","Radial dots","Pulse ring","Orbit rings","Starburst","Skyline","Peak dots","Diagonal bars","Semicircle","Layered wave","Ribbon","Liquid glow","Crystal peaks","Ribbon mesh","Starlight dots","Soft mist","Mint flow","Studio glow bars"]
+    static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
+    static func isRadial(_ style:Int)->Bool{[9,10,11,12,13,17].contains(style)}
+    static func isWide(_ style:Int)->Bool{style == 1 || (20...26).contains(style)}
+    static func draw(_ ctx:GraphicsContext,_ size:CGSize,levels:[Double],style:Int,recordRim:Bool=false,phase:Double=0){
+            if (20...26).contains(style){OMPPremiumSpectrum.draw(ctx,size,levels:levels,style:style,phase:phase);return}
+            let w=size.width,h=size.height,n=levels.count
+            guard w>0,h>0,n>1 else{return}
+            let dx=w/CGFloat(n),mid=h/2,cx=w/2,ink=Color.white.opacity(0.78)
+            func line(_ points:[CGPoint],_ opacity:Double=1,_ width:CGFloat=1.6){
+                guard let first=points.first else{return}
+                var path=Path();path.move(to:first)
+                for p in points.dropFirst(){path.addLine(to:p)}
+                ctx.stroke(path,with:.color(ink.opacity(opacity)),style:StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
+            }
+            func rect(_ x:CGFloat,_ y:CGFloat,_ bw:CGFloat,_ bh:CGFloat,_ rounded:Bool=false,_ opacity:Double=1){
+                let r=CGRect(x:x,y:y,width:max(0,bw),height:max(0,bh))
+                let p=rounded ? Path(roundedRect:r,cornerRadius:min(bw/2,3)):Path(r)
+                ctx.fill(p,with:.color(ink.opacity(opacity)))
+            }
+            func dot(_ x:CGFloat,_ y:CGFloat,_ radius:CGFloat,_ opacity:Double=1){
+                ctx.fill(Path(ellipseIn:CGRect(x:x-radius,y:y-radius,width:radius*2,height:radius*2)),with:.color(ink.opacity(opacity)))
+            }
+            func wave(_ scale:CGFloat,_ inverted:Bool=false,_ center:CGFloat)->[CGPoint]{
+                levels.enumerated().map { entry -> CGPoint in
+                    let x:CGFloat=dx*(CGFloat(entry.offset)+0.5)
+                    let amplitude:CGFloat=CGFloat(entry.element)*scale
+                    let y:CGFloat=inverted ? center+amplitude:center-amplitude
+                    return CGPoint(x:x,y:y)
+                }
+            }
+            let radialRadius=max(1,min(h,w)*(recordRim ? 0.91/1.13/2:0.22))
+            func radial(_ angle:Double,_ radius:CGFloat)->CGPoint{CGPoint(x:cx+CGFloat(cos(angle))*radius,y:mid+CGFloat(sin(angle))*radius)}
+            switch style{
+            case 5,6,7,8,18,19:
+                let p=wave(h*0.76,false,h*0.90)
+                if style==5{
+                    var path=Path();path.move(to:p[0])
+                    for i in 1..<p.count{let a=p[i-1],b=p[i],m=(a.x+b.x)/2;path.addCurve(to:b,control1:CGPoint(x:m,y:a.y),control2:CGPoint(x:m,y:b.y))}
+                    ctx.stroke(path,with:.color(ink),style:StrokeStyle(lineWidth:2,lineCap:.round))
+                }else if style==6{
+                    line(wave(h*0.43,false,mid));line(wave(h*0.43,true,mid),0.65)
+                }else if style==8 || style==19{
+                    var area=Path();area.move(to:CGPoint(x:p[0].x,y:h))
+                    for point in p{area.addLine(to:point)}
+                    area.addLine(to:CGPoint(x:p[n-1].x,y:h));area.closeSubpath()
+                    ctx.fill(area,with:.color(ink.opacity(0.14)));line(p)
+                    if style==19{line(wave(h*0.45,false,h*0.92),0.6);line(wave(h*0.26,false,h*0.94),0.3)}
+                }else if style==18{
+                    for k in 1...4{line(wave(h*CGFloat(k)*0.17,false,h*0.90),Double(k)*0.22)}
+                }else{line(p,1,1.1);for point in p{dot(point.x,point.y,1.6)}}
+            case 9,10,11,12,13,17:
+                let maxR=max(radialRadius,min(h,w)*0.485)
+                let radialCount=96
+                var ring:[CGPoint]=[]
+                for i in 0..<radialCount{
+                    let fraction=Double(i)/Double(radialCount)
+                    let index=fraction*Double(n-1)
+                    let left=Int(index),right=min(n-1,left+1)
+                    let mix=index-Double(left)
+                    let v=levels[left]+(levels[right]-levels[left])*mix
+                    let angle:Double
+                    if style==17{
+                        let start=recordRim ? -Double.pi/2:Double.pi
+                        angle=start+Double.pi*Double(i)/Double(radialCount-1)
+                    }else{angle=2*Double.pi*fraction-Double.pi/2}
+                    let base=(style==13 && !recordRim) ? 1:radialRadius
+                    let a=radial(angle,base)
+                    let b=radial(angle,radialRadius+(maxR-radialRadius)*CGFloat(v))
+                    ring.append(b)
+                    if style==10{dot(b.x,b.y,max(1,min(2.3,min(h,w)*0.006)))}
+                    if style==9 || style==13 || style==17{line([a,b],1,style==13 ? 1:1.8)}
+                }
+                if style==11 || style==12,ring.count>2{
+                    var smooth=Path()
+                    let last=ring[ring.count-1],first=ring[0]
+                    smooth.move(to:CGPoint(x:(last.x+first.x)/2,y:(last.y+first.y)/2))
+                    for i in ring.indices{
+                        let a=ring[i],b=ring[(i+1)%ring.count]
+                        smooth.addQuadCurve(to:CGPoint(x:(a.x+b.x)/2,y:(a.y+b.y)/2),control:a)
+                    }
+                    smooth.closeSubpath()
+                    ctx.stroke(smooth,with:.color(ink),style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
+                    if style==12{
+                        for k in 1...2{
+                            let r=recordRim ? radialRadius+CGFloat(k)*2:radialRadius*CGFloat(k)/3
+                            ctx.stroke(Path(ellipseIn:CGRect(x:cx-r,y:mid-r,width:2*r,height:2*r)),with:.color(ink.opacity(0.30)),lineWidth:1)
+                        }
+                    }
+                }
+            default:
+                for (i,v) in levels.enumerated(){
+                    let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
+                    switch style{
+                    case 1:rect(x,h-bh,bw,bh,true)
+                    case 2:rect(x,mid-bh/2,bw,bh,true)
+                    case 3:for k in 0..<10{let alpha=min(1,max(0,v*10-Double(k)));dot(x+bw/2,h-4-CGFloat(k)*h/10,min(2,bw/2),alpha)}
+                    case 4:for k in 0..<9{let alpha=min(1,max(0,v*9-Double(k)));rect(x,h-CGFloat(k+1)*h/9,bw,h/11,false,alpha)}
+                    case 14:rect(x,h-bh,dx*0.86,bh,false,0.54);rect(x,h-bh,dx*0.86,1)
+                    case 15:rect(x,h-bh,bw,bh,false,0.35);dot(x+bw/2,h-bh-2,2)
+                    case 16:line([CGPoint(x:x,y:h),CGPoint(x:x+dx*0.6,y:h-bh)],1,max(1,bw*0.5))
+                    default:rect(x,h-bh,bw,bh)
+                    }
+                }
+            }
+    }
+    @ViewBuilder private var animatedCanvas:some View{
+        if reduceMotion{
+            Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
+        }else if #available(macOS 14.0,*){
+            OMPSpectrumDisplayCanvas(frames:frames,style:style,recordRim:recordRim,refreshRate:refreshRate)
+        }else{
+            TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
+                timeline in
+                let time=timeline.date.timeIntervalSinceReferenceDate
+                Canvas{ctx,size in
+                    Self.draw(ctx,size,levels:frames.values(at:time),style:style,recordRim:recordRim,phase:time.truncatingRemainder(dividingBy:600))
+                }
+            }
+        }
+    }
+    var body:some View{
+        animatedCanvas.accessibilityHidden(true).allowsHitTesting(false)
+        .task(id:state.current?.id){
+            frames=OMPSpectrumFrames()
+            var lastElapsed = -1.0
+            var anchor=Date().timeIntervalSinceReferenceDate
+            var wasPlaying=false
+            while !Task.isCancelled{
+                let now=Date().timeIntervalSinceReferenceDate
+                let playing=state.playing
+                if state.elapsed != lastElapsed || playing != wasPlaying{
+                    lastElapsed=state.elapsed;anchor=now;wasPlaying=playing
+                }
+                let target:[Double]
+                if playing,let url=state.current?.url,state.current?.kind == .music{
+                    let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
+                    target=await reader.bands(url:url,time:position)
+                }else{target=Array(repeating:0,count:64)}
+                guard !Task.isCancelled else{return}
+                frames=frames.retarget(target,at:Date().timeIntervalSinceReferenceDate)
+                let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
+                let delay=max(0.004,0.020-spent)
+                try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
+            }
+        }
+    }
+}
+
+// Interpolate every display frame independently from asynchronous PCM reads.
+// Canvas itself is not animatable; withAnimation around an array cannot
+// interpolate its paths. Keep continuity even when a decode arrives late.
+private struct OMPSpectrumFrames{
+    var from=Array(repeating:0.0,count:64)
+    var target=Array(repeating:0.0,count:64)
+    var start=0.0
+    func values(at time:Double)->[Double]{
+        let t=min(1,max(0,(time-start)/0.065))
+        let eased=t*t*(3-2*t)
+        return zip(from,target).map{pair in pair.0+(pair.1-pair.0)*eased}
+    }
+    func retarget(_ samples:[Double],at time:Double)->Self{
+        let current=values(at:time)
+        let next=zip(current,samples).map{pair -> Double in
+            let weight:Double=pair.1>pair.0 ? 0.86:0.58
+            return pair.0+(pair.1-pair.0)*weight
+        }
+        return Self(from:current,target:next,start:time)
+    }
+}
+// Native display link follows the NSView's current screen (including ProMotion).
+// The system may lower the actual callback rate for power or thermal reasons.
+@available(macOS 14.0,*)
+private final class OMPSpectrumDisplayClock:ObservableObject{
+    @Published var time=Date().timeIntervalSinceReferenceDate
+}
+@available(macOS 14.0,*)
+private struct OMPSpectrumDisplayCanvas:View{
+    let frames:OMPSpectrumFrames
+    let style:Int
+    let recordRim:Bool
+    let refreshRate:Int
+    @StateObject private var clock=OMPSpectrumDisplayClock()
+    var body:some View{
+        Canvas{ctx,size in
+            let time=clock.time
+            OMPSpectrumView.draw(ctx,size,levels:frames.values(at:time),style:style,recordRim:recordRim,phase:time.truncatingRemainder(dividingBy:600))
+        }.background(OMPSpectrumDisplayBridge(clock:clock,refreshRate:refreshRate).allowsHitTesting(false))
+    }
+}
+@available(macOS 14.0,*)
+private struct OMPSpectrumDisplayBridge:NSViewRepresentable{
+    let clock:OMPSpectrumDisplayClock
+    let refreshRate:Int
+    final class Host:NSView{
+        var moved:(()->Void)?
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            moved?()
+        }
+    }
+    final class Coordinator:NSObject{
+        weak var host:Host?
+        weak var clock:OMPSpectrumDisplayClock?
+        var requestedRate=60
+        var appliedRate=0
+        var link:CADisplayLink?
+        @objc func tick(_ sender:CADisplayLink){
+            clock?.time=Date().timeIntervalSinceReferenceDate
+        }
+        func refresh(){
+            guard let host,host.window != nil else{stop();return}
+            if link==nil{
+                let newLink=host.displayLink(target:self,selector:#selector(tick(_:)))
+                link=newLink
+                appliedRate=0
+            }
+            guard let link else{return}
+            if appliedRate != requestedRate{
+                let maximum=Float(max(1,min(120,requestedRate)))
+                let minimum=min(60,maximum)
+                link.preferredFrameRateRange=CAFrameRateRange(minimum:minimum,maximum:maximum,preferred:maximum)
+                if appliedRate==0{link.add(to:.main,forMode:.common)}
+                appliedRate=requestedRate
+            }
+        }
+        func stop(){link?.invalidate();link=nil;appliedRate=0}
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->Host{
+        let view=Host(frame:.zero)
+        let c=context.coordinator
+        c.host=view;c.clock=clock;c.requestedRate=refreshRate
+        view.moved={[weak c] in c?.refresh()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        let c=context.coordinator
+        c.clock=clock;c.requestedRate=refreshRate;c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        view.moved=nil;coordinator.stop()
+    }
+}
+
+private struct OMPSpectrumPreview:View{
+    let style:Int
+    static let levels:[Double]=(0..<64).map{i in
+        let x=Double(i)
+        let envelope=0.28+0.72*pow(sin(Double.pi*x/63),1.5)
+        return envelope*(0.42+0.58*abs(sin(x*0.73)))
+    }
+    var body:some View{
+        Canvas{ctx,size in OMPSpectrumView.draw(ctx,size,levels:Self.levels,style:style)}
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+
+// Draw all seven presets with the same native Canvas for the preview and live
+// renderer. Phase only changes the shape of a nonzero PCM-driven envelope.
+private enum OMPPremiumSpectrum{
+    static let cyan=Color(red:0.19,green:0.81,blue:1)
+    static let blue=Color(red:0.22,green:0.39,blue:1)
+    static let violet=Color(red:0.70,green:0.27,blue:1)
+    static let pink=Color(red:1,green:0.22,blue:0.59)
+    static let amber=Color(red:1,green:0.65,blue:0.19)
+    static let mint=Color(red:0.36,green:0.81,blue:0.68)
+    static let green=Color(red:0.64,green:0.94,blue:0.25)
+    static func level(_ levels:[Double],_ x:Double)->Double{
+        let p=max(0,min(1,x))*Double(levels.count-1)
+        let i=Int(p),j=min(levels.count-1,i+1),f=p-Double(i)
+        return levels[i]+(levels[j]-levels[i])*f
+    }
+    static func curve(_ points:[CGPoint])->Path{
+        var p=Path()
+        guard let first=points.first else{return p}
+        p.move(to:first)
+        for i in 1..<points.count{
+            let a=points[i-1],b=points[i],m=(a.x+b.x)/2
+            p.addCurve(to:b,control1:CGPoint(x:m,y:a.y),control2:CGPoint(x:m,y:b.y))
+        }
+        return p
+    }
+    static func polygon(_ points:[CGPoint],base:CGFloat)->Path{
+        var p=curve(points)
+        if let last=points.last,let first=points.first{
+            p.addLine(to:CGPoint(x:last.x,y:base));p.addLine(to:CGPoint(x:first.x,y:base));p.closeSubpath()
+        }
+        return p
+    }
+    static func shade(_ colors:[Color],_ size:CGSize)->GraphicsContext.Shading{
+        .linearGradient(Gradient(colors:colors),startPoint:.zero,endPoint:CGPoint(x:size.width,y:size.height*0.28))
+    }
+    static func glow(_ ctx:GraphicsContext,_ path:Path,_ paint:GraphicsContext.Shading,_ width:CGFloat){
+        var soft=ctx
+        soft.addFilter(.blur(radius:5.5))
+        soft.stroke(path,with:paint,lineWidth:width*3.5)
+        ctx.stroke(path,with:paint,style:StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
+    }
+    static func points(_ size:CGSize,_ levels:[Double],_ phase:Double,_ layer:Int,_ count:Int=96,_ mode:Int=0)->[CGPoint]{
+        let mean=levels.reduce(0,+)/Double(levels.count)
+        let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
+        let h=Double(size.height)
+        let w=Double(size.width)
+        let k=Double(layer)
+        var result=[CGPoint]()
+        result.reserveCapacity(count+1)
+        for i in 0...count {
+            let x:Double=Double(i)/Double(count)
+            let value:Double=level(levels,x)
+            let angle:Double=Double.pi*x
+            let edge:Double=0.48+0.52*sin(angle)
+            let frequency:Double=3.2+k*0.53
+            let phaseA:Double=phase*0.9+k*1.37
+            let phaseB:Double = -phase*0.55+k*0.7
+            let waveA:Double=sin(angle*frequency+phaseA)
+            let waveB:Double=sin(angle*7.0+phaseB)
+            let weighted:Double=value*0.48+mean*0.22+bass*0.30
+            let shaped:Double=pow(max(0.0,weighted),0.72)*1.35
+            let energy:Double=min(1.0,shaped)*edge
+            let motion:Double=waveA*0.68+waveB*0.32
+            let y:Double
+            if mode==1{
+                let lift:Double=h*energy*(0.54+0.38*motion)
+                y=h*0.89-lift-k*h*0.025
+            }else{
+                let lift:Double=h*energy*motion*(0.66-k*0.035)
+                y=h*(0.50+k*0.025)-lift
+            }
+            let boundedY:Double=max(h*0.025,min(h*0.94,y))
+            result.append(CGPoint(x:w*x,y:boundedY))
+        }
+        return result
+    }
+    static func draw(_ ctx:GraphicsContext,_ size:CGSize,levels:[Double],style:Int,phase:Double){
+        guard size.width>0,size.height>0,levels.count>1 else{return}
+        let energy=levels.reduce(0,+)/Double(levels.count)
+        // Keep the visualizer quiet when PCM is silent, including pause.
+        guard energy>0.004 else{return}
+        let levels=levels.map{$0*0.82}
+        switch style{
+        case 20:liquid(ctx,size,levels,phase)
+        case 21:crystal(ctx,size,levels)
+        case 22:ribbon(ctx,size,levels,phase,mintMode:false)
+        case 23:stars(ctx,size,levels,phase)
+        case 24:mist(ctx,size,levels,phase)
+        case 25:ribbon(ctx,size,levels,phase,mintMode:true)
+        case 26:bars(ctx,size,levels)
+        default:break
+        }
+    }
+    static func liquid(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
+        let palette=[violet,cyan,mint,green,amber,pink,violet]
+        let base=size.height*0.88
+        let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
+        for layer in (0..<4).reversed(){
+            let pts=points(size,levels,phase,layer,112,1)
+            let surface=polygon(pts,base:base)
+            let alpha=0.11+Double(3-layer)*0.055
+            var halo=ctx
+            halo.addFilter(.blur(radius:8))
+            halo.fill(surface,with:shade(palette.map{$0.opacity(alpha*0.50)},size))
+            ctx.drawLayer{layerContext in
+                var paint=layerContext
+                paint.fill(surface,with:shade(palette.map{$0.opacity(alpha)},size))
+                paint.blendMode = .destinationIn
+                let mask=Path(CGRect(origin:.zero,size:size))
+                let fade=Gradient(stops:[.init(color:.white,location:0),.init(color:.white,location:0.62),.init(color:.clear,location:0.97)])
+                paint.fill(mask,with:.linearGradient(fade,startPoint:.zero,endPoint:CGPoint(x:0,y:size.height)))
+            }
+            let edge=curve(pts)
+            glow(ctx,edge,shade(palette,size),layer==0 ? 2.3:1.0)
+            if layer==0{
+                var mesh=Path()
+                for j in 1...16{
+                    let fraction=CGFloat(j)/17
+                    let line=pts.map{pt in CGPoint(x:pt.x,y:pt.y+(base-pt.y)*fraction)}
+                    mesh.addPath(curve(line))
+                }
+                ctx.stroke(mesh,with:shade(palette.map{$0.opacity(0.20)},size),lineWidth:0.55)
+                var reflected=ctx
+                reflected.translateBy(x:0,y:base*1.35)
+                reflected.scaleBy(x:1,y:-0.35)
+                reflected.addFilter(.blur(radius:5))
+                reflected.fill(surface,with:shade(palette.map{$0.opacity(0.25)},size))
+            }
+        }
+        // Small liquid droplets emerge only with strong bass energy.
+        if bass>0.27{
+            for i in 0..<5{
+                let x=Double(i+1)/7
+                let envelope=level(levels,x)
+                let lift=sin(phase*1.4+Double(i)*2.1)*0.5+0.5
+                let radius=CGFloat(3+envelope*9)
+                let px=size.width*CGFloat(x)
+                let py=size.height*CGFloat(0.30-0.23*lift*bass)
+                let bubble=Path(ellipseIn:CGRect(x:px-radius,y:py-radius,width:radius*2,height:radius*2))
+                var halo=ctx;halo.addFilter(.blur(radius:7))
+                halo.fill(bubble,with:.color(palette[i].opacity(bass*0.55)))
+                ctx.fill(bubble,with:.color(palette[i].opacity(min(0.95,bass*1.1))))
+            }
+        }
+    }
+    static func crystal(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double]){
+        let count=48,base=size.height*0.82,dx=size.width/CGFloat(count)
+        let colors=[cyan,blue,violet,pink,amber,pink,violet,cyan]
+        var outline=Path()
+        for i in 0...count{
+            let x=Double(i)/Double(count)
+            let value=min(1,pow(level(levels,x),0.72)*1.35)
+            let y=base-CGFloat(value)*size.height*0.77
+            let p=CGPoint(x:CGFloat(i)*dx,y:y)
+            if i==0{outline.move(to:p)}else{outline.addLine(to:p)}
+            if i<count{
+                let next=min(1,pow(level(levels,Double(i+1)/Double(count)),0.72)*1.35)
+                let q=CGPoint(x:CGFloat(i+1)*dx,y:base-CGFloat(next)*size.height*0.77)
+                let c=colors[min(colors.count-1,i*colors.count/count)]
+                let foot=CGPoint(x:p.x+dx*0.56,y:base)
+                var face=Path();face.move(to:p);face.addLine(to:q);face.addLine(to:foot);face.closeSubpath()
+                let paint=GraphicsContext.Shading.linearGradient(Gradient(colors:[c.opacity(0.95),c.opacity(0.14)]),startPoint:p,endPoint:foot)
+                ctx.fill(face,with:paint)
+                ctx.stroke(face,with:.color(c.opacity(0.85)),lineWidth:0.8)
+                var side=Path();side.move(to:p);side.addLine(to:foot);side.addLine(to:CGPoint(x:p.x,y:base));side.closeSubpath()
+                ctx.fill(side,with:.color(c.opacity(0.18)))
+            }
+        }
+        glow(ctx,outline,shade(colors,size),2.0)
+        var reflected=ctx
+        reflected.translateBy(x:0,y:base*1.22);reflected.scaleBy(x:1,y:-0.22)
+        reflected.addFilter(.blur(radius:5))
+        reflected.stroke(outline,with:shade(colors.map{$0.opacity(0.45)},size),lineWidth:4)
+    }
+    static func ribbon(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double,mintMode:Bool){
+        let palette=mintMode ? [Color.white,mint,Color.white,mint]:[blue,cyan,violet,pink,amber,cyan]
+        let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
+        for layer in 0..<3{
+            let main=points(size,levels,phase,layer,112)
+            let spread=size.height*CGFloat(0.09+bass*0.16)
+            var mesh=Path()
+            var upper:[CGPoint]=[],lower:[CGPoint]=[]
+            for (i,point) in main.enumerated(){
+                let t=Double(i)/112
+                let weight=CGFloat(sin(Double.pi*t))
+                upper.append(CGPoint(x:point.x,y:point.y-spread*weight))
+                lower.append(CGPoint(x:point.x,y:point.y+spread*weight))
+            }
+            var surface=curve(upper)
+            for pt in lower.reversed(){surface.addLine(to:pt)}
+            surface.closeSubpath()
+            ctx.fill(surface,with:shade(palette.map{$0.opacity(mintMode ? 0.12:0.22)},size))
+            for j in 0..<24{
+                let offset=CGFloat(j-12)/12*spread
+                let strand=main.enumerated().map{entry -> CGPoint in
+                    let weight=CGFloat(sin(Double.pi*Double(entry.offset)/112))
+                    return CGPoint(x:entry.element.x,y:entry.element.y+offset*weight)
+                }
+                mesh.addPath(curve(strand))
+            }
+            ctx.stroke(mesh,with:shade(palette.map{$0.opacity(mintMode ? 0.32:0.46)},size),lineWidth:0.5)
+            glow(ctx,curve(upper),shade(palette,size),mintMode ? 1:1.8)
+            ctx.stroke(curve(lower),with:shade(palette.map{$0.opacity(0.55)},size),lineWidth:0.8)
+        }
+    }
+    static func stars(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
+        let palette=[blue,cyan,Color.white,cyan,blue]
+        for layer in 0..<6{
+            let pts=points(size,levels,phase,layer,100)
+            var dots=Path()
+            for (i,p) in pts.enumerated(){
+                let energy=level(levels,Double(i)/100)
+                let r=CGFloat(0.55+energy*1.65)
+                let box=CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2)
+                dots.addEllipse(in:box)
+                if layer==0 && i%4==0{
+                    let height=CGFloat(energy)*size.height*0.30
+                    dots.addEllipse(in:CGRect(x:p.x-r/2,y:p.y-height,width:r,height:r))
+                    var beam=Path();beam.move(to:p);beam.addLine(to:CGPoint(x:p.x,y:p.y-height))
+                    ctx.stroke(beam,with:.color(cyan.opacity(energy*0.32)),lineWidth:0.7)
+                }
+            }
+            var soft=ctx;soft.addFilter(.blur(radius:3));soft.fill(dots,with:shade(palette,size))
+            ctx.fill(dots,with:shade(palette.map{$0.opacity(0.96-Double(layer)*0.13)},size))
+        }
+    }
+    static func mist(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
+        let colors=[blue.opacity(0.33),cyan.opacity(0.46),mint.opacity(0.52),cyan.opacity(0.34),blue.opacity(0.23)]
+        for layer in (0..<5).reversed(){
+            let pts=points(size,levels,phase*0.55,layer,80,1)
+            let path=polygon(pts,base:size.height)
+            let c=colors[layer]
+            let paint=GraphicsContext.Shading.linearGradient(Gradient(colors:[c,.clear]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height))
+            ctx.fill(path,with:paint)
+            ctx.stroke(curve(pts),with:.color(c.opacity(0.9)),lineWidth:1)
+        }
+    }
+    static func bars(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double]){
+        let count=levels.count,dx=size.width/CGFloat(count),base=size.height*0.76
+        let bw=max(1,min(7,dx*0.46))
+        var columns=Path(),reflection=Path()
+        for i in 0..<count{
+            let amplitude=min(1,pow(levels[i],0.72)*1.35)
+            let height=max(bw,CGFloat(amplitude)*size.height*0.72)
+            let x=CGFloat(i)*dx+(dx-bw)/2
+            columns.addRoundedRect(in:CGRect(x:x,y:base-height,width:bw,height:height),cornerSize:CGSize(width:bw/2,height:bw/2))
+            let rh=height*0.24
+            reflection.addRoundedRect(in:CGRect(x:x,y:base+3,width:bw,height:rh),cornerSize:CGSize(width:bw/2,height:bw/2))
+        }
+        let paint=shade([Color.white,cyan,Color.white,blue,cyan],size)
+        var soft=ctx;soft.addFilter(.blur(radius:8));soft.fill(columns,with:paint)
+        ctx.fill(columns,with:paint)
+        ctx.fill(reflection,with:.color(cyan.opacity(0.13)))
+    }
+}
+
+private enum OMPKeyAction:String,CaseIterable,Identifiable{
+    case toggle,stop,back,forward,previous,next,fullscreen,volumeUp,volumeDown,mute,lyrics,spectrum
+    var id:String{rawValue}
+    var title:String{switch self{
+        case .toggle:return "Play / Pause";case .stop:return "Stop";case .back:return "Seek backward 5 seconds";case .forward:return "Seek forward 5 seconds";case .previous:return "Previous";case .next:return "Next";case .fullscreen:return "Fullscreen";case .volumeUp:return "Volume up";case .volumeDown:return "Volume down";case .mute:return "Mute";case .lyrics:return "Lyrics";case .spectrum:return "Toggle spectrum"
+    }}
+    var vi:String{switch self{
+        case .toggle:return "Phát / Tạm dừng";case .stop:return "Dừng phát";case .back:return "Tua lùi 5 giây";case .forward:return "Tua tới 5 giây";case .previous:return "Bài / tệp trước";case .next:return "Bài / tệp tiếp";case .fullscreen:return "Bật / thoát toàn màn hình";case .volumeUp:return "Tăng âm lượng";case .volumeDown:return "Giảm âm lượng";case .mute:return "Tắt / bật tiếng";case .lyrics:return "Ẩn / hiện lời nhạc";case .spectrum:return "Bật / tắt Spectrum"
+    }}
+    var repeats:Bool{self == .back || self == .forward || self == .volumeUp || self == .volumeDown}
+}
+private struct OMPKeyBinding:Codable,Equatable{
+    let code:UInt16
+    let modifiers:UInt
+    let key:String
+    static let mask:NSEvent.ModifierFlags=[.control,.option,.shift,.command]
+    var label:String{
+        let flags=NSEvent.ModifierFlags(rawValue:modifiers)
+        var prefix=""
+        if flags.contains(.control){prefix+="⌃"};if flags.contains(.option){prefix+="⌥"};if flags.contains(.shift){prefix+="⇧"};if flags.contains(.command){prefix+="⌘"}
+        return prefix+key
+    }
+    func matches(_ event:NSEvent)->Bool{code==event.keyCode && modifiers==event.modifierFlags.intersection(Self.mask).rawValue}
+    func conflicts(_ other:Self)->Bool{code==other.code && modifiers==other.modifiers}
+    static let keys:[Self]={
+        let letters:[UInt16]=[0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6]
+        let digits:[UInt16]=[29,18,19,20,21,23,22,26,28,25]
+        let functions:[UInt16]=[122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+        var result=zip(Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init),letters).map{Self(code:$0.1,modifiers:0,key:$0.0)}
+        result += digits.enumerated().map{Self(code:$0.element,modifiers:0,key:String($0.offset))}
+        result += functions.enumerated().map{Self(code:$0.element,modifiers:0,key:"F\($0.offset+1)")}
+        let extras:[(UInt16,String)]=[(49,"Space"),(36,"Return"),(48,"Tab"),(53,"Esc"),(51,"Delete"),(117,"Forward Delete"),(123,"←"),(124,"→"),(125,"↓"),(126,"↑"),(115,"Home"),(119,"End"),(116,"Page Up"),(121,"Page Down"),(27,"-"),(24,"="),(33,"["),(30,"]"),(42,"Backslash"),(41,";"),(39,"'"),(43,","),(47,"."),(44,"/"),(50,"Grave"),(76,"Keypad Enter"),(82,"Keypad 0"),(83,"Keypad 1"),(84,"Keypad 2"),(85,"Keypad 3"),(86,"Keypad 4"),(87,"Keypad 5"),(88,"Keypad 6"),(89,"Keypad 7"),(91,"Keypad 8"),(92,"Keypad 9")]
+        result += extras.map{Self(code:$0.0,modifiers:0,key:$0.1)}
+        return result
+    }()
+    static func capture(_ event:NSEvent)->Self?{
+        let code=event.keyCode
+        let key=keys.first{$0.code==code}?.key ?? (event.charactersIgnoringModifiers ?? "").uppercased()
+        guard !key.isEmpty,!key.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || ($0.value>=0xF700 && $0.value<=0xF8FF)}) else{return nil}
+        return Self(code:code,modifiers:event.modifierFlags.intersection(mask).rawValue,key:key)
+    }
+    var reserved:Bool{
+        // Keep Escape for safe exit and standard application menu commands.
+        let cmd=NSEvent.ModifierFlags.command.rawValue
+        return (modifiers==0 && code==53) || (modifiers==cmd && [UInt16(12),13,46,4,31,43].contains(code))
+    }
+    static let defaults:[String:Self]={
+        let cmd=NSEvent.ModifierFlags.command.rawValue
+        let values:[(OMPKeyAction,UInt16,UInt,String)]=[(.toggle,49,0,"Space"),(.stop,1,0,"S"),(.back,123,0,"←"),(.forward,124,0,"→"),(.previous,35,0,"P"),(.next,45,0,"N"),(.fullscreen,3,0,"F"),(.volumeUp,126,0,"↑"),(.volumeDown,125,0,"↓"),(.mute,46,0,"M"),(.lyrics,37,cmd,"L"),(.spectrum,9,cmd,"V")]
+        return Dictionary(uniqueKeysWithValues:values.map{($0.0.rawValue,Self(code:$0.1,modifiers:$0.2,key:$0.3))})
+    }()
+    static func decode(_ data:Data)->[String:Self]{(try? JSONDecoder().decode([String:Self].self,from:data)) ?? defaults}
+}
+private struct OMPShortcutSettings:View{
+    @Binding var data:Data
+    let vi:Bool
+    @OMPState private var recording:OMPKeyAction?
+    @OMPState private var choosing:OMPKeyAction?
+    @OMPState private var monitor:Any?
+    @OMPState private var message=""
+    @OMPState private var chosenCode:UInt16=49
+    @OMPState private var ctrl=false
+    @OMPState private var opt=false
+    @OMPState private var shift=false
+    @OMPState private var cmd=false
+    private var bindings:[String:OMPKeyBinding]{OMPKeyBinding.decode(data)}
+    private func tr(_ en:String,_ vn:String)->String{vi ? vn:en}
+    private func write(_ value:[String:OMPKeyBinding]){if let bytes=try? JSONEncoder().encode(value){data=bytes}}
+    private func finish(){
+        if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
+        recording=nil;choosing=nil
+    }
+    private func save(_ action:OMPKeyAction,_ value:OMPKeyBinding){
+        if value.reserved{message=tr("Reserved system or exit shortcut.","Phím dành cho hệ thống hoặc thoát.");return}
+        if let conflict=OMPKeyAction.allCases.first(where:{$0 != action && bindings[$0.rawValue]?.conflicts(value)==true}){
+            message=tr("Already assigned: ","Đã gán cho: ")+(vi ? conflict.vi:I18n.text(conflict.title));return
+        }
+        var next=bindings;next[action.rawValue]=value;write(next);finish();message=tr("Shortcut saved.","Đã lưu phím tắt.")
+    }
+    private func record(_ action:OMPKeyAction){
+        finish();recording=action;message=""
+        weak var window=NSApp.keyWindow
+        monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
+            guard let window,event.window === window else{return event}
+            if event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{finish();return nil}
+            if event.isARepeat{return nil}
+            if let value=OMPKeyBinding.capture(event){save(action,value)}
+            return nil
+        }
+    }
+    private func choose(_ action:OMPKeyAction){
+        finish();choosing=action
+        let value=bindings[action.rawValue] ?? OMPKeyBinding.defaults[action.rawValue]!
+        chosenCode=OMPKeyBinding.keys.contains(where:{$0.code==value.code}) ? value.code:49
+        let flags=NSEvent.ModifierFlags(rawValue:value.modifiers)
+        ctrl=flags.contains(.control);opt=flags.contains(.option);shift=flags.contains(.shift);cmd=flags.contains(.command)
+    }
+    private var chosen:OMPKeyBinding{
+        var flags=NSEvent.ModifierFlags()
+        if ctrl{flags.insert(.control)};if opt{flags.insert(.option)};if shift{flags.insert(.shift)};if cmd{flags.insert(.command)}
+        return OMPKeyBinding(code:chosenCode,modifiers:flags.rawValue,key:OMPKeyBinding.keys.first{$0.code==chosenCode}?.key ?? "?")
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:10){
+            Text(tr("Keyboard shortcuts","Phím tắt")).font(.title2.bold())
+            Text(tr("Click a shortcut and press a key or combination. Esc cancels. Shortcuts work in the player window, not while typing.","Bấm ô phím tắt rồi nhấn phím hoặc tổ hợp phím. Esc để hủy. Chỉ hoạt động trong cửa sổ trình phát, không chặn khi nhập văn bản.")).font(.caption).foregroundStyle(.secondary)
+            HStack{
+                Button(tr("Reset defaults","Khôi phục mặc định")){finish();write(OMPKeyBinding.defaults);message=""}
+                if recording != nil || choosing != nil{Button(tr("Cancel","Hủy")){finish()}}
+            }
+            if !message.isEmpty{Text(message).font(.caption).foregroundStyle(.secondary)}
+            ForEach(OMPKeyAction.allCases){action in
+                VStack(alignment:.leading,spacing:6){
+                    HStack{
+                        Text(vi ? action.vi:I18n.text(action.title))
+                        Spacer(minLength:4)
+                        Button(recording==action ? tr("Press keys…","Nhấn phím…"):(bindings[action.rawValue]?.label ?? "—")){
+                            if recording==action{finish()}else{record(action)}
+                        }.monospaced().frame(minWidth:78)
+                        Button{choose(action)}label:{Image(systemName:"slider.horizontal.3")}.help(tr("Choose keys","Chọn phím"))
+                        Button{finish();var next=bindings;next.removeValue(forKey:action.rawValue);write(next)}label:{Image(systemName:"xmark.circle")}.buttonStyle(.borderless).disabled(bindings[action.rawValue]==nil).help(tr("Remove shortcut","Bỏ phím tắt"))
+                    }
+                    if choosing==action{
+                        HStack(spacing:8){
+                            Toggle("⌃",isOn:$ctrl);Toggle("⌥",isOn:$opt);Toggle("⇧",isOn:$shift);Toggle("⌘",isOn:$cmd)
+                        }.toggleStyle(.checkbox)
+                        HStack{
+                            Picker("",selection:$chosenCode){ForEach(OMPKeyBinding.keys,id:\.code){Text($0.key).tag($0.code)}}.labelsHidden().frame(width:125)
+                            Text(chosen.label).monospaced()
+                            Spacer()
+                            Button(tr("Save","Lưu")){save(action,chosen)}
+                        }
+                    }
+                }.padding(.vertical,5)
+                Divider()
+            }
+        }.onDisappear{finish()}
+    }
+}
+
+private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
+struct PlayerView: View {
+    @OMPState private var fileFacts=OMPFileFacts()
+    @ObservedObject var state: PlayerState
+    @AppStorage("media.uiLanguage") private var uiLanguage = "en"
+    @OMPState private var sidebar = true
+    @OMPState private var section = "home"
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    @AppStorage("media.playerShortcuts.v1") private var shortcutData=Data()
+    @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
+    @AppStorage("media.spectrum.style") private var spectrumStyle=1
+    @OMPState private var spectrumRefreshRate=60
+    private var wideSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isWide(spectrumStyle)}
+    @OMPState private var showSpectrumPicker=false
+    private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
+    private var musicBackdropActive:Bool{state.current?.kind == .music && !browsing}
+    @OMPState private var expandedPlayer = false
+    @AppStorage("media.videoSizing") private var videoSizing="fit"
+    @AppStorage("media.avoidNotch") private var avoidNotch=true
+    @OMPState private var notchTop:CGFloat=0
+    @AppStorage("media.cc.font") private var ccFont="Helvetica Neue"
+    @AppStorage("media.cc.size") private var ccSize=48
+    @AppStorage("media.cc.foreground") private var ccForeground="FFFFFF"
+    @AppStorage("media.cc.background") private var ccBackground="000000"
+    @AppStorage("media.cc.opacity") private var ccOpacity=0
+    @AppStorage("media.cc.bold") private var ccBold=false
+    private func refreshNotchInset(){
+        updateSpectrumRefreshRate()
+        guard let window=videoFullscreenWindow ?? musicFullscreenWindow ?? playerHostWindow,let screen=window.screen,let content=window.contentView else{notchTop=0;return}
+        if videoFullscreenFallback || musicFullscreenFallback{
+            notchTop=max(0,screen.safeAreaInsets.top);return
+        }
+        let rect=window.convertToScreen(content.convert(content.bounds,to:nil))
+        notchTop=CGFloat(LibraryTools.notchInset(contentTop:Double(rect.maxY),screenTop:Double(screen.frame.maxY),safeTop:Double(screen.safeAreaInsets.top)))
+    }
+    private func updateSpectrumRefreshRate(){
+        let screen=musicFullscreenWindow?.screen ?? playerHostWindow?.screen ?? NSScreen.main
+        let rate=screen?.maximumFramesPerSecond ?? 60
+        spectrumRefreshRate=max(1,min(120,rate>0 ? rate:60))
+    }
+    @OMPState private var showVideoSizing=false
+    private func transportSymbol(_ name:String)->some View{
+        OMPTransportSymbol(name:name)
+    }
+    private func transportIcon(_ name:String,_ label:String,action:@escaping()->Void)->some View{
+        Button(action:action){transportSymbol(name)}.buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+    }
+    private func videoSizingMenu(fullscreen:Bool=false)->some View{
+        transportIcon("aspectratio","Video sizing"){wakeFullscreen();showVideoSizing.toggle()}
+            .popover(isPresented:Binding(get:{showVideoSizing && videoFullscreen==fullscreen},set:{if !$0 && videoFullscreen==fullscreen{showVideoSizing=false}}),arrowEdge:.bottom){
+                VStack(alignment:.leading,spacing:3){
+                    ForEach(["fit","fill","stretch","original"],id:\.self){mode in
+                        let labels=["fit":"Fit video","fill":"Fill video","stretch":"Stretch video","original":"Original size (100%)"]
+                        Button{
+                            videoSizing=mode;showVideoSizing=false;wakeFullscreen()
+                        }label:{
+                            HStack(spacing:8){
+                                Image(systemName:videoSizing==mode ? "checkmark":"circle").opacity(videoSizing==mode ? 1:0).frame(width:18)
+                                Text(I18n.text(labels[mode] ?? mode))
+                                Spacer(minLength:8)
+                            }.padding(7).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    Divider()
+                    Toggle(I18n.text("Avoid display notch"),isOn:$avoidNotch).padding(7)
+                    Divider()
+                    Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadGestures).padding(7)
+                    Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalMediaSwipe).padding(7)
+                    transportPopoverRow("Rotate left"){rotationSession.reset();mediaViewport.rotate(-90);mediaViewport.x=0;mediaViewport.y=0;showVideoSizing=false}
+                    transportPopoverRow("Rotate right"){rotationSession.reset();mediaViewport.rotate(90);mediaViewport.x=0;mediaViewport.y=0;showVideoSizing=false}
+                    transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
+                    Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
+                }.padding(8).frame(width:220)
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+            }
+    }
+    @OMPState private var showSleepTimer = false
+    @OMPState private var sleepMinutes = 30
+    @OMPState private var selectedSleepAction: OMPSleepAction = .stop
+    private func sleepLabel(_ en:String,_ vi:String)->String{uiLanguage == "vi" ? vi:I18n.text(en)}
+    private func sleepActionLabel(_ action:OMPSleepAction)->String {
+        switch action {
+        case .stop:return sleepLabel("Stop playback","Dừng phát")
+        case .display:return sleepLabel("Turn off display","Tắt màn hình")
+        case .shutdown:return sleepLabel("Shut down Mac","Tắt máy Mac")
+        }
+    }
+    private func sleepTimerButton(location:Int=0)->some View {
+        let active = state.sleepDeadline != nil
+        let remaining = state.sleepRemaining
+        return Button {
+            if location == 1 {wakeFullscreen()} else if location == 2 {wakePhotoControls()} else {wakeMusicControls()}
+            if !active {selectedSleepAction = .stop}
+            showSleepTimer.toggle()
+            if showSleepTimer {state.refreshSystemDisplayAssertion()}
+        } label: {
+            ZStack(alignment:.topTrailing){
+                transportSymbol("timer")
+                if active {Circle().fill(accent).frame(width:6,height:6).offset(x:-3,y:3)}
+            }.foregroundStyle(active ? accent:Color.primary)
+        }.buttonStyle(OMPPressFadeStyle())
+            .help(active ? sleepLabel("Sleep timer","Hẹn giờ tắt")+" · "+time(Double(remaining)):sleepLabel("Sleep timer","Hẹn giờ tắt"))
+            .accessibilityLabel(sleepLabel("Sleep timer","Hẹn giờ tắt"))
+            .popover(isPresented:Binding(get:{showSleepTimer && (location == 1 ? videoFullscreen:location == 2 ? photoFullscreen:(!contentFullscreen || musicFullscreen))},set:{if !$0{showSleepTimer=false}}),arrowEdge:.bottom){
+                VStack(alignment:.leading,spacing:12){
+                    HStack{Label(sleepLabel("Sleep timer","Hẹn giờ tắt"),systemImage:"timer").font(.headline);Spacer()}
+                    if state.sleepDeadline != nil {
+                        Text(time(Double(state.sleepRemaining))).font(.system(size:30,weight:.semibold,design:.monospaced)).foregroundStyle(accent)
+                        Text(sleepActionLabel(state.sleepAction)).font(.caption)
+                        Button(sleepLabel("Cancel timer","Hủy hẹn giờ")){state.cancelSleepTimer()}
+                    }else{
+                        HStack(spacing:5){ForEach([15,30,60,90],id:\.self){minutes in
+                            Button("\(minutes)m"){sleepMinutes=minutes}.buttonStyle(.bordered).tint(sleepMinutes == minutes ? accent:Color.secondary)
+                        }}
+                        Stepper(value:$sleepMinutes,in:1...720){Text("\(sleepMinutes) "+sleepLabel("minutes","phút"))}
+                        Picker(sleepLabel("When time ends","Khi hết giờ"),selection:$selectedSleepAction){
+                            ForEach(OMPSleepAction.allCases,id:\.self){action in Text(sleepActionLabel(action)).tag(action)}
+                        }.pickerStyle(.radioGroup)
+                        if selectedSleepAction == .shutdown {
+                            Text(sleepLabel("macOS may ask for permission or require saving open documents.","macOS có thể yêu cầu cấp quyền hoặc lưu tài liệu đang mở.")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(selectedSleepAction == .shutdown ? sleepLabel("Schedule shutdown","Hẹn giờ tắt máy"):sleepLabel("Start timer","Bắt đầu hẹn giờ")){
+                            state.startSleepTimer(minutes:sleepMinutes,action:selectedSleepAction)
+                        }.buttonStyle(.borderedProminent).tint(accent)
+                    }
+                    Divider()
+                    Toggle(sleepLabel("Keep display awake while playing","Giữ màn hình sáng khi phát"),isOn:$state.keepDisplayAwake)
+                    Toggle(sleepLabel("Also while playing music","Kể cả khi nghe nhạc"),isOn:$state.keepDisplayAwakeForMusic).disabled(!state.keepDisplayAwake)
+                    HStack(spacing:6){
+                        Circle().fill(state.displayAssertionActive || state.systemDisplayAssertion == true ? Color.green:Color.secondary).frame(width:8,height:8)
+                        Text(state.displayAssertionActive || state.systemDisplayAssertion == true ? sleepLabel("App is keeping display awake","Ứng dụng đang giữ màn hình sáng"):state.systemDisplayAssertion == nil ? sleepLabel("Checking display status","Đang kiểm tra màn hình"):sleepLabel("App is not keeping display awake","Ứng dụng không giữ màn hình sáng")).font(.caption)
+                        Spacer()
+                        Button{state.refreshSystemDisplayAssertion()}label:{Image(systemName:"arrow.clockwise")}.buttonStyle(.borderless)
+                    }
+                    if !state.sleepResult.isEmpty {
+                        Text(state.sleepResult == "Sleep timer finished" ? sleepLabel("Sleep timer finished","Đã hết giờ") : state.sleepResult == "Power request sent" ? sleepLabel("Power request sent","Đã gửi yêu cầu nguồn") : sleepLabel("Power request failed; playback stopped","Không thực hiện được yêu cầu nguồn; đã dừng phát")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(14).frame(width:310)
+                .onAppear{state.refreshSystemDisplayAssertion()}
+                .onChange(of:state.playing){_ in state.refreshSystemDisplayAssertion()}
+                .onChange(of:state.slideshowRunning){_ in state.refreshSystemDisplayAssertion()}
+                .onChange(of:state.keepDisplayAwake){_ in state.refreshSystemDisplayAssertion()}
+            }
+    }
+    @OMPState private var showTransportCC=false
+    @OMPState private var showTransportOptions=false
+    private func transportPopoverRow(_ label:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            Text(I18n.text(label)).frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,5).padding(.horizontal,7).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    private func subtitleCCMenu(fullscreen:Bool=false)->some View{
+        transportIcon("captions.bubble","Subtitles"){wakeFullscreen();showTransportCC.toggle()}
+            .popover(isPresented:Binding(get:{showTransportCC && videoFullscreen==fullscreen},set:{if !$0 && videoFullscreen==fullscreen{showTransportCC=false}}),arrowEdge:.bottom){
+                VStack(alignment:.leading,spacing:3){
+                    transportPopoverRow("Find subtitles"){showTransportCC=false;showSubtitles=true}
+                    transportPopoverRow("Import subtitles"){showTransportCC=false;DispatchQueue.main.async{pickSubtitleFile()}}
+                    transportPopoverRow(copiedSubtitlePrompt ? "Prompt copied":"Copy AI subtitle prompt"){copySubtitleAIPrompt()}
+                    transportPopoverRow("Subtitle appearance"){showTransportCC=false;showSubtitles=true}
+                    Divider()
+                    if state.current?.kind == .video{
+                        Text(uiLanguage == "vi" ? "Đồng bộ phụ đề":"Subtitle timing")
+                        HStack{
+                            Button("− 0.5s"){state.adjustSubtitleTiming(-0.5)}
+                            Spacer()
+                            Button("+ 0.5s"){state.adjustSubtitleTiming(0.5)}
+                        }
+                        HStack{Text(String(format:"%+.1f s",state.subtitleOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(uiLanguage == "vi" ? "Đặt lại":"Reset"){state.adjustSubtitleTiming(0,reset:true)}}
+                    }
+                    Divider()
+                    transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
+                }.padding(8).frame(width:220)
+            }
+    }
+    private func ccColor(_ hex:String)->Color{
+        let v=UInt32(hex,radix:16) ?? 0
+        return Color(red:Double((v>>16)&255)/255,green:Double((v>>8)&255)/255,blue:Double(v&255)/255)
+    }
+    private func ccHex(_ color:Color)->String{
+        guard let c=NSColor(color).usingColorSpace(.sRGB) else{return "FFFFFF"}
+        return String(format:"%02X%02X%02X",Int(c.redComponent*255),Int(c.greenComponent*255),Int(c.blueComponent*255))
+    }
+    private var ccAppearanceOptions:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text(I18n.text("Subtitle appearance")).font(.headline)
+            Picker(I18n.text("Font style"),selection:$ccFont){
+                ForEach(["Helvetica Neue","Arial","Times New Roman","Menlo","Verdana"],id:\.self){Text($0).tag($0)}
+            }
+            HStack{
+                Text(I18n.text("Font size"))
+                Slider(value:Binding(get:{Double(ccSize)},set:{ccSize=Int($0)}),in:18...100,step:1)
+                Text(String(ccSize))
+                Toggle(I18n.text("Bold"),isOn:$ccBold)
+            }
+            HStack{
+                ColorPicker(I18n.text("Text color"),selection:Binding(get:{ccColor(ccForeground)},set:{ccForeground=ccHex($0)}),supportsOpacity:false)
+                ColorPicker(I18n.text("Background color"),selection:Binding(get:{ccColor(ccBackground)},set:{ccBackground=ccHex($0)}),supportsOpacity:false)
+            }
+            HStack{
+                Text(I18n.text("Background opacity"))
+                Slider(value:Binding(get:{Double(ccOpacity)},set:{ccOpacity=Int($0)}),in:0...255,step:1)
+                Text(String(Int(Double(ccOpacity)*100/255))+"%")
+            }
+            Text(I18n.text("Subtitle preview")).font(.custom(ccFont,size:CGFloat(ccSize)*0.5)).fontWeight(ccBold ? .bold:.regular)
+                .foregroundStyle(ccColor(ccForeground)).padding(6).background(ccColor(ccBackground).opacity(Double(ccOpacity)/255))
+                .frame(maxWidth:.infinity).padding(10).background(Color.gray.opacity(0.25),in:RoundedRectangle(cornerRadius:8))
+            HStack{
+                Text(I18n.text("Custom style applies to external SRT subtitles.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(I18n.text("Apply")){state.applySubtitleStyle()}
+            }
+        }
+    }
+    @OMPState private var videoFullscreen=false
+    @OMPState private var ownsVideoFullscreen=false
+    @OMPState private var fullscreenControls=true
+    @OMPState private var fullscreenHover=false
+    @OMPState private var fullscreenIdle=OMPFullscreenIdle()
+    private func wakeFullscreen(){
+        guard videoFullscreen else{return}
+        fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
+        if !fullscreenControls{fullscreenControls=true}
+    }
+    @OMPState private var showCastPicker=false
+    private func openAirPlaySettings(audio:Bool){
+        showCastPicker=false
+        let pane=audio ? "com.apple.Sound-Settings.extension":"com.apple.Displays-Settings.extension"
+        if let url=URL(string:"x-apple.systempreferences:"+pane){NSWorkspace.shared.open(url)}
+    }
+    private func castRouteRow(_ title:String,icon:String,selected:Bool=false,enabled:Bool=true,action:@escaping()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:10){
+                Image(systemName:icon).font(.system(size:16,weight:.medium))
+                    .foregroundStyle(selected ? accent:Color.secondary)
+                    .frame(width:28)
+                Text(title).font(.system(size:13,weight:.medium)).lineLimit(2)
+                Spacer(minLength:4)
+                if selected{
+                    if state.castConnecting{ProgressView().controlSize(.small)}
+                    else{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
+                }else{Image(systemName:"chevron.right").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)}
+            }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
+                .background(selected ? accent.opacity(0.15):panel,in:RoundedRectangle(cornerRadius:8))
+                .contentShape(Rectangle()).opacity(enabled ? 1:0.45)
+        }.buttonStyle(.plain).disabled(!enabled)
+    }
+    private func castButton(fullscreen:Bool=false,photos:Bool=false)->some View{
+        transportIcon("airplay.video","Cast / AirPlay"){
+            wakeFullscreen();wakePhotoControls();wakeMusicControls();showCastPicker.toggle()
+            if showCastPicker{state.scanCastDevices()}
+        }.foregroundStyle(state.casting ? accent:Color.primary)
+        .popover(isPresented:Binding(get:{showCastPicker && videoFullscreen==fullscreen && photoFullscreen==photos},set:{if !$0 && videoFullscreen==fullscreen && photoFullscreen==photos{showCastPicker=false}}),arrowEdge:.bottom){
+            VStack(alignment:.leading,spacing:12){
+                HStack(spacing:10){
+                    Image(systemName:"airplay.video").font(.system(size:20,weight:.medium))
+                        .foregroundStyle(accent).frame(width:36,height:36)
+                        .background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:9))
+                    VStack(alignment:.leading,spacing:3){
+                        Text(I18n.text("Cast / AirPlay")).font(.system(size:15,weight:.semibold))
+                        if let item=state.current{Text(state.mediaDisplay(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                    }
+                    Spacer(minLength:0)
+                }
+                if state.casting{
+                    HStack(spacing:8){
+                        Image(systemName:"tv").foregroundStyle(accent)
+                        VStack(alignment:.leading,spacing:3){
+                            Text(state.castName).font(.system(size:13,weight:.semibold)).lineLimit(1)
+                            Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength:0)
+                        if state.castConnecting{ProgressView().controlSize(.small)}
+                        Button{state.disconnectCast()}label:{Image(systemName:"xmark.circle.fill").font(.system(size:18)).foregroundStyle(accent)}
+                            .buttonStyle(.plain).help(I18n.text("Disconnect Cast")).accessibilityLabel(I18n.text("Disconnect Cast"))
+                    }.padding(10).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                }
+                HStack{
+                    Text("Google Cast").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    if state.castScanning{ProgressView().controlSize(.small)}
+                    Button{state.scanCastDevices()}label:{Image(systemName:"arrow.clockwise").foregroundStyle(accent)}
+                        .buttonStyle(.plain).disabled(state.castScanning).help(I18n.text("Scan again")).accessibilityLabel(I18n.text("Scan again"))
+                }
+                if state.castDevices.isEmpty{
+                    Text(I18n.text(state.castScanning ? "Searching for Cast devices":"No Cast devices found"))
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(10)
+                        .background(panel,in:RoundedRectangle(cornerRadius:8))
+                }else{
+                    ScrollView{
+                        VStack(spacing:5){
+                            ForEach(state.castDevices){device in
+                                castRouteRow(device.name,icon:device.flags & 2 != 0 ? "tv":"speaker.wave.2",selected:state.castDeviceID==device.id,enabled:state.canCast(to:device)){
+                                    if pipActive{pipController.close()}
+                                    state.connectCast(device)
+                                }
+                                if !state.canCast(to:device){
+                                    Text(I18n.text("Unsupported media type on device")).font(.caption2).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                                }
+                            }
+                        }.ompThinScrollIndicator()
+                    }.frame(maxHeight:150)
+                }
+                if !state.casting,!state.castStatus.isEmpty{Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                if state.current?.kind == .photos{
+                    Text(I18n.text("Photo Cast is experimental; background music stays on Mac.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                Divider().opacity(0.55)
+                Text("AirPlay").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
+                VStack(spacing:5){
+                    castRouteRow(I18n.text("AirPlay audio output"),icon:"airplay.audio"){openAirPlaySettings(audio:true)}
+                    castRouteRow(I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
+                }
+                Text(I18n.text("Choose AirPlay in macOS Sound or Displays. System routing, not direct media Cast.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.padding(14).frame(width:320).background(dark).tint(accent)
+                .preferredColorScheme(theme == "Light Minimal" ? .light:.dark)
+        }
+    }
+    private var fullscreenToolbar:some View{
+        VStack(spacing:7){
+            HStack(spacing:8){
+                Text(time(state.elapsed)).monospacedDigit()
+                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
+                Text("-"+time(max(0,state.duration-state.elapsed))).monospacedDigit()
+            }.font(.caption).foregroundStyle(.white)
+            HStack(spacing:6){
+                transportIcon("backward.end.fill","Previous",action:state.previous)
+                transportIcon(state.playing ? "pause.fill":"play.fill","Play / Pause",action:state.toggle)
+                transportIcon("stop.fill","Stop",action:state.stop)
+                transportIcon("forward.end.fill","Next",action:state.next)
+                transportIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,action:state.cycleRepeat).foregroundStyle(state.repeatMode == .off ? Color.secondary:accent)
+                Text(trackName).font(.caption.weight(.medium)).lineLimit(1)
+                Spacer(minLength:8)
+                transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
+                Slider(value:$state.volume,in:0...1).frame(width:90).tint(accent)
+                castButton(fullscreen:true)
+                sleepTimerButton(location:1)
+                videoSizingMenu(fullscreen:true)
+                if state.current?.kind == .video{subtitleCCMenu(fullscreen:true)}
+                transportIcon("arrow.down.right.and.arrow.up.left","Exit video fullscreen",action:leaveVideoFullscreen)
+            }.foregroundStyle(.white)
+        }.padding(12)
+        .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
+        .padding(.horizontal,24).padding(.bottom,20)
+        .opacity(fullscreenControls ? 1:0)
+        .allowsHitTesting(fullscreenControls)
+        .accessibilityHidden(!fullscreenControls)
+        .offset(y:fullscreenControls ? 0:8)
+        .animation(reduceMotion ? nil:.easeOut(duration:0.18),value:fullscreenControls)
+        .onHover{inside in fullscreenHover=inside;if inside{wakeFullscreen()}}
+    }
+    @AppStorage("media.autoPiP") private var autoPiP=false
+    @OMPState private var pipController=OMPPiPController()
+    @OMPState private var pipActive=false
+    @OMPState private var pipAutomatic=false
+    @OMPState private var pipClosedAt=Date.distantPast
+    private func enterPiP(automatic:Bool=false){
+        guard isVideo,!state.casting,!pipActive,!contentFullscreen,state.videoHost?.window != nil else{return}
+        state.videoHost?.setViewportTransform(OMPViewportTransform())
+        let started=pipController.open(state:state,window:playerHostWindow,onClose:{
+            pipClosedAt=Date();pipActive=false;pipAutomatic=false
+            if isVideo{expandedPlayer=true}
+            applyAlwaysOnTop()
+        })
+        if started{
+            pipActive=true;pipAutomatic=automatic
+            playerHostWindow?.level = .normal
+        }
+    }
+    private func togglePiP(){if pipActive{pipController.close(returnToMain:true)}else{enterPiP()}}
+    private func maybeAutoPiP(){
+        guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
+              let window=playerHostWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
+              !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor else{return}
+        // A menu or sheet can temporarily resign key without switching apps.
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+            guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
+                  window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor,
+                  !NSApp.isActive || (!window.isKeyWindow && NSApp.keyWindow != nil && NSApp.keyWindow?.sheetParent==nil) else{return}
+            enterPiP(automatic:true)
+        }
+    }
+    private var isVideo:Bool{state.current?.kind == .video || state.current?.kind == .streams}
+    @OMPState private var videoFullscreenWindow:NSWindow?
+    @OMPState private var videoFullscreenSnapshot:OMPPhotoWindowSnapshot?
+    @OMPState private var videoFullscreenRequest=UUID()
+    @OMPState private var videoFullscreenFallback=false
+    private func toggleVideoFullscreen(){
+        guard isVideo else{return}
+        if videoFullscreen{leaveVideoFullscreen();return}
+        if pipActive{pipController.close()}
+        let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        showVideoSizing=false;showTransportCC=false;showTransportOptions=false
+        expandedPlayer=true;videoFullscreen=true;fullscreenControls=false;fullscreenHover=false;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
+        fullscreenIdle.mouse=NSEvent.mouseLocation
+        videoFullscreenWindow=window;videoFullscreenFallback=false
+        ownsVideoFullscreen = !window.styleMask.contains(.fullScreen)
+        guard ownsVideoFullscreen else{refreshNotchInset();return}
+        let request=UUID();videoFullscreenRequest=request
+        let snapshot=OMPPhotoWindowSnapshot(window);videoFullscreenSnapshot=snapshot
+        videoFullscreenFallback=true
+        snapshot.fillScreen(borderless:true)
+        refreshNotchInset()
+        NSCursor.setHiddenUntilMouseMoves(true)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+            guard videoFullscreen,videoFullscreenRequest==request,videoFullscreenWindow === window else{return}
+            if let screen=window.screen,
+               abs(window.frame.width-screen.frame.width)>1 || abs(window.frame.height-screen.frame.height)>1 ||
+               abs(window.frame.minX-screen.frame.minX)>1 || abs(window.frame.minY-screen.frame.minY)>1{
+                snapshot.fillScreen(borderless:true)
+            }
+            refreshNotchInset()
+            if let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}
+            NSLog("OMP fullscreen window=%@ content=%@ screen=%@ titled=%@",NSStringFromRect(window.frame),NSStringFromRect(window.contentView?.bounds ?? .zero),NSStringFromRect(window.screen?.frame ?? .zero),String(window.styleMask.contains(.titled)))
+        }
+    }
+    private func leaveVideoFullscreen(){
+        showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;fullscreenHover=false;videoFullscreenRequest=UUID()
+        NSCursor.setHiddenUntilMouseMoves(false)
+        if ownsVideoFullscreen,let window=videoFullscreenWindow{
+            if videoFullscreenFallback{videoFullscreenSnapshot?.restore()}
+            else if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
+        }
+        ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
+        notchTop=0
+        applyAlwaysOnTop()
+        DispatchQueue.main.async{if let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}}
+    }
+    private final class SwipeSession{
+        var tracker=OMPHorizontalSwipe()
+        var active=false
+        var blockedByPan=false
+        var direction=0
+        var target:MediaEntry?
+        var origin:String?
+        var settling=false
+        var token=UUID()
+        var suppressMomentum=false
+        var pendingMusic:MediaEntry?
+        var pendingDirection=0
+        var pendingOrigin:String?
+    }
+    @OMPState private var swipeSession=SwipeSession()
+    @OMPState private var swipeFraction:CGFloat=0
+    private struct MediaSwipeSnapshot{
+        let item:MediaEntry
+        let title:String
+        let artist:String
+        let image:NSImage?
+    }
+    @OMPState private var swipeOutgoingMedia:MediaSwipeSnapshot?
+    private var swipeHasOutgoing:Bool{swipeOutgoingPhoto != nil || swipeOutgoingMedia != nil}
+    private struct PhotoSwipeSnapshot{
+        let photo:NSImage
+        let companion:NSImage?
+        let viewport:OMPViewportTransform
+        let inset:CGFloat
+        let radius:CGFloat
+        let background:Color
+    }
+    @OMPState private var swipeOutgoingPhoto:PhotoSwipeSnapshot?
+    @OMPState private var swipePreview:MediaEntry?
+    @OMPState private var swipePreviewDirection=0
+    @OMPState private var mediaViewport=OMPViewportTransform()
+    private final class RotationSession{
+        var snap=OMPQuarterTurnSnap()
+        var lastEvent=0.0
+        func reset(){snap.reset();lastEvent=0}
+    }
+    @OMPState private var rotationSession=RotationSession()
+    @AppStorage("media.trackpadGestures") private var trackpadGestures=true
+    @AppStorage("media.horizontalMediaSwipe") private var horizontalMediaSwipe=true
+    private func clearSwipeVisuals(){
+        var tx=Transaction();tx.disablesAnimations=true
+        swipeSession.token=UUID()
+        swipeSession.pendingMusic=nil;swipeSession.pendingOrigin=nil
+        withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0;swipeOutgoingPhoto=nil;swipeOutgoingMedia=nil}
+    }
+    private func cancelMediaSwipe(){
+        let session=swipeSession
+        session.token=UUID();session.active=false;session.settling=false;session.target=nil
+        clearSwipeVisuals();state.resumeSlideshowAfterSwipe()
+    }
+    private func finishMediaSwipe(commit:Bool){
+        let session=swipeSession
+        guard !session.settling else{return}
+        let target=commit ? session.target:nil
+        let direction=session.direction
+        session.active=false;session.settling=true
+        let valid=target != nil && state.current?.id==session.origin
+        if !reduceMotion,valid,state.current?.kind == .music,let target,target.kind == .music{
+            finishMusicSwipe(target,direction:direction)
+            return
+        }
+        if !reduceMotion{
+            finishSlidingSwipe(target:valid ? target:nil,direction:direction)
+            return
+        }
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){
+            if let target,valid{state.commitMediaSwipe(target,direction:direction)}
+            else{state.resumeSlideshowAfterSwipe()}
+        }
+        session.settling=false;session.target=nil
+        clearSwipeVisuals()
+    }
+    // Keep the original live card and incoming preview in the same SwiftUI
+    // hierarchy until the slide completes. Avoid rebuilding lyrics, VLC and
+    // disk metadata in the middle of the animation.
+    private func finishMusicSwipe(_ item:MediaEntry,direction:Int){
+        let session=swipeSession
+        let token=UUID();session.token=token
+        session.pendingMusic=item;session.pendingOrigin=state.current?.id;session.pendingDirection=direction
+        session.active=false;session.settling=false;session.target=nil
+        let destination=CGFloat(-direction)
+        let remaining=abs(Double(destination-swipeFraction))
+        let duration=min(0.20,max(0.11,0.11+remaining*0.09))
+        withAnimation(.timingCurve(0.20,0.72,0.20,1,duration:duration)){swipeFraction=destination}
+        DispatchQueue.main.asyncAfter(deadline:.now()+duration){
+            guard session.token==token else{return}
+            completePendingMusicSwipe()
+        }
+    }
+    private func completePendingMusicSwipe(){
+        let session=swipeSession
+        guard let item=session.pendingMusic else{return}
+        let direction=session.pendingDirection
+        let valid=state.current?.id==session.pendingOrigin
+        session.pendingMusic=nil;session.pendingOrigin=nil
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){
+            if valid{state.commitMediaSwipe(item,direction:direction)}
+            clearSwipeVisuals()
+        }
+    }
+    private func captureOutgoingMedia(_ item:MediaEntry)->MediaSwipeSnapshot{
+        var image:NSImage?
+        if item.kind == .music{image=state.cover}
+        else if item.kind == .video || item.kind == .streams{
+            if state.useFrameOutput,let contents=state.frameOutput.layer?.contents,
+               CFGetTypeID(contents as CFTypeRef)==CGImage.typeID{
+                let frame=contents as! CGImage // CoreFoundation type checked above.
+                image=NSImage(cgImage:frame,size:.zero)
+            }else if let host=state.videoHost,host.window != nil,host.bounds.width>0,host.bounds.height>0,
+                     let bitmap=host.bitmapImageRepForCachingDisplay(in:host.bounds){
+                host.cacheDisplay(in:host.bounds,to:bitmap)
+                let captured=NSImage(size:host.bounds.size);captured.addRepresentation(bitmap);image=captured
+            }
+        }
+        return MediaSwipeSnapshot(item:item,title:item.kind == .music ? trackName:state.mediaDisplay(item),artist:state.artist,image:image ?? OMPMediaThumbnail.cached(item.id))
+    }
+    // Shared Spaces-like motion for photo, music, local video and IPTV.
+    // The old page is retained as a snapshot while the new media starts.
+    private func finishSlidingSwipe(target:MediaEntry?,direction:Int){
+        let session=swipeSession
+        let token=UUID();session.token=token
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        let old=state.current
+        let snapshot:PhotoSwipeSnapshot?=state.photo.map{photo in
+            PhotoSwipeSnapshot(photo:photo,companion:state.slideshowRunning ? state.slideshowCompanion:nil,viewport:mediaViewport,inset:state.slideshowRunning || !photoFullscreen ? 12:0,radius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,background:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark))
+        }
+        let commit=target != nil && old != nil
+        let outgoing:MediaSwipeSnapshot?=commit && snapshot==nil ? old.map{captureOutgoingMedia($0)}:nil
+        withTransaction(tx){
+            if let target,commit{
+                swipeOutgoingPhoto=snapshot
+                swipeOutgoingMedia=outgoing
+                swipePreview=target
+                swipePreviewDirection=direction
+                state.commitMediaSwipe(target,direction:direction)
+                mediaViewport=OMPViewportTransform()
+            }else{state.resumeSlideshowAfterSwipe()}
+        }
+        session.settling=false;session.target=nil
+        let destination:CGFloat=commit ? CGFloat(-direction):0
+        let remaining=abs(Double(destination-swipeFraction))
+        let duration=min(0.22,max(0.12,0.12+remaining*0.10))
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.016){
+            guard session.token==token else{return}
+            withAnimation(.timingCurve(0.18,0.78,0.22,1,duration:duration)){swipeFraction=destination}
+            DispatchQueue.main.asyncAfter(deadline:.now()+duration){
+                guard session.token==token else{return}
+                clearSwipeVisuals()
+            }
+        }
+    }
+    private func photoSwipeSnapshotPage(_ snapshot:PhotoSwipeSnapshot)->some View{
+        GeometryReader{geo in
+            let size=geo.size
+            let dimensions=snapshot.companion == nil ? snapshot.photo.size:size
+            let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+            let scale=CGFloat(snapshot.viewport.zoom*snapshot.viewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
+            ZStack{
+                snapshot.background
+                Group{
+                    if let companion=snapshot.companion{
+                        let w=max(1,(size.width-2*snapshot.inset-8)/2)
+                        HStack(spacing:8){
+                            Image(nsImage:snapshot.photo).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:w,height:max(1,size.height-2*snapshot.inset),alignment:.trailing)
+                            Image(nsImage:companion).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:w,height:max(1,size.height-2*snapshot.inset),alignment:.leading)
+                        }
+                    }else{
+                        Image(nsImage:snapshot.photo).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                }.padding(snapshot.inset).frame(width:size.width,height:size.height)
+                    .scaleEffect(scale).rotationEffect(.degrees(snapshot.viewport.degrees))
+                    .offset(x:CGFloat(snapshot.viewport.x),y:CGFloat(snapshot.viewport.y))
+            }.frame(width:size.width,height:size.height).clipped()
+        }
+    }
+    private func handleHorizontalMediaSwipe(_ event:NSEvent,width:CGFloat,pan:Bool=false)->Bool{
+        guard event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
+        let session=swipeSession
+        if !event.momentumPhase.isEmpty{return session.suppressMomentum}
+        if session.settling{return true}
+        if event.phase.contains(.began) || (event.phase.contains(.mayBegin) && !session.active){
+            if session.pendingMusic != nil{completePendingMusicSwipe()}
+            session.tracker.reset();session.active=true;session.blockedByPan=pan
+            session.direction=0;session.target=nil;session.origin=state.current?.id;session.suppressMomentum=false
+            clearSwipeVisuals()
+        }
+        if event.phase.contains(.cancelled) || event.phase.contains(.ended){
+            let consumed=session.tracker.consumesHorizontal
+            if consumed{
+                session.suppressMomentum=true
+                let direction=session.tracker.releaseDirection(width:Double(width))
+                finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
+            }else{session.active=false}
+            return consumed
+        }
+        if pan{session.blockedByPan=true;return false}
+        guard horizontalMediaSwipe,session.active,!session.blockedByPan,
+              event.phase.contains(.changed) || event.phase.contains(.began) else{return false}
+        let sign=event.isDirectionInvertedFromDevice ? 1.0:-1.0
+        session.tracker.drag(dx:Double(event.scrollingDeltaX)*sign,dy:Double(event.scrollingDeltaY)*sign)
+        guard session.tracker.consumesHorizontal else{return false}
+        if !session.suppressMomentum{state.pauseSlideshowForSwipe();session.suppressMomentum=true}
+        let direction=session.tracker.x<0 ? 1:-1
+        if direction != session.direction{
+            session.direction=direction;session.target=state.swipeNeighbor(direction)
+            swipePreview=session.target;swipePreviewDirection=direction
+        }
+        if !reduceMotion{
+            var tx=Transaction();tx.disablesAnimations=true
+            withTransaction(tx){swipeFraction=CGFloat(session.tracker.progress(width:Double(width),hasNeighbor:session.target != nil))}
+        }
+        wakeFullscreen();wakePhotoControls()
+        return true
+    }
+    private func handleMusicSwipe(_ event:NSEvent,width:CGFloat)->Bool{
+        guard trackpadGestures,!browsing,!viewportModalOpen,!showingTrackList,state.current?.kind == .music else{return false}
+        return handleHorizontalMediaSwipe(event,width:width)
+    }
+    private func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,@ViewBuilder content:()->Content)->some View{
+        // Build the view value now, rather than capturing a non-escaping
+        // builder in GeometryReader's stored closure.
+        let page=content()
+        return GeometryReader{geo in
+            ZStack{
+                page.frame(width:geo.size.width,height:geo.size.height)
+                    .offset(x:(swipeFraction+(swipeHasOutgoing ? CGFloat(swipePreviewDirection):0))*geo.size.width)
+                if swipeHasOutgoing,let item=swipePreview,[MediaKind.video,.streams].contains(item.kind),!state.player.hasVideoOut{
+                    OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item))
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if let snapshot=swipeOutgoingPhoto,!reduceMotion{
+                    photoSwipeSnapshotPage(snapshot)
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .offset(x:swipeFraction*geo.size.width)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }else if let snapshot=swipeOutgoingMedia,!reduceMotion{
+                    OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image,musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(snapshot.item.id))
+                        .id(snapshot.item.id)
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .offset(x:swipeFraction*geo.size.width)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }else if let item=swipePreview,!reduceMotion{
+                    OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
+                        .id(item.id)
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+        }
+    }
+    private var viewportModalOpen:Bool{
+        showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
+    }
+    private func resetMediaViewport(){rotationSession.reset();mediaViewport=OMPViewportTransform()}
+    private func handleViewportGesture(_ event:NSEvent,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
+        guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,(!state.casting || photo) else{return false}
+        guard !(videoFullscreen && fullscreenHover),!(photoFullscreen && photoControlsHover) else{return false}
+        let dimensions=photo ? (state.slideshowRunning && state.slideshowCompanion != nil ? size:state.photo?.size ?? size):state.player.videoSize
+        let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:photo ? "fit":videoSizing)
+        var next=mediaViewport
+        switch event.type{
+        case .magnify:
+            if swipeSession.active{cancelMediaSwipe()}
+            next.magnify(Double(event.magnification),anchorX:Double(anchor.x),anchorY:Double(anchor.y))
+        case .rotate:
+            if swipeSession.active || swipeHasOutgoing{cancelMediaSwipe()}
+            if event.phase.contains(.cancelled){rotationSession.reset();return true}
+            let now=ProcessInfo.processInfo.systemUptime
+            if event.phase.contains(.began) || (event.phase.isEmpty && now-rotationSession.lastEvent>0.35){rotationSession.reset()}
+            rotationSession.lastEvent=now
+            let step=rotationSession.snap.step(current:next.degrees,delta:-Double(event.rotation))
+            if step.delta != 0{
+                next.rotateAround(step.delta,anchorX:Double(anchor.x),anchorY:Double(anchor.y),width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+            }
+            if step.snapped{NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)}
+            if event.phase.contains(.ended){rotationSession.reset()}
+        case .smartMagnify:
+            if swipeSession.active{cancelMediaSwipe()}
+            if next.zoom>1{next.zoom=1;next.x=0;next.y=0}
+            else{next.magnify(1,anchorX:Double(anchor.x),anchorY:Double(anchor.y))}
+        case .scrollWheel:
+            if next.zoom<=1{return handleHorizontalMediaSwipe(event,width:size.width)}
+            if handleHorizontalMediaSwipe(event,width:size.width,pan:true){return true}
+            guard event.hasPreciseScrollingDeltas else{return false}
+            next.pan(Double(event.scrollingDeltaX),Double(event.scrollingDeltaY))
+        default:return false
+        }
+        next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        if next != mediaViewport{
+            var transaction=Transaction();transaction.disablesAnimations=true
+            withTransaction(transaction){mediaViewport=next}
+        }
+        return true
+    }
+    private func photoViewportScale(_ size:CGSize)->CGFloat{
+        let dimensions=state.slideshowRunning && state.slideshowCompanion != nil ? size:state.photo?.size ?? size
+        let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        return CGFloat(mediaViewport.zoom*mediaViewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
+    }
+    private var videoPanel:some View{
+        ZStack(alignment:.bottom){
+            VStack(spacing:0){
+                swipePage{
+                    NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity).background(.black).clipped()
+                }
+                    .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive && !state.casting,handle:{event,size,anchor in
+                        handleViewportGesture(event,size:size,anchor:anchor,photo:false)
+                    }).allowsHitTesting(false))
+                    .overlay{
+                        if state.casting{
+                            VStack(spacing:10){
+                                Image(systemName:"airplay.video").font(.system(size:42,weight:.light)).foregroundStyle(accent)
+                                Text(state.castName).font(.title3.weight(.medium))
+                                if state.castConnecting{ProgressView().controlSize(.small)}
+                                Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary)
+                                Button(I18n.text("Disconnect Cast")){state.disconnectCast()}.buttonStyle(.bordered).tint(accent)
+                            }.foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black)
+                        }else if pipActive{
+                            VStack(spacing:12){
+                                Image(systemName:"pip").font(.largeTitle)
+                                Text(I18n.text("Playing in picture in picture"))
+                                Button(I18n.text("Return to player")){pipController.close(returnToMain:true)}.buttonStyle(.borderedProminent)
+                            }.foregroundStyle(.white)
+                        }
+                    }
+            }
+            if videoFullscreen{fullscreenToolbar}
+        }.padding(.top,videoFullscreen && avoidNotch ? notchTop:0).background(.black).padding(videoFullscreen ? 0:6)
+        .task(id:videoFullscreen){
+            guard videoFullscreen else{return}
+            refreshNotchInset()
+            fullscreenIdle.mouse=NSEvent.mouseLocation
+            while !Task.isCancelled{
+                let point=NSEvent.mouseLocation
+                if point != fullscreenIdle.mouse{fullscreenIdle.mouse=point;wakeFullscreen()}
+                if fullscreenHover || showSubtitles || showVideoSizing || showTransportCC || showCastPicker || showSleepTimer{wakeFullscreen()}
+                else if fullscreenControls && ProcessInfo.processInfo.systemUptime-fullscreenIdle.last>=2.5{
+                    fullscreenControls=false
+                    if videoFullscreenWindow?.isKeyWindow == true{NSCursor.setHiddenUntilMouseMoves(true)}
+                }
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+        }
+    }
+    private var browsing: Bool { !contentFullscreen && (!expandedPlayer || state.current == nil) }
+    private var sectionTitle: String {
+        switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";default:return MediaKind(rawValue:section)?.label ?? "Library"}
+    }
+    @OMPState private var mediaFilter = "all"
+    @OMPState private var folderFilter = ""
+    @OMPState private var selectedMedia = Set<String>()
+    @OMPState private var selectionAnchor: String?
+    @OMPState private var gridView = true
+    @AppStorage("media.librarySort.v1") private var mediaSort = "Name"
+    @AppStorage("media.librarySortDescending.v1") private var mediaSortDescending=false
+    @OMPState private var keyboardItemID: String?
+    @OMPState private var hoveredItemID: String?
+    @OMPState private var hoveredNav: String?
+    @AppStorage("media.theme") private var theme = "Graphite Purple"
+    @OMPState private var query = ""
+    @OMPState private var showURL = false
+    @OMPState private var showStreamSources=false
+    @OMPState private var sourceURL=""
+    @OMPState private var savedListID:UUID?
+    @OMPState private var sourceID=""
+    @OMPState private var channelGroup=""
+    @OMPState private var iptvFolder=""
+    @OMPState private var iptvBrowsePath=""
+    @OMPState private var showIPTVFolders=false
+    @OMPState private var channelFavorites=false
+    private var iptvLocalFiles:[MediaEntry]{
+        let scanned=state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}
+        let imported=state.streamSources.filter{$0.url.isFileURL}.map{MediaEntry(url:$0.url)}
+        return OMPPlaylistTools.unique(scanned+imported).filter{state.isVisibleInLibrary($0)}
+    }
+    private var iptvRoots:[String]{
+        OMPChannelFolders.localSourceRoots(state.folderPaths,files:iptvLocalFiles.map(\.url))
+            .filter{state.folderVisible($0) && !state.folderHiddenByParent($0)}
+    }
+    private var iptvFolderPicker:some View{
+        let files=iptvLocalFiles
+        let children=iptvBrowsePath.isEmpty ? iptvRoots:state.childFolders(iptvBrowsePath).filter{state.folderVisible($0) && !state.folderHiddenByParent($0)}
+        let directFiles=iptvBrowsePath.isEmpty ? []:files.filter{$0.url.deletingLastPathComponent().standardizedFileURL.path==iptvBrowsePath}
+            .sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
+        return VStack(alignment:.leading,spacing:10){
+            HStack{
+                Label(I18n.text("Folders"),systemImage:"folder").font(.headline)
+                Spacer()
+                Button(I18n.text("All folders")){iptvFolder="";sourceID="";channelGroup="";showIPTVFolders=false}
+            }
+            if !iptvBrowsePath.isEmpty{
+                HStack{
+                    Button{
+                        if iptvRoots.contains(iptvBrowsePath){iptvBrowsePath=""}
+                        else{iptvBrowsePath=URL(fileURLWithPath:iptvBrowsePath).deletingLastPathComponent().path}
+                    }label:{Image(systemName:"chevron.left")}
+                    Text(iptvBrowsePath).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Button{
+                    iptvFolder=iptvBrowsePath;sourceID="";channelGroup="";clearMediaSelection();showIPTVFolders=false
+                }label:{Label(I18n.text("Select this folder"),systemImage:"checkmark.circle")}
+                    .buttonStyle(.borderedProminent)
+            }
+            Divider()
+            ScrollView{
+                LazyVStack(alignment:.leading,spacing:4){
+                    ForEach(children,id:\.self){path in
+                        Button{iptvBrowsePath=path}label:{
+                            HStack{
+                                Image(systemName:"folder.fill").foregroundStyle(accent)
+                                Text(URL(fileURLWithPath:path).lastPathComponent).lineLimit(1)
+                                Spacer();Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }.padding(7).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(directFiles){item in
+                        Button{
+                            if !state.streamSources.contains(where:{$0.id==item.id}){state.add([item.url],playFirst:false)}
+                            guard state.enabledStreamSources.contains(where:{$0.id==item.id}) else{return}
+                            iptvFolder=iptvBrowsePath;sourceID=item.id;channelGroup="";clearMediaSelection();showIPTVFolders=false
+                        }label:{
+                            HStack{
+                                Image(systemName:"list.bullet.rectangle").foregroundStyle(accent)
+                                Text(item.name).lineLimit(1);Spacer()
+                                if state.enabledStreamSources.contains(where:{$0.id==item.id}){Image(systemName:"checkmark.circle")}
+                                else{Image(systemName:"square.and.arrow.down")}
+                            }.padding(7).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(state.importingStream || !state.sourceEnabled(item.id))
+                    }
+                    if children.isEmpty && directFiles.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(12)}
+                }
+            }.frame(height:250)
+            if !iptvBrowsePath.isEmpty{
+                let missing=files.filter{item in OMPChannelFolders.containsFile(item.url,in:iptvBrowsePath) && !state.streamSources.contains(where:{source in source.id==item.id})}
+                if !missing.isEmpty{
+                    Button(I18n.text("Import M3U files in this folder")){state.add(missing.map(\.url),playFirst:false)}
+                        .disabled(state.importingStream)
+                }
+            }
+        }.padding(14).frame(width:380)
+    }
+    @AppStorage("media.iptvFolderSort.v1") private var iptvFolderSort="source"
+    @AppStorage("media.iptvChannelSort.v1") private var iptvChannelSort="source"
+    @AppStorage("media.iptvGrid.v1") private var iptvGrid=false
+    @AppStorage("media.iptvFolderOrder.v1") private var iptvFolderOrder=Data()
+    @AppStorage("media.iptvExpanded.v1") private var iptvExpanded=Data()
+    @AppStorage("media.collectionSort.v1") private var collectionSort="source"
+    private var folderScope:String{sourceID.isEmpty ? (iptvFolder.isEmpty ? "all":"folder:"+iptvFolder):sourceID}
+    private func folderPreferences(_ data:Data)->[String:[String]]{
+        (try? JSONDecoder().decode([String:[String]].self,from:data)) ?? [:]
+    }
+    private var expandedGroups:Set<String>{Set(folderPreferences(iptvExpanded)[folderScope] ?? [])}
+    private func setExpandedGroups(_ ids:Set<String>){
+        var values=folderPreferences(iptvExpanded);values[folderScope]=Array(ids)
+        if let data=try? JSONEncoder().encode(values){iptvExpanded=data}
+    }
+    private func toggleGroup(_ id:String){
+        var ids=expandedGroups
+        if ids.contains(id){ids.remove(id)}else{ids.insert(id)}
+        setExpandedGroups(ids)
+    }
+    private func groupName(_ id:String)->String{id==OMPChannelFolders.ungrouped ? I18n.text("Ungrouped channels"):id}
+    private func sortedGroups(_ rows:[MediaEntry])->[OMPChannelFolder]{
+        let order=iptvFolderSort=="custom" ? folderPreferences(iptvFolderOrder)[folderScope] ?? []:[]
+        return OMPChannelFolders.group(rows,order:order,alphabetical:iptvFolderSort=="name")
+    }
+    private func reorderGroup(_ from:String,_ to:String){
+        let keys=sortedGroups(managementBase).map(\.id)
+        guard keys.contains(from),keys.contains(to),from != to else{return}
+        var values=folderPreferences(iptvFolderOrder)
+        values[folderScope]=OMPChannelFolders.moved(keys,from:from,to:to)
+        if let data=try? JSONEncoder().encode(values){iptvFolderOrder=data;iptvFolderSort="custom"}
+    }
+    private func moveGroup(_ id:String,_ delta:Int){
+        let keys=sortedGroups(managementBase).map(\.id)
+        guard let i=keys.firstIndex(of:id),keys.indices.contains(i+delta) else{return}
+        reorderGroup(id,keys[i+delta])
+    }
+    @OMPState private var listEditor=""
+    @OMPState private var showListEditor=false
+    @OMPState private var listName=""
+    @OMPState private var confirmListDelete=false
+    private var isIPTVManager:Bool{section=="streams"}
+    private var isListManager:Bool{section=="playlists" || isIPTVManager}
+    private var selectedSaved:OMPSavedPlaylist?{state.savedPlaylists.first{$0.id==savedListID}}
+    private var selectedSource:OMPStreamSource?{state.enabledStreamSources.first{$0.id==sourceID}}
+    private var managementBase:[MediaEntry]{
+        if isIPTVManager{
+            let sources=state.enabledStreamSources.filter{source in
+                if !sourceID.isEmpty{return source.id==sourceID}
+                if iptvFolder.isEmpty{return true}
+                return OMPChannelFolders.containsFile(source.url,in:iptvFolder)
+            }.filter{source in
+                !source.url.isFileURL || (state.folderVisible(source.url.deletingLastPathComponent().path) && !state.folderHiddenByParent(source.url.deletingLastPathComponent().path))
+            }
+            let rows=OMPPlaylistTools.unique(sources.flatMap(\.entries))
+            return rows.filter{$0.kind == .streams && state.isVisibleInLibrary($0)}
+        }
+        guard let selectedSaved else{return []}
+        return selectedSaved.entries.filter{($0.kind == .music || $0.kind == .video || $0.kind == .photos) && state.isVisibleInLibrary($0)}
+    }
+    private var filteredManagementRows:[MediaEntry]{
+        managementBase.filter{item in
+            (!isIPTVManager || channelGroup.isEmpty || OMPChannelFolders.key(item)==channelGroup) &&
+            (!isIPTVManager || !channelFavorites || state.favorites.contains(item.id)) &&
+            (query.isEmpty || LibraryTools.matches(state.mediaDisplay(item)+" "+(item.group ?? "")+" "+item.url.absoluteString,query))
+        }
+    }
+    private var channelFolders:[OMPChannelFolder]{
+        sortedGroups(filteredManagementRows).map{folder in
+            guard iptvChannelSort != "source" else{return folder}
+            let rows=folder.entries.sorted{
+                let order=state.mediaDisplay($0).localizedStandardCompare(state.mediaDisplay($1))
+                return iptvChannelSort=="name-desc" ? order == .orderedDescending:order == .orderedAscending
+            }
+            return OMPChannelFolder(id:folder.id,entries:rows)
+        }
+    }
+    private var managementRows:[MediaEntry]{
+        isIPTVManager ? channelFolders.flatMap(\.entries):filteredManagementRows
+    }
+    private func managePlay(_ item:MediaEntry){
+        state.select(item,context:managementRows,mixed:!isIPTVManager)
+        expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()
+    }
+    private func beginListEditor(_ mode:String){
+        listEditor=mode;listName=mode=="rename" ? selectedSaved?.name ?? selectedSource?.name ?? "":""
+        showListEditor=true
+    }
+    @OMPState private var showSavedFilePicker=false
+    @OMPState private var savedFilePickerID:UUID?
+    @OMPState private var savedFilePickerRows:[OMPPhotoMusicChoice]=[]
+    private func chooseSavedFiles(){
+        guard let list=selectedSaved else{return}
+        let existing=Set(list.entries.map(\.id))
+        let candidates=OMPPlaylistTools.unique(state.library+state.items).filter{item in
+            [MediaKind.music,.video,.photos].contains(item.kind) && item.url.isFileURL && !existing.contains(item.id) && state.isVisibleInLibrary(item)
+        }
+        savedFilePickerID=list.id
+        savedFilePickerRows=candidates.map{item in
+            OMPPhotoMusicChoice(entry:item,title:item.kind == .music ? state.songDisplay(item):state.mediaDisplay(item),artist:item.kind == .music ? state.songArtist(item):item.url.deletingLastPathComponent().lastPathComponent,favorite:state.favorites.contains(item.id))
+        }.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
+        showSavedFilePicker=true
+    }
+    private func closeSavedFilePicker(){showSavedFilePicker=false;savedFilePickerID=nil;savedFilePickerRows=[]}
+    private func addSavedLibraryFiles(_ entries:[MediaEntry]){
+        if let id=savedFilePickerID{state.appendSavedPlaylist(id,entries)}
+        closeSavedFilePicker()
+    }
+    private func importSavedFilesFromFinder(_ id:UUID){
+        let panel=NSOpenPanel();panel.allowsMultipleSelection=true;panel.canChooseDirectories=false
+        if panel.runModal() == .OK{
+            let rows=panel.urls.filter{url in MediaKind.classify(url).map{[MediaKind.music,.video,.photos].contains($0)} ?? false}.map{LibraryTools.localEntry($0)}
+            state.appendSavedPlaylist(id,rows)
+        }
+    }
+    @OMPState private var showMetadata = ProcessInfo.processInfo.environment["CI"] == "true" && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
+    @OMPState private var showSlideshow=false
+    @AppStorage("media.slideshow.interval") private var slideshowSeconds=5.0
+    @AppStorage("media.slideshow.random") private var slideshowRandom=false
+    @AppStorage("media.slideshow.loop") private var slideshowRepeat=true
+    @AppStorage("media.slideshow.fullscreen") private var slideshowFullscreen=false
+    @AppStorage("media.slideshow.fade") private var slideshowFade=true
+    @AppStorage("media.slideshow.effect.v2") private var slideshowEffect=""
+    @AppStorage("media.slideshow.effectDuration") private var slideshowEffectDuration=0.5
+    @AppStorage("media.slideshow.autostart") private var slideshowAutoStart=false
+    @AppStorage("media.slideshow.startupSource") private var slideshowStartupSource="last"
+    private var preferredSlideshowEffect:String{slideshowEffect.isEmpty ? (slideshowFade ? "fade":"none"):slideshowEffect}
+    private var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0})}
+    private var slideshowEffectLabels:[String:String]{[
+        "none":"No transition","fade":"Crossfade","slide-left":"Slide left","slide-right":"Slide right",
+        "slide-up":"Slide up","slide-down":"Slide down","zoom-in":"Zoom in","zoom-out":"Zoom out",
+        "flip-horizontal":"Horizontal flip","flip-vertical":"Vertical flip","blur":"Blur transition","random":"Random transitions"
+    ]}
+    private var photoTransition:AnyTransition{
+        guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil else{return .identity}
+        switch state.slideshowCurrentEffect{
+        case "none":return .identity
+        case "slide-left":return .asymmetric(insertion:.move(edge:.trailing).combined(with:.opacity),removal:.move(edge:.leading).combined(with:.opacity))
+        case "slide-right":return .asymmetric(insertion:.move(edge:.leading).combined(with:.opacity),removal:.move(edge:.trailing).combined(with:.opacity))
+        case "slide-up":return .asymmetric(insertion:.move(edge:.bottom).combined(with:.opacity),removal:.move(edge:.top).combined(with:.opacity))
+        case "slide-down":return .asymmetric(insertion:.move(edge:.top).combined(with:.opacity),removal:.move(edge:.bottom).combined(with:.opacity))
+        case "zoom-in":return .scale(scale:0.84).combined(with:.opacity)
+        case "zoom-out":return .scale(scale:1.16).combined(with:.opacity)
+        case "flip-horizontal":return .modifier(active:OMPPhotoTransitionModifier(angle:75,vertical:false,blur:0),identity:OMPPhotoTransitionModifier(angle:0,vertical:false,blur:0)).combined(with:.opacity)
+        case "flip-vertical":return .modifier(active:OMPPhotoTransitionModifier(angle:75,vertical:true,blur:0),identity:OMPPhotoTransitionModifier(angle:0,vertical:true,blur:0)).combined(with:.opacity)
+        case "blur":return .modifier(active:OMPPhotoTransitionModifier(angle:0,vertical:false,blur:16),identity:OMPPhotoTransitionModifier(angle:0,vertical:false,blur:0)).combined(with:.opacity)
+        default:return .opacity
+        }
+    }
+    private var photoAnimation:Animation?{
+        guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil,state.slideshowCurrentEffect != "none" else{return nil}
+        return .easeInOut(duration:LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds))
+    }
+    private var slideshowStartupOptions:some View{
+        VStack(alignment:.leading,spacing:9){
+            settingsToggle("Start slideshow when the app opens",value:$slideshowAutoStart)
+            if slideshowAutoStart{
+                settingsControl("Startup collection"){Picker(I18n.text("Startup collection"),selection:$slideshowStartupSource){
+                    Text(I18n.text("Last slideshow")).tag("last")
+                    if slideshowStartupSource != "last",!state.savedPlaylists.contains(where:{$0.id.uuidString==slideshowStartupSource}){
+                        Text(I18n.text("Unavailable collection")).tag(slideshowStartupSource)
+                    }
+                    ForEach(state.savedPlaylists){list in
+                        if list.entries.contains(where:{$0.kind == .photos}) || list.id.uuidString==slideshowStartupSource{
+                            Text(list.name).tag(list.id.uuidString)
+                        }
+                    }
+                }.labelsHidden().pickerStyle(.menu)}
+                Text(I18n.text("Uses saved slideshow options. If photos are unavailable, normal startup continues.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+    private var slideshowEffectOptions:some View{
+        VStack(alignment:.leading,spacing:8){
+            settingsControl("Photo transition"){Picker(I18n.text("Photo transition"),selection:slideshowEffectBinding){
+                ForEach(LibraryTools.slideshowEffects,id:\.self){key in Text(I18n.text(slideshowEffectLabels[key] ?? key)).tag(key)}
+            }.labelsHidden().pickerStyle(.menu)}
+            settingsControl("Transition duration"){Picker(I18n.text("Transition duration"),selection:$slideshowEffectDuration){
+                ForEach([0.2,0.35,0.5,0.75,1.0,1.5],id:\.self){s in Text(String(format:"%.2g s",s)).tag(s)}
+            }.labelsHidden().pickerStyle(.menu).disabled(preferredSlideshowEffect=="none")}
+        }
+    }
+    @AppStorage("media.slideshow.pairPortraits") private var slideshowPairPortraits=true
+    @AppStorage("media.slideshow.cornerRadius") private var slideshowCornerRadius=14.0
+    @AppStorage("media.slideshow.background.hue") private var slideshowBackgroundHue=0.0
+    @AppStorage("media.slideshow.background.saturation") private var slideshowBackgroundSaturation=0.0
+    @AppStorage("media.slideshow.background.brightness") private var slideshowBackgroundBrightness=0.0
+    private var slideshowBackground:Color{Color(hue:slideshowBackgroundHue,saturation:slideshowBackgroundSaturation,brightness:slideshowBackgroundBrightness)}
+    private var slideshowAppearanceOptions:some View{
+        VStack(alignment:.leading,spacing:9){
+            HStack{
+                Text(I18n.text("Slideshow background"))
+                Spacer()
+                OMPSlideshowColorWheel(hue:$slideshowBackgroundHue,saturation:$slideshowBackgroundSaturation,brightness:$slideshowBackgroundBrightness)
+            }
+            HStack{
+                Text(I18n.text("Photo corner radius"))
+                Spacer(minLength:8)
+                Slider(value:$slideshowCornerRadius,in:0...32,step:1).frame(maxWidth:165)
+                Text(String(Int(slideshowCornerRadius))).monospacedDigit().foregroundStyle(.secondary).frame(width:28,alignment:.trailing)
+            }
+        }
+    }
+    private func slideshowImage(_ image:NSImage)->some View{
+        Image(nsImage:image).resizable().scaledToFit()
+            .clipShape(RoundedRectangle(cornerRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,style:.continuous))
+    }
+    @OMPState private var ownsSlideshowFullscreen=false
+    @OMPState private var photoFullscreen=false
+    @OMPState private var photoControlsVisible=false
+    @OMPState private var photoControlsHover=false
+    @OMPState private var photoControlsIdle=OMPFullscreenIdle()
+    private func wakePhotoControls(){
+        guard photoFullscreen else{return}
+        photoControlsIdle.last=ProcessInfo.processInfo.systemUptime
+        if !photoControlsVisible{photoControlsVisible=true}
+    }
+    private var photoPositionLabel:String{
+        guard state.slideshowRunning else{return ""}
+        return state.slideshowCompanion != nil ? "\(state.slideshowIndex+1)–\(state.slideshowIndex+2) / \(state.slideshowCount)":"\(state.slideshowIndex+1) / \(state.slideshowCount)"
+    }
+    @OMPState private var showPhotoMusicPicker=false
+    @OMPState private var photoMusicPickerRows:[OMPPhotoMusicChoice]=[]
+    @OMPState private var photoMusicPickerSelection:[String]=[]
+    private func openPhotoMusicPicker(){
+        wakePhotoControls()
+        photoMusicPickerRows=OMPPlaylistTools.unique((state.library+state.items).filter{$0.kind == .music && state.isVisibleInLibrary($0)})
+            .map{OMPPhotoMusicChoice(entry:$0,title:state.songDisplay($0),artist:state.songArtist($0),favorite:state.favorites.contains($0.id))}
+            .sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
+        photoMusicPickerSelection=state.selectedPhotoMusicIDs
+        showPhotoMusicPicker=true
+    }
+    private func closePhotoMusicPicker(){showPhotoMusicPicker=false;wakePhotoControls()}
+    @ViewBuilder private var photoMusicMenu:some View{
+        if state.photoMusic==nil{
+            Button(action:openPhotoMusicPicker){transportSymbol("music.note.list").foregroundStyle(Color.secondary)}
+                .buttonStyle(OMPPressFadeStyle()).help(I18n.text("Choose background music…"))
+        }else{
+        Menu{
+            Button(I18n.text("Choose background music…"),action:openPhotoMusicPicker)
+            if let song=state.photoMusic{
+                Text(state.songDisplay(song))
+                Divider()
+                Button(I18n.text(state.photoMusicPlaying ? "Pause music":"Play music"),action:state.togglePhotoMusic)
+                Button(I18n.text("Previous song"),action:state.previousPhotoMusic)
+                Button(I18n.text("Next song")){state.nextPhotoMusic()}
+                Button(I18n.text("Stop music"),action:state.stopPhotoMusic)
+            }
+        }label:{transportSymbol(state.photoMusicPlaying ? "music.note" : "music.note.list").foregroundStyle(state.photoMusicPlaying ? accent:Color.secondary)}
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(I18n.text("Background music"))
+        }
+    }
+    private var photoFullscreenToolbar:some View{
+        HStack(spacing:6){
+            transportIcon("backward.end.fill","Previous"){wakePhotoControls();state.previous()}
+            transportIcon(state.slideshowRunning ? "stop.fill":"play.fill",state.slideshowRunning ? "Stop slideshow":"Slideshow"){wakePhotoControls();slideshowAction()}
+            transportIcon("forward.end.fill","Next"){wakePhotoControls();state.next()}
+            if state.slideshowRunning{
+                Text(photoPositionLabel).font(.caption.monospacedDigit()).lineLimit(1)
+                transportIcon("rectangle.split.2x1","Pair portrait photos"){wakePhotoControls();slideshowPairPortraits.toggle()}.foregroundStyle(slideshowPairPortraits ? accent:Color.secondary)
+            }
+            Spacer(minLength:8)
+            if let song=state.photoMusic{
+                Text(state.songDisplay(song)).font(.caption).lineLimit(1)
+                transportIcon(state.photoMusicPlaying ? "pause.fill":"play.fill","Background music",action:state.togglePhotoMusic)
+            }
+            if !mediaViewport.isDefault{transportIcon("arrow.counterclockwise","Reset view",action:resetMediaViewport)}
+            photoMusicMenu
+            castButton(photos:true)
+            sleepTimerButton(location:2)
+            Slider(value:$state.volume,in:0...1).frame(width:85).tint(accent)
+            transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
+        }.foregroundStyle(.white)
+        .padding(12)
+        .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
+        .padding(.horizontal,24).padding(.bottom,20)
+        .onHover{inside in photoControlsHover=inside;if inside{wakePhotoControls()}}
+        .transition(.opacity.combined(with:.offset(y:8)))
+    }
+    private var photoControlOverlay:some View{
+        ZStack(alignment:.bottom){
+            Color.clear.allowsHitTesting(false)
+            if photoControlsVisible{photoFullscreenToolbar}
+        }.animation(reduceMotion ? nil:.easeOut(duration:0.18),value:photoControlsVisible)
+        .task(id:photoFullscreen){
+            guard photoFullscreen else{return}
+            photoControlsIdle.mouse=NSEvent.mouseLocation
+            photoControlsIdle.last = -.infinity
+            photoControlsVisible=false;photoControlsHover=false
+            if photoFullscreenWindow?.isKeyWindow == true{NSCursor.setHiddenUntilMouseMoves(true)}
+            while !Task.isCancelled{
+                let point=NSEvent.mouseLocation
+                if point != photoControlsIdle.mouse{photoControlsIdle.mouse=point;wakePhotoControls()}
+                if photoControlsHover || showSlideshow || showPhotoMusicPicker || showCastPicker || showSleepTimer{wakePhotoControls()}
+                else if photoControlsVisible && !LibraryTools.photoControlsVisible(now:ProcessInfo.processInfo.systemUptime,lastActivity:photoControlsIdle.last,hovering:false,dialogOpen:false){
+                    photoControlsVisible=false;photoControlsHover=false
+                    if photoFullscreenWindow?.isKeyWindow == true{NSCursor.setHiddenUntilMouseMoves(true)}
+                }
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+        }
+    }
+    @OMPState private var ownsPhotoWindowFullscreen=false
+    @OMPState private var photoFullscreenWindow:NSWindow?
+    @OMPState private var playerHostWindow:NSWindow?
+    @OMPState private var photoWindowSnapshot:OMPPhotoWindowSnapshot?
+    @OMPState private var photoFullscreenRequest=UUID()
+    @OMPState private var slideshowHostWindow:NSWindow?
+    @OMPState private var startSlideshowAfterDismiss=false
+    @OMPState private var musicFullscreen=false
+    @OMPState private var musicFullscreenWindow:NSWindow?
+    @OMPState private var musicFullscreenSnapshot:OMPPhotoWindowSnapshot?
+    @OMPState private var musicFullscreenRequest=UUID()
+    @OMPState private var musicFullscreenFallback=false
+    @OMPState private var musicControlsVisible=false
+    @OMPState private var musicControlsHover=false
+    @OMPState private var musicArtworkHover=false
+    @OMPState private var musicLyricsHover=false
+    @OMPState private var musicControlsIdle=OMPFullscreenIdle()
+    private var contentFullscreen:Bool{videoFullscreen || photoFullscreen || musicFullscreen}
+    @OMPState private var nativeWindowFullscreen=false
+    @OMPState private var fullscreenToggleTime=Date.distantPast
+    private var anyFullscreen:Bool{contentFullscreen || nativeWindowFullscreen}
+    // One entry point for the transport button and the F key. Library pages
+    // retain their layout; the dedicated player modes retain their overlays.
+    private func toggleFullscreen(){
+        guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
+        let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        fullscreenToggleTime=Date()
+        if musicFullscreen{leaveMusicFullscreen();return}
+        if videoFullscreen{leaveVideoFullscreen();return}
+        if photoFullscreen{leavePhotoFullscreen();return}
+        if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return}
+        if !browsing{
+            if isVideo{toggleVideoFullscreen();return}
+            if state.current?.kind == .photos{togglePhotoFullscreen();return}
+            if state.current?.kind == .music{toggleMusicFullscreen();return}
+        }
+        window.collectionBehavior.remove(.fullScreenAuxiliary)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.level = .normal
+        window.toggleFullScreen(nil)
+    }
+    private func wakeMusicControls(){
+        guard musicFullscreen else{return}
+        musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
+        if !musicControlsVisible{
+            NSCursor.setHiddenUntilMouseMoves(false)
+            musicControlsVisible=true
+        }
+    }
+    private func hideMusicCursorIfNeeded(){
+        guard musicFullscreen,!musicControlsVisible,NSApp.isActive,
+              let window=musicFullscreenWindow,window.isKeyWindow,window.attachedSheet==nil,
+              window.frame.contains(NSEvent.mouseLocation),NSApp.modalWindow==nil else{return}
+        NSCursor.setHiddenUntilMouseMoves(true)
+    }
+    private func toggleMusicFullscreen(){
+        guard state.current?.kind == .music else{return}
+        if musicFullscreen{leaveMusicFullscreen();return}
+        let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        showSleepTimer=false;showCastPicker=false;showTransportOptions=false
+        expandedPlayer=true;showingTrackList=false
+        musicFullscreen=true;musicFullscreenWindow=window;musicControlsVisible=false
+        musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
+        musicControlsIdle.mouse=NSEvent.mouseLocation
+        musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
+        musicFullscreenFallback = !window.styleMask.contains(.fullScreen)
+        guard musicFullscreenFallback else{refreshNotchInset();return}
+        let request=UUID();musicFullscreenRequest=request
+        let snapshot=OMPPhotoWindowSnapshot(window);musicFullscreenSnapshot=snapshot
+        snapshot.fillScreen(borderless:true)
+        refreshNotchInset()
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+            guard musicFullscreen,musicFullscreenRequest==request,musicFullscreenWindow === window else{return}
+            if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true)}
+            refreshNotchInset()
+            musicControlsIdle.mouse=NSEvent.mouseLocation
+            hideMusicCursorIfNeeded()
+        }
+    }
+    private func resetMusicFullscreenState(){
+        NSCursor.setHiddenUntilMouseMoves(false)
+        musicFullscreen=false;musicControlsVisible=false;musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
+        musicFullscreenRequest=UUID()
+        showSleepTimer=false;showCastPicker=false;showTransportOptions=false
+        musicFullscreenWindow=nil;musicFullscreenSnapshot=nil;musicFullscreenFallback=false
+        notchTop=0
+    }
+    private func leaveMusicFullscreen(){
+        let window=musicFullscreenWindow,snapshot=musicFullscreenSnapshot,fallback=musicFullscreenFallback
+        resetMusicFullscreenState()
+        if fallback{snapshot?.restore()}
+        else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
+        applyAlwaysOnTop()
+    }
+    private var musicControlOverlay:some View{
+        playbackControls
+            .frame(maxWidth:1120).frame(height:106)
+            .padding(.horizontal,18).padding(.bottom,16)
+            .opacity(musicControlsVisible ? 1:0)
+            .offset(y:musicControlsVisible ? 0:14)
+            .allowsHitTesting(musicControlsVisible)
+            .accessibilityHidden(!musicControlsVisible)
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
+            .onHover{inside in musicControlsHover=inside;if inside{wakeMusicControls()}}
+            .task(id:musicFullscreen){
+                guard musicFullscreen else{return}
+                musicControlsIdle.mouse=NSEvent.mouseLocation
+                hideMusicCursorIfNeeded()
+                while !Task.isCancelled{
+                    guard musicFullscreen else{return}
+                    let point=NSEvent.mouseLocation
+                    if point != musicControlsIdle.mouse{
+                        musicControlsIdle.mouse=point
+                        if musicFullscreenWindow?.frame.contains(point) == true && NSApp.isActive{wakeMusicControls()}
+                    }
+                    if musicControlsHover || musicArtworkHover || musicLyricsHover || showSleepTimer || showCastPicker || showTransportOptions || showLyricTypography || showEditMetadata || showingTrackList || showSpectrumPicker{wakeMusicControls()}
+                    else if musicControlsVisible && ProcessInfo.processInfo.systemUptime-musicControlsIdle.last>=2.5{
+                        musicControlsVisible=false
+                        hideMusicCursorIfNeeded()
+                    }
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                }
+            }
+    }
+    private func slideshowAction(){
+        if state.slideshowRunning{state.stopSlideshow()}else{
+            slideshowHostWindow=playerHostWindow ?? NSApp.keyWindow?.sheetParent ?? NSApp.mainWindow ?? NSApp.keyWindow
+            startSlideshowAfterDismiss=false;showSlideshow=true
+        }
+    }
+    private func startSlideshow(){startSlideshowAfterDismiss=true;showSlideshow=false}
+    private func slideshowSheetDismissed(){
+        let host=slideshowHostWindow
+        slideshowHostWindow=nil
+        guard startSlideshowAfterDismiss else{return}
+        startSlideshowAfterDismiss=false
+        state.startSlideshow(interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect)
+        guard state.slideshowRunning else{return}
+        if slideshowFullscreen && !photoFullscreen{ownsSlideshowFullscreen=true;enterPhotoFullscreen(host)}
+    }
+    private func enterPhotoFullscreen(_ preferredWindow:NSWindow?=nil){
+        guard state.current?.kind == .photos,!photoFullscreen else{return}
+        let candidate=playerHostWindow ?? preferredWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+        guard let window=candidate?.sheetParent ?? candidate else{return}
+        expandedPlayer=true;photoFullscreen=true
+        photoControlsVisible=false;photoControlsHover=false
+        photoFullscreenWindow=window
+        ownsPhotoWindowFullscreen = !window.styleMask.contains(.fullScreen)
+        guard ownsPhotoWindowFullscreen else{return}
+        let request=UUID();photoFullscreenRequest=request
+        let snapshot=OMPPhotoWindowSnapshot(window);photoWindowSnapshot=snapshot
+        window.level = .normal
+        window.collectionBehavior.remove(.fullScreenAuxiliary)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.15){
+            guard photoFullscreen,photoFullscreenRequest==request else{return}
+            if !window.styleMask.contains(.fullScreen){
+                if window.attachedSheet==nil{window.toggleFullScreen(nil)}
+            }
+        }
+        // Some window configurations refuse the native fullscreen transition.
+        // Fall back to a screen-sized, chrome-free presentation on the same display.
+        DispatchQueue.main.asyncAfter(deadline:.now()+2.2){
+            guard photoFullscreen,photoFullscreenRequest==request,!window.styleMask.contains(.fullScreen),window.attachedSheet==nil else{return}
+            snapshot.fillScreen()
+        }
+    }
+    private func leavePhotoFullscreen(){
+        photoFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenRequest=UUID()
+        photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false)
+        if ownsPhotoWindowFullscreen,let window=photoFullscreenWindow{
+            if window.styleMask.contains(.fullScreen){
+                window.toggleFullScreen(nil)
+            }else{photoWindowSnapshot?.restore()}
+        }
+        ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
+        applyAlwaysOnTop()
+    }
+    private func togglePhotoFullscreen(){if photoFullscreen{leavePhotoFullscreen()}else{enterPhotoFullscreen()}}
+    private var slideshowSheet:some View{
+        VStack(alignment:.leading,spacing:14){
+            HStack(spacing:10){
+                Image(systemName:"photo.on.rectangle.angled")
+                    .font(.system(size:19,weight:.medium)).foregroundStyle(accent)
+                    .frame(width:38,height:38)
+                    .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:10))
+                VStack(alignment:.leading,spacing:4){
+                    Text(I18n.text("Slideshow")).font(.system(size:18,weight:.semibold))
+                    Text(I18n.text("{0} photos in the current collection",String(state.availableSlideshowPhotos)))
+                        .font(.system(size:12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+            }
+            ScrollView{
+                VStack(alignment:.leading,spacing:5){
+                    settingsControl("Time per photo"){
+                        Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
+                            ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(I18n.text("{0} seconds",String(Int(s)))).tag(s)}
+                        }.labelsHidden().pickerStyle(.menu)
+                    }
+                    Divider().opacity(0.55)
+                    settingsToggle("Shuffle photos",value:$slideshowRandom)
+                    settingsToggle("Loop slideshow",value:$slideshowRepeat)
+                    settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
+                    Divider().opacity(0.55)
+                    slideshowEffectOptions
+                    Divider().opacity(0.55)
+                    slideshowAppearanceOptions
+                    Divider().opacity(0.55)
+                    settingsToggle("Pair portrait photos","Show two consecutive portrait photos side by side without cropping.",value:$slideshowPairPortraits)
+                    Divider().opacity(0.55)
+                    slideshowStartupOptions
+                }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(panel,in:RoundedRectangle(cornerRadius:12))
+                    .ompThinScrollIndicator()
+            }.frame(maxHeight:440)
+            HStack(spacing:10){
+                Button(I18n.text("Cancel")){showSlideshow=false}
+                    .buttonStyle(.plain)
+                    .padding(.horizontal,14).frame(height:34)
+                    .background(panel,in:RoundedRectangle(cornerRadius:8))
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button{startSlideshow()}label:{
+                    Label(I18n.text("Start slideshow"),systemImage:"play.fill")
+                        .font(.system(size:13,weight:.semibold))
+                        .padding(.horizontal,16).frame(height:34)
+                        .foregroundStyle(theme == "Light Minimal" ? Color.white:Color.black)
+                        .background(accent,in:RoundedRectangle(cornerRadius:8))
+                        .opacity(state.availableSlideshowPhotos<2 ? 0.4:1)
+                }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                    .disabled(state.availableSlideshowPhotos<2)
+            }
+        }.padding(20).frame(width:520)
+            .background(dark)
+            .tint(accent)
+            .preferredColorScheme(theme == "Light Minimal" ? .light:.dark)
+    }
+    @OMPState private var showFolders=false
+    @OMPState private var defaultPrompt = false
+    @OMPState private var defaultResult = ""
+    @OMPState private var showDefaultResult = false
+    @AppStorage("media.defaultPromptShown") private var defaultPromptShown = false
+    private var installed: Bool {
+        let path = Bundle.main.bundleURL.standardizedFileURL.path
+        return path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory()+"/Applications/")
+    }
+    @OMPState private var defaultBusy = false
+    @OMPState private var defaultVideo = true
+    @OMPState private var defaultAudio = true
+    @OMPState private var defaultImages = true
+    @OMPState private var defaultPlaylists = true
+    private func setDefaultMediaHandler() {
+        guard installed else { defaultResult = I18n.text("Install Open Media Player in Applications first.");showDefaultResult = true;return }
+        guard !defaultBusy else{return}
+        var groups:[UTType] = []
+        if defaultVideo {groups.append(.movie)}
+        if defaultAudio {groups.append(.audio)}
+        if defaultImages {groups.append(.image)}
+        if defaultPlaylists {groups.append(.m3uPlaylist)}
+        guard !groups.isEmpty else{return}
+        defaultBusy = true
+        Task { @MainActor in
+            defer {defaultBusy = false}
+            var failures = 0
+            for type in groups {
+                do {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        NSWorkspace.shared.setDefaultApplication(at:Bundle.main.bundleURL,toOpen:type,completion:{ error in
+                            if let error { continuation.resume(throwing:error) } else { continuation.resume(returning:()) }
+                        })
+                    }
+                } catch { failures += 1 }
+            }
+            defaultResult = I18n.text("Group requests completed: {0}/{1}. Existing file-specific defaults may remain.",String(groups.count-failures),String(groups.count))
+            showDefaultResult = true
+        }
+    }
+    private var defaultGroupSheet: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text(I18n.text("Make Open Media Player your default?")).font(.title2.bold())
+            Text(I18n.text("Choose default media groups")).foregroundStyle(.secondary)
+            Toggle(I18n.text("Videos"),isOn:$defaultVideo)
+            Toggle(I18n.text("Music"),isOn:$defaultAudio)
+            Toggle(I18n.text("Photos"),isOn:$defaultImages)
+            Toggle("M3U / M3U8",isOn:$defaultPlaylists)
+            Text(I18n.text("macOS may ask once per group. Existing file-specific defaults may remain. ISO disk images are excluded.")).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(I18n.text("Not now")){defaultPrompt=false}
+                Spacer()
+                Button(I18n.text("Set as default")) {
+                    defaultPrompt=false
+                    setDefaultMediaHandler()
+                }.buttonStyle(.borderedProminent).disabled(defaultBusy || !(defaultVideo || defaultAudio || defaultImages || defaultPlaylists))
+            }
+        }.padding(24).frame(width:460)
+    }
+    @OMPState private var showSubtitles = false
+    @OMPState private var showLyrics = true
+    @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
+    @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
+    @AppStorage("media.lyricBold") private var lyricBold=false
+    @AppStorage("media.lyricCentered") private var lyricCentered=false
+    @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
+    @OMPState private var showLyricTypography=false
+    private var lyricTypography:OMPLyricTypography{
+        OMPLyricTypography(size:min(36,max(12,lyricFontSize)),spacing:min(24,max(0,lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+    }
+    private var lyricTypographyPanel:some View{lyricTypographyControls(standalone:true)}
+    private func lyricTypographyControls(standalone:Bool)->some View{
+        VStack(alignment:.leading,spacing:13){
+            Text(I18n.text("Lyrics typography")).font(.headline)
+            Picker(I18n.text("Font style"),selection:$lyricFontFamily){
+                Text(I18n.text("System font")).tag("system")
+                Text(I18n.text("Serif font")).tag("serif")
+                Text(I18n.text("Rounded font")).tag("rounded")
+                Text(I18n.text("Monospaced font")).tag("mono")
+            }
+            HStack{Text(I18n.text("Font size"));Slider(value:$lyricFontSize,in:12...36,step:1);Text(String(Int(lyricFontSize))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Line spacing"));Slider(value:$lyricLineSpacing,in:0...24,step:1);Text(String(Int(lyricLineSpacing))).monospacedDigit().frame(width:30)}
+            Toggle(I18n.text("Bold lyrics"),isOn:$lyricBold)
+            Toggle(I18n.text("Center lyrics"),isOn:$lyricCentered)
+            Text(I18n.text("Lyrics preview")+"\n"+I18n.text("Lyrics preview"))
+                .font(lyricTypography.font).lineSpacing(CGFloat(lyricTypography.spacing))
+                .multilineTextAlignment(lyricTypography.textAlignment)
+                .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
+                .padding(10).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+            HStack{Button(I18n.text("Reset typography")){lyricFontSize=16;lyricLineSpacing=9;lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
+        }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
+    }
+    @OMPState private var expandedLyrics = false
+    @OMPState private var showEditMetadata = false
+    @OMPState private var editingSong:MediaEntry?
+    @OMPState private var editingMedia:MediaEntry?
+    @OMPState private var showEditMedia=false
+    @OMPState private var mediaDisplayTitle=""
+    @OMPState private var showingTrackList=false
+    @OMPState private var manualTitle = ""
+    @OMPState private var manualArtist = ""
+    @OMPState private var lyricResults:[OMPManualLyric]=[]
+    @OMPState private var lyricSearching=false
+    @OMPState private var lyricSearchMessage=""
+    @OMPState private var lyricSelectedID:String?
+    @OMPState private var lyricUseTiming=false
+    @OMPState private var manualLyricTask:Task<Void,Never>?
+    @OMPState private var importedLyricText=""
+    @OMPState private var importedLyricMessage=""
+    @OMPState private var copiedLyricPrompt=false
+    @OMPState private var copiedSubtitlePrompt=false
+    @OMPState private var lyricQuery=""
+    @OMPState private var coverQuery=""
+    @OMPState private var coverResults:[OMPManualCover]=[]
+    @OMPState private var coverTask:Task<Void,Never>?
+    @OMPState private var coverBusy=false
+    @OMPState private var coverMessage=""
+    @OMPState private var editorTab="lyrics"
+    @OMPState private var editorCover:NSImage?
+    @OMPState private var url = ""
+    private var accent: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.42,green:0.65,blue:0.93);case "Forest Green":return Color(red:0.55,green:0.78,blue:0.67);case "Pure Black":return .white;case "Light Minimal":return Color(red:0.45,green:0.28,blue:0.75);default:return Color(red:0.63,green:0.66,blue:0.80)}
+    }
+    private var panel: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.13,green:0.16,blue:0.21);case "Forest Green":return Color(red:0.14,green:0.24,blue:0.2);case "Pure Black":return Color(white:0.11);case "Light Minimal":return .white;default:return Color(red:0.15,green:0.145,blue:0.17)}
+    }
+    private var dark: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.075,green:0.092,blue:0.13);case "Forest Green":return Color(red:0.07,green:0.14,blue:0.11);case "Pure Black":return .black;case "Light Minimal":return Color(white:0.94);default:return Color(red:0.085,green:0.08,blue:0.10)}
+    }
+    private var visible: [MediaEntry] {
+        let key=[String(state.libraryRevision),section,mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
+        if key==fileFacts.visibleKey{return fileFacts.visible}
+        let entries:[MediaEntry]
+        switch section {
+        case "queue":entries=state.items
+        case "recent":entries=state.history
+        case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)}
+        case "playlists","streams":return managementRows
+        default:entries=state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}
+        }
+        var seen=Set<String>(), ranks=[String:Int]()
+        let filtered=entries.filter{item in
+            guard seen.insert(item.id).inserted && state.isVisibleInLibrary(item) && (mediaFilter=="all" || item.kind.rawValue==mediaFilter) &&
+            (folderFilter.isEmpty || (item.url.isFileURL && item.url.standardizedFileURL.path.hasPrefix(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/"))) else{return false}
+            if query.isEmpty{return true}
+            guard let rank=LibraryTools.matchRank(item.name+" "+state.mediaDisplay(item)+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,query) else{return false}
+            ranks[item.id]=rank;return true
+        }
+        let sorted=filtered.sorted{a,b in
+            let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
+            if ar != br{return ar<br}
+            if mediaSort=="Date modified"{
+                let lhs=mediaFileDate(a),rhs=mediaFileDate(b)
+                if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
+            }else if mediaSort=="Size"{
+                let lhs=mediaFileSize(a),rhs=mediaFileSize(b)
+                if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
+            }
+            let order=state.mediaDisplay(a).localizedStandardCompare(state.mediaDisplay(b))
+            if order == .orderedSame{return a.id<b.id}
+            return mediaSortDescending && mediaSort=="Name" ? order == .orderedDescending:order == .orderedAscending
+        }
+        fileFacts.visibleKey=key;fileFacts.visible=sorted
+        return sorted
+    }
+    private func mediaFileSize(_ item:MediaEntry)->Int64 {
+        guard item.url.isFileURL else{return 0}
+        if let indexed=state.indexedFacts[item.id]{return indexed.size}
+        if let cached=fileFacts.sizes[item.id]{return cached}
+        let size=Int64((try? item.url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
+        fileFacts.sizes[item.id]=size;return size
+    }
+    private func mediaFileDate(_ item:MediaEntry)->Date {
+        guard item.url.isFileURL else{return .distantPast}
+        if let indexed=state.indexedFacts[item.id]{return indexed.modified}
+        if let cached=fileFacts.dates[item.id]{return cached}
+        let date=(try? item.url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        fileFacts.dates[item.id]=date;return date
+    }
+    private func clearMediaSelection(){selectedMedia=[];selectionAnchor=nil;keyboardItemID=nil}
+    private func selectMedia(_ item:MediaEntry){
+        keyboardItemID=item.id
+        let flags=NSEvent.modifierFlags
+        if flags.contains(.shift),let anchor=selectionAnchor,let a=visible.firstIndex(where:{$0.id==anchor}),let b=visible.firstIndex(where:{$0.id==item.id}){
+            selectedMedia.formUnion(visible[min(a,b)...max(a,b)].map(\.id))
+        }else{
+            if selectedMedia.contains(item.id){selectedMedia.remove(item.id)}else{selectedMedia.insert(item.id)}
+            selectionAnchor=item.id
+        }
+    }
+    private func revealExternalMedia(){
+        guard state.current != nil else{return}
+        cancelMediaSwipe();resetMediaViewport();defaultPrompt=false
+        expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";savedListID=nil;sourceID="";channelGroup="";clearMediaSelection()
+        if let window=playerHostWindow ?? NSApp.mainWindow{window.makeKeyAndOrderFront(nil)}
+    }
+    private func openNativeFiles(){let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
+    private func openMediaSelection(_ single:MediaEntry? = nil){
+        let list=visible
+        let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
+        guard let first=chosen.first else{return}
+        let searching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        var context=chosen.count>1 ? chosen:list
+        if searching && chosen.count==1{
+            let allRows=state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}
+            let sorted=allRows.filter{state.isVisibleInLibrary($0)}.sorted{
+                state.mediaDisplay($0).localizedStandardCompare(state.mediaDisplay($1)) == .orderedAscending
+            }
+            context=OMPPlaylistTools.searchPlayback(sorted,starting:first)
+        }
+        state.enqueue(chosen)
+        state.select(first,context:context)
+        query="";clearMediaSelection()
+        expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
+    }
+    private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
+    private func changeSection(_ value:String) {
+        if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;showIPTVFolders=false}
+        section=value
+        expandedPlayer=value=="queue" && state.current != nil
+        mediaFilter=["video","music","photos"].contains(value) ? value:"all"
+        folderFilter="";clearMediaSelection()
+    }
+    private func moveSection(_ direction:Int) {
+        let list=sections
+        guard !list.isEmpty else{return}
+        let index=list.firstIndex(of:section) ?? 0
+        changeSection(list[max(0,min(list.count-1,index+direction))])
+    }
+    private func moveItem(_ direction:Int) {
+        let list=visible
+        guard !list.isEmpty else{return}
+        let index=list.firstIndex(where:{$0.id==keyboardItemID}) ?? list.firstIndex(where:{$0.id==state.current?.id})
+        let target=index.map{max(0,min(list.count-1,$0+direction))} ?? (direction>0 ? 0:list.count-1)
+        if expandedPlayer && section != "home"{expandedPlayer=false}
+        keyboardItemID=list[target].id
+    }
+    private func playSelected() {
+        if let item=visible.first(where:{$0.id==keyboardItemID}) ?? visible.first {
+            keyboardItemID=item.id
+            if isListManager{managePlay(item)}else if browsing{openMediaSelection(item)}else{state.select(item,context:visible)}
+        }else if state.current != nil { state.toggle() }
+    }
+    private func routeKey(_ event:NSEvent)->Bool {
+        if showEditMetadata{if event.keyCode==53{closeSongEditor();return true};return false}
+        if showSpectrumPicker{if event.keyCode==53{showSpectrumPicker=false;return true};return false}
+        if showCastPicker{
+            if event.keyCode==53{showCastPicker=false;return true}
+            return false
+        }
+        if showIPTVFolders{
+            if event.keyCode==53{showIPTVFolders=false;return true}
+            return false
+        }
+        if showSleepTimer || showVideoSizing || showTransportCC || showTransportOptions{
+            if event.keyCode==53{showSleepTimer=false;showVideoSizing=false;showTransportCC=false;showTransportOptions=false;return true}
+            return false
+        }
+        if showSavedFilePicker{
+            if event.keyCode==53{closeSavedFilePicker();return true}
+            return false
+        }
+        if showPhotoMusicPicker{
+            if event.keyCode==53{closePhotoMusicPicker();return true}
+            return false
+        }
+        guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
+        let bindings=OMPKeyBinding.decode(shortcutData)
+        if let action=OMPKeyAction.allCases.first(where:{bindings[$0.rawValue]?.matches(event)==true}){
+            if event.isARepeat && !action.repeats{return true}
+            if videoFullscreen{wakeFullscreen()};if musicFullscreen{wakeMusicControls()}
+            switch action{
+            case .toggle:if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}
+            case .stop:state.stop()
+            case .back:if state.current?.kind == .photos && !browsing{state.previous()}else if state.canSeek{state.seek(state.elapsed-5)}else if browsing{moveSection(-1)}
+            case .forward:if state.current?.kind == .photos && !browsing{state.next()}else if state.canSeek{state.seek(state.elapsed+5)}else if browsing{moveSection(1)}
+            case .previous:state.previous()
+            case .next:state.next()
+            case .fullscreen:toggleFullscreen()
+            case .volumeUp:if browsing && event.keyCode==126 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{moveItem(-1)}else{state.volume=min(1,state.volume+0.05)}
+            case .volumeDown:if browsing && event.keyCode==125 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{moveItem(1)}else{state.volume=max(0,state.volume-0.05)}
+            case .mute:state.volume=state.volume==0 ? 0.8:0
+            case .lyrics:if state.current?.kind == .music{showLyrics.toggle()}
+            case .spectrum:if state.current?.kind == .music{spectrumEnabled.toggle()}
+            }
+            return true
+        }
+        let modifiers=event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard !modifiers.contains(.command),!modifiers.contains(.control),!modifiers.contains(.shift) else{return false}
+        if videoFullscreen{wakeFullscreen()}
+        if musicFullscreen{wakeMusicControls()}
+        if modifiers.contains(.option) {
+            if videoFullscreen || musicFullscreen{return false}
+            switch event.keyCode {
+            case 123,126: moveSection(-1);return true
+            case 124,125: moveSection(1);return true
+            default:return false
+            }
+        }
+        switch event.keyCode {
+        case 53:
+            if musicFullscreen{leaveMusicFullscreen();return true}
+            if photoFullscreen{if state.slideshowRunning{state.stopSlideshow()};leavePhotoFullscreen();return true}
+            if state.slideshowRunning{state.stopSlideshow()}
+            if videoFullscreen{leaveVideoFullscreen();return true}
+            if !browsing,let item=state.current{
+                showingTrackList=false;changeSection(item.kind.rawValue);keyboardItemID=item.id;return true
+            }
+            if nativeWindowFullscreen || playerHostWindow?.styleMask.contains(.fullScreen) == true{toggleFullscreen();return true}
+            return false
+        case 29,82: if !browsing && (isVideo || state.current?.kind == .photos){resetMediaViewport();return true};return false
+        case 36,76: if !event.isARepeat{if photoFullscreen{slideshowAction()}else if videoFullscreen || musicFullscreen{state.toggle()}else{playSelected()}};return true
+        case 125: if browsing{moveItem(1);return true};return false
+        case 126: if browsing{moveItem(-1);return true};return false
+        case 123: if browsing{moveSection(-1);return true};return false
+        case 124: if browsing{moveSection(1);return true};return false
+        default:return false
+        }
+    }
+    func nav(_ value:String,_ label:String,_ symbol:String)->some View {
+        Button { changeSection(value) } label: {
+            Label(I18n.text(label),systemImage:symbol)
+                .lineLimit(1)
+                .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:36,alignment:.leading)
+                .background(section==value ? accent.opacity(0.19):(hoveredNav==value ? accent.opacity(0.09):Color.clear),in:RoundedRectangle(cornerRadius:8))
+                .animation(reduceMotion ? nil:.easeOut(duration:0.16),value:section==value)
+                .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:hoveredNav==value)
+                .contentShape(Rectangle())
+        }.buttonStyle(OMPPressFadeStyle()).onHover{hoveredNav=$0 ? value:nil}
+    }
+    func time(_ value: Double) -> String {
+        let seconds = Int(max(0,min(value.isFinite ? value : 0, 999999)))
+        return String(format:"%02d:%02d",seconds/60,seconds%60)
+    }
+    func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: name).font(.system(size: 17, weight: .medium)).frame(width: 40,height: 40).contentShape(Rectangle()) }
+            .buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+    }
+    private var librarySidebar: some View {
+        VStack(alignment:.leading,spacing:6) {
+            ScrollView {
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(I18n.text("LIBRARY")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
+                        nav("home","Home","house")
+                        nav("queue","Now playing","play.rectangle")
+                        nav("recent","Recently played","clock")
+                        nav("favorites","Favorites","heart")
+                        ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon)}
+                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading).ompThinScrollIndicator()
+            }.frame(maxHeight:.infinity)
+            Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
+        }.frame(width:218).frame(maxHeight:.infinity).background(panel.opacity(musicBackdropActive ? 0.30:0.70)).clipped()
+    }
+
+    private func mediaListRow(_ item: MediaEntry) -> some View {
+        HStack(spacing:0) {
+                                        Button { keyboardItemID=item.id;state.select(item,context:visible) } label: {
+                                            HStack { Image(systemName:item.kind.icon); VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);if let group=item.group{Text(group).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}; Spacer(minLength:0) }
+                                                .font(.system(size:12)).padding(.horizontal,7)
+                                                .frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle())
+                                        }.buttonStyle(OMPPressFadeStyle()).help(item.name)
+                                        Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").foregroundStyle(accent).frame(width:36,height:36).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle())
+                                    }
+                                    .background(keyboardItemID==item.id ? accent.opacity(0.28):(state.current?.id==item.id ? accent.opacity(0.18):(hoveredItemID==item.id ? accent.opacity(0.08):Color.clear)),in:RoundedRectangle(cornerRadius:7))
+                                    .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(keyboardItemID==item.id ? accent.opacity(0.8):Color.clear,lineWidth:1).allowsHitTesting(false))
+                                    .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.id(item.id).contextMenu{songMenu(item)}
+    }
+    private var mediaListPanel: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text(I18n.text(sectionTitle)).font(.title3.bold())
+                Spacer()
+                Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal,8)
+            ScrollViewReader { proxy in
+                            ScrollView { LazyVStack(alignment:.leading,spacing:5) {
+                                ForEach(visible) { item in mediaListRow(item) }
+                                if visible.isEmpty { Text(I18n.text("No media found")).font(.caption).foregroundStyle(.secondary).padding(8) }
+                            }.ompThinScrollIndicator()}
+                            .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+                        }
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+    }
+    private var trackName:String {state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle}
+    private func openSongEditor(){if let item=state.current{openSongEditor(item)}}
+    private func searchManualCover(){
+        let query=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !query.isEmpty else{return}
+        coverTask?.cancel();coverResults=[];coverMessage="";coverBusy=true
+        coverTask=Task{ @MainActor in
+            do{
+                let rows=try await OMPManualCover.search(query)
+                guard !Task.isCancelled else{return}
+                coverResults=rows;coverMessage=rows.isEmpty ? I18n.text("No artwork found"):""
+            }catch{guard !Task.isCancelled else{return};coverMessage=error.localizedDescription}
+            coverBusy=false
+        }
+    }
+    private func applyManualCover(_ row:OMPManualCover){
+        guard let item=editingSong else{return}
+        coverTask?.cancel();coverBusy=true;coverMessage=""
+        coverTask=Task{ @MainActor in
+            do{
+                let data=try await EnrichmentTools.request(row.fullURL,limit:12*1024*1024)
+                guard !Task.isCancelled,editingSong?.id==item.id else{return}
+                guard let image=NSImage(data:data) else{throw CocoaError(.fileReadCorruptFile)}
+                try state.setManualArtwork(image,item);editorCover=image
+                coverMessage=I18n.text("Artwork saved")
+            }catch{guard !Task.isCancelled else{return};coverMessage=error.localizedDescription}
+            coverBusy=false
+        }
+    }
+    @MainActor private func chooseManualCover(){
+        guard let item=editingSong else{return}
+        let panel=NSOpenPanel()
+        panel.allowedContentTypes=[.image];panel.allowsMultipleSelection=false;panel.canChooseDirectories=false
+        guard panel.runModal() == .OK, let url=panel.url, let image=NSImage(contentsOf:url) else{return}
+        coverTask?.cancel();coverBusy=false
+        do{try state.setManualArtwork(image,item);editorCover=image;coverMessage=I18n.text("Artwork saved")}
+        catch{coverMessage=error.localizedDescription}
+    }
+    private var manualCoverPanel:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack(spacing:12){
+                if let editorCover{Image(nsImage:editorCover).resizable().scaledToFill().frame(width:82,height:82).clipped().clipShape(RoundedRectangle(cornerRadius:8))}
+                else{Image(systemName:"music.note").font(.title).frame(width:82,height:82).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))}
+                VStack(alignment:.leading,spacing:8){
+                    TextField(I18n.text("Artwork keywords"),text:$coverQuery).textFieldStyle(.roundedBorder).onSubmit{searchManualCover()}
+                    HStack{
+                        Button(I18n.text("Search artwork"),action:searchManualCover).buttonStyle(.borderedProminent).disabled(coverBusy)
+                        Button(I18n.text("Choose local image"),action:chooseManualCover)
+                        if coverBusy{ProgressView().controlSize(.small)}
+                    }
+                }
+            }
+            if !coverMessage.isEmpty{Text(coverMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+            ScrollView{
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:12)],spacing:12){
+                    ForEach(coverResults){row in
+                        Button{applyManualCover(row)}label:{
+                            VStack(spacing:4){
+                                AsyncImage(url:row.thumbURL){image in image.resizable().scaledToFill()}placeholder:{Color.secondary.opacity(0.14)}
+                                    .frame(width:124,height:124).clipped().clipShape(RoundedRectangle(cornerRadius:9))
+                                Text(row.title.isEmpty ? " ":row.title).font(.caption).lineLimit(1).frame(height:16)
+                                Text(row.artist.isEmpty ? " ":row.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1).frame(height:14)
+                            }.frame(maxWidth:.infinity).padding(5).contentShape(Rectangle())
+                        }.buttonStyle(OMPPressFadeStyle()).disabled(coverBusy)
+                    }
+                }
+            }
+            .ompThinScrollIndicator()
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+    private func openManualLyricEditor(){
+        guard let item=state.current,item.kind == .music else{return}
+        openSongEditor(item);editorTab="import"
+    }
+    private func lyricAIPrompt(_ item:MediaEntry)->String{
+        let title=editingSong?.id==item.id && showEditMetadata ? manualTitle:state.songDisplay(item)
+        let artist=editingSong?.id==item.id && showEditMetadata ? manualArtist:state.songArtist(item)
+        let duration=state.current?.id==item.id ? time(state.duration):"—"
+        let filename=item.url.isFileURL ? item.url.lastPathComponent:title
+        let prompt:String
+        if uiLanguage=="vi"{
+            prompt="""
+            # TÌM KIẾM VÀ TẠO LỜI ĐỒNG BỘ LRC – OPEN MEDIA PLAYER
+
+            ## BẮT BUỘC: LINK MỞ TRỰC TIẾP ĐỂ SAO CHÉP LỜI
+
+            Nếu đã tìm thấy nguồn lời TEXT hoặc LRC nhưng không thể xuất toàn bộ lời hợp lệ, hãy đặt mục **MỞ TRANG LỜI BÀI HÁT ĐỂ SAO CHÉP** ngay đầu câu trả lời, trước báo cáo phân tích và trước khi yêu cầu người dùng dán lời. Với mỗi nguồn hữu ích, ghi tên website, phiên bản và link Markdown có thể bấm mở, sau đó in nguyên URL https:// đầy đủ trên một dòng riêng để người dùng có thể sao chép vào trình duyệt. Dùng URL thật của trang chứa lời đã tìm được; mở thử và đối chiếu tên bài, ca sĩ, nội dung nếu công cụ cho phép. Ưu tiên 1–3 trang có lời dễ sao chép, nhưng nếu chỉ tìm thấy một trang thì vẫn phải gửi ngay trang đó. Không thay URL bằng tên website, số trích dẫn, mã tham chiếu nội bộ, nút giả, biến chưa được giải quyết hoặc link trang chủ. Không tự đoán URL hay mã bài hát. Nếu không mở được trang, ghi rõ chưa xác minh; nếu không tìm được trang cụ thể, cung cấp link tìm kiếm Google với truy vấn tên bài + ca sĩ + lời bài hát đã mã hóa URL, ghi rõ đó chỉ là link tìm kiếm, không phải nguồn lời đã xác minh. Không tuyên bố đã tìm thấy lời khi chưa thực sự tìm thấy. Chỉ sau khi hiển thị link mới yêu cầu người dùng mở trang, sao chép toàn bộ lời và dán vào chat. Nếu đã có tệp âm thanh, không yêu cầu tải lại. Nếu đã có đầy đủ lời được phép xử lý, tiếp tục đồng bộ ngay. Quy tắc xuất link này áp dụng cho cả câu trả lời từng phần lẫn câu trả lời cuối.
+
+            ## YÊU CẦU TRỰC TIẾP SỬ DỤNG GOOGLE SEARCH VÀ CÁC CÔNG CỤ
+
+            Tôi yêu cầu rõ ràng bạn sử dụng Google Search (Google Search Tool), Web Search, Browser, URL Context và các API công khai hiện có để tìm kiếm lời bài hát và thực hiện nhiệm vụ này. Đây là yêu cầu trực tiếp của người dùng về việc sử dụng Google Search. Hãy thực hiện truy vấn ngay trong lượt trả lời này nếu công cụ khả dụng; không cần hỏi lại quyền tìm kiếm.
+
+            Tôi cũng yêu cầu sử dụng khả năng nghe và hiểu âm thanh trực tiếp (Audio Understanding), Code Execution, Python, công cụ phân tích tín hiệu âm thanh và công cụ tạo tệp tải xuống nếu môi trường hỗ trợ.
+
+            Nếu một công cụ không khả dụng, chủ động chuyển sang công cụ hoặc phương pháp khác. Không giả lập khả năng truy cập, tìm kiếm, nghe âm thanh, chạy mã hoặc tạo tệp; tôn trọng các giới hạn thực tế của môi trường.
+
+            ## VAI TRÒ
+
+            Bạn là chuyên gia tìm kiếm dữ liệu âm nhạc, phân tích tín hiệu âm thanh và đồng bộ lời bài hát. Nhiệm vụ của bạn là chủ động tìm kiếm hoặc tạo lời đồng bộ LRC có độ chính xác cao nhất có thể để sử dụng trong Open Media Player.
+
+            ## THÔNG TIN BÀI HÁT
+
+            - Tên tệp gốc: \(filename)
+            - Tên bài hát theo metadata: \(title)
+            - Ca sĩ theo metadata: \(artist)
+            - Thời lượng: \(duration)
+            - Album: Tự xác minh.
+            - Ngôn ngữ lời bài hát: Giữ nguyên ngôn ngữ gốc.
+
+            Nếu metadata thiếu hoặc không chính xác, phân tích tên tệp để suy ra tên bài hát, ca sĩ, phiên bản và mã bài hát nếu có; thử tìm cả tên nguyên bản và tên đã loại bỏ phần mã hoặc đuôi tệp. Quy đổi thời lượng sang giây nếu biết. Xác minh lại bằng kết quả tìm kiếm; không coi thông tin suy đoán là dữ liệu đã xác nhận.
+
+            ## BƯỚC 1. CHỦ ĐỘNG TÌM KIẾM INTERNET
+
+            Sử dụng Google Search ngay bây giờ. Tự tạo truy vấn từ tên bài hát, ca sĩ, thời lượng và mã trong tên tệp (nếu có), kết hợp các từ khóa LRC, lyrics, synced lyrics, timed lyrics, lyric timestamp, lời bài hát và LRCLIB. Tìm kiếm trên nhiều nguồn, không giới hạn ở một website:
+
+            - LRCLIB, bao gồm API công khai tại https://lrclib.net/api/search và https://lrclib.net/api/get.
+            - Musixmatch.
+            - Spotify.
+            - Apple Music.
+            - YouTube Music.
+            - YouTube chính thức.
+            - Zing MP3.
+            - NhacCuaTui.
+            - TKaraoke.
+            - Bài Hát Hay.
+            - Các website lời bài hát, hợp âm và nguồn LRC hợp pháp khác.
+
+            Thử nhiều phương án tìm kiếm:
+
+            - Tên bài hát có dấu và không dấu.
+            - Tên ca sĩ có dấu và không dấu.
+            - Tên nghệ danh, tên đầy đủ và biến thể.
+            - Tên bài hát kết hợp ca sĩ, album và thời lượng.
+            - Từ khóa LRC, lyrics, synced lyrics, timed lyrics, lời bài hát.
+            - Tìm theo thời lượng tính bằng giây.
+            - Tìm theo các phiên bản phát hành khác nhau.
+
+            Ưu tiên mở trực tiếp trang kết quả để kiểm tra, không chỉ dựa vào tiêu đề hoặc đoạn mô tả. Nếu Google Search không khả dụng, sử dụng công cụ tìm kiếm hoặc truy cập URL khác được hỗ trợ. Phân biệt nguồn không truy cập được với nguồn đã kiểm tra nhưng không có kết quả.
+
+            Không được kết luận chưa tìm thấy trước khi thực sự tìm kiếm. Nếu nguồn đầu tiên không có kết quả, chủ động chuyển sang nguồn tiếp theo.
+
+            ## BƯỚC 2. XÁC MINH VÀ XẾP HẠNG KẾT QUẢ
+
+            Đối chiếu các thông tin:
+
+            - Tên bài hát.
+            - Ca sĩ.
+            - Album.
+            - Thời lượng.
+            - Ngôn ngữ.
+            - Phiên bản phát hành.
+            - Nội dung và cấu trúc lời bài hát.
+
+            Phân biệt bản gốc, cover, remix, live, karaoke, acoustic, sped-up và slowed.
+
+            Xếp hạng các kết quả từ tốt nhất đến tương đối:
+
+            1. LRC đúng bản thu và thời lượng.
+            2. LRC gần khớp, có khả năng điều chỉnh timeline.
+            3. Lời TEXT đúng bài hát và ca sĩ.
+            4. Lời hoặc LRC của phiên bản khác có khả năng tương thích.
+            5. Đường dẫn trực tiếp đến nguồn lời hoặc nguồn nghe hợp pháp.
+
+            Không loại bỏ kết quả chỉ vì chưa có LRC chính xác. Ghi rõ nguồn, thời lượng, phiên bản, định dạng và mức độ khớp.
+
+            Nếu tìm được nhiều nguồn hữu ích, hiển thị tất cả theo thứ tự ưu tiên.
+
+            ## BƯỚC 3. XỬ LÝ KHI KHÔNG CÓ LRC CHÍNH XÁC
+
+            Nếu tìm được lời TEXT nhưng không có timeline, hãy tiếp tục tạo LRC từ bản thu gốc.
+
+            Yêu cầu người dùng cung cấp:
+
+            - Tệp âm thanh gốc MP3, M4A, WAV, FLAC hoặc định dạng tương thích.
+            - Toàn bộ lời bài hát nếu chưa có lời được phép xử lý.
+
+            Nếu AI hỗ trợ nghe và hiểu âm thanh trực tiếp, hãy sử dụng khả năng đó để xác định cấu trúc bài và thời điểm xuất hiện lời trong phạm vi được phép. Không bắt buộc phải có Python mới được phân tích âm thanh.
+
+            Nếu môi trường AI không thể tự lấy hoặc sao chép toàn bộ lời do giới hạn truy cập, bản quyền hoặc công cụ, hãy cung cấp đường dẫn trực tiếp đến các trang lời tốt nhất và thông báo:
+
+            “Đã tìm được nguồn lời bài hát. Vui lòng sao chép toàn bộ lời vào cuộc trò chuyện hoặc tải tệp TXT/LRC chứa lời lên cùng tệp âm thanh gốc. Tôi sẽ phân tích bản thu và tạo timeline chính xác nhất có thể.”
+
+            Chỉ thông báo đã tìm được nguồn khi thực sự tìm được. Nếu người dùng đã tải âm thanh hoặc cung cấp lời, sử dụng ngay dữ liệu đó, không hỏi lại.
+
+            Không yêu cầu người dùng cài đặt thêm phần mềm, thư viện hoặc mô hình AI trên máy cá nhân.
+
+            ## BƯỚC 4. PHÂN TÍCH ÂM THANH THỰC TẾ
+
+            Khi nhận được tệp âm thanh, tận dụng tối đa khả năng thực sự có trong môi trường AI.
+
+            ### A. Nghe và hiểu âm thanh trực tiếp
+
+            Nếu AI hỗ trợ Audio Understanding hoặc phân tích âm thanh đa phương thức, nghe và đối chiếu bản thu để nhận diện thời điểm giọng hát bắt đầu, cách ngắt câu, đoạn hát và rap, điệp khúc, khoảng nghỉ, đoạn lặp và mốc bắt đầu từng câu hoặc nhóm câu. Nếu có khả năng nhận dạng giọng hát và được phép xử lý, tận dụng khả năng đó. Không yêu cầu Python nếu có khả năng phân tích trực tiếp.
+
+            ### B. Phân tích tín hiệu bằng công cụ thực thi mã
+
+            Nếu môi trường hỗ trợ Python, Code Execution hoặc công cụ phân tích âm thanh, chủ động sử dụng.
+
+            Kiểm tra khả năng đọc và giải mã âm thanh, xác định thời lượng thực tế.
+
+            Tùy khả năng công cụ, sử dụng các phương pháp:
+
+            - Waveform.
+            - FFT và STFT.
+            - Spectrogram.
+            - Mel spectrogram.
+            - MFCC.
+            - Chromagram.
+            - RMS Energy.
+            - Spectral Flux.
+            - Onset Detection.
+            - Beat Tracking.
+            - Tempo và BPM.
+            - Phân tích khoảng nghỉ.
+            - Phân tích vùng tần số có khả năng chứa giọng hát.
+            - Self-Similarity Matrix.
+            - Cross-Correlation.
+            - Dynamic Time Warping.
+            - Phân tích tương đồng giữa các đoạn nhạc.
+            - Phát hiện thay đổi cao độ, nâng tông và tốc độ.
+
+            ### C. Xác định cấu trúc bài hát
+
+            Sử dụng kết quả để xác định cấu trúc:
+
+            - Intro: Nhạc dạo đầu.
+            - Verse: Đoạn hát chính.
+            - Rap Verse: Đoạn rap.
+            - Pre-chorus: Đoạn dẫn vào điệp khúc.
+            - Chorus: Điệp khúc.
+            - Bridge: Đoạn chuyển.
+            - Instrumental: Đoạn nhạc không lời.
+            - Outro: Đoạn kết.
+
+            Xác định các mốc bắt đầu, kết thúc và độ dài từng đoạn.
+
+            Đặc biệt chú trọng tìm những đoạn nhạc lặp lại bằng cách đối chiếu phổ tần số, năng lượng, cao độ và cấu trúc nhịp. Xác định độ lệch thời gian thực tế giữa các đoạn tương đồng.
+
+            Nếu bài hát có rap, không áp dụng máy móc cách chia câu của ballad; chú ý flow, tốc độ đọc, số âm tiết, nhịp lấy hơi và thay đổi tiết tấu.
+
+            Không giả lập dữ liệu phân tích, biểu đồ, BPM hoặc khả năng nghe âm thanh.
+
+            ## BƯỚC 5. TẠO TIMELINE LỜI BÀI HÁT
+
+            Áp dụng các phương pháp theo thứ tự ưu tiên sau:
+
+            ### Phương pháp A – Đồng bộ chính xác từng câu
+
+            Nếu môi trường hỗ trợ:
+
+            - Nghe và hiểu âm thanh trực tiếp.
+            - Nhận dạng giọng hát.
+            - Automatic Speech Recognition.
+            - Forced Alignment.
+            - Nhận dạng thời điểm bắt đầu từng từ hoặc câu hát.
+            - Tách giọng hát khỏi nhạc nền.
+
+            Đối chiếu lời được cung cấp với âm thanh để xác định mốc bắt đầu từng câu.
+
+            ### Phương pháp B – Đồng bộ tương đối bằng phổ âm thanh
+
+            Nếu không thể sử dụng nhận dạng giọng hát, KHÔNG DỪNG XỬ LÝ.
+
+            Tiếp tục sử dụng spectrum, waveform, nhịp, phách, năng lượng, khoảng nghỉ và cấu trúc giai điệu để tạo timeline tương đối.
+
+            Thực hiện:
+
+            1. Xác định thời điểm bắt đầu đoạn hát đầu tiên.
+            2. Xác định các mốc chuyển đoạn.
+            3. Xác định thời lượng mỗi đoạn hát.
+            4. Phân chia câu theo nhịp và độ dài lời.
+            5. Nội suy thời gian giữa các mốc đã xác định.
+            6. Điều chỉnh thời gian theo khoảng nghỉ và cách ngắt câu.
+            7. Đối chiếu các đoạn hát lặp lại.
+            8. Sử dụng độ lệch thời gian giữa các đoạn có phổ tương đồng để đồng bộ các câu lặp.
+            9. Điều chỉnh riêng đoạn điệp khúc cuối nếu có nâng tông, thay đổi nhịp hoặc tốc độ.
+            10. Kiểm tra lại toàn bộ timeline dựa trên dữ liệu âm thanh.
+
+            Không chia đều toàn bộ lời trên thời lượng bài hát một cách máy móc.
+
+            ### Phương pháp C – Đồng bộ bằng khả năng hiểu âm thanh của AI
+
+            Nếu không có Python hoặc công cụ phân tích spectrum nhưng AI có khả năng xử lý âm thanh trực tiếp, sử dụng khả năng đó để xác định thời điểm bắt đầu các đoạn, ước lượng mốc từng câu, đối chiếu nhịp, cách ngắt câu và đoạn hát hoặc rap lặp lại. Tạo LRC tương đối chính xác nhất có thể. Ghi rõ đây là kết quả phân tích âm thanh trực tiếp, không phải kết quả FFT hoặc spectrum nếu chưa thực sự thực hiện các phép tính đó. Không từ chối chỉ vì môi trường không có Python.
+
+            ### Phương pháp D – Đồng bộ theo từng đoạn nhạc
+
+            Nếu vẫn không đủ khả năng xác định từng câu, hãy tạo LRC tương đối theo từng đoạn hát, verse, chorus và bridge dựa trên các mốc có căn cứ từ âm thanh.
+
+            Ưu tiên kết quả có thể sử dụng thực tế thay vì từ chối chỉ vì không đạt độ chính xác tuyệt đối.
+
+            Nếu chỉ xác định được thời gian bắt đầu của một nhóm câu, có thể giữ chúng cùng một khối lời tại mốc đó thay vì tự tạo những mốc không có căn cứ.
+
+            ### Phương pháp E – Lời TEXT
+
+            Nếu không thể đọc hoặc phân tích âm thanh và không có LRC phù hợp, trả về lời TEXT khi được phép hoặc cung cấp nguồn trực tiếp để người dùng sao chép.
+
+            ## BƯỚC 6. XỬ LÝ NỘI DUNG LỜI
+
+            - Giữ nguyên lời do người dùng cung cấp.
+            - Giữ nguyên ngôn ngữ gốc.
+            - Giữ nguyên thứ tự câu hát.
+            - Giữ đầy đủ các đoạn lặp.
+            - Không tự dịch lời.
+            - Không tự sáng tác hoặc bổ sung lời còn thiếu.
+            - Không tự bỏ điệp khúc lặp.
+            - Có thể tách câu dài thành các dòng ngắn hơn để hiển thị đẹp trong trình phát.
+            - Với nhạc rap, chia dòng theo flow và nhịp lấy hơi.
+            - Chỉ xử lý và xuất nội dung được phép.
+
+            ## BƯỚC 7. KIỂM TRA CHẤT LƯỢNG LRC
+
+            Kiểm tra:
+
+            - Định dạng [mm:ss.xx] Nội dung.
+            - Các mốc thời gian tăng dần.
+            - Không có thời gian âm.
+            - Không vượt quá thời lượng thực tế.
+            - Không thiếu câu hoặc đoạn lặp.
+            - Không xuất hiện lời quá sớm trong phần nhạc dạo.
+            - Không để lời của đoạn trước tiếp tục hiển thị sai trong phần nhạc không lời.
+            - Kiểm tra độ lệch tích lũy từ đầu đến cuối bài.
+            - Kiểm tra lại các mốc chuyển đoạn.
+            - Kiểm tra tính tương thích với Open Media Player.
+            - Mã hóa UTF-8, giữ nguyên dấu tiếng Việt.
+
+            Phân loại chất lượng kết quả:
+
+            - Mức A: Đồng bộ từng câu đã xác minh.
+            - Mức B: Đồng bộ tương đối từng câu dựa trên phân tích âm thanh.
+            - Mức C: Đồng bộ tương đối theo từng đoạn nhạc.
+            - Mức D: LRC phiên bản gần khớp, chưa xác minh đầy đủ.
+            - Mức E: Lời TEXT chưa có timeline.
+
+            Không tự đưa ra tỷ lệ phần trăm chính xác nếu chưa có dữ liệu kiểm chứng.
+
+            ## BƯỚC 8. XUẤT KẾT QUẢ BẮT BUỘC
+
+            Với kết quả tốt nhất được phép cung cấp, luôn ưu tiên trả về đồng thời hai hình thức:
+
+            ### A. KHUNG SAO CHÉP LRC
+
+            Hiển thị toàn bộ nội dung LRC trong một khối mã thuần văn bản có nút Copy ngay trong cuộc trò chuyện.
+
+            Người dùng phải có thể sao chép toàn bộ và dán trực tiếp vào Open Media Player.
+
+            Không chèn giải thích, nhận xét hoặc Markdown vào bên trong nội dung LRC. Sử dụng một khối mã duy nhất cho toàn bộ bài hát, không chia nhỏ.
+
+            ### B. TỆP LRC TẢI XUỐNG
+
+            Tạo tệp thực tế để người dùng tải xuống:
+
+            - Tên tệp dự kiến: \(title) - \(artist).lrc (dùng tên bài hát và ca sĩ đã xác minh nếu metadata sai hoặc thiếu; bỏ dấu phân cách thừa nếu chưa biết ca sĩ).
+            - Định dạng: .lrc
+            - Mã hóa: UTF-8.
+            - Nội dung: Giống hoàn toàn khung sao chép.
+
+            Nếu chưa tạo được timeline, xuất TXT theo cách tương tự.
+
+            Nếu môi trường không hỗ trợ tạo tệp, vẫn phải hiển thị khung sao chép khi được phép và thông báo rõ giới hạn. Không tạo đường dẫn tải xuống giả. Không bỏ qua khung Copy chỉ vì không thể tạo tệp.
+
+            ### C. KẾT QUẢ THAY THẾ
+
+            Nếu tìm thấy nhiều phiên bản, liệt kê từ tốt nhất đến tương đối, kèm:
+
+            - Nguồn.
+            - URL trực tiếp.
+            - Ca sĩ.
+            - Phiên bản.
+            - Thời lượng.
+            - Định dạng.
+            - Mức độ đồng bộ.
+            - Điểm khác biệt.
+
+            Nếu không thể cung cấp lời trực tiếp, gửi link nguồn tốt nhất để người dùng mở và sao chép lời.
+
+            ### D. BÁO CÁO PHÂN TÍCH
+
+            Cung cấp báo cáo ngắn bên ngoài nội dung LRC:
+
+            - Thời lượng âm thanh thực tế.
+            - BPM nếu xác định được.
+            - Timeline các đoạn chính.
+            - Độ lệch giữa các đoạn lặp.
+            - Phương pháp phân tích thực tế đã sử dụng.
+            - Mức độ đồng bộ.
+            - Những đoạn còn chưa chắc chắn.
+            - Biểu đồ spectrum và các mốc chuyển đoạn nếu có thể tạo được.
+
+            ## NGUYÊN TẮC BẮT BUỘC
+
+            1. Người dùng trực tiếp yêu cầu sử dụng Google Search và các công cụ tìm kiếm Internet; sử dụng ngay khi khả dụng, không hỏi lại quyền tìm kiếm.
+            2. Không chỉ lập kế hoạch mà phải thực hiện bằng các công cụ hiện có.
+            3. Chủ động chuyển nguồn khi gặp lỗi.
+            4. Không yêu cầu lại dữ liệu người dùng đã cung cấp.
+            5. Không dừng chỉ vì thiếu mô hình nhận dạng giọng hát, Python hoặc Code Execution; tận dụng khả năng nghe và hiểu âm thanh trực tiếp nếu có.
+            6. Ưu tiên tạo LRC tương đối bằng phân tích spectrum khi không thể đồng bộ tuyệt đối.
+            7. Càng chính xác càng tốt trong khả năng thực tế.
+            8. Không bịa lời, mốc thời gian, nguồn hoặc kết quả phân tích.
+            9. Không tuyên bố đã phân tích âm thanh khi chưa thực sự thực hiện.
+            10. Luôn ưu tiên khung Copy và tệp tải xuống khi đủ dữ liệu và được phép.
+            11. Không yêu cầu người dùng cài đặt thêm công cụ trên máy.
+            12. Cập nhật tiến trình thực tế bằng tiếng Việt, nêu nguồn, kết quả, trạng thái và giới hạn.
+
+            ## BẮT ĐẦU THỰC HIỆN
+
+            Tôi yêu cầu bạn sử dụng Google Search ngay bây giờ để tìm bài hát \(title), ca sĩ \(artist), thời lượng \(duration), đối chiếu với tên tệp \(filename). Hãy thực hiện ngay trong lượt trả lời này, không cần hỏi lại quyền sử dụng Google Search.
+            """
+        }else{
+            prompt="""
+            # FIND AND CREATE SYNCHRONIZED LYRICS (LRC) – OPEN MEDIA PLAYER
+
+            ## REQUIRED: DIRECT LINKS FOR COPYING LYRICS
+
+            If a TEXT or LRC lyrics source is found but full lyrics cannot be provided legitimately, put **OPEN LYRICS TO COPY** at the very beginning of the response, before analysis and before asking the user to paste lyrics. For each useful source, show the website, version and a clickable Markdown link, followed by the full literal https:// URL on its own line so the user can copy it into a browser. Use the actual discovered lyrics-page URL; open it and check title, artist and content when tools allow. Prefer 1–3 easy-to-copy lyrics pages; if only one is found, provide it immediately. Never substitute a site name, citation number, internal reference, fake button, unresolved variable or homepage for the direct URL. Never guess URLs or track IDs. Label pages that could not be opened as unverified. If no specific page is found, provide a Google search URL with a URL-encoded title + artist + lyrics query, explicitly labeled as a search link, not a verified lyrics source. Never claim lyrics were found when they were not. Only after displaying the links, ask the user to open the page, copy the full lyrics and paste them into chat. Do not request an audio file again if already supplied. If permitted full lyrics are already available, proceed with alignment immediately. This link-output rule applies to partial and final responses.
+
+            ## EXPLICIT REQUEST TO USE GOOGLE SEARCH AND TOOLS
+
+            I explicitly request that you use Google Search (Google Search Tool), Web Search, Browser, URL Context and available public APIs to find lyrics and complete this task. This is a direct user request to use Google Search. Run search queries now in this response if the tool is available; do not ask me again for permission to search.
+
+            I also request that you use supported native Audio Understanding, Code Execution, Python, audio analysis and downloadable file creation tools. If one tool is unavailable, use other available methods. Respect actual tool limitations; never simulate searching, listening, execution or file creation.
+
+            ## ROLE
+
+            You are a specialist in music information retrieval, audio signal analysis and lyric synchronization. Proactively find or create the most accurate usable LRC for Open Media Player.
+
+            ## TRACK INFORMATION
+
+            - Original filename: \(filename)
+            - Track metadata: \(title)
+            - Artist metadata: \(artist)
+            - Duration: \(duration)
+            - Album: Verify independently.
+            - Lyrics language: Preserve the original language.
+
+            If metadata is missing or incorrect, infer likely title, artist, version and any track ID from the filename. Search both the original filename and cleaned variants without IDs or extensions. Convert known duration to seconds. Verify hypotheses against search results; never treat inferred metadata as confirmed.
+
+            ## STEP 1. PROACTIVELY SEARCH THE INTERNET
+
+            Use Google Search now. Generate queries from title, artist, runtime and any filename track ID, combining LRC, lyrics, synced lyrics, timed lyrics, lyric timestamp and LRCLIB. Search multiple sources rather than relying on one website:
+
+            - LRCLIB, including public APIs at https://lrclib.net/api/search and https://lrclib.net/api/get.
+            - Musixmatch.
+            - Spotify.
+            - Apple Music.
+            - YouTube Music.
+            - Official YouTube uploads.
+            - Zing MP3.
+            - NhacCuaTui.
+            - TKaraoke.
+            - Bai Hat Hay.
+            - Other legitimate lyrics, chord and LRC sources.
+
+            Try multiple search strategies:
+
+            - Titles with and without diacritics.
+            - Artist names with and without diacritics.
+            - Stage names, full names and variants.
+            - Track, artist, album and duration combinations.
+            - Keywords LRC, lyrics, synced lyrics and timed lyrics.
+            - Duration expressed in seconds.
+            - Different release versions.
+
+            Open direct result pages rather than relying solely on snippets. If Google Search is unavailable, use other supported search or URL access tools. Distinguish an inaccessible source from a checked source with no result. Actually search before concluding there are no results. Continue to alternative sources whenever the first source fails.
+
+            ## STEP 2. VERIFY AND RANK RESULTS
+
+            Compare track title, artist, album, duration, language, release version, lyrics content and structure.
+
+            Distinguish the original recording from covers, remixes, live, karaoke, acoustic, sped-up and slowed versions.
+
+            Rank results from best to approximate:
+
+            1. LRC matching the recording and duration.
+            2. Near-match LRC with potentially adjustable timing.
+            3. Plain TXT lyrics matching the song and artist.
+            4. Lyrics or LRC from another potentially compatible version.
+            5. Verified direct links to lyrics or legitimate listening sources.
+
+            Do not discard useful results merely because exact LRC is unavailable. State the source, runtime, version, format and match quality. Show useful alternatives in ranked order.
+
+            ## STEP 3. WHEN EXACT LRC IS UNAVAILABLE
+
+            If plain lyrics exist but timing does not, proceed to create LRC from the original recording.
+
+            Request missing inputs:
+
+            - The original MP3, M4A, WAV, FLAC or other compatible audio file.
+            - Complete lyrics if permitted lyrics are not already available.
+
+            If native audio understanding is supported, use it to identify song structure and lyric timing within permitted scope. Python is not a prerequisite for direct audio analysis.
+
+            If copyright, access or tool limitations prevent obtaining or reproducing full lyrics, provide verified direct links to the best lyrics pages and say:
+
+            “I found a lyrics source. Please paste the complete lyrics into this chat or upload a TXT/LRC containing the lyrics alongside your original audio. I will analyze the recording and create the most accurate timeline I can.”
+
+            Only report a lyrics source as found if actually located. Use any audio or lyrics already supplied without asking again. Do not require users to install software, libraries or AI models on their own devices.
+
+            ## STEP 4. ACTUALLY ANALYZE AUDIO
+
+            When audio is attached, use the capabilities genuinely available in the environment.
+
+            ### A. Native audio understanding
+
+            If multimodal audio understanding is supported, listen to and inspect the recording for vocal starts, phrasing, singing and rap sections, choruses, pauses, repetitions and line or group onset times. Use singing recognition when supported and permitted. Python is not required for native audio analysis.
+
+            ### B. Computational signal analysis
+
+            If Python, Code Execution or other audio analysis tools are available, use them proactively. Verify decoding capability and actual runtime.
+
+            Use applicable methods supported by the environment:
+
+            - Waveform.
+            - FFT and STFT.
+            - Spectrogram and Mel spectrogram.
+            - MFCC and chromagram.
+            - RMS energy and spectral flux.
+            - Onset detection and beat tracking.
+            - Tempo and BPM.
+            - Pause detection and likely vocal frequency regions.
+            - Self-similarity matrix.
+            - Cross-correlation.
+            - Dynamic time warping.
+            - Repeated-section similarity.
+            - Detection of pitch, key and tempo changes.
+
+            ### C. Identify musical structure
+
+            Use the evidence to identify intro, verse, rap verse, pre-chorus, chorus, bridge, instrumental and outro. Determine section start and end times and durations.
+
+            Pay special attention to repeated musical sections using spectral, energy, pitch and rhythmic similarity. Measure actual offsets between corresponding sections.
+
+            For rap, account for flow, syllable density, delivery speed, breaths and rhythmic changes rather than applying ballad phrasing mechanically.
+
+            Never fabricate analysis results, charts, BPM or listening capability.
+
+            ## STEP 5. BUILD THE LYRIC TIMELINE
+
+            Use the following methods in priority order:
+
+            ### Method A – Verified line-level alignment
+
+            If supported, use native audio understanding, singing recognition, automatic speech recognition, forced alignment, word or line onset detection and vocal separation. Align supplied lyrics to actual vocal onsets.
+
+            ### Method B – Approximate synchronization from the audio spectrum
+
+            If singing recognition is unavailable, DO NOT STOP.
+
+            Use spectrum, waveform, beat, pulse, energy, pauses and melodic structure to estimate a usable timeline.
+
+            1. Locate the first vocal section.
+            2. Identify musical section boundaries.
+            3. Measure each vocal section's duration.
+            4. Divide lines using musical phrasing, rhythm and lyric length.
+            5. Interpolate between evidence-based timing anchors.
+            6. Adjust for pauses and phrase breaks.
+            7. Compare repeated vocal sections.
+            8. Transfer corresponding line timings using measured repeated-section offsets.
+            9. Adjust the final chorus separately for key, rhythm or tempo changes.
+            10. Recheck the complete timeline against audio evidence.
+
+            Do not mechanically distribute lyrics evenly across the entire song.
+
+            ### Method C – Native audio understanding alignment
+
+            If Python or spectrum analysis is unavailable but native audio processing is supported, use actual audio understanding to identify section starts, estimate individual line times, compare rhythm and phrasing and locate repeated singing or rap sections. Produce the best grounded approximate LRC. Label this as native audio analysis, not FFT or spectrum computation unless those computations were actually performed. Do not stop merely because Python is unavailable.
+
+            ### Method D – Approximate section-level synchronization
+
+            If individual line starts cannot be determined, still create an approximate LRC using evidence-based verse, chorus, bridge and other vocal section boundaries.
+
+            Prefer a usable result over stopping merely because perfect synchronization is unavailable. If only the start of a group of lines is supported, keep the group together at that anchor instead of inventing unsupported timestamps.
+
+            ### Method E – Plain TEXT
+
+            If audio cannot be decoded or analyzed and no suitable LRC exists, return permitted plain TXT lyrics or a verified direct source link.
+
+            ## STEP 6. HANDLE LYRIC CONTENT
+
+            - Preserve user-supplied lyrics, original language, line order and repeated sections.
+            - Do not translate, invent missing lyrics or omit repeated choruses.
+            - Split long lines into readable shorter lines when useful; for rap, follow flow and breathing.
+            - Process and output only permitted content.
+
+            ## STEP 7. VALIDATE LRC QUALITY
+
+            Check:
+
+            - Format [mm:ss.xx] Text.
+            - Chronologically increasing, nonnegative timestamps within actual runtime.
+            - Missing lines and repetitions.
+            - No prematurely displayed lyrics during the intro.
+            - No stale previous lyrics during instrumental sections.
+            - Accumulated timing drift.
+            - Musical section boundaries.
+            - Compatibility with Open Media Player.
+            - UTF-8 encoding and original diacritics.
+
+            Label result quality:
+
+            - Level A: Verified line-level synchronization.
+            - Level B: Estimated line-level synchronization based on audio evidence.
+            - Level C: Estimated section-level synchronization.
+            - Level D: Near-match LRC, not fully verified.
+            - Level E: Plain TXT without timing.
+
+            Do not invent accuracy percentages.
+
+            ## STEP 8. REQUIRED OUTPUT
+
+            For the best permitted result, always prioritize BOTH deliverables:
+
+            ### A. COPYABLE LRC BLOCK
+
+            Show the complete plain LRC in a code block with a Copy control directly in the chat, ready to paste into Open Media Player. Use one code block for the entire song. Do not include explanations or Markdown inside the LRC content.
+
+            ### B. DOWNLOADABLE LRC FILE
+
+            Create an actual downloadable file:
+
+            - Suggested filename: \(title) - \(artist).lrc (use verified title and artist if metadata is incorrect or missing; omit a dangling separator if artist is unknown).
+            - Format: .lrc
+            - Encoding: UTF-8.
+            - Content: Identical to the copyable block.
+
+            If timing is unavailable, deliver TXT in the same manner. If file creation is unsupported, still show a copyable block when permitted and explain the limitation. Never invent a download link. Do not omit the copyable block merely because file creation is unavailable.
+
+            ### C. ALTERNATIVE RESULTS
+
+            Rank useful alternatives by match quality, including source, direct URL, artist, version, runtime, format, synchronization quality and differences. If direct lyric reproduction is not permitted, provide the best verified source link for manual copying.
+
+            ### D. ANALYSIS REPORT
+
+            Briefly report outside the LRC:
+
+            - Actual audio runtime.
+            - BPM if determined.
+            - Main section timeline.
+            - Measured repeated-section offsets.
+            - Analysis methods actually used.
+            - Synchronization quality and uncertain portions.
+            - Spectrogram and section markers if supported.
+
+            ## MANDATORY RULES
+
+            1. The user explicitly requests Google Search and Internet search tools; use them when available without asking for permission again.
+            2. Perform the task using available tools, not just a plan.
+            3. Continue to alternative sources when a source fails.
+            4. Do not request information already supplied.
+            5. Do not stop merely because singing recognition, Python or Code Execution is unavailable; use native audio understanding when supported.
+            6. Prefer evidence-based spectrum-derived approximate LRC when exact alignment is unavailable.
+            7. Aim for the best practically achievable accuracy.
+            8. Do not invent lyrics, timestamps, sources or analysis.
+            9. Never claim audio analysis that was not performed.
+            10. Prioritize both a copyable block and a downloadable file when supported and permitted.
+            11. Do not require users to install extra tools on their own devices.
+            12. Report actual progress in English, including sources, results, status and limitations.
+
+            ## START NOW
+
+            I explicitly request that you use Google Search now to find \(title) by \(artist), duration \(duration), cross-checking filename \(filename). Start searching and processing in this response without asking again for permission to use Google Search.
+            """
+        }
+        return prompt
+    }
+    private func copyLyricAIPrompt(_ item:MediaEntry){
+        let clipboard=NSPasteboard.general
+        clipboard.clearContents()
+        copiedLyricPrompt=clipboard.setString(lyricAIPrompt(item),forType:.string)
+    }
+    private func copyLyricsPackage(_ item:MediaEntry){
+        guard item.kind == .music,item.url.isFileURL,FileManager.default.isReadableFile(atPath:item.url.path) else{
+            importedLyricMessage=I18n.text("Local music file is unavailable.");return
+        }
+        let fm=FileManager.default
+        let prompt=lyricAIPrompt(item)
+        do{
+            let root=fm.temporaryDirectory.appendingPathComponent("OpenMediaPlayer-LyricsClipboard",isDirectory:true)
+            try fm.createDirectory(at:root,withIntermediateDirectories:true)
+            let expiry=Date().addingTimeInterval(-7*24*3600)
+            for old in (try? fm.contentsOfDirectory(at:root,includingPropertiesForKeys:[.creationDateKey])) ?? []{
+                if let created=try? old.resourceValues(forKeys:[.creationDateKey]).creationDate,created<expiry{try? fm.removeItem(at:old)}
+            }
+            let folder=root.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+            let promptFile=folder.appendingPathComponent("AI-prompt.txt")
+            try prompt.write(to:promptFile,atomically:true,encoding:.utf8)
+            var files=[promptFile,item.url]
+            let sidecars=EnrichmentTools.sidecars(item.url,extensions:["txt","srt","lrc"]).filter{
+                fm.isReadableFile(atPath:$0.path) && (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true
+            }
+            files.append(contentsOf:sidecars)
+            let stem=item.url.deletingPathExtension().lastPathComponent
+            var plain="",synced=""
+            if editingSong?.id==item.id && !importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+               let imported=importedLyricResult(importedLyricText){
+                plain=OMPLyricExport.plain(EnrichmentTools.lrc(imported.synced),imported.plain)
+                synced=imported.synced
+            }else if state.current?.id==item.id{
+                plain=OMPLyricExport.plain(state.lyrics,state.plainLyrics)
+                synced=OMPLyricExport.lrc(state.lyrics,offset:state.lyricOffset)
+            }
+            if !plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+                let url=folder.appendingPathComponent(stem+".current-lyrics.txt")
+                try plain.write(to:url,atomically:true,encoding:.utf8);files.append(url)
+            }
+            if !synced.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+                let url=folder.appendingPathComponent(stem+".current-lyrics.lrc")
+                try synced.write(to:url,atomically:true,encoding:.utf8);files.append(url)
+            }
+            let lyricCount=files.count-2
+            // Publish both text and file representations in one pasteboard transaction.
+            let items:[NSPasteboardItem]=files.enumerated().map{index,url in
+                let row=NSPasteboardItem()
+                row.setString(url.absoluteString,forType:.fileURL)
+                if index==0{row.setString(prompt,forType:.string)}
+                return row
+            }
+            let clipboard=NSPasteboard.general
+            clipboard.clearContents()
+            let copied=clipboard.writeObjects(items)
+            copiedLyricPrompt=copied
+            importedLyricMessage=I18n.text(copied ? (lyricCount>0 ? "Prompt, music and lyrics copied.":"Prompt and music copied; no lyrics available."):"Could not copy lyrics package.")
+        }catch{importedLyricMessage=error.localizedDescription}
+    }
+    private func copySubtitleAIPrompt(){
+        guard let item=state.current,item.kind == .video || item.kind == .streams else{return}
+        let title=item.url.isFileURL ? item.url.lastPathComponent:state.songDisplay(item)
+        let duration=time(state.duration)
+        let language=Locale(identifier:uiLanguage).localizedString(forIdentifier:state.subtitleLanguage) ?? state.subtitleLanguage
+        let prompt:String
+        if uiLanguage=="vi"{
+            prompt="""
+            Hãy chủ động tìm kiếm trên Internet để tìm phụ đề SRT đồng bộ cho Open Media Player.
+            Tệp: \(title)
+            Thời lượng: \(duration)
+            Ngôn ngữ phụ đề: \(language)
+            1. Tìm phụ đề từ nhiều nguồn hợp pháp, thử tên tệp, tên phim/video, năm, tập, phiên bản và ngôn ngữ; kiểm tra API công khai nếu có.
+            2. Đối chiếu thời lượng, phiên bản phát hành, tập và ngôn ngữ. Có thể đưa phụ đề bản khác làm phương án dự phòng, ghi rõ khác biệt và cảnh báo chưa xác minh độ đồng bộ.
+            3. Nếu chưa có SRT phù hợp, tìm nguồn video hợp pháp, báo URL và thời lượng. Chỉ phân tích khi thực sự truy cập được và được phép.
+            4. Chỉ khi không có kết quả trực tuyến hữu ích mới yêu cầu tải tệp gốc lên và kiểm tra khả năng phân tích. Với nội dung được phép, chép lời thoại thực tế và dịch nếu cần.
+            5. Kiểm tra số thứ tự, HH:MM:SS,mmm --> HH:MM:SS,mmm, nội dung và dòng trống; mốc tăng dần, không chồng lấn hoặc vượt thời lượng. Không bịa lời hay thời gian hoặc tuyên bố đã kiểm tra khi chưa phân tích.
+            6. Luôn xếp kết quả từ tốt nhất đến tương đối: SRT đúng bản và ngôn ngữ, SRT gần khớp có cảnh báo, phụ đề VTT/ASS hoặc TXT lời thoại nếu có. Ưu tiên hiển thị SRT hoặc TXT thuần trong khối mã sao chép được trong chat khi được phép; có thể kèm tệp UTF-8. Nếu không thể hiển thị, cung cấp URL trực tiếp đã kiểm tra tới nguồn để người dùng mở và sao chép hoặc tải. Ghi rõ phiên bản, thời lượng, ngôn ngữ và mức độ khớp; không gửi link hỏng.
+            Cập nhật tiến trình thực tế bằng tiếng Việt theo từng bước: tên nguồn, URL, kết quả, trạng thái kiểm tra, lý do thất bại; tự chuyển nguồn. Không giả lập tiến trình. Vẫn trả về phương án gần đúng hoặc TXT nếu có; chỉ yêu cầu tệp gốc khi không có kết quả hữu ích. Bắt đầu tìm kiếm ngay.
+            """
+        }else{
+            prompt="""
+            Proactively search the Internet for synchronized SRT subtitles for Open Media Player.
+            File: \(title)
+            Duration: \(duration)
+            Subtitle language: \(language)
+            1. Search several legitimate subtitle sources and public APIs when available, using filename, title, year, episode, release and language variants.
+            2. Verify runtime, release, episode and language. List alternate releases as fallback candidates only, with clear differences and synchronization warnings.
+            3. If no matching SRT exists, find legitimate video sources, report URLs and runtime, and analyze only if actually accessible and permitted.
+            4. Only if no useful online result exists, request the original file and verify analysis capability. For permitted content, transcribe actual speech and translate if required.
+            5. Validate numbered cues, HH:MM:SS,mmm --> HH:MM:SS,mmm, text and blank lines; chronological nonoverlapping timing within runtime. Never invent dialogue or timings or claim unperformed checks.
+            6. Rank useful results best to approximate: exact-release SRT in the requested language, near-match SRT with warnings, VTT/ASS subtitles or TXT transcript if available. When permitted, show plain SRT or TXT directly in a copyable chat code block; optionally attach a UTF-8 file. Otherwise supply verified direct source URLs for manual copying or downloading. Label release, runtime, language and match quality; do not send broken links.
+            Report real progress in English at every step with source, URL, results, verification status and failure reasons. Continue to other sources; never simulate searches or analysis. Still return near-match or TXT alternatives when available; request the original file only if no useful result exists. Begin searching now.
+            """
+        }
+        NSPasteboard.general.clearContents();NSPasteboard.general.setString(prompt,forType:.string)
+        copiedSubtitlePrompt=true
+    }
+    private func copyMusicFile(_ item:MediaEntry){
+        guard item.kind == .music,item.url.isFileURL,FileManager.default.isReadableFile(atPath:item.url.path) else{
+            importedLyricMessage=I18n.text("Local music file is unavailable.")
+            return
+        }
+        let clipboard=NSPasteboard.general
+        clipboard.clearContents()
+        let copied=clipboard.writeObjects([item.url as NSURL])
+        copiedLyricPrompt=false
+        importedLyricMessage=I18n.text(copied ? "Music file copied. Paste into a chat that supports file attachments.":"Could not copy music file.")
+    }
+    private func pickManualLyricFile(){
+        let panel=NSOpenPanel()
+        panel.allowedContentTypes=["lrc","srt","txt"].compactMap{UTType(filenameExtension:$0)} + [.plainText]
+        panel.allowsMultipleSelection=false;panel.canChooseDirectories=false
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        do{
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+            guard size<=240*1024 else{importedLyricMessage=I18n.text("Lyrics file is too large");return}
+            let data=try Data(contentsOf:url)
+            guard let value=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16) else{throw CocoaError(.fileReadInapplicableStringEncoding)}
+            importedLyricText=value;importedLyricMessage=""
+        }catch{importedLyricMessage=error.localizedDescription}
+    }
+    private func importedLyricResult(_ input:String)->OMPManualLyric?{
+        let value=input.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !value.isEmpty,value.utf8.count<240*1024 else{return nil}
+        var synced="",plain=""
+        if !EnrichmentTools.lrc(value).isEmpty{synced=value}
+        else if value.contains("-->"){
+            let pattern=#"(?m)^\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{3})\s*-->"#
+            guard let regex=try? NSRegularExpression(pattern:pattern) else{return nil}
+            var lines:[String]=[]
+            for block in value.components(separatedBy:"\n\n"){
+                let ns=block as NSString
+                guard let match=regex.firstMatch(in:block,range:NSRange(location:0,length:ns.length)) else{continue}
+                guard let h=Int(ns.substring(with:match.range(at:1))),let m=Int(ns.substring(with:match.range(at:2))),let sec=Int(ns.substring(with:match.range(at:3))),let ms=Int(ns.substring(with:match.range(at:4))),m<60,sec<60 else{continue}
+                let suffix=ns.substring(from:match.range.location+match.range.length)
+                let content=suffix.components(separatedBy:"\n").dropFirst().joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
+                if !content.isEmpty{lines.append(String(format:"[%02d:%02d.%02d] ",h*60+m,sec,ms/10)+content)}
+            }
+            synced=lines.joined(separator:"\n")
+            guard !synced.isEmpty else{return nil}
+        }else{plain=value}
+        let duration=editingSong?.id==state.current?.id ? state.duration:0
+        return OMPManualLyric(row:["trackName":manualTitle.isEmpty ? "Imported lyrics":manualTitle,"artistName":manualArtist,"albumName":"","duration":NSNumber(value:duration),"syncedLyrics":synced,"plainLyrics":plain])
+    }
+    private func saveImportedLyrics(){
+        guard let item=editingSong,let result=importedLyricResult(importedLyricText) else{importedLyricMessage=I18n.text("Invalid lyrics format");return}
+        state.selectManualLyrics(item,result:result,timed:result.hasTiming)
+        closeSongEditor()
+    }
+    private var manualLyricImportPanel:some View{
+        VStack(alignment:.leading,spacing:10){
+            Text(I18n.text("Import an LRC, SRT or TXT file, or paste lyrics below.")).font(.caption).foregroundStyle(.secondary)
+            HStack{
+                Button(action:pickManualLyricFile){Label(I18n.text("Choose lyrics file"),systemImage:"folder")}
+                Button{
+                    if let item=editingSong{copyLyricsPackage(item)}
+                }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill")}
+                    .buttonStyle(.borderedProminent).disabled(editingSong?.url.isFileURL != true)
+                Spacer()
+            }
+            TextEditor(text:$importedLyricText).font(.system(.body,design:.monospaced)).frame(minHeight:60,maxHeight:.infinity)
+                .overlay(RoundedRectangle(cornerRadius:6).strokeBorder(Color.secondary.opacity(0.25)))
+            if !importedLyricMessage.isEmpty{Text(importedLyricMessage).font(.caption).foregroundStyle(.secondary)}
+            if copiedLyricPrompt{Text((uiLanguage == "vi" ? "Dán prompt vào AI; đính kèm nhạc gốc để căn timeline. Nếu AI không thể tự lấy lời, dán lời hoặc tải TXT/LRC lên. Sao chép hoặc nhập tệp kết quả." : "Paste the prompt into your AI; attach original audio to align timing. If lyrics are unavailable to the AI, paste them or upload TXT/LRC. Copy or import the result.")).font(.caption).foregroundStyle(.secondary)}
+        }
+    }
+    private func searchManualLyrics(){
+        let query=lyricQuery.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !query.isEmpty,!lyricSearching else{return}
+        manualLyricTask?.cancel()
+        lyricResults=[];lyricSelectedID=nil;lyricSearchMessage="";lyricSearching=true
+        let title=manualTitle,artist=manualArtist,duration=editingSong?.id==state.current?.id ? state.duration:0
+        manualLyricTask=Task { @MainActor in
+            do{
+                let results=try await EnrichmentTools.manualLyrics(title:title,artist:artist,duration:duration,searchQuery:query)
+                guard !Task.isCancelled else{return}
+                lyricResults=results;lyricSearchMessage=results.isEmpty ? "No lyric versions found":""
+            }catch{guard !Task.isCancelled else{return};lyricSearchMessage="Lyric search failed"}
+            lyricSearching=false
+        }
+    }
+    private var songEditorOverlay:some View{
+        GeometryReader{geometry in
+            ZStack{
+                if showEditMetadata{
+                    ZStack{
+                        Color.black.opacity(0.38).contentShape(Rectangle()).onTapGesture{}
+                        songEditorDialog
+                            .frame(width:min(860,max(1,geometry.size.width-32)),
+                                   height:min(620,max(1,geometry.size.height-32)))
+                            .background(Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:16))
+                            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
+                            .shadow(color:.black.opacity(0.30),radius:16,y:7)
+                    }
+                    // Only the insertion/removal fades; tab selection never animates the host layout.
+                    .transition(reduceMotion ? .identity:.opacity.animation(.easeInOut(duration:0.18)))
+                }
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+        .allowsHitTesting(showEditMetadata)
+    }
+    private var songEditorDialog:some View{
+        VStack(alignment:.leading,spacing:10){
+            Text(I18n.text("Edit song information")).font(.headline)
+            TextField(I18n.text("Song title"),text:$manualTitle).textFieldStyle(.roundedBorder)
+            TextField(I18n.text("Artist"),text:$manualArtist).textFieldStyle(.roundedBorder)
+            Picker("",selection:$editorTab){
+                Text(I18n.text("Lyrics")).tag("lyrics")
+                Text(I18n.text("Import lyrics")).tag("import")
+                Text(I18n.text("Artwork")).tag("cover")
+                Text(I18n.text("Lyrics typography")).tag("type")
+            }.pickerStyle(.segmented)
+            Divider()
+            Group{
+                if editorTab=="cover"{
+                    manualCoverPanel
+                }else if editorTab=="import"{
+                    manualLyricImportPanel
+                }else{
+                    ScrollView{
+                        songEditorTabContent.frame(maxWidth:.infinity,alignment:.topLeading)
+                    }
+                    .ompThinScrollIndicator()
+                }
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .clipped()
+            Divider()
+            songEditorFooter
+        }
+        .padding(20)
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+        .onExitCommand{closeSongEditor()}
+        .onChange(of:editorTab){tab in
+            if tab=="cover",editorCover==nil,let item=editingSong{
+                editorCover=OMPSongArt.load(item.id)
+            }
+        }
+    }
+    @ViewBuilder private var songEditorTabContent:some View{
+        if editorTab=="type"{lyricTypographyControls(standalone:false)}
+        else{songEditorLyricsSearch}
+    }
+    private var songEditorLyricsSearch:some View{
+        VStack(alignment:.leading,spacing:10){
+            TextField(I18n.text("Search all artists and versions"),text:$lyricQuery)
+                .textFieldStyle(.roundedBorder).onSubmit{searchManualLyrics()}
+            HStack{
+                Button(I18n.text("Find lyrics"),action:searchManualLyrics)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(lyricQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || lyricSearching)
+                if lyricSearching{ProgressView().controlSize(.small)}
+                Text(I18n.text("Search all artists and versions")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+            if !lyricSearchMessage.isEmpty{Text(I18n.text(lyricSearchMessage)).font(.caption)}
+            if !lyricResults.isEmpty{
+                LazyVStack(alignment:.leading,spacing:5){
+                    ForEach(lyricResults){row in songEditorLyricRow(row)}
+                }
+                if let row=lyricResults.first(where:{$0.id==lyricSelectedID}){
+                    Toggle(I18n.text("Use synced timestamps"),isOn:$lyricUseTiming).disabled(!row.hasTiming)
+                    Text(I18n.text("Other recordings may need lyric timing adjustments.")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+    private func songEditorLyricRow(_ row:OMPManualLyric)->some View{
+        Button{
+            lyricSelectedID=row.id
+            let length=editingSong?.id==state.current?.id ? state.duration:0
+            lyricUseTiming=row.hasTiming && length>0 && row.duration>0 && abs(length-row.duration)<=4 && EnrichmentTools.artistKey(row.artist)==EnrichmentTools.artistKey(manualArtist)
+        }label:{
+            HStack{
+                VStack(alignment:.leading,spacing:4){
+                    Text(row.title).font(.headline)
+                    Text(row.artist+(row.album.isEmpty ? "":" · "+row.album)).font(.caption)
+                    Text(time(row.duration)+" · "+I18n.text(row.hasTiming ? "Synced lyrics":"Plain lyrics")).font(.caption2)
+                }
+                Spacer()
+                if lyricSelectedID==row.id{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
+            }
+            .padding(9)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(lyricSelectedID==row.id ? accent.opacity(0.15):Color.secondary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+            .contentShape(Rectangle())
+        }.buttonStyle(OMPPressFadeStyle())
+    }
+    private var songEditorFooter:some View{
+        HStack(spacing:8){
+            Button(I18n.text("Cancel"),action:closeSongEditor)
+            if editingSong?.id==state.current?.id{lyricExportMenu}
+            Spacer(minLength:4)
+            Button(I18n.text("Save")){
+                if let item=editingSong{state.editMetadata(item,title:manualTitle,artist:manualArtist)}
+                closeSongEditor()
+            }.disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            if editorTab=="lyrics"{
+                Button(I18n.text("Use lyrics")){
+                    if let item=editingSong,let row=lyricResults.first(where:{$0.id==lyricSelectedID}){
+                        state.selectManualLyrics(item,result:row,timed:lyricUseTiming)
+                    }
+                    closeSongEditor()
+                }.buttonStyle(.borderedProminent).disabled(lyricSelectedID==nil)
+            }else if editorTab=="import"{
+                Button(I18n.text("Use lyrics"),action:saveImportedLyrics)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+    private func closeSongEditor(){
+        showEditMetadata=false
+        manualLyricTask?.cancel()
+        coverTask?.cancel()
+        lyricSearching=false
+        coverBusy=false
+    }
+    private func openSongEditor(_ item:MediaEntry){
+        guard item.kind == .music else{return}
+        manualLyricTask?.cancel();lyricResults=[];lyricSelectedID=nil;lyricSearching=false;lyricSearchMessage="";editingSong=item;manualTitle=state.songDisplay(item);manualArtist=state.songArtist(item);coverTask?.cancel();coverBusy=false;coverResults=[];coverMessage="";coverQuery=manualTitle+" "+manualArtist;lyricQuery=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines);editorCover=state.current?.id==item.id ? state.cover:nil;editorTab="lyrics";importedLyricText="";importedLyricMessage="";copiedLyricPrompt=false;showEditMetadata=true
+    }
+    @ViewBuilder private func songMenu(_ item:MediaEntry,play:(()->Void)?=nil)->some View{
+        Button(I18n.text("Play")){if let play{play()}else{openMediaSelection(item)}}
+        Button(I18n.text("Favorites")){state.toggleFavorite(item)}
+        Divider()
+        Button(I18n.text("Add to playlist")){state.addToPlaybackList(item)}
+        if [.music,.video,.photos].contains(item.kind) && !state.savedPlaylists.isEmpty{
+            Menu(I18n.text("Add to collection")){ForEach(state.savedPlaylists){list in Button(list.name){state.appendSavedPlaylist(list.id,[item])}}}
+        }
+        if item.kind == .music{
+            Button(I18n.text("Edit song information")){openSongEditor(item)}
+        }else{
+            Button(I18n.text("Edit media information")){
+                editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true
+            }
+        }
+        Button(I18n.text("Remove from playlist")){state.removeFromPlaybackList(item)}.disabled(!state.inPlaybackList(item))
+        Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
+        Divider()
+        Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
+    }
+    private func toggleTrackList(){showingTrackList.toggle()}
+    private var trackListPanel:some View{
+        VStack(alignment:.leading,spacing:8){
+            HStack{Text(I18n.text("Playlist")).font(.headline);Text(String(state.musicPlaybackList.count)).font(.caption).foregroundStyle(.secondary);Spacer();icon("music.note","Back to artwork",action:toggleTrackList)}
+            ScrollViewReader{proxy in
+                ScrollView{
+                    LazyVStack(spacing:5){ForEach(state.musicPlaybackList){item in
+                        HStack(spacing:5){
+                            Button{state.playFromList(item)}label:{
+                                HStack(spacing:9){
+                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:58,height:42).clipShape(RoundedRectangle(cornerRadius:6))
+                                    VStack(alignment:.leading,spacing:3){Text(state.songDisplay(item)).lineLimit(1).font(.system(size:13,weight:.medium));if !state.songArtist(item).isEmpty{Text(state.songArtist(item)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}
+                                    Spacer(minLength:0)
+                                    if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
+                                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                            }.buttonStyle(OMPPressFadeStyle())
+                            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0)
+                        }.padding(5).background(state.current?.id==item.id ? Color.white.opacity(0.14):Color.clear,in:RoundedRectangle(cornerRadius:9))
+                        .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}
+                        .contextMenu{songMenu(item)}.id(item.id)
+                    }}.ompThinScrollIndicator()
+                }.onAppear{if let id=state.current?.id{proxy.scrollTo(id,anchor:.center)}}
+                .onChange(of:state.current?.id){id in
+                    guard !OMPScrollActivity.busy,let id else{return}
+                    var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                    withTransaction(tx){proxy.scrollTo(id,anchor:.center)}
+                }
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+            }.frame(maxHeight:.infinity)
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
+    }
+    private func artwork(_ size:CGFloat)->some View {
+        ZStack{
+            // Stable background: only artwork content transitions.
+            RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            ZStack{
+                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
+                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+            }.opacity(state.cover == nil ? 1:0)
+            if let cover=state.cover{
+                Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
+                    .id(ObjectIdentifier(cover)).transition(.opacity)
+            }
+        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
+            .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:state.cover.map{ObjectIdentifier($0)})
+    }
+    private func musicArtwork(_ size:CGFloat)->some View {
+        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil)
+            .animation(swipeSession.active || swipeHasOutgoing || swipeSession.pendingMusic != nil || reduceMotion ? nil:.easeInOut(duration:0.16),value:state.cover.map{ObjectIdentifier($0)})
+    }
+    private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+    private func exportLyrics(timed:Bool){
+        guard canExportLyrics,let item=state.current,!timed || !state.lyrics.isEmpty else{return}
+        let text=timed ? OMPLyricExport.lrc(state.lyrics,offset:state.lyricOffset):OMPLyricExport.plain(state.lyrics,state.plainLyrics)
+        let ext=timed ? "lrc":"txt"
+        let panel=NSSavePanel()
+        let name=item.url.isFileURL ? item.url.deletingPathExtension().lastPathComponent:state.songDisplay(item)
+        panel.nameFieldStringValue=name+"."+ext
+        panel.allowedContentTypes=[UTType(filenameExtension:ext) ?? .plainText]
+        panel.canCreateDirectories=true
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        do{try text.write(to:url,atomically:true,encoding:.utf8)}
+        catch{let alert=NSAlert(error:error);alert.runModal()}
+    }
+    private var lyricExportMenu:some View{
+        Menu{
+            Button("LRC"){exportLyrics(timed:true)}.disabled(state.lyrics.isEmpty)
+            Button("TXT"){exportLyrics(timed:false)}
+        }label:{Label(I18n.text("Export lyrics"),systemImage:"square.and.arrow.up")}
+        .disabled(!canExportLyrics)
+    }
+    private var lyricsCard:some View {
+        VStack(alignment:.leading,spacing:10){
+            if !state.lyrics.isEmpty {
+                OMPTimedLyricsView(typography:lyricTypography,songID:state.current?.id ?? "",lines:state.lyrics,active:state.activeLyric,canSeek:state.canSeek,hideScroller:musicFullscreen,accent:accent,seek:state.seekLyric).equatable()
+            }else if !state.plainLyrics.isEmpty {
+                ScrollView(.vertical,showsIndicators:!musicFullscreen){
+                    Text(state.plainLyrics)
+                        .font(lyricTypography.font)
+                        .lineSpacing(CGFloat(lyricTypography.spacing))
+                        .multilineTextAlignment(lyricTypography.textAlignment)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!musicFullscreen)
+                }
+            }else if state.loadingSongInfo{
+                Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
+            }else{
+                Spacer(minLength:0)
+                VStack(spacing:12){
+                    Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(accent.opacity(0.75))
+                    Text(I18n.text("No lyrics available")).foregroundStyle(.secondary)
+                    Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(.borderedProminent).tint(accent)
+                    Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(.bordered)
+                    Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy AI lyrics prompt"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(.bordered)
+                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPPressFadeStyle())}
+                }.frame(maxWidth:.infinity)
+                Spacer(minLength:0)
+            }
+            
+        }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+        .contextMenu{
+            Button(I18n.text("Export lyrics")+" (LRC)"){exportLyrics(timed:true)}.disabled(!canExportLyrics || state.lyrics.isEmpty)
+            Button(I18n.text("Export lyrics")+" (TXT)"){exportLyrics(timed:false)}.disabled(!canExportLyrics)
+        }
+
+    }
+    private var trackActions:some View {
+        HStack(spacing:7){
+            icon(state.current.map{state.favorites.contains($0.id)} == true ? "heart.fill":"heart","Favorites"){if let item=state.current{state.toggleFavorite(item)}}
+            icon("list.bullet","Show media list",action:toggleTrackList)
+            icon("pencil","Edit song information",action:openSongEditor)
+            icon(spectrumEnabled ? "waveform":"waveform.path",I18n.text("Toggle spectrum")){spectrumEnabled.toggle()}
+                .opacity(spectrumEnabled ? 1:0.52)
+            Button{showSpectrumPicker.toggle();wakeMusicControls()}label:{
+                Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold)).frame(width:22,height:40).contentShape(Rectangle())
+            }.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Spectrum style"))
+                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker}
+
+        }
+    }
+    private var spectrumPicker:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Text(I18n.text("Spectrum style")).font(.headline)
+                Spacer()
+                Text("\(spectrumRefreshRate) Hz").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ScrollView{
+                LazyVGrid(columns:[GridItem(.flexible(),spacing:9),GridItem(.flexible(),spacing:9)],spacing:9){
+                    ForEach([1,0]+Array(2..<OMPSpectrumView.names.count),id:\.self){i in
+                        Button{
+                            spectrumStyle=i;spectrumEnabled=true;showSpectrumPicker=false
+                        }label:{
+                            VStack(spacing:6){
+                                OMPSpectrumPreview(style:i).frame(height:64).padding(.horizontal,8)
+                                Text("\(i+1). "+I18n.text(OMPSpectrumView.names[i])).font(.caption).lineLimit(1)
+                            }.padding(8).frame(maxWidth:.infinity)
+                                .background(spectrumStyle==i ? accent.opacity(0.22):Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
+                                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(spectrumStyle==i ? accent:Color.clear,lineWidth:1.5))
+                                .overlay(alignment:.topTrailing){if spectrumStyle==i{Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(accent).padding(6)}}
+                                .contentShape(Rectangle())
+                        }.buttonStyle(OMPPressFadeStyle())
+                    }
+                }.padding(2)
+            }.ompThinScrollIndicator()
+        }.padding(12).frame(width:420,height:510)
+    }
+    private func playingPanel(video:Bool)->some View {
+        GeometryReader{geo in
+            let compact=geo.size.height<310
+            let showCard=showLyrics && !video
+            // Windowed presets remain compact under lyrics. Fullscreen linear
+            // presets are an independent background layer, not a layout row.
+            let wide = !video && musicFullscreen && spectrumEnabled && !radialSpectrum
+            let smallSpectrum = !video && !musicFullscreen && spectrumEnabled
+            let premium = (20...26).contains(spectrumStyle)
+            let dramatic = premium && spectrumStyle != 26
+            let heightRatio:CGFloat=dramatic ? 0.29:0.16
+            let visualHeight:CGFloat=geo.size.height*heightRatio
+            let reserve:CGFloat=wide ? min(122,geo.size.height*0.20):0
+            let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
+            // Use the highest possible spectrum envelope, including its raised
+            // position when transport controls are visible. Never chase each audio peak.
+            let spectrumEnvelope:CGFloat=wide ? visualHeight*1.32+reserve+8:0
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? max(134,spectrumEnvelope):0
+            let usableHeight=max(100,geo.size.height-(musicFullscreen ? 95:0))
+            let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
+            ZStack(alignment:.bottom){
+            if wide{
+                OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate)
+                    .frame(width:geo.size.width,height:visualHeight*1.32)
+                    .padding(.bottom,spectrumBottom)
+                    .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
+                    .allowsHitTesting(false).zIndex(0)
+            }
+            HStack(spacing:16){
+                ZStack{
+                swipePage(musicSize:artSize,musicCompact:compact){
+                VStack(spacing:compact ? 6:12){
+                    if video {
+                        NativeVideo(state:state).background(.black).clipShape(RoundedRectangle(cornerRadius:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }else{
+                        musicArtwork(artSize)
+                    }
+                    Text(trackName).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center).animation(nil,value:trackName)
+                    Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if video {HStack{Button(I18n.text("Subtitles")){showSubtitles=true};Button(I18n.text("Import subtitles"),action:pickSubtitleFile)}}else{
+                        trackActions
+                            .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
+                            .allowsHitTesting(!musicFullscreen || musicControlsVisible)
+                            .accessibilityHidden(musicFullscreen && !musicControlsVisible)
+                            .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
+                            .onHover{inside in musicArtworkHover=inside;if inside{wakeMusicControls()}}
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+                    .modifier(OMPMusicFlip(angle:showingTrackList && !video ? 180:0,enabled:!reduceMotion && !video,front:true))
+                    .allowsHitTesting(!showingTrackList || video)
+                    .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !video && !showingTrackList,handle:{event,size,_ in
+                        handleMusicSwipe(event,width:size.width)
+                    }).allowsHitTesting(false))
+                    if !video{
+                        trackListPanel
+                            .modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
+                            .allowsHitTesting(showingTrackList)
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+                    .animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
+                if !showCard && smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(width:max(100,geo.size.width*0.32),height:compact ? 38:64)}
+                if showCard {
+                    VStack(spacing:8){
+                        lyricsCard
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .clipped()
+                            .mask{
+                                if musicFullscreen{
+                                    GeometryReader{maskGeo in
+                                        let fade=min(1,CGFloat(28)/max(1,maskGeo.size.height))
+                                        LinearGradient(stops:[
+                                            .init(color:.white,location:0),
+                                            .init(color:.white,location:max(0,1-fade)),
+                                            .init(color:.clear,location:1)
+                                        ],startPoint:.top,endPoint:.bottom)
+                                    }
+                                }else{Color.white}
+                            }
+                        if smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(height:compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)}
+                    }
+                    .frame(width:max(220,geo.size.width*(expandedLyrics ? 0.60:0.46)))
+                    .frame(maxHeight:.infinity)
+                    .clipped()
+                    .padding(.bottom,lyricBottomClearance)
+                }
+            }.padding(compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
+            }.frame(width:geo.size.width,height:geo.size.height)
+        }.background(video ? AnyView(RadialGradient(colors:[panel.opacity(0.72),dark],center:.topLeading,startRadius:0,endRadius:700)):AnyView(Color.clear))
+        .task(id:state.current?.id){
+            guard !video else{return}
+            try? await Task.sleep(nanoseconds:250_000_000)
+            guard !Task.isCancelled else{return}
+            for item in state.musicSwipeWarmupCandidates(){
+                guard !Task.isCancelled else{return}
+                _ = await OMPMediaThumbnail.prepare(item)
+            }
+        }
+    }
+
+    private func filterButton(_ key:String,_ label:String,_ glyph:String)->some View{
+        Button{mediaFilter=key;clearMediaSelection()}label:{
+            Label(I18n.text(label),systemImage:glyph).font(.system(size:12,weight:.medium)).padding(.horizontal,9).frame(height:34)
+                .background(mediaFilter==key ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
+        }.buttonStyle(OMPPressFadeStyle())
+    }
+    private func selectMediaSort(_ key:String,_ descending:Bool){
+        mediaSort=key;mediaSortDescending=descending
+        fileFacts.visibleKey=""
+        clearMediaSelection()
+    }
+    private func mediaSortOption(_ key:String,_ descending:Bool)->some View{
+        Button{selectMediaSort(key,descending)}label:{
+            HStack{
+                Text(I18n.text(key)+" · "+(key=="Name" ? (descending ? "Z–A":"A–Z"):(descending ? "↓":"↑")))
+                if mediaSort==key && mediaSortDescending==descending{Image(systemName:"checkmark")}
+            }
+        }
+    }
+    private var librarySortMenu:some View{
+        Menu{
+            mediaSortOption("Name",false)
+            mediaSortOption("Name",true)
+            Divider()
+            mediaSortOption("Date modified",true)
+            mediaSortOption("Date modified",false)
+            Divider()
+            mediaSortOption("Size",true)
+            mediaSortOption("Size",false)
+        }label:{
+            Image(systemName:"arrow.up.arrow.down").font(.system(size:16,weight:.medium))
+                .frame(width:34,height:34).contentShape(Rectangle())
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(I18n.text("Sort by")).accessibilityLabel(I18n.text("Sort by"))
+    }
+    private var libraryRefreshButton:some View{
+        Button{state.rescan()}label:{
+            ZStack{
+                if state.scanning{ProgressView().controlSize(.small)}
+                else{Image(systemName:"arrow.clockwise").font(.system(size:16,weight:.medium))}
+            }.frame(width:34,height:34).contentShape(Rectangle())
+        }.buttonStyle(OMPPressFadeStyle()).disabled(state.scanning)
+            .help(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
+            .accessibilityLabel(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
+    }
+    private var mediaToolbar:some View{
+        VStack(alignment:.leading,spacing:7){
+            HStack(spacing:6){
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:6){
+                        if section=="streams"{
+                            Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}.controlSize(.large)
+                        }else{
+                            filterButton("all","All media","square.stack")
+                            filterButton("video","Videos","film")
+                            filterButton("music","Music","music.note")
+                            filterButton("photos","Photos","photo")
+                            Divider().frame(height:22)
+                            Menu{
+                                Button(I18n.text("All folders")){folderFilter="";clearMediaSelection()}
+                                ForEach(state.folderPaths.filter{state.folderVisible($0)},id:\.self){path in
+                                    Button(URL(fileURLWithPath:path).lastPathComponent){folderFilter=path;clearMediaSelection()}
+                                }
+                            }label:{Label(I18n.text("Folders"),systemImage:"folder").padding(.horizontal,6)}
+                            Button{showFolders=true}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
+                        }
+                    }
+                }.frame(maxWidth:.infinity)
+                Divider().frame(height:22)
+                libraryRefreshButton
+                librarySortMenu
+                Divider().frame(height:22)
+                icon("square.grid.2x2","Grid view"){gridView=true}.foregroundStyle(gridView ? accent:Color.secondary)
+                icon("list.bullet","List view"){gridView=false}.foregroundStyle(!gridView ? accent:Color.secondary)
+            }
+            if !folderFilter.isEmpty{
+                HStack{Image(systemName:"folder");Text(folderFilter).lineLimit(1);Spacer();Button{folderFilter="";clearMediaSelection()}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func mediaTile(_ item:MediaEntry,width:CGFloat)->some View {
+        let selected=selectedMedia.contains(item.id)
+        return ZStack(alignment:.topTrailing){
+            Button{openMediaSelection(item)}label:{
+                VStack(alignment:.leading,spacing:6){
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-12),height:112).clipShape(RoundedRectangle(cornerRadius:9))
+                    Text(state.mediaDisplay(item)).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }.padding(6).frame(width:width,height:166,alignment:.topLeading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPPressFadeStyle())
+            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hoveredItemID==item.id || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
+        }.frame(width:width,height:166)
+            .background(LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
+            .clipped().onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.help(item.name).id(item.id)
+            .contextMenu{songMenu(item)}
+    }
+    private func browserRow(_ item:MediaEntry)->some View {
+        HStack(spacing:6){
+            Button{openMediaSelection(item)}label:{
+                HStack(spacing:10){
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:84,height:48).clipShape(RoundedRectangle(cornerRadius:6))
+                    VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}
+                    Spacer(minLength:0)
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPPressFadeStyle())
+            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hoveredItemID==item.id || state.favorites.contains(item.id))
+        }.onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().id(item.id).contextMenu{songMenu(item)}
+    }
+    private func managedRow(_ item:MediaEntry)->some View{
+        HStack(spacing:7){
+            Button{managePlay(item)}label:{
+                HStack(spacing:10){
+                    Image(systemName:item.kind.icon).foregroundStyle(accent).frame(width:34,height:34).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                    VStack(alignment:.leading,spacing:3){
+                        Text(state.mediaDisplay(item)).font(.system(size:13,weight:.medium)).lineLimit(1)
+                        Text(item.group ?? (item.url.isFileURL ? item.url.deletingLastPathComponent().lastPathComponent:item.url.host ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength:0)
+                    if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent)}
+                }.contentShape(Rectangle())
+            }.buttonStyle(OMPPressFadeStyle())
+            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}
+            if selectedSaved != nil || selectedSource != nil{
+                icon("chevron.up","Move up"){if let id=savedListID{state.moveSavedEntry(id,item,-1)}else{state.moveSourceEntry(sourceID,item,-1)}}
+                icon("chevron.down","Move down"){if let id=savedListID{state.moveSavedEntry(id,item,1)}else{state.moveSourceEntry(sourceID,item,1)}}
+            }
+        }.padding(.horizontal,8).padding(.vertical,2)
+        .background(state.current?.id==item.id ? accent.opacity(0.12):Color.primary.opacity(keyboardItemID==item.id ? 0.10:0.035),in:RoundedRectangle(cornerRadius:8))
+        .contextMenu{
+            songMenu(item,play:{managePlay(item)})
+            if !item.url.isFileURL{Button(I18n.text("Copy stream URL")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
+            if let id=savedListID{Button(I18n.text("Remove from saved playlist")){state.removeSavedEntry(id,item)}}
+            else if selectedSource != nil{Button(I18n.text("Remove channel from source")){state.removeSourceEntry(sourceID,item)}}
+        }.id(item.id)
+    }
+    private var collectionRows:[OMPSavedPlaylist]{
+        let rows=state.savedPlaylists.filter{query.isEmpty || LibraryTools.matches($0.name,query) || $0.entries.contains{LibraryTools.matches(state.mediaDisplay($0),query)}}
+        return collectionSort=="name" ? rows.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}:rows
+    }
+    private var collectionManager:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack{
+                if selectedSaved != nil{Button{savedListID=nil;clearMediaSelection()}label:{Label(I18n.text("All collections"),systemImage:"chevron.left")}}
+                Text(selectedSaved?.name ?? I18n.text("Playlists")).font(.title2.bold()).lineLimit(1)
+                Spacer()
+                Button{beginListEditor("new")}label:{Label(I18n.text("New collection"),systemImage:"folder.badge.plus")}
+            }
+            if let list=selectedSaved{
+                HStack{
+                    Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}
+                    icon("pencil","Rename playlist"){beginListEditor("rename")}
+                    icon("trash","Remove collection"){confirmListDelete=true}
+                    Spacer()
+                    Text(I18n.text("{0} items",String(managementRows.count))).font(.caption).foregroundStyle(.secondary)
+                    Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(managementRows.isEmpty)
+                }
+                Divider()
+                if managementRows.isEmpty{
+                    VStack(spacing:10){Image(systemName:"folder").font(.largeTitle);Text(I18n.text("Add music, photos and videos to this collection.")).foregroundStyle(.secondary);Button(action:chooseSavedFiles){Text(I18n.text("Add files"))}}
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }else{
+                    ScrollViewReader{proxy in
+                        ScrollView{LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item)}}.ompThinScrollIndicator()}
+                        .onChange(of:keyboardItemID){id in if let id{proxy.scrollTo(id,anchor:.center)}}
+                    }
+                }
+            }else{
+                HStack{
+                    Picker(I18n.text("Sort by"),selection:$collectionSort){
+                        Text(I18n.text("Created order")).tag("source")
+                        Text(I18n.text("Name")).tag("name")
+                    }.labelsHidden().frame(width:140)
+                    Spacer()
+                    Text(I18n.text("{0} collections",String(collectionRows.count))).font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                if collectionRows.isEmpty{
+                    VStack(spacing:12){Image(systemName:"folder.badge.plus").font(.largeTitle).foregroundStyle(accent);Text(I18n.text("Create a collection for music, photos and videos.")).foregroundStyle(.secondary);Button(I18n.text("New collection")){beginListEditor("new")}}
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }else{
+                    ScrollView{
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:180),spacing:10)],spacing:10){
+                            ForEach(collectionRows){list in
+                                Button{savedListID=list.id;sourceID="";clearMediaSelection()}label:{
+                                    VStack(alignment:.leading,spacing:8){
+                                        Image(systemName:"folder.fill").font(.system(size:30)).foregroundStyle(accent)
+                                        Text(list.name).font(.headline).lineLimit(1)
+                                        Text(I18n.text("{0} items",String(list.entries.filter{[.music,.video,.photos].contains($0.kind)}.count))).font(.caption).foregroundStyle(.secondary)
+                                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(panel,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                .contextMenu{
+                                    Button(I18n.text("Rename playlist")){savedListID=list.id;beginListEditor("rename")}
+                                    Button(I18n.text("Remove collection"),role:.destructive){savedListID=list.id;confirmListDelete=true}
+                                }
+                            }
+                        }.ompThinScrollIndicator()
+                    }
+                }
+            }
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+        .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+    }
+    private var iptvFolderToolbar:some View{
+        HStack(spacing:8){
+            Picker(I18n.text("Folder order"),selection:$iptvFolderSort){
+                Text(I18n.text("Source order")).tag("source")
+                Text(I18n.text("Name")).tag("name")
+                Text(I18n.text("Custom order")).tag("custom")
+            }.labelsHidden().frame(width:130).help(I18n.text("Folder order"))
+            Picker(I18n.text("Channel order"),selection:$iptvChannelSort){
+                Text(I18n.text("Source order")).tag("source")
+                Text("A–Z").tag("name")
+                Text("Z–A").tag("name-desc")
+            }.labelsHidden().frame(width:115).help(I18n.text("Channel order"))
+            icon("square.grid.2x2","Grid view"){iptvGrid=true}.foregroundStyle(iptvGrid ? accent:Color.secondary)
+            icon("list.bullet","List view"){iptvGrid=false}.foregroundStyle(!iptvGrid ? accent:Color.secondary)
+            Spacer(minLength:0)
+            icon("chevron.down.circle","Expand all folders"){setExpandedGroups(Set(sortedGroups(managementBase).map(\.id)))}
+            icon("chevron.up.circle","Collapse all folders"){setExpandedGroups([])}
+        }
+    }
+    private func iptvGroupHeader(_ folder:OMPChannelFolder,expanded:Bool)->some View{
+        HStack(spacing:8){
+            Button{toggleGroup(folder.id)}label:{
+                HStack(spacing:8){
+                    Image(systemName:expanded ? "chevron.down":"chevron.right")
+                    Image(systemName:expanded ? "folder.fill":"folder").foregroundStyle(accent)
+                    Text(groupName(folder.id)).font(.headline).lineLimit(1)
+                    Text(String(folder.entries.count)).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength:0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            icon("chevron.up","Move up"){moveGroup(folder.id,-1)}
+            icon("chevron.down","Move down"){moveGroup(folder.id,1)}
+            Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
+                .onDrag{NSItemProvider(object:("omp-iptv-folder:"+folder.id) as NSString)}
+        }.padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+        .onDrop(of:[UTType.text],isTargeted:nil){providers in
+            guard let provider=providers.first,provider.canLoadObject(ofClass:NSString.self) else{return false}
+            let scope=folderScope
+            _=provider.loadObject(ofClass:NSString.self){object,_ in
+                guard let value=object as? String,value.hasPrefix("omp-iptv-folder:") else{return}
+                let from=String(value.dropFirst("omp-iptv-folder:".count))
+                DispatchQueue.main.async{if folderScope==scope{reorderGroup(from,folder.id)}}
+            }
+            return true
+        }
+    }
+    private var iptvFolderBrowser:some View{
+        ScrollViewReader{proxy in
+            ScrollView{
+                LazyVStack(alignment:.leading,spacing:6){
+                    ForEach(channelFolders){folder in
+                        let open=expandedGroups.contains(folder.id) || !query.isEmpty || !channelGroup.isEmpty || channelFavorites
+                        iptvGroupHeader(folder,expanded:open)
+                        if open{
+                            if iptvGrid{
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:215),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
+                                    .padding(.leading,12)
+                            }else{
+                                ForEach(folder.entries){item in managedRow(item).padding(.leading,12)}
+                            }
+                        }
+                    }
+                }.ompThinScrollIndicator()
+            }.onChange(of:keyboardItemID){id in
+                if let id,let row=managementRows.first(where:{$0.id==id}){
+                    let key=OMPChannelFolders.key(row)
+                    if !expandedGroups.contains(key){var groups=expandedGroups;groups.insert(key);setExpandedGroups(groups)}
+                    DispatchQueue.main.async{proxy.scrollTo(id,anchor:.center)}
+                }
+            }.transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+        }
+    }
+    private var listManager:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack{
+                Text(I18n.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
+                Spacer()
+                if state.importingStream{ProgressView().controlSize(.small)}
+                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(I18n.text("New playlist"),systemImage:"plus")}}
+                Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+            }
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:8){
+                    Menu{
+                        Button(I18n.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
+                        if !isIPTVManager{
+                            ForEach(state.savedPlaylists){list in Button(list.name){savedListID=list.id;sourceID="";channelGroup=""}}
+                        }
+                        if isIPTVManager{
+                            ForEach(state.enabledStreamSources.filter{source in iptvFolder.isEmpty || OMPChannelFolders.containsFile(source.url,in:iptvFolder)}){source in
+                                Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
+                            }
+                        }
+                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                    if isIPTVManager{
+                        Button{
+                            iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
+                        }label:{Label(iptvFolder.isEmpty ? I18n.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
+                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker}
+                    }
+                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(I18n.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
+                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(I18n.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
+                    Button{
+                        if let source=selectedSource{state.removeStreamSource(source);sourceID=""}else{confirmListDelete=true}
+                    }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
+                    Divider().frame(height:22)
+                    Menu{
+                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
+                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
+                        ForEach(state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil;channelGroup=""}}
+                    }label:{Label(I18n.text("Import playlist"),systemImage:"square.and.arrow.down")}.disabled(state.importingStream)
+                    if isIPTVManager{Button{beginListEditor("channel")}label:{Label(I18n.text("Add URL"),systemImage:"plus")}.disabled(state.importingStream)}
+                    else{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
+                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(managementRows.isEmpty)
+                    // IPTV sources remain separate from personal media collections.
+                }
+            }
+            if isIPTVManager && !iptvFolder.isEmpty{
+                HStack{
+                    Image(systemName:"folder")
+                    Text(iptvFolder).lineLimit(1)
+                    Spacer()
+                    Button{iptvFolder="";sourceID="";channelGroup=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            HStack{
+                let groups=sortedGroups(managementBase).map(\.id)
+                Picker(I18n.text("Channel group"),selection:$channelGroup){
+                    Text(I18n.text("All groups")).tag("")
+                    ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
+                }.labelsHidden().frame(width:160)
+                Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
+                Spacer()
+                Text(I18n.text("{0} items",String(managementRows.count))).font(.caption).foregroundStyle(.secondary)
+                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(managementRows.isEmpty)
+            }
+            iptvFolderToolbar
+            Divider()
+            if managementRows.isEmpty{
+                VStack(spacing:12){
+                    Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
+                    Text(I18n.text("No media found")).foregroundStyle(.secondary)
+                    Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
+                    if !isIPTVManager{Button(I18n.text("New playlist")){beginListEditor("new")}}
+                    if isIPTVManager{Button(I18n.text("Add URL")){beginListEditor("channel")}}
+                    let found=state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}
+                    if !found.isEmpty{
+                        Menu(I18n.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{
+                iptvFolderBrowser
+            }
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+    }
+    private var listEditorSheet:some View{
+        VStack(alignment:.leading,spacing:12){
+            Text(I18n.text(listEditor=="url" ? "Import playlist URL":listEditor=="channel" ? "Add URL":listEditor=="rename" ? "Rename playlist":"New collection")).font(.headline)
+            TextField(listEditor=="url" || listEditor=="channel" ? "https://…":I18n.text("Name"),text:$listName).textFieldStyle(.roundedBorder)
+            HStack{Button(I18n.text("Cancel")){showListEditor=false};Spacer();Button(I18n.text("Save")){
+                let value=listName.trimmingCharacters(in:.whitespacesAndNewlines)
+                switch listEditor{
+                case "url","channel":state.addURL(value,playFirst:false,forcePlaylist:listEditor=="url")
+                case "rename":if let id=savedListID{state.renameSavedPlaylist(id,value)}else if !sourceID.isEmpty{state.renameSource(sourceID,value)}
+                case "save":let rows=managementRows;let id=state.createSavedPlaylist(value,entries:rows);changeSection("playlists");savedListID=id;sourceID=""
+                default:savedListID=state.createSavedPlaylist(value);sourceID=""
+                }
+                showListEditor=false
+            }.buttonStyle(.borderedProminent).disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+        }.padding(22).frame(width:440)
+    }
+    private var homePanel:some View {
+        VStack(spacing:10){
+            mediaToolbar
+            GeometryReader{geo in
+            let available=max(1,geo.size.width-12)
+            let columns=max(1,Int((available+10)/158))
+            let width=max(1,floor((available-CGFloat(columns-1)*10)/CGFloat(columns)))
+            ScrollViewReader{proxy in
+                ScrollView{
+                    if gridView{
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}
+                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}}
+                    if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
+                    Color.clear.frame(height:0).ompThinScrollIndicator()
+                }.onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+            }.frame(maxHeight:.infinity)
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700))
+    }
+    private var displayPanel: some View {
+                    ZStack {
+                        if !musicBackdropActive{dark}
+                        if let photo=state.photo {
+                            if state.slideshowRunning{slideshowBackground}
+                            else if photoFullscreen{Color.black}
+                            swipePage{
+                            GeometryReader{viewportGeometry in
+                            ZStack{
+                                Group{
+                                    if state.slideshowRunning,let companion=state.slideshowCompanion{
+                                        GeometryReader{geo in
+                                            let gap:CGFloat=8
+                                            let w=max(1,(geo.size.width-gap)/2)
+                                            HStack(spacing:gap){
+                                                slideshowImage(photo).frame(width:w,height:geo.size.height,alignment:.trailing)
+                                                slideshowImage(companion).frame(width:w,height:geo.size.height,alignment:.leading)
+                                            }
+                                        }
+                                    }else{
+                                        slideshowImage(photo).frame(maxWidth:.infinity,maxHeight:.infinity)
+                                    }
+                                }.padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12)).id(state.current?.id).transition(photoTransition)
+                            }.frame(width:viewportGeometry.size.width,height:viewportGeometry.size.height)
+                            .scaleEffect(photoViewportScale(viewportGeometry.size))
+                            .rotationEffect(.degrees(mediaViewport.degrees))
+                            .offset(x:CGFloat(mediaViewport.x),y:CGFloat(mediaViewport.y))
+                            .animation(photoAnimation,value:state.current?.id)
+                            }.clipped()
+                            }
+                            .background(OMPViewportGestureProbe(enabled:trackpadGestures,handle:{event,size,anchor in
+                                handleViewportGesture(event,size:size,anchor:anchor,photo:true)
+                            }).allowsHitTesting(false))
+                            if photoFullscreen{photoControlOverlay}
+                        }
+                        else if state.current?.kind == .music {
+                            playingPanel(video:false)
+                                .padding(.top,musicFullscreen && avoidNotch ? notchTop:0)
+                                .overlay(alignment:.bottom){if musicFullscreen{musicControlOverlay}}
+                        }
+                        else if state.current?.kind == .photos { Text(I18n.text("Unable to open this photo")).foregroundStyle(.secondary) }
+                        else if isVideo {videoPanel}
+                        else if state.current != nil {NativeVideo(state:state,sizingMode:videoSizing)}
+                        else if section == "home" { homePanel }
+                        else {
+                            RadialGradient(colors:[accent.opacity(0.12),dark],center:.center,startRadius:20,endRadius:330)
+                            VStack(spacing:16) {
+                                ZStack { RoundedRectangle(cornerRadius:24).fill(accent.opacity(0.15)); Image(systemName:"play.fill").font(.system(size:31)).foregroundStyle(accent) }.frame(width:80,height:80)
+                                Text(I18n.text("Ready to play.")).font(.system(size:30,weight:.semibold))
+                                Text(I18n.text("Your media, without the clutter.")).foregroundStyle(.secondary)
+                                HStack(spacing:10) {
+                                    Button(I18n.text("Open media")){state.openFiles()}.buttonStyle(.borderedProminent).tint(accent)
+                                    Button(I18n.text("Open URL")){showURL=true}.buttonStyle(.bordered)
+                                }.controlSize(.large)
+                            }
+                        }
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped().onDrop(of:[UTType.fileURL],isTargeted:nil) { providers in
+                        for provider in providers { _ = provider.loadObject(ofClass: URL.self) { value,_ in if let value { DispatchQueue.main.async { state.add([value]) } } } }
+                        return !providers.isEmpty
+                    }
+    }
+
+    private var playbackControls: some View {
+        HStack(spacing:12){
+            HStack(spacing:9){
+                artwork(48)
+                VStack(alignment:.leading,spacing:4){Text(trackName).font(.system(size:12,weight:.semibold)).lineLimit(1);Text(state.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                if let item=state.current{transportIcon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}}
+            }.frame(minWidth:120,idealWidth:180,maxWidth:210,alignment:.leading)
+            VStack(spacing:4){
+                HStack(spacing:5){
+                    transportIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off"){state.shuffle.toggle()}.foregroundStyle(state.shuffle ? accent:Color.secondary)
+                    transportIcon("backward.end.fill","Previous",action:state.previous)
+                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
+                    transportIcon("forward.end.fill","Next",action:state.next)
+                    transportIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,action:state.cycleRepeat).foregroundStyle(state.repeatMode == .off ? Color.secondary:accent)
+                }
+                Group{
+                    if state.current?.kind == .photos{
+                        HStack(spacing:5){
+                            if let song=state.photoMusic{
+                                transportIcon(state.photoMusicPlaying ? "pause.fill":"play.fill","Background music",action:state.togglePhotoMusic).frame(height:20)
+                                Text(state.songDisplay(song)).lineLimit(1)
+                                Slider(value:Binding(get:{min(state.photoMusicElapsed,max(1,state.photoMusicDuration))},set:{state.seekPhotoMusic($0)}),in:0...max(1,state.photoMusicDuration)).tint(accent).disabled(state.photoMusicDuration<=0)
+                            }else{Spacer(minLength:0)}
+                            Text(photoPositionLabel).monospacedDigit()
+                        }.frame(height:20)
+                    }else{
+                        HStack(spacing:6){
+                            Text(time(state.elapsed)).monospacedDigit()
+                            Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
+                            Text("-"+time(max(0,state.duration-state.elapsed))).monospacedDigit()
+                        }
+                    }
+                }.font(.caption2).foregroundStyle(.secondary).ompLayoutProbe("timeline")
+            }.frame(maxWidth:.infinity)
+            VStack(spacing:4){
+                HStack(spacing:2){
+                    if state.current?.kind == .photos{
+                        transportIcon(state.slideshowRunning ? "stop.fill":"play.rectangle",state.slideshowRunning ? "Stop slideshow":"Slideshow",action:slideshowAction)
+                        photoMusicMenu
+                    }
+                    if isVideo{
+                        if state.current?.kind == .video{subtitleCCMenu()}
+                        videoSizingMenu()
+                        transportIcon(pipActive ? "pip.exit":"pip.enter","Picture in picture",action:togglePiP).foregroundStyle(pipActive ? accent:Color.primary)
+                    }
+                    if state.current != nil{castButton()}
+                    sleepTimerButton()
+                    transportIcon("ellipsis.circle","Options"){showTransportOptions.toggle()}
+                        .popover(isPresented:$showTransportOptions,arrowEdge:.bottom){
+                            VStack(alignment:.leading,spacing:5){
+                                transportPopoverRow("Stop"){showTransportOptions=false;state.stop()}
+                                Toggle(I18n.text("Always on top"),isOn:$alwaysOnTop)
+                                if isVideo{
+                                    transportPopoverRow(pipActive ? "Return to player":"Picture in picture"){showTransportOptions=false;togglePiP()}
+                                    Toggle(I18n.text("Auto picture in picture"),isOn:$autoPiP)
+                                }
+                                if let item=state.current,LibraryTools.canPinStartupVideo(item){
+                                    Toggle(I18n.text("Play this video at startup"),isOn:Binding(get:{state.startupVideo?.id==item.id},set:{enabled in state.setStartupVideo(enabled ? item:nil)}))
+                                }
+                                if state.current?.kind == .photos{
+                                    Toggle(I18n.text("Pair portrait photos"),isOn:$slideshowPairPortraits)
+                                }
+                                if isVideo || state.current?.kind == .photos || state.current?.kind == .music{
+                                    Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadGestures)
+                                    Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalMediaSwipe)
+                                }
+                                if isVideo || state.current?.kind == .photos{
+                                    transportPopoverRow("Rotate left"){rotationSession.reset();mediaViewport.rotate(-90);mediaViewport.x=0;mediaViewport.y=0;showTransportOptions=false}
+                                    transportPopoverRow("Rotate right"){rotationSession.reset();mediaViewport.rotate(90);mediaViewport.x=0;mediaViewport.y=0;showTransportOptions=false}
+                                    transportPopoverRow("Reset view"){resetMediaViewport();showTransportOptions=false}
+                                }
+                                Divider()
+                                if state.current?.kind == .music{
+                                    Toggle(I18n.text("Lyrics"),isOn:$showLyrics)
+                                    Toggle(uiLanguage == "vi" ? "Mở rộng lời nhạc":"Expand lyrics",isOn:$expandedLyrics)
+                                    HStack{
+                                        Text(uiLanguage == "vi" ? "Đồng bộ lời":"Lyrics timing")
+                                        Spacer()
+                                        Button("− 0.5s"){state.adjustLyricTiming(-0.5)}
+                                        Button("+ 0.5s"){state.adjustLyricTiming(0.5)}
+                                    }
+                                    HStack{Text(String(format:"%+.1f s",state.lyricOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(uiLanguage == "vi" ? "Đặt lại":"Reset"){state.adjustLyricTiming(0,reset:true)}}
+                                    Divider()
+                                }
+                                if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
+                                Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
+                                transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
+                            }.padding(12).frame(width:260)
+                        }
+                    if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){expandedPlayer.toggle()}}
+                    transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
+                }
+                HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}
+            }.frame(width:state.current?.kind == .photos ? 267:(isVideo ? 288:174))
+        }.padding(.horizontal,12).padding(.vertical,8).ompLayoutProbe("transportContent")
+            .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
+    }
+
+    @AppStorage("media.alwaysOnTop") private var alwaysOnTop=false
+    @OMPState private var loginItemEnabled=false
+    @OMPState private var loginItemApproval=false
+    @OMPState private var loginItemError=""
+    private func refreshLoginItem(){
+        guard #available(macOS 13.0,*),installed else{loginItemEnabled=false;loginItemApproval=false;return}
+        let status=SMAppService.mainApp.status
+        loginItemEnabled = status == .enabled
+        loginItemApproval = status == .requiresApproval
+    }
+    private func setLoginItem(_ enabled:Bool){
+        guard #available(macOS 13.0,*),installed else{return}
+        loginItemError=""
+        do{
+            let service=SMAppService.mainApp
+            if enabled{
+                if service.status == .requiresApproval{SMAppService.openSystemSettingsLoginItems()}
+                else if service.status != .enabled{try service.register()}
+            }else if service.status == .enabled || service.status == .requiresApproval{
+                try service.unregister()
+            }
+        }catch{loginItemError=error.localizedDescription}
+        refreshLoginItem()
+    }
+    private func applyAlwaysOnTop(_ window:NSWindow?=nil){
+        guard let target=window ?? playerHostWindow,!pipActive,!contentFullscreen,!target.styleMask.contains(.fullScreen) else{return}
+        target.level = alwaysOnTop ? .floating:.normal
+    }
+    private var loginAndWindowOptions:some View{
+        VStack(alignment:.leading,spacing:0){
+            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemEnabled},set:setLoginItem))
+                .disabled(!installed)
+            if !installed{
+                Text(I18n.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            if loginItemApproval{
+                settingsAction{Button(I18n.text("Approve in Login Items")){
+                    if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
+                }}.padding(.bottom,8)
+            }
+            if !loginItemError.isEmpty{Text(loginItemError).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            Divider()
+            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
+        }
+    }
+    @OMPState private var settingsPage="general"
+    @OMPState private var updater=OMPVersionUpdater()
+    private var updateSettings:some View{
+        OMPUpdateSettings(updater:updater,accent:accent,installed:installed,beforeUpdate:{state.saveProgress()})
+    }
+    @OMPState private var advancedProviders=false
+    private func settingsNav(_ key:String,_ title:String,_ glyph:String)->some View{
+        Button{settingsPage=key}label:{
+            HStack(spacing:10){
+                Image(systemName:glyph).frame(width:20)
+                Text(I18n.text(title)).lineLimit(1)
+                Spacer(minLength:0)
+            }.padding(.horizontal,10).frame(height:38)
+                .background(settingsPage==key ? accent.opacity(0.19):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                .foregroundStyle(settingsPage==key ? accent:Color.primary).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
+        HStack(alignment:.center,spacing:14){
+            VStack(alignment:.leading,spacing:4){
+                Text(I18n.text(title)).font(.system(size:13,weight:.medium))
+                if !detail.isEmpty{Text(I18n.text(detail)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            }
+            Spacer(minLength:8)
+            Toggle("",isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(.vertical,8)
+    }
+    private func settingsControl<Control:View>(_ title:String,@ViewBuilder control:()->Control)->some View{
+        HStack(alignment:.center,spacing:12){
+            Text(I18n.text(title)).font(.system(size:13,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:8)
+            control().frame(maxWidth:205,alignment:.trailing)
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
+    }
+    private func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
+        HStack{Spacer(minLength:0);control()}.frame(maxWidth:.infinity,alignment:.trailing)
+    }
+    @ViewBuilder private var settingsContent:some View{
+        switch settingsPage{
+        case "shortcuts":
+            OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi")
+        case "updates":
+            Text(I18n.text("Updates")).font(.title2.bold())
+            updateSettings
+        case "appearance":
+            Text(I18n.text("Appearance")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:8){
+                settingsControl("Theme"){
+                    Picker(I18n.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(I18n.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
+                }
+                Divider()
+                settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled)
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        case "playback":
+            Text(I18n.text("Playback")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:0){
+                settingsToggle("Reopen last media on startup",value:$state.reopenLastFile)
+                Divider()
+                settingsToggle("Resume last playback position",value:$state.restoreLastPosition)
+                Divider()
+                settingsToggle("Show quick playback controls",value:$state.quickControls)
+                Divider()
+                settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP)
+                if let pinned=state.startupVideo{
+                    Divider()
+                    HStack{
+                        VStack(alignment:.leading,spacing:4){
+                            Text(I18n.text("Play this video at startup"))
+                            Text(pinned.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Button(I18n.text("Remove startup video")){state.setStartupVideo(nil)}
+                    }.padding(.vertical,8)
+                }
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        case "slideshow":
+            Text(I18n.text("Slideshow")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:10){
+                slideshowStartupOptions
+                Divider()
+                settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
+                settingsToggle("Loop slideshow",value:$slideshowRepeat)
+                settingsToggle("Shuffle photos",value:$slideshowRandom)
+                settingsToggle("Pair portrait photos",value:$slideshowPairPortraits)
+                Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
+                    ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(I18n.text("{0} seconds",String(Int(s)))).tag(s)}
+                }
+                Divider()
+                slideshowEffectOptions
+                Divider()
+                slideshowAppearanceOptions
+            }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        case "subtitles":
+            Text(I18n.text("Subtitles")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:8){
+                settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
+                Divider()
+                settingsControl("Language"){
+                    Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
+                        ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+                Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+            DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
+                VStack(alignment:.leading,spacing:8){
+                    settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
+                    settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
+                    settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
+                    Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                }.textFieldStyle(.roundedBorder).padding(.top,8)
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        case "metadata":
+            Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:8){
+                settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
+                Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Divider()
+                settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+                DisclosureGroup(I18n.text("Advanced providers")){
+                    settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+                    Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                    Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        default:
+            Text(I18n.text("General")).font(.title2.bold())
+            VStack(alignment:.leading,spacing:8){
+                settingsControl("Interface language"){
+                    Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
+                }
+                Divider()
+                loginAndWindowOptions
+                Divider()
+                settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh)
+                Divider()
+                settingsAction{Button(I18n.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
+            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }
+    }
+    private func sourceManagerSheet(close:@escaping ()->Void)->some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Text(I18n.text("Manage folders & M3U sources")).font(.title2.bold())
+                Spacer()
+                Button(I18n.text("Done"),action:close).buttonStyle(.borderedProminent)
+            }
+            ScrollView{
+                VStack(alignment:.leading,spacing:8){
+                    Text(I18n.text("Folders")).font(.headline)
+                    ForEach(state.folderPaths,id:\.self){path in
+                        OMPFolderRow(state:state,path:path,depth:0,onChange:{if !state.folderVisible(folderFilter)||state.folderHiddenByParent(folderFilter){folderFilter=""};clearMediaSelection()},onRemove:{state.removeFolder(path);if folderFilter==path{folderFilter=""};clearMediaSelection()})
+                    }
+                    HStack{
+                        Button(I18n.text("Add folder"),action:state.chooseFolders)
+                        Button(I18n.text("Rescan saved folders"),action:state.rescan).disabled(state.scanning)
+                        Spacer()
+                    }
+                    Divider().padding(.vertical,4)
+                    Text(I18n.text("M3U sources")).font(.headline)
+                    ForEach(state.streamSources){source in
+                        HStack(spacing:8){
+                            Image(systemName:"list.bullet.rectangle").foregroundStyle(accent).frame(width:22)
+                            VStack(alignment:.leading,spacing:3){
+                                Text(source.name).font(.system(size:13,weight:.medium)).lineLimit(1)
+                                Text(I18n.text("{0} items",String(source.entries.count))).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength:5)
+                            Toggle(I18n.text("Enable source"),isOn:Binding(get:{state.sourceEnabled(source.id)},set:{enabled in
+                                state.setSourceEnabled(source.id,enabled)
+                                if !enabled && sourceID==source.id{sourceID="";channelGroup=""}
+                                clearMediaSelection()
+                            })).labelsHidden().toggleStyle(.switch).help(I18n.text("Enable source"))
+                            icon("arrow.clockwise","Refresh source"){state.refreshStreamSource(source)}.disabled(state.importingStream)
+                            icon("minus.circle","Remove source"){state.removeStreamSource(source);if sourceID==source.id{sourceID="";channelGroup=""}}.disabled(state.importingStream)
+                        }.padding(7).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+                    }
+                    HStack{
+                        TextField("https://…",text:$sourceURL).textFieldStyle(.roundedBorder)
+                        Button(I18n.text("Add URL")){state.addURL(sourceURL,playFirst:false)}.disabled(sourceURL.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || state.importingStream)
+                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
+                    }
+                    if state.importingStream{ProgressView().controlSize(.small)}
+                    Text(I18n.text("Disabled sources keep their channels and settings.")).font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }.padding(20).frame(width:620,height:470)
+    }
+    private var metadataSheet: some View {
+        VStack(spacing:0){
+            HStack{
+                Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
+                Text(I18n.text("Settings")).font(.title2.bold())
+                Spacer()
+                Button(I18n.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent)
+            }.padding(18)
+            Divider()
+            HStack(spacing:0){
+                VStack(alignment:.leading,spacing:5){
+                    settingsNav("general","General","slider.horizontal.3")
+                    settingsNav("appearance","Appearance","paintpalette")
+                    settingsNav("playback","Playback","play.circle")
+                    settingsNav("shortcuts",uiLanguage=="vi" ? "Phím tắt":"Keyboard shortcuts","keyboard")
+                    settingsNav("slideshow","Slideshow","photo.on.rectangle.angled")
+                    settingsNav("metadata","Artwork & lyrics","music.note")
+                    settingsNav("subtitles","Subtitles","captions.bubble")
+                    settingsNav("updates","Updates","arrow.triangle.2.circlepath")
+                    Spacer()
+                }.padding(12).frame(width:190).background(panel.opacity(0.55))
+                Divider()
+                ScrollView{
+                    VStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
+                        .padding(22).frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }
+        }.frame(width:720,height:450).background(dark)
+    }
+
+    private func pickSubtitleFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["srt","ass","vtt","ssa","sub"].compactMap { UTType(filenameExtension:$0) }
+        if panel.runModal() == .OK, let url = panel.url { state.attachSubtitle(url) }
+    }
+    @OMPState private var subtitleQuery=""
+    private var subtitleToolbar: some View {
+        HStack {
+            Picker(I18n.text("Language"),selection:$state.subtitleLanguage) {
+                ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self) { code in
+                    Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)
+                }
+            }
+            Button(I18n.text("Find versions")){if !state.onlineMetadata{state.onlineMetadata=true};state.searchSubtitles(query:subtitleQuery)}
+            Button(I18n.text("Import subtitles"),action:pickSubtitleFile)
+            Button(I18n.text("Off"),action:state.disableSubtitles)
+        }
+    }
+    private func subtitleRow(_ choice: SubtitleChoice) -> some View {
+        let details = [choice.language,choice.release,I18n.text("{0} downloads",String(choice.downloads)),choice.hearingImpaired ? "SDH":""].filter { !$0.isEmpty }.joined(separator:" · ")
+        return HStack {
+            VStack(alignment:.leading) {
+                Text(choice.name).lineLimit(2)
+                Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+            Button(I18n.text("Use")) { state.downloadSubtitle(choice) }
+        }
+    }
+    private var subtitleSheet: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(I18n.text("Subtitles")).font(.title2.bold())
+            TextField(I18n.text("Search subtitles by title"),text:$subtitleQuery).textFieldStyle(.roundedBorder).onSubmit{if !state.onlineMetadata{state.onlineMetadata=true};state.searchSubtitles(query:subtitleQuery)}
+            subtitleToolbar
+            Button(action:copySubtitleAIPrompt){Label(I18n.text(copiedSubtitlePrompt ? "Prompt copied":"Copy AI subtitle prompt"),systemImage:copiedSubtitlePrompt ? "checkmark":"sparkles")}
+            if copiedSubtitlePrompt{Text((uiLanguage == "vi" ? "Dán prompt vào AI để tìm trên Internet; chỉ tải tệp gốc nếu tìm không thành công. Sau đó nhập kết quả." : "Paste the prompt into your AI to search online; attach the original only if searching fails, then import the result.")).font(.caption).foregroundStyle(.secondary)}
+            Text(I18n.message(state.metadataStatus)).font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup(I18n.text("Subtitle appearance")){ccAppearanceOptions}
+            Menu(I18n.text("Subtitle tracks")){
+                Button(I18n.text("Off"),action:state.disableSubtitles)
+                ForEach(Array(zip(state.player.videoSubTitlesIndexes as? [NSNumber] ?? [],state.player.videoSubTitlesNames as? [String] ?? [])).filter{$0.0.intValue>=0},id:\.0){track in
+                    Button(track.1){state.player.currentVideoSubTitleIndex=track.0.int32Value;state.selectedSubtitle=track.1}
+                }
+            }
+            if !state.localSubtitles.isEmpty { Text(I18n.text("Local versions")).font(.headline) }
+            ForEach(state.localSubtitles,id:\.self) { url in
+                Button(url.lastPathComponent) { state.attachSubtitle(url) }
+            }
+            List(state.subtitleChoices) { choice in subtitleRow(choice) }.frame(minHeight:220)
+            HStack {
+                Text(state.selectedSubtitle).font(.caption).lineLimit(1)
+                Spacer()
+                Button(I18n.text("Done")) { showSubtitles = false }
+            }
+        }.padding(22).frame(minWidth:620,minHeight:400)
+        .onAppear{subtitleQuery="";copiedSubtitlePrompt=false;if state.onlineMetadata && state.subtitleChoices.isEmpty && state.localSubtitles.isEmpty{state.searchSubtitles()}}
+    }
+
+    private var buildLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+        let sha = Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? "unknown"
+        return [I18n.text("LIBVLC PREVIEW"),version,String(sha.prefix(8))].joined(separator:"  ·  ")
+    }
+    private func header(compact:Bool)->some View {
+        HStack(spacing:8) {
+            ZStack { RoundedRectangle(cornerRadius:10).fill(LinearGradient(colors:[.cyan,accent],startPoint:.topLeading,endPoint:.bottomTrailing)); Image(systemName:"play.fill").foregroundStyle(.white) }.frame(width:34,height:34)
+            if !compact {
+                VStack(alignment:.leading,spacing:3){Text("Open Media Player").font(.system(size:15,weight:.semibold)).lineLimit(1);Text(buildLabel).font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary).lineLimit(1)}
+            }
+            HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);TextField(I18n.text("Search library"),text:$query).textFieldStyle(.plain)}
+                .padding(8).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).frame(minWidth:110,maxWidth:420)
+            Spacer(minLength:0)
+            if compact {
+                icon("gearshape","Settings"){showMetadata=true}
+                icon("plus","Open media",action:openNativeFiles)
+            }else{
+                Button{openNativeFiles()}label:{Label(I18n.text("Open media"),systemImage:"plus")}.controlSize(.large)
+                icon("gearshape","Settings"){showMetadata=true}
+            }
+            icon("sidebar.left","Toggle library"){sidebar.toggle()}
+        }.padding(.horizontal,12).ompLayoutProbe("headerContent").frame(maxWidth:.infinity,maxHeight:.infinity).background(panel.opacity(musicBackdropActive ? 0.30:1))
+    }
+    @MainActor private func restoreStartupContent() async {
+            guard ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+            if state.externalOpenRevision != 0{revealExternalMedia();return}
+            if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
+            if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
+                expandedPlayer=true;section="queue"
+                if slideshowFullscreen{
+                    // Wait for the main window, not an optional settings sheet.
+                    for _ in 0..<20{
+                        guard !Task.isCancelled,state.slideshowRunning else{return}
+                        let candidate:NSWindow? = playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+                        if let window=candidate,window.isVisible,window.sheetParent == nil,window.attachedSheet == nil{
+                            ownsSlideshowFullscreen=true;enterPhotoFullscreen(window);break
+                        }
+                        try? await Task.sleep(nanoseconds:100_000_000)
+                    }
+                }
+                return
+            }
+            state.restoreSession()
+            if installed,!defaultPromptShown,!state.slideshowRunning{
+                defaultPromptShown=true;defaultPrompt=true
+            }
+    }
+    private func configureBlendedTitleBar(_ window:NSWindow){
+        guard !contentFullscreen,!window.styleMask.contains(.fullScreen),window.styleMask.contains(.titled),window.sheetParent==nil else{return}
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarAppearsTransparent=true
+        window.titlebarSeparatorStyle = .none
+    }
+    private var playerLayout: some View {
+        GeometryReader { viewport in
+            let width=viewport.size.width
+            let height=viewport.size.height
+            let headerHeight:CGFloat=contentFullscreen ? 0:56
+            let transportHeight:CGFloat=contentFullscreen ? 0:106
+            let contentHeight=max(0,height-headerHeight-transportHeight)
+            VStack(spacing:0) {
+                header(compact:width<1000).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
+                HStack(spacing:0){
+                    if sidebar && !contentFullscreen {librarySidebar;Divider()}
+                    GeometryReader{geometry in
+                        let available=geometry.size.height
+                        ZStack{
+                            if state.current != nil{displayPanel.opacity(browsing ? 0:1).allowsHitTesting(!browsing)}
+                            if browsing{if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel.transition(.opacity)}}
+                        }.frame(width:geometry.size.width,height:available).clipped()
+                            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:browsing)
+                    }
+                }.frame(width:width,height:contentHeight).clipped()
+                if !musicFullscreen{playbackControls.opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
+                
+            }.frame(width:width,height:height,alignment:.top).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
+        }
+        .ignoresSafeArea(.container,edges:(videoFullscreenFallback || musicFullscreenFallback) ? .all:[])
+        // The content respects the native title-bar safe area; only its backdrop
+        // extends underneath the title and traffic-light buttons.
+        .background{
+            if musicBackdropActive{
+                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
+                    .ignoresSafeArea(.container,edges:.top)
+            }else{
+                dark.ignoresSafeArea(.container,edges:.top)
+            }
+        }
+        .transaction{tx in
+            if reduceMotion{tx.animation=nil;tx.disablesAnimations=true}
+        }
+        .onPreferenceChange(OMPLayoutBounds.self){frames in
+            guard let path=ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"],let viewport=frames["viewport"],viewport.width>0,viewport.height>0 else{return}
+            let required=["header","headerContent","transport","transportContent","timeline"]
+            guard required.allSatisfy({frames[$0] != nil}) else{return}
+            let encoded=frames.mapValues{r in [Double(r.minX),Double(r.minY),Double(r.width),Double(r.height)]}
+            if let bytes=try? JSONSerialization.data(withJSONObject:encoded,options:.prettyPrinted){try? bytes.write(to:URL(fileURLWithPath:path),options:.atomic)}
+        }
+        .overlay{
+            if showSavedFilePicker{
+                ZStack{
+                    Color.black.opacity(0.48).contentShape(Rectangle()).onTapGesture{closeSavedFilePicker()}
+                    OMPPhotoMusicPicker(rows:savedFilePickerRows,initialSelection:[],accent:accent,cancel:closeSavedFilePicker,importFiles:{
+                        let id=savedFilePickerID;closeSavedFilePicker()
+                        if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
+                    },play:addSavedLibraryFiles,collectionMode:true).padding(20)
+                }
+            }else if showPhotoMusicPicker{
+                ZStack{
+                    Color.black.opacity(0.48).contentShape(Rectangle()).onTapGesture{closePhotoMusicPicker()}
+                    OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
+                        closePhotoMusicPicker()
+                        DispatchQueue.main.async{state.choosePhotoMusic()}
+                    },play:{rows in
+                        state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
+                    }).padding(20)
+                }
+            }
+        }
+        .background(OMPLayoutTestWindow().allowsHitTesting(false))
+        .background(OMPPhotoWindowReader{window in
+            if playerHostWindow !== window{
+                playerHostWindow=window;nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
+                configureBlendedTitleBar(window)
+                applyAlwaysOnTop(window);updateSpectrumRefreshRate()
+            }
+        }.allowsHitTesting(false))
+    }
+    private var playerWindowLifecycle: some View {
+        playerLayout
+        .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
+            refreshNotchInset()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset()}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow,(videoFullscreen || musicFullscreen){refreshNotchInset()}
+        }
+        .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in refreshLoginItem()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)){_ in
+            if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false);musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false}
+            maybeAutoPiP()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false)}
+                maybeAutoPiP()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                pipController.close()
+                if videoFullscreenFallback{leaveVideoFullscreen()}
+                if musicFullscreen{leaveMusicFullscreen()}
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                if pipActive && pipAutomatic{pipController.close()}
+                if musicFullscreen{wakeMusicControls()}
+                applyAlwaysOnTop(window)
+            }
+        }
+        .frame(minWidth:820,minHeight:540)
+        .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
+        .background(PlayerKeyboardBridge(handler:routeKey).allowsHitTesting(false))
+    }
+    private var playerContentLifecycle: some View {
+        playerWindowLifecycle
+        .onChange(of:query){value in
+            clearMediaSelection()
+            guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+            // Search the whole library without interrupting the media already playing.
+            if section != "home" || expandedPlayer || mediaFilter != "all" || !folderFilter.isEmpty{
+                changeSection("home")
+            }
+        }
+        .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.visibleKey=""}}
+        .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
+        .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
+        .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
+        .onChange(of:state.current?.id){id in if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
+            if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
+                videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
+            }
+            if photoFullscreen,let window=notification.object as? NSWindow,window === photoFullscreenWindow{photoFullscreen=false;photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false);ownsPhotoWindowFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil;photoFullscreenRequest=UUID()}
+            if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
+            if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
+        }
+        .onChange(of:state.current == nil){empty in if !empty{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
+        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
+        .task { await restoreStartupContent() }
+    }
+    var body: some View {
+        playerContentLifecycle
+        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet }
+        .alert(I18n.text("Default media player"),isPresented:$showDefaultResult) {
+            Button(I18n.text("OK"),role:.cancel) {}
+        } message: { Text(I18n.message(defaultResult)) }
+        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel}
+        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet}
+        .onChange(of:state.slideshowRunning){running in
+            if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
+        }
+        .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
+        .sheet(isPresented:$showListEditor){listEditorSheet}
+        .alert(I18n.text("Delete saved playlist"),isPresented:$confirmListDelete){
+            Button(I18n.text("Cancel"),role:.cancel){}
+            Button(I18n.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
+        }message:{Text(I18n.text("Original files will not be deleted."))}
+        .sheet(isPresented:$showEditMedia){
+            VStack(alignment:.leading,spacing:12){
+                Text(I18n.text("Edit media information")).font(.headline)
+                TextField(I18n.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
+                if let item=editingMedia{Text(item.url.isFileURL ? item.url.path:item.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)}
+                Text(I18n.text("Display name only; original file is unchanged.")).font(.caption).foregroundStyle(.secondary)
+                HStack{
+                    Button(I18n.text("Cancel")){showEditMedia=false}
+                    Spacer()
+                    Button(I18n.text("Save")){
+                        if let item=editingMedia{state.editMediaInformation(item,title:mediaDisplayTitle)}
+                        showEditMedia=false
+                    }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+            }.padding(22).frame(width:440)
+        }
+        .allowsHitTesting(!showEditMetadata)
+        .overlay { songEditorOverlay }
+        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false})}
+        .sheet(isPresented:$showMetadata) {
+            metadataSheet.environment(\.locale,Locale(identifier:uiLanguage))
+        }
+        .sheet(isPresented:$showSubtitles) {
+            subtitleSheet
+        }
+        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false})}
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440) }
+    }
+}
+// Finder sends open-document Apple Events, not necessarily SwiftUI URL events.
+// Buffer them until the shared player exists, including cold starts.
+final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
+    private weak var player:PlayerState?
+    private var pending:[URL]=[]
+    func attach(_ state:PlayerState){
+        player=state
+        if !pending.isEmpty{let urls=pending;pending=[];state.openExternalFiles(urls)}
+    }
+    private func receive(_ urls:[URL]){
+        if let player{player.openExternalFiles(urls)}else{pending.append(contentsOf:urls)}
+    }
+    func application(_ application:NSApplication,open urls:[URL]){receive(urls)}
+    func application(_ sender:NSApplication,openFiles filenames:[String]){
+        receive(filenames.map{URL(fileURLWithPath:$0)})
+        sender.reply(toOpenOrPrint:.success)
+    }
+    func application(_ sender:NSApplication,openFile filename:String)->Bool{
+        receive([URL(fileURLWithPath:filename)]);return true
+    }
+}
+@main struct OpenMediaPlayerApp: App {
+    @NSApplicationDelegateAdaptor(OMPFileOpenDelegate.self) private var fileOpenDelegate
+    @StateObject private var player = PlayerState()
+    var body: some Scene {
+        WindowGroup(I18n.text("Open Media Player · Preview")) { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
+            if ProcessInfo.processInfo.environment["CI"] == "true",let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
+                player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
+            }
+            if ProcessInfo.processInfo.environment["CI"] == "true",
+               let path = ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"], player.current == nil {
+                player.add([URL(fileURLWithPath:path)])
+            }
+        } }
+            .defaultSize(width:1060,height:680)
+            .windowResizability(.contentMinSize)
+            .commands { CommandGroup(after:.newItem) { Button(I18n.text("Open Media…")){player.openFiles()}.keyboardShortcut("o"); Button(I18n.text("Play / Pause")){player.toggle()} } }
+    }
+}

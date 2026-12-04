@@ -1,0 +1,9 @@
+{
+  "videoOutput" : true,
+  "engine" : "VLCKit",
+  "duration" : 30,
+  "elapsed" : 0.40999999999999998,
+  "renderer" : "cpu-frame-output",
+  "presentedFrames" : 9,
+  "playing" : true
+}

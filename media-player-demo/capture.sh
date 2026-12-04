@@ -1,0 +1,121 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+APP="$PWD/dist/Open Media Player.app"
+MODE="${1:-home}"
+case "$MODE" in home|playback) ;; *) echo "Use home or playback" >&2; exit 2;; esac
+test -x "$APP/Contents/MacOS/OpenMediaPlayer"
+cat >dist/Window.swift <<'SWIFT'
+import AppKit
+import CoreGraphics
+let pid = pid_t(CommandLine.arguments[1])!
+if let app=NSRunningApplication(processIdentifier:pid){ _=app.activate(options:[.activateAllWindows]) }
+let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+for w in windows {
+ guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+ let bounds=w[kCGWindowBounds as String] as? [String:Any],
+ (bounds["Width"] as? NSNumber)?.intValue ?? 0 >= 800,
+ (bounds["Height"] as? NSNumber)?.intValue ?? 0 >= 500,
+ let id=w[kCGWindowNumber as String] as? NSNumber else {continue}
+ print(id);exit(0)
+}
+exit(1)
+SWIFT
+xcrun swiftc dist/Window.swift -o dist/window
+PID=""
+cleanup(){ if test -n "$PID"; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi; }
+trap cleanup EXIT
+capture(){
+  local path="$1" id
+  for i in $(seq 1 25); do
+    if id=$(dist/window "$PID"); then
+      sleep 1
+      screencapture -x -l "$id" "$path"
+      test -s "$path"
+      sips -g pixelWidth -g pixelHeight "$path"
+      return 0
+    fi
+    kill -0 "$PID" 2>/dev/null || return 1
+    sleep 1
+  done
+  return 1
+}
+if [[ "$MODE" == home ]]; then
+  rm -f dist/home-real.png
+  mkdir -p dist/library-fixture
+  python3 - <<'PY'
+import struct,zlib,wave
+from pathlib import Path
+root=Path("dist/library-fixture")
+def chunk(tag,data): return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+for name,colors in [("Sunset", (130,45,170)),("Mountain",(40,110,160)),("Garden",(35,125,80))]:
+    w,h=320,180
+    raw=b"".join(b"\0"+bytes(min(255,c+(x+y)//7) for x in range(w) for c in colors) for y in range(h))
+    (root/(name+".png")).write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))
+for name in ("Piano","Ambient"):
+    with wave.open(str(root/(name+".wav")),"wb") as f: f.setparams((1,2,8000,0,"NONE","not compressed")); f.writeframes(b"\0\0"*8000)
+PY
+  CI=true OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/launch.log 2>&1 &
+  PID=$!
+  capture dist/home-real.png
+  cleanup; PID=""
+  CI=true OMP_CAPTURE_SETTINGS=1 OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/settings.log 2>&1 &
+  PID=$!
+  capture dist/settings-real.png
+  cleanup; PID=""
+  rm -f dist/layout-small.json dist/home-small-real.png
+  CI=true OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" OMP_LAYOUT_REPORT="$PWD/dist/layout-small.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/layout-small.log 2>&1 &
+  PID=$!
+  for n in $(seq 1 15); do
+    if test -s dist/layout-small.json && python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert 820<=r["viewport"][2]<=880 and 540<=r["viewport"][3]<=600' dist/layout-small.json 2>/dev/null; then break; fi
+    sleep 1
+  done
+  capture dist/home-small-real.png
+  python3 - <<'PY'
+import json
+r=json.load(open("dist/layout-small.json"))
+x,y,w,h=r["viewport"]
+assert 820<=w<=880 and 540<=h<=600, r
+def contained(inner, outer):
+    a,b,c,d=inner
+    x,y,w,h=outer
+    return c>0 and d>0 and a>=x-1 and b>=y-1 and a+c<=x+w+1 and b+d<=y+h+1
+for name in ("header","headerContent","transport","transportContent","timeline"):
+    assert contained(r[name],r["viewport"]), (name,r)
+assert contained(r["headerContent"],r["header"]), r
+assert contained(r["transportContent"],r["transport"]), r
+assert contained(r["timeline"],r["transport"]), r
+print("Compact macOS layout verified", r)
+PY
+  exit 0
+fi
+# Actual playback must be independently verified, never inferred from a clock.
+rm -f dist/playback.json dist/playback-real.png dist/playback-failed.png dist/playback-failure.txt
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=640x360:rate=25' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 30 -c:v libx264 -pix_fmt yuv420p -preset ultrafast -g 25 -c:a aac dist/fixture.mkv
+printf '%s\n' '[00:00.00] Synthetic test opening' '[00:05.00] First checkpoint' '[00:12.00] Selected lyric checkpoint' '[00:18.00] Final checkpoint' >dist/fixture.lrc
+printf '%s\n' '1' '00:00:00,000 --> 00:00:08,000' 'Synthetic subtitle' '' '2' '00:00:12,000 --> 00:00:16,000' 'Seek checkpoint' >dist/fixture.srt
+CI=true MEDIA_SMOKE_FILE="$PWD/dist/fixture.mkv" MEDIA_SMOKE_REPORT="$PWD/dist/playback.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/playback.log 2>&1 &
+PID=$!
+for n in $(seq 1 60); do
+  if test -s dist/playback.json; then
+    python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["engine"]=="VLCKit" and r["playing"] is True and r["videoOutput"] is True and r["elapsed"]>0.2 and r["renderer"]=="cpu-frame-output" and r["presentedFrames"]>=2 and r["videoSeekBefore"]<8 and 11.5<=r["videoSeekActual"]<16 and r["presentedFrames"]>r["framesBeforeSeek"] and r["localSubtitleLoaded"] and r["videoLyricsEmpty"] and r["seekFadeCompleted"] and r["seekFadeOutMs"]==240 and r["seekFadeInMs"]==360' dist/playback.json
+    capture dist/playback-real.png
+    cat dist/playback.json
+    exit 0
+  fi
+  if ! kill -0 "$PID" 2>/dev/null; then echo "Application exited without video output evidence." >dist/playback-failure.txt; break; fi
+  # A documented failure after the two renderer attempts is sufficient.
+  if grep -q 'OMP video output failed: no presented frames after renderer attempts' dist/playback.log; then
+    echo "VLC renderer failed to present video frames." >dist/playback-failure.txt
+    break
+  fi
+  sleep 1
+done
+test -s dist/playback-failure.txt || echo "Timed out without verified VLC video output." >dist/playback-failure.txt
+if grep -q 'Failure to create CGL context' dist/playback.log; then
+  echo "VLC reported Failure to create CGL context (OpenGL)." >>dist/playback-failure.txt
+fi
+capture dist/playback-failed.png || true
+cat dist/playback-failure.txt >&2
+tail -n 70 dist/playback.log >&2 || true
+exit 1

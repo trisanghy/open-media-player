@@ -1,0 +1,265 @@
+name: Open Media Player macOS preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/open-media-player-demo]
+    paths: ['media-player-demo/**', '.github/workflows/open-media-player-demo.yml']
+permissions:
+  contents: write
+concurrency:
+  group: media-player-demo
+  cancel-in-progress: false
+jobs:
+  preview:
+    name: Mac ARM64 build, DMG and GUI
+    outputs:
+      playback: ${{ steps.capture.outcome }}
+      home: ${{ steps.home.outcome }}
+      dmg: ${{ steps.dmg.outcome }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm native Apple Silicon runner
+        run: |
+          uname -a
+          test "$(uname -m)" = arm64
+      - name: Test local scanner and M3U parser
+        run: |
+          cd media-player-demo
+          xcrun swiftc -swift-version 5 MediaLibrary.swift LibraryTests.swift -o /tmp/media-library-tests
+          /tmp/media-library-tests
+          xcrun swiftc -swift-version 5 MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
+          /tmp/media-enrichment-tests
+      - name: Validate interface translation coverage
+        run: python3 media-player-demo/localization/check.py
+      - name: Build native ARM64 preview (no release)
+        id: native_build
+        run: OMP_SKIP_DMG=1 bash media-player-demo/build.sh
+      - name: Create and verify full DMG internally (not uploaded)
+        id: dmg
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          cd media-player-demo
+          bash package-dmg.sh "$PWD/dist/Open Media Player.app" "$PWD/dist/OpenMediaPlayer-mac-arm64.dmg"
+          printf '%s\n' 'verified' > dist/DMG-VALIDATION.txt
+      - name: Capture actual Mac home window
+        id: home
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        run: bash media-player-demo/capture.sh home
+      - name: Prepare synthetic test clip tool
+        id: fixture
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Verify actual VLC video output (strict parity gate)
+        id: capture
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
+        continue-on-error: true
+        run: bash media-player-demo/capture.sh playback
+      - name: Package first-party app for local assembly
+        id: local_package
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd media-player-demo/dist
+          mkdir -p thin
+          printf '%s\n' '${{ steps.dmg.outcome }}' > MAC-DMG-TEST-STATUS.txt
+          printf '%s\n' '${{ steps.capture.outcome }}' > MAC-PLAYBACK-TEST-STATUS.txt
+          printf '%s\n' '${{ steps.home.outcome }}' > MAC-HOME-TEST-STATUS.txt
+          ditto "Open Media Player.app" "thin/Open Media Player.app"
+          rm -rf "thin/Open Media Player.app/Contents/Frameworks" "thin/Open Media Player.app/Contents/_CodeSignature"
+          ditto -c -k --keepParent "thin/Open Media Player.app" OpenMediaPlayer-mac-app.zip
+          test "$(stat -f %z OpenMediaPlayer-mac-app.zip)" -lt 10000000
+          shasum -a 256 OpenMediaPlayer-mac-app.zip | awk '{print $1}' > APP-SHA256.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: open-media-player-preview-${{ github.run_id }}-${{ steps.capture.outcome }}
+          path: |
+            media-player-demo/dist/APP-SHA256.txt
+            media-player-demo/dist/MAC-PLAYBACK-TEST-STATUS.txt
+            media-player-demo/dist/MAC-DMG-TEST-STATUS.txt
+            media-player-demo/dist/MAC-HOME-TEST-STATUS.txt
+            media-player-demo/dist/playback-failed.png
+            media-player-demo/dist/playback-failure.txt
+            media-player-demo/dist/DMG-VALIDATION.txt
+            media-player-demo/dist/SHA256SUMS.txt
+            media-player-demo/dist/OpenMediaPlayer-mac-app.zip
+            media-player-demo/dist/playback.log
+            media-player-demo/dist/settings-real.png
+            media-player-demo/dist/home-real.png
+            media-player-demo/dist/home-small-real.png
+            media-player-demo/dist/layout-small.json
+            media-player-demo/dist/layout-small.log
+            media-player-demo/dist/launch.log
+            media-player-demo/dist/playback.json
+            media-player-demo/dist/playback-real.png
+            media-player-demo/dist/VLCKIT-ARCHIVE-SHA256.txt
+      - name: Archive first-party local-test package and evidence (no VLCKit binary)
+        if: ${{ always() && !cancelled() && steps.local_package.outcome == 'success' }}
+        env:
+          CAPTURE_RESULT: ${{ steps.capture.outcome }}
+          HOME_RESULT: ${{ steps.home.outcome }}
+          DMG_RESULT: ${{ steps.dmg.outcome }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-demo
+          git fetch origin experiment/open-media-player-demo
+          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-demo -- media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**'; then
+            echo "Superseded source build; preserving artifact but not changing preview pointers."
+            exit 0
+          fi
+          out="media-player-demo/previews-local/$GITHUB_SHA"
+          mkdir -p "$out"
+          cp media-player-demo/dist/APP-SHA256.txt media-player-demo/dist/OpenMediaPlayer-mac-app.zip media-player-demo/dist/VLCKIT-ARCHIVE-SHA256.txt media-player-demo/dist/MAC-PLAYBACK-TEST-STATUS.txt media-player-demo/dist/MAC-DMG-TEST-STATUS.txt media-player-demo/dist/MAC-HOME-TEST-STATUS.txt "$out/"
+          for file in settings-real.png home-real.png home-small-real.png layout-small.json layout-small.log playback-real.png playback-failed.png playback-failure.txt playback.json DMG-VALIDATION.txt SHA256SUMS.txt; do
+            if test -s "media-player-demo/dist/$file"; then cp "media-player-demo/dist/$file" "$out/"; fi
+          done
+          printf '%s\n' "$GITHUB_SHA" > "$out/source-sha.txt"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f "$out"
+          if test "$DMG_RESULT" = success; then
+            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "media-player-demo/dist/Open Media Player.app/Contents/Info.plist")
+            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > media-player-demo/previews-local/mac-local-current.txt
+            git add -f media-player-demo/previews-local/mac-local-current.txt
+          fi
+          if test "$CAPTURE_RESULT" = success && test "$DMG_RESULT" = success && test "$HOME_RESULT" = success; then
+            verified="media-player-demo/previews/$GITHUB_SHA"
+            mkdir -p "$verified"
+            cp "$out/"* "$verified/"
+            version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "media-player-demo/dist/Open Media Player.app/Contents/Info.plist")
+            printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > media-player-demo/previews/mac-current.txt
+            git add -f "$verified" media-player-demo/previews/mac-current.txt
+          fi
+          git commit -m 'archive: Open Media Player test evidence [skip ci]'
+          git rebase origin/experiment/open-media-player-demo
+          git push origin HEAD:experiment/open-media-player-demo
+  windows-preview:
+    name: Windows x64 build and playback smoke
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve shared source version
+        shell: bash
+        run: |
+          version=$(bash media-player-demo/version.sh "$GITHUB_SHA")
+          echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Windows preview $version ($GITHUB_SHA)"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build self-contained Windows x64 preview
+        shell: pwsh
+        run: |
+          dotnet publish media-player-demo/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
+      - name: Run Windows library regression tests
+        shell: pwsh
+        run: |
+          $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Library tests failed" }
+      - name: Native VLC playback smoke
+        shell: pwsh
+        run: |
+          $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+          if (!$ff) { choco install ffmpeg -y --no-progress; $env:Path += ";C:\ProgramData\chocolatey\bin" }
+          $env:MEDIA_SMOKE_FILE = "$env:RUNNER_TEMP/fixture.mkv"
+          $env:MEDIA_SMOKE_REPORT = "$env:RUNNER_TEMP/playback-win.json"
+          $env:OMP_LAYOUT_REPORT = "$env:RUNNER_TEMP/layout-win.json"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 30 -c:v mpeg4 -g 25 -q:v 4 -c:a aac $env:MEDIA_SMOKE_FILE
+          @("[00:00.00] Synthetic test opening","[00:05.00] First checkpoint","[00:12.00] Selected lyric checkpoint","[00:18.00] Final checkpoint") | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/fixture.lrc"
+          @("1","00:00:00,000 --> 00:00:08,000","Synthetic subtitle","","2","00:00:12,000 --> 00:00:16,000","Seek checkpoint") | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/fixture.srt"
+          if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed" }
+          $env:OMP_LIBRARY_FIXTURE = "$env:RUNNER_TEMP/library-fixture"
+          New-Item -ItemType Directory -Force $env:OMP_LIBRARY_FIXTURE | Out-Null
+          Copy-Item $env:MEDIA_SMOKE_FILE "$env:OMP_LIBRARY_FIXTURE/Sample video.mkv"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=220" -t 2 "$env:OMP_LIBRARY_FIXTURE/Sample music.wav"
+          if ($LASTEXITCODE -ne 0) { throw "Audio library fixture failed" }
+          Copy-Item "$env:OMP_LIBRARY_FIXTURE/Sample music.wav" "$env:OMP_LIBRARY_FIXTURE/Những bức tranh màu.wav"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x180:rate=1" -frames:v 1 -threads 1 "$env:OMP_LIBRARY_FIXTURE/Sample image.png"
+          if ($LASTEXITCODE -ne 0) { throw "Image library fixture failed" }
+          $env:OMP_CRASH_LOG = "$env:RUNNER_TEMP/windows-crash.log"
+          $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/windows-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/windows-stderr.log"
+          try {
+            for ($i=0; $i -lt 45; $i++) { if (Test-Path $env:MEDIA_SMOKE_REPORT) { break }; if ($p.HasExited) { foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) { $path=Join-Path $env:RUNNER_TEMP $log; if (Test-Path $path) { Get-Content $path } }; throw "Application exited: $($p.ExitCode)" }; Start-Sleep -Seconds 1 }
+            if (!(Test-Path $env:MEDIA_SMOKE_REPORT)) {
+              foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) {
+                $path=Join-Path $env:RUNNER_TEMP $log
+                if (Test-Path $path) { Get-Content $path -Tail 60 }
+              }
+              throw "No real VLC video playback evidence"
+            }
+            $ui = Get-Content "$env:RUNNER_TEMP/library-ui-win.json" -Raw | ConvertFrom-Json
+            foreach ($name in @("initialSearch","typoSearch","unrelatedSearch","photoDecode","photoZoom","photoReset","deletedMediaCleanup","unavailableMediaPreserved")) { if (!$ui.$name) { throw "Library GUI regression: $name" } }
+            $musicUi = Get-Content "$env:RUNNER_TEMP/music-ui-win.json" -Raw | ConvertFrom-Json
+            foreach ($name in @("compactSpectrum","lyricsToggle","fullscreenSpectrum","toolbarHideRestore","fullscreenRestore")) { if (!$musicUi.$name) { throw "Music GUI regression: $name" } }
+            $transportUi = Get-Content "$env:RUNNER_TEMP/transport-ui-win.json" -Raw | ConvertFrom-Json
+            foreach ($name in @("next","previous","pause","resume")) { if (!$transportUi.$name) { throw "Transport regression: $name" } }
+            $layout = Get-Content $env:OMP_LAYOUT_REPORT -Raw | ConvertFrom-Json
+            $v = $layout.viewport
+            foreach ($name in @("header","transport","timeline","status")) { $r = $layout.$name; if ($r.Count -ne 4 -or $r[2] -le 0 -or $r[3] -le 0 -or $r[0] -lt -1 -or $r[1] -lt -1 -or ($r[0]+$r[2]) -gt ($v[2]+1) -or ($r[1]+$r[3]) -gt ($v[3]+1)) { throw "Window layout clipped: $name" } }
+            if (!(Test-Path "$env:RUNNER_TEMP/layout-win.png")) { throw "Missing compact window render" }
+            $proof = Get-Content $env:MEDIA_SMOKE_REPORT -Raw | ConvertFrom-Json
+            if ($proof.videoSeekBefore -ge 8000 -or $proof.videoSeekActual -lt 11500 -or $proof.videoSeekActual -ge 16000 -or $proof.videoOutput -lt 1 -or !$proof.localSubtitleLoaded -or !$proof.videoLyricsEmpty -or !$proof.seekFadeCompleted -or $proof.seekFadeOutMs -ne 240 -or $proof.seekFadeInMs -ne 360) { throw "Video subtitle / seek regression failed" }
+            Get-Content $env:MEDIA_SMOKE_REPORT
+          } finally { if (!$p.HasExited) { Stop-Process -Id $p.Id } }
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OpenMediaPlayer-Windows-x64-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-win/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-preview-test-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/playback-win.json
+            ${{ runner.temp }}/layout-win.json
+            ${{ runner.temp }}/layout-win.png
+            ${{ runner.temp }}/home-win.png
+            ${{ runner.temp }}/home-win-midnight.png
+            ${{ runner.temp }}/lyrics-editor-win.png
+            ${{ runner.temp }}/music-win.png
+            ${{ runner.temp }}/music-fullscreen-win.png
+            ${{ runner.temp }}/music-ui-win.json
+            ${{ runner.temp }}/transport-ui-win.json
+            ${{ runner.temp }}/photo-win.png
+            ${{ runner.temp }}/library-ui-win.json
+            ${{ runner.temp }}/windows-crash.log
+            ${{ runner.temp }}/windows-stderr.log
+            ${{ runner.temp }}/windows-stdout.log
+          if-no-files-found: warn
+  localization-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 media-player-demo/localization/check.py
+  parity-gate:
+    if: ${{ always() && !cancelled() }}
+    needs: [preview, windows-preview, localization-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both platforms to pass
+        env:
+          MAC_RESULT: ${{ needs.preview.result }}
+          MAC_VIDEO: ${{ needs.preview.outputs.playback }}
+          MAC_HOME: ${{ needs.preview.outputs.home }}
+          MAC_DMG: ${{ needs.preview.outputs.dmg }}
+          WIN_RESULT: ${{ needs.windows-preview.result }}
+          LOCALE_RESULT: ${{ needs.localization-gate.result }}
+        run: |
+          echo "macOS build: $MAC_RESULT; home: $MAC_HOME; DMG: $MAC_DMG; VLC video: $MAC_VIDEO; Windows: $WIN_RESULT"
+          test "$MAC_RESULT" = success
+          test "$MAC_HOME" = success
+          test "$MAC_DMG" = success
+          test "$MAC_VIDEO" = success
+          test "$WIN_RESULT" = success
+          test "$LOCALE_RESULT" = success

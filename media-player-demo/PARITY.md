@@ -1,0 +1,61 @@
+# Cross-platform parity gate
+| Feature | macOS | Windows |
+|---|---|---|
+| Native VLC backend | implemented; playback smoke pending | implemented; build/smoke pending |
+| Startup scan, selected folders, opt-out | implemented | implemented |
+| M3U local, HLS, direct stream | implemented | implemented |
+| Remote playlist | HTTP/HTTPS | HTTPS only — gap |
+| Video/music/photo library, favorites, shuffle/repeat | implemented | implemented |
+| Local/embedded album art, LRCLIB, timed lyrics | implemented | implemented |
+| TMDB poster | implemented | fetch implemented; poster presentation gap |
+| OpenSubtitles languages and versions | implemented; credentials required | implemented manual search; auto-search gap |
+| Screenshot of real app | CI attempt | pending |
+Do not count implementation as verified parity. Each change must update both platform sources or document explicit platform-specific reason and tests; both jobs must pass before claiming cross-platform completion. Experimental only.
+
+| Default app first-launch consent + supported OS handler registration | implemented, native test pending | implemented, native test pending |
+
+| Shared offline localization catalog, English default, user choice | implemented English/Vietnamese, six draft catalogs disabled | implemented English/Vietnamese, six draft catalogs disabled; restart to apply |
+
+| Home media grid, resume/history, accent-insensitive search, periodic rescan, 5 themes | implemented 0.7; tests pending | implemented 0.7; tests pending |
+
+| 0.9 sliding compact player + media-list fade; category-isolated shuffle (including previous/next and repeat) | implemented, CI pending | implemented, CI pending |
+
+| Button press feedback | menu bar fade recovery 200 ms; plain app buttons fade on press/release; respects Reduce Motion | animated WPF app buttons; Windows taskbar thumbnail uses native OS feedback | visual validation pending |
+
+| Grouped defaults and lossless discovery | up to four macOS UTType requests, no ISO association; file-specific overrides may remain | registers supported extensions, no ISO advertisement, Windows Settings handles consent | expanded classification regression tests; actual decoding and OS defaults require native testing |
+
+| Lyric scroll smoothness | stable non-lazy lyric layout, equatable playback-clock boundary, 620 ms easing, reduced-motion support | compositor-frame-driven pixel scroll, manual wheel cancels active animation | no redundant library rebuild on unchanged scans; visual performance validation pending |
+
+| Animation performance pass | cached library filtering, fewer playback publications, three concurrent thumbnail jobs, opacity transition instead of 3D flip, CI-only layout probes | lightweight opacity transitions, delayed thumbnail work, avoid redundant VLC volume changes | native frame-rate and interaction verification pending |
+
+| Video fullscreen overlay | full video canvas with floating transport, seek, volume, sizing, subtitles and exit; idle hide 2.5s, fade 180ms | native VideoView.Content overlay, same idle hide and controls | based on Rust Lab renderer/index.html and player-ux.css/js at 87b8399; native validation pending |
+
+| Persistent library index | atomic local JSON index keyed by scan roots and hidden folders, file size/date facts, hashed per-file thumbnail records and idle sequential prewarming | same local indexed snapshot and disk thumbnail cache, bounded incremental RAM eviction | invalidation by file size/modification date; 512 MiB thumbnail disk budget and expiration; no cloud DB; native validation pending |
+
+| Playlist / IPTV-HLS separation | one-line sidebar labels, local HLS detected from manifest at scan/import, no segment expansion | same manifest classification and compact labels | library index v2 invalidates prior classification cache; regression fixtures added; native playback verification pending |
+
+| End of playback and repeat | common-run-loop EOF polling with observed playback and near-end stopped fallback, once per playback; repeat off/all/one persisted | native EndReached with generation guard and polling fallback; same repeat modes | single local open uses category navigation; manual next ignores repeat-one; policy regression tests added; native EOF verification pending |
+
+| Manual lyrics selection | title-only LRCLIB search, all artists/versions, duration and timing display, explicit apply; chosen lyrics persist separately from tags | same search and persistent selection, direct empty-state search | cross-recording timing defaults to plain unless selected; auto lookup remains strict; native UI validation pending |
+
+| Lyrics typography | ellipsis menu, live preview, font size 12–36, spacing 0–24, weight, alignment, font design, reset; persisted | equivalent controls in lyric menu, persisted; rounded uses Segoe UI fallback | applies to plain and timed lyrics without re-fetching; native validation pending |
+
+| Music artwork / playlist flip | restore scoped 360 ms 3D Y-axis flip, reduced-motion and effects setting respected | 360 ms horizontal two-phase card flip; respects Windows animation preference | no layout animation on library scrolling or lyrics; native visual verification pending |
+
+| IPTV source management | compact sidebar, IPTV-specific manager, persisted local/remote M3U and HLS sources, refresh/remove, explicit rights consent before import and previously unapproved stream playback | equivalent source manager and consent, persistent sources; HTTP(S) manifests supported | scanner only indexes manifests; shared channels retained when a source is removed; native verification pending |
+
+## Windows parity work after macOS 0.9.92
+- Fix missing WPF visual-tree descendant helper (CS0103) and English/Vietnamese key-set mismatch.
+- Match the Mac audio EOF stall fallback with pause, seek and buffering guards; add policy tests.
+- Add persistent always-on-top, effects toggle, pinned startup video, basic photo slideshow, photo fullscreen, mouse zoom/pan and 90-degree rotation. Native Windows verification pending.
+- Remaining gaps: precision-touchpad interactive swipe/pinch/rotation, video viewport transforms, borderless PiP/auto PiP, slideshow pairing/background music/effect selection, Cast/AirPlay, subtitle styling/automatic provider lookup and version selection/updater. Do not label the Windows build feature-complete or publish Stable until verified.
+
+- Windows second parity batch: mixed-media collections persisted separately from M3U, multi-select scanned library picker with category/search/favorites, nested folder/source selector and persisted source enablement. Added mixed navigation and path boundary tests. UI remains a dialog-based Windows implementation; native testing pending.
+
+- Windows third parity batch: crash diagnostics retained in CI; borderless separate VideoView PiP with return to main surface and auto option; photo touch manipulations, horizontal wheel navigation with interactive slide preview for image/music surfaces, Ctrl-wheel video zoom, slideshow shuffle and fade. WPF touch events are not guaranteed to expose precision-trackpad pinch/rotation; video HWND cannot be safely rotated or translated by WPF transforms. Video swipes use native media switching, not a live animated HWND. All new behavior pending native validation.
+
+- Windows fourth parity batch: separate slideshow music player and multi-select local music picker, persisted music list, direct VLC RendererDiscoverer/SetRenderer Cast for music/video/IPTV and experimental photo image-demuxer Cast. Windows has no native AirPlay sender API in this implementation; the UI explicitly distinguishes Miracast settings. CI uploads self-contained Windows preview artifacts only after its native playback smoke passes. Native receiver and PiP/gesture validation still required; in-app updater, video rotation/pan, portrait pairing and subtitle styling remain gaps.
+
+- Fifth parity batch: split macOS updater view into smaller SwiftUI sections to address compiler type-check timeout; Windows external SRT style (font, size, hex color, background) via derived ASS; Windows version picker lists non-expired CI artifact ZIPs with SHA-256, opens official download page, validates the local ZIP and stages each version in a separate user-local directory before opening it. Download requires user interaction and possibly GitHub login; no Stable releases or in-place overwrite. Native build and functional tests pending.
+
+- Windows startup crash identified by CI stack trace: WPF BitmapFrame could not decode the embedded ICO in MainWindow constructor. Use a safe decoder with a vector fallback so startup no longer depends on decoding the resource. Native smoke must still pass.
