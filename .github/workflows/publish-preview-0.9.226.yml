@@ -1,0 +1,52 @@
+name: Publish explicitly requested 0.9.226 preview
+on:
+  push:
+    branches: [experiment/open-media-player-demo]
+    paths: ['.github/workflows/publish-preview-0.9.226.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-preview-0-9-226
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TESTED_SHA: e04be8e85f62a1b304160a1b2e36f06fa96dd42c
+      TEST_RUN: '47274569115'
+      PREVIEW_TAG: v0.9.226-preview.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify source and completed CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "trisanghy/open-media-player"
+          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-demo
+          git merge-base --is-ancestor "$TESTED_SHA" HEAD
+          git diff --quiet "$TESTED_SHA" HEAD -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          test "$(bash open-media-player/version.sh "$TESTED_SHA")" = 0.9.226
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN" | jq -e --arg sha "$TESTED_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/jobs" | jq -e '([.jobs[] | select(.conclusion=="success") | .name] | contains(["Mac ARM64 build, DMG and GUI","Windows x64 build and playback smoke","localization-gate","parity-gate"]))'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/artifacts" | jq -e '([.artifacts[] | select(.expired==false) | .id] | contains([15813097683,15812278904,15812659720]))'
+      - name: Create only the requested prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$PREVIEW_TAG" --json isPrerelease,isDraft,tagName >/tmp/existing.json 2>/dev/null; then
+            jq -e --arg tag "$PREVIEW_TAG" '.isPrerelease == true and .isDraft == false and .tagName == $tag' /tmp/existing.json
+            echo "Requested preview already exists; no modifications."
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$PREVIEW_TAG" >/dev/null; then
+            echo "Ref already exists without a verified release; refusing to overwrite."
+            exit 1
+          fi
+          gh release create "$PREVIEW_TAG" --target "$TESTED_SHA" --title "Open Media Player 0.9.226 — Preview 1" --prerelease --latest=false --notes-file docs/releases/0.9.226-preview.1.md
+          gh release view "$PREVIEW_TAG" --json isPrerelease,isDraft,tagName,url | jq -e --arg tag "$PREVIEW_TAG" 'select(.isPrerelease == true and .isDraft == false and .tagName == $tag)'
