@@ -1,5 +1,10 @@
 # Changelog / Nhật ký thay đổi
 
+## 2026-12-04 — AI lyrics recognition fallback (Lab)
+
+- Updated Vietnamese and English AI lyrics prompts on macOS and Windows to prioritize listening to the attached recording, reusing existing ASR models, self-provisioning compatible models when the AI runtime permits, vocal separation, and forced alignment before spectrum-only estimates.
+- Explicitly distinguish cloud/local model availability, actual inference and timing evidence; retain permitted-output limits, UTF-8 LRC/TXT and timestamped credit. This changes generated instructions, not the native app's model runtime. No model download is initiated by the app itself. Native build and screenshot verification pending.
+
 ## 2026-12-04 — LRCLIB search fallback (Lab)
 
 - macOS manual and automatic lyrics lookup now try structured title/artist queries, normalized spelling and shorter title fragments when full metadata misses indexed tracks. Manual results retain alternate artists and versions; automatic selection keeps its existing match and duration checks.
