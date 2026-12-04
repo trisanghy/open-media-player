@@ -1167,7 +1167,7 @@ final class PlayerState: ObservableObject {
     private var scanTimer: Timer?
     private var pendingResume: Double?
     private var autoSubtitleAttempted=false
-    @Published var reopenLastFile=UserDefaults.standard.bool(forKey:"media.reopenLastFile"){didSet{UserDefaults.standard.set(reopenLastFile,forKey:"media.reopenLastFile")}}
+    @Published var reopenLastFile=UserDefaults.standard.object(forKey:"media.reopenLastFile") as? Bool ?? true{didSet{UserDefaults.standard.set(reopenLastFile,forKey:"media.reopenLastFile")}}
     @Published var restoreLastPosition=UserDefaults.standard.object(forKey:"media.restoreLastPosition") as? Bool ?? true {didSet{UserDefaults.standard.set(restoreLastPosition,forKey:"media.restoreLastPosition")}}
     @Published private(set) var startupVideo:MediaEntry?={
         guard let data=UserDefaults.standard.data(forKey:"media.startupVideo.v1"),
@@ -1302,7 +1302,7 @@ final class PlayerState: ObservableObject {
     private var lastPlayingPosition=0.0
     private var lastPlayingLength=0.0
     func cycleRepeat(){repeatMode=repeatMode.next}
-    @Published var shuffle = false
+    @Published var shuffle = UserDefaults.standard.bool(forKey:"media.shuffle"){didSet{UserDefaults.standard.set(shuffle,forKey:"media.shuffle")}}
     @Published var photo: NSImage?
     @Published private(set) var photoMusic:MediaEntry?
     @Published private(set) var photoMusicPlaying=false
@@ -1641,7 +1641,7 @@ final class PlayerState: ObservableObject {
     @Published var playing = false
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
-    @Published var volume: Double = 0.8 { didSet { applyVolume() } }
+    @Published var volume: Double = UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(volume,forKey:"media.volume");applyVolume() } }
     @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }
     @Published var status = "Ready to play"
     private var timer: Timer?
@@ -4795,8 +4795,8 @@ struct PlayerView: View {
     @OMPState private var fileFacts=OMPFileFacts()
     @ObservedObject var state: PlayerState
     @AppStorage("media.uiLanguage") private var uiLanguage = "en"
-    @OMPState private var sidebar = true
-    @OMPState private var section = "home"
+    @AppStorage("media.view.sidebar.v1") private var sidebar = true
+    @AppStorage("media.view.section.v1") private var section = "home"
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
@@ -4808,7 +4808,7 @@ struct PlayerView: View {
     @OMPState private var showSpectrumPicker=false
     private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
     private var musicBackdropActive:Bool{state.current?.kind == .music && !browsing}
-    @OMPState private var expandedPlayer = false
+    @AppStorage("media.view.expandedPlayer.v1") private var expandedPlayer = false
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     @AppStorage("media.avoidNotch") private var avoidNotch=true
     @OMPState private var notchTop:CGFloat=0
@@ -5592,14 +5592,23 @@ struct PlayerView: View {
     private var sectionTitle: String {
         switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";default:return MediaKind(rawValue:section)?.label ?? "Library"}
     }
-    @OMPState private var mediaFilter = "all"
-    @OMPState private var folderFilter = ""
+    @AppStorage("media.view.mediaFilter.v1") private var mediaFilter = "all"
+    @AppStorage("media.view.folderFilter.v1") private var folderFilter = ""
     @OMPState private var selectedMedia = Set<String>()
     @OMPState private var selectionAnchor: String?
-    @OMPState private var gridView = true
+    @AppStorage("media.view.gridView.v1") private var gridView = true
     @AppStorage("media.librarySort.v1") private var mediaSort = "Name"
     @AppStorage("media.librarySortDescending.v1") private var mediaSortDescending=false
     @OMPState private var keyboardItemID: String?
+    @AppStorage("media.view.libraryAnchor.v1") private var lastLibraryAnchor=""
+    @OMPState private var restoredLibraryAnchor=false
+    @OMPState private var restoringSession=false
+    private func restoreLibraryAnchor(_ proxy:ScrollViewProxy){
+        guard !restoredLibraryAnchor,!lastLibraryAnchor.isEmpty,visible.contains(where:{$0.id==lastLibraryAnchor}) else{return}
+        restoredLibraryAnchor=true
+        let target=lastLibraryAnchor
+        DispatchQueue.main.async{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(target,anchor:.center)}}
+    }
     @OMPState private var hoveredItemID: String?
     @OMPState private var hoveredNav: String?
     @AppStorage("media.theme") private var theme = "Graphite Purple"
@@ -6302,7 +6311,7 @@ struct PlayerView: View {
         }.padding(24).frame(width:460)
     }
     @OMPState private var showSubtitles = false
-    @OMPState private var showLyrics = true
+    @AppStorage("media.view.showLyrics.v1") private var showLyrics = true
     @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
     @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
     @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
@@ -6355,7 +6364,7 @@ struct PlayerView: View {
             HStack{Button(I18n.text("Reset typography")){setActiveLyricFontSize(16);setActiveLyricLineSpacing(9);lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
     }
-    @OMPState private var expandedLyrics = false
+    @AppStorage("media.view.expandedLyrics.v1") private var expandedLyrics = false
     @OMPState private var showEditMetadata = false
     @OMPState private var editingSong:MediaEntry?
     @OMPState private var editingMedia:MediaEntry?
@@ -6451,6 +6460,7 @@ struct PlayerView: View {
     private func clearMediaSelection(){selectedMedia=[];selectionAnchor=nil;keyboardItemID=nil}
     private func selectMedia(_ item:MediaEntry){
         keyboardItemID=item.id
+        lastLibraryAnchor=item.id
         let flags=NSEvent.modifierFlags
         if flags.contains(.shift),let anchor=selectionAnchor,let a=visible.firstIndex(where:{$0.id==anchor}),let b=visible.firstIndex(where:{$0.id==item.id}){
             selectedMedia.formUnion(visible[min(a,b)...max(a,b)].map(\.id))
@@ -6470,6 +6480,7 @@ struct PlayerView: View {
         let list=visible
         let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
         guard let first=chosen.first else{return}
+        lastLibraryAnchor=first.id
         let searching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         var context=chosen.count>1 ? chosen:list
         if searching && chosen.count==1{
@@ -8474,17 +8485,19 @@ struct PlayerView: View {
         VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
-            let available=max(1,geo.size.width-12)
+            let available=max(1,geo.size.width-20)
             let columns=max(1,Int((available+10)/158))
             let width=max(1,floor((available-CGFloat(columns-1)*10)/CGFloat(columns)))
             ScrollViewReader{proxy in
                 ScrollView{
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}
-                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}}
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:10),count:columns),spacing:10){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,8).padding(.vertical,4)
+                    }else{LazyVStack(spacing:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,8).padding(.vertical,4)}
                     if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0).ompThinScrollIndicator()
-                }.onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
+                }.onAppear{restoreLibraryAnchor(proxy)}
+                .onChange(of:visible.count){_ in restoreLibraryAnchor(proxy)}
+                .onChange(of:keyboardItemID){id in if let id{lastLibraryAnchor=id;var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
             }.frame(maxHeight:.infinity)
@@ -9017,7 +9030,13 @@ struct PlayerView: View {
                 }
                 return
             }
+            let savedSection=section,savedFilter=mediaFilter,savedFolder=folderFilter,savedExpanded=expandedPlayer
+            restoringSession=true
             state.restoreSession()
+            section=sections.contains(savedSection) ? savedSection:"home"
+            mediaFilter=savedFilter;folderFilter=savedFolder;expandedPlayer=savedExpanded && state.current != nil
+            await Task.yield()
+            restoringSession=false
             if installed,!defaultPromptShown,!state.slideshowRunning{
                 defaultPromptShown=true;defaultPrompt=true
             }
@@ -9129,6 +9148,7 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
+                state.saveProgress()
                 pipController.close()
                 if videoFullscreenFallback{leaveVideoFullscreen()}
                 if musicFullscreen{leaveMusicFullscreen()}
@@ -9173,7 +9193,7 @@ struct PlayerView: View {
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
             if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
         }
-        .onChange(of:state.current == nil){empty in if !empty{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
+        .onChange(of:state.current == nil){empty in if !empty && !restoringSession{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""}}
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
         .task { await restoreStartupContent() }
     }

@@ -262,6 +262,16 @@ sealed class Preferences {
  public Dictionary<string,MediaHabit> LocalHabits{get;set;}=new();
  public string LibrarySort{get;set;}="Name";
  public bool LibrarySortDescending{get;set;}
+ public bool Shuffle{get;set;}
+ public double Volume{get;set;}=80;
+ public string LastSection{get;set;}="Home";
+ public string LastMediaFilter{get;set;}="All media";
+ public string LastFolderFilter{get;set;}="";
+ public string LastLibraryAnchor{get;set;}="";
+ public bool LastExpandedPlayer{get;set;}
+ public bool GridMedia{get;set;}=true;
+ public bool LyricsShown{get;set;}=true;
+ public bool LyricsExpanded{get;set;}
  public Entry? StartupVideo{get;set;}
  public string SubtitleFont{get;set;}="Segoe UI";
  public int SubtitleSize{get;set;}=36;
@@ -284,7 +294,7 @@ sealed class Preferences {
  public bool LyricCentered{get;set;}
  public string LyricFontFamily{get;set;}="system";
  public Dictionary<string,SelectedLyric> SelectedLyrics{get;set;}=new();
- public RepeatMode RepeatMode{get;set;}=RepeatMode.Off; public string UiLanguage{get;set;}="en"; public string Theme{get;set;}="Graphite Purple"; public bool AutoRefresh{get;set;}=true; public bool ReopenLastFile{get;set;} public bool RestoreLastPosition{get;set;}=true; public Entry? LastSession{get;set;} public double LastSessionPosition{get;set;} public Dictionary<string,double> Resume{get;set;}=new(); public Dictionary<string,double> LyricOffsets{get;set;}=new(); public Dictionary<string,double> SubtitleOffsets{get;set;}=new(); public List<Entry> History{get;set;}=new(); public bool DefaultPromptShown{get;set;} public List<string>? Folders{get;set;} public List<string> HiddenFolders{get;set;}=new(); public HashSet<string> Favorites{get;set;}=new();public bool LyricSeek{get;set;}=true; public bool QuickControls{get;set;} public Dictionary<string,string[]> MetadataOverrides{get;set;}=new(); public Dictionary<string,string[]> ResolvedSongs{get;set;}=new(); public bool Online{get;set;} public string Language{get;set;}="vi";
+ public RepeatMode RepeatMode{get;set;}=RepeatMode.Off; public string UiLanguage{get;set;}="en"; public string Theme{get;set;}="Graphite Purple"; public bool AutoRefresh{get;set;}=true; public bool ReopenLastFile{get;set;}=true; public bool RestoreLastPosition{get;set;}=true; public Entry? LastSession{get;set;} public double LastSessionPosition{get;set;} public Dictionary<string,double> Resume{get;set;}=new(); public Dictionary<string,double> LyricOffsets{get;set;}=new(); public Dictionary<string,double> SubtitleOffsets{get;set;}=new(); public List<Entry> History{get;set;}=new(); public bool DefaultPromptShown{get;set;} public List<string>? Folders{get;set;} public List<string> HiddenFolders{get;set;}=new(); public HashSet<string> Favorites{get;set;}=new();public bool LyricSeek{get;set;}=true; public bool QuickControls{get;set;} public Dictionary<string,string[]> MetadataOverrides{get;set;}=new(); public Dictionary<string,string[]> ResolvedSongs{get;set;}=new(); public bool Online{get;set;} public string Language{get;set;}="vi";
  static string FileName=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","settings.json");
  public static Preferences Load(){try{return JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FileName))??new();}catch{return new();}}
  public void Save(){try{Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);File.WriteAllText(FileName,JsonSerializer.Serialize(this));}catch{}}
