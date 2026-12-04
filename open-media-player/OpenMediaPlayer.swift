@@ -6625,15 +6625,14 @@ struct PlayerView: View {
             prompt="""
             # TÌM KIẾM VÀ TẠO LỜI ĐỒNG BỘ LRC – OPEN MEDIA PLAYER
 
-            ## BẮT BUỘC: TỰ NGHE TỆP VÀ TỰ TRIỂN KHAI MODEL KHI CẦN
+            ## BẮT BUỘC: ƯU TIÊN PHỔ NHANH, CHỈ NÂNG CẤP KHI KHÔNG ĐỦ KHỚP
             
-            Nếu không tìm được LRC đúng bản thu, hoặc timeline có sẵn sai, hãy thực hiện lần lượt trong chính lượt này:
-            1. Mở và nghe trực tiếp tệp âm thanh/video đã đính kèm bằng Audio Understanding nếu có. Xác định từ/câu hát và thời điểm giọng bắt đầu, kiểm tra lại từng đoạn.
-            2. Nếu nghe trực tiếp không đủ chính xác, kiểm tra các model, thư viện, cache và công cụ ASR thực sự có trong môi trường thực thi hiện tại. Ưu tiên dùng lại model có sẵn, không tải trùng. Không mặc định rằng model trên máy người dùng có thể truy cập từ phiên cloud.
-            3. Nếu thiếu model và môi trường cho phép cài đặt/tải mạng, tôi yêu cầu bạn chủ động tải và cài từ nguồn chính thức/đáng tin cậy ngay trong môi trường thực thi của bạn, không bắt người dùng tự cài. Chọn Whisper/faster-whisper/whisper.cpp hoặc model ASR đa ngôn ngữ tương thích với CPU/GPU, RAM và ngôn ngữ thực tế; ưu tiên model nhỏ khả thi rồi nâng cấp khi cần. Dùng môi trường cô lập nếu phù hợp, không dùng sudo hay vượt quyền. Không gửi âm thanh cá nhân sang dịch vụ ngoài nếu chưa được phép.
-            4. Giải mã tệp gốc, nhận dạng từng đoạn với timestamp từ/câu nếu model hỗ trợ; nếu nhạc nền lấn giọng, thử tách vocal bằng model tương thích (ví dụ Demucs) khi khả thi rồi nhận dạng lại. Nếu đã có lời, dùng forced alignment hoặc đối chiếu transcript theo thứ tự để căn thời gian; giữ nguyên lời người dùng cung cấp và các đoạn lặp. Nếu chưa có lời, nhận dạng trực tiếp những gì thực sự nghe được trong phạm vi được phép, đánh dấu chỗ chưa chắc thay vì tự sáng tác.
-            5. Chạy model thật trên tệp, kiểm tra đầu ra và căn lại các câu lệch; không coi việc tải/cài model là đã nhận dạng. Chỉ dùng phổ, nhịp và tương đồng đoạn lặp để hỗ trợ mốc có bằng chứng, không suy diễn lời từ phổ hoặc dựa vào timeline cũ đã sai.
-            6. Nếu tải/cài hoặc chạy model bị chặn, thử lựa chọn nhẹ hơn hoặc khả năng nghe trực tiếp khác thực sự có sẵn. Chỉ khi tất cả cách khả thi thất bại mới xuất LRC theo đoạn có căn cứ hoặc TXT được phép; nêu ngắn gọn giới hạn cụ thể. Không tự tạo timestamp từng câu nếu không đủ bằng chứng. Báo tên model thực sự chạy, loại timestamp và phần chưa chắc chắn; ưu tiên trả ngay file UTF-8 và khối Copy, không báo cáo dài.
+            1. Tìm LRC đúng bản thu trước; kiểm tra phiên bản, thời lượng và các mốc đầu/giữa/cuối. Nếu đạt, xuất kết quả ngay.
+            2. Nếu chưa có LRC đúng, ưu tiên phân tích quang phổ âm thanh (FFT/STFT), nhịp, onset, khoảng nghỉ và đoạn lặp để căn lời TXT/LRC đã có với tệp gốc. Không tải model ở bước này. Kiểm tra mốc từng câu, các đoạn lặp và độ lệch tích lũy. Nếu có đủ bằng chứng cho timeline đáng tin cậy, xuất ngay, không chạy thêm ASR hoặc tách vocal.
+            3. CHỈ khi cách phổ không thành công, thiếu lời được phép xử lý, không xác định được câu hát tại mốc, hoặc độ khớp thấp/không thể xác minh, mới nâng cấp sang nghe trực tiếp bằng Audio Understanding, nhận dạng giọng hát (ASR) và forced alignment. Ưu tiên chỉ xử lý đoạn bị lệch; không chạy lại toàn bộ nếu không cần. Không dùng tỷ lệ khớp tự bịa làm điều kiện.
+            4. Nếu cần ASR, kiểm tra model, thư viện, cache thực sự có trong môi trường đang chạy; dùng lại model tương thích trước. Nếu thiếu và môi trường cho phép, tự tải/cài Whisper, faster-whisper, whisper.cpp hoặc ASR đa ngôn ngữ phù hợp từ nguồn chính thức/đáng tin cậy. Chọn model nhẹ trước, chỉ nâng cấp khi chưa đạt. Không yêu cầu người dùng cài, không giả định truy cập được máy cá nhân từ cloud, không dùng sudo hoặc vượt quyền; không gửi âm thanh cá nhân ra ngoài nếu chưa được phép.
+            5. Chạy model thật trên tệp, lấy timestamp từ/câu và đối chiếu lời có sẵn. Chỉ tách vocal bằng model tương thích (ví dụ Demucs) khi nhạc nền cản trở nhận dạng. Giữ nguyên lời người dùng cung cấp, thứ tự và các đoạn lặp; chỉ bổ sung lời thực sự nhận dạng được và được phép. Không suy ra từ ngữ từ phổ, không tái sử dụng timeline đã biết sai.
+            6. Nếu mọi lựa chọn khả thi đều thất bại, xuất LRC theo đoạn có bằng chứng hoặc TXT được phép, nêu ngắn gọn giới hạn. Không bịa mốc từng câu. Trả ngay file UTF-8 và khối Copy khi đủ dữ liệu; chỉ báo cáo ngắn phương pháp đã chạy, kết quả kiểm tra và phần chưa chắc chắn.
 
             ## BẮT BUỘC: LINK MỞ TRỰC TIẾP ĐỂ SAO CHÉP LỜI
 
@@ -6795,9 +6794,9 @@ struct PlayerView: View {
 
             ## BƯỚC 5. TẠO TIMELINE LỜI BÀI HÁT
 
-            Áp dụng các phương pháp theo thứ tự ưu tiên sau:
+            Ưu tiên LRC đúng bản thu, rồi phương pháp B (phổ); chỉ chuyển A/C (ASR/nghe trực tiếp) khi B không đạt. D/E là phương án cuối.
 
-            ### Phương pháp A – Đồng bộ chính xác từng câu
+            ### Phương pháp A – Đồng bộ nâng cao từng câu (chỉ khi phổ không đạt)
 
             Nếu môi trường hỗ trợ:
 
@@ -6810,9 +6809,9 @@ struct PlayerView: View {
 
             Đối chiếu lời được cung cấp với âm thanh để xác định mốc bắt đầu từng câu.
 
-            ### Phương pháp B – Đồng bộ tương đối bằng phổ âm thanh
+            ### Phương pháp B – Đồng bộ nhanh bằng phổ âm thanh (ưu tiên trước ASR)
 
-            Chỉ dùng phương pháp phổ sau khi đã thử nghe trực tiếp, dùng model sẵn có và tự triển khai ASR nếu môi trường cho phép; KHÔNG DỪNG chỉ vì thiếu model.
+            Ưu tiên phương pháp phổ trước ASR nếu chưa có LRC phù hợp; chỉ nâng cấp khi kết quả không đạt hoặc thiếu bằng chứng.
 
             Tiếp tục sử dụng spectrum, waveform, nhịp, phách, năng lượng, khoảng nghỉ và cấu trúc giai điệu để tạo timeline tương đối.
 
@@ -6948,7 +6947,7 @@ struct PlayerView: View {
             3. Chủ động chuyển nguồn khi gặp lỗi.
             4. Không yêu cầu lại dữ liệu người dùng đã cung cấp.
             5. Không dừng chỉ vì thiếu mô hình nhận dạng giọng hát, Python hoặc Code Execution; tận dụng khả năng nghe và hiểu âm thanh trực tiếp nếu có.
-            6. Ưu tiên nhận dạng giọng hát và forced alignment thực tế; chỉ dùng spectrum bổ trợ hoặc căn theo đoạn có bằng chứng.
+            6. Ưu tiên phổ nhanh nếu đủ căn cứ; chỉ nhận dạng giọng hát và forced alignment khi phổ không đạt.
             7. Càng chính xác càng tốt trong khả năng thực tế.
             8. Không bịa lời, mốc thời gian, nguồn hoặc kết quả phân tích.
             9. Không tuyên bố đã phân tích âm thanh khi chưa thực sự thực hiện.
@@ -6964,15 +6963,14 @@ struct PlayerView: View {
             prompt="""
             # FIND AND CREATE SYNCHRONIZED LYRICS (LRC) – OPEN MEDIA PLAYER
 
-            ## REQUIRED: LISTEN TO THE FILE AND PROVISION A MODEL IF NEEDED
+            ## REQUIRED: FAST SPECTRAL ALIGNMENT FIRST, ESCALATE ONLY IF NEEDED
             
-            If no matching LRC is found or the existing timeline is wrong, execute these fallbacks in this response:
-            1. Open and directly listen to the attached audio/video using native Audio Understanding when available. Identify actual words, vocal line starts and repeated sections; recheck the recording.
-            2. If native listening is insufficient, inspect installed ASR models, libraries, caches and tools in the current execution environment. Reuse compatible local models before downloading duplicates. Do not assume a cloud session can access models installed on the user's computer.
-            3. If a model is missing and network access and installation are permitted, proactively download and install a compatible model from trusted official sources in your own execution environment; do not require the user to install anything. Choose Whisper, faster-whisper, whisper.cpp or another multilingual ASR model suitable for the actual language, CPU/GPU and memory. Start with a feasible small model and upgrade if necessary. Use an isolated environment where appropriate; do not use sudo or bypass permissions. Do not send personal audio to external services without authorization.
-            4. Decode the actual recording and run timestamped speech/singing recognition. If accompaniment obscures vocals, try compatible vocal separation (e.g. Demucs) when feasible, then recognize again. Use forced alignment or ordered transcript matching for supplied lyrics; preserve the user's wording and repeated sections. Where lyrics are absent, transcribe what is actually audible only as permitted, marking uncertain portions rather than inventing words.
-            5. Actually run the model on the file and inspect the outputs; downloading or installing is not recognition. Use spectrum, rhythm and repeat similarity only as supporting timing evidence. Never infer words from spectrum alone or reuse a known incorrect timeline.
-            6. If model download, installation or inference is blocked, try a lighter compatible alternative or other available direct audio understanding. Only after feasible options fail, return evidence-based section LRC or permitted TXT and briefly state the actual blocker. Never fabricate line timestamps. Report the model actually executed, timestamp type and uncertain portions. Prioritize a UTF-8 file and copyable block over lengthy reporting.
+            1. Search for an exact-release LRC first; verify release, runtime and early/middle/late anchors. If satisfactory, deliver immediately.
+            2. If no matching LRC exists, prioritize fast audio-spectrum analysis (FFT/STFT), beats, onsets, pauses and repeat similarity to align available TXT/LRC lyrics to the recording. Do not download models at this stage. Check line anchors, repeated sections and accumulated drift. If evidence supports a reliable timeline, deliver immediately without additional ASR or vocal separation.
+            3. ONLY if spectral alignment fails, permitted lyrics are missing, words cannot be associated with timing anchors, or the match is weak/unverifiable, escalate to native Audio Understanding, ASR and forced alignment. Prefer processing only uncertain sections rather than the whole recording when feasible. Never invent confidence percentages as a decision criterion.
+            4. If ASR is needed, inspect actual installed models, libraries and caches in the current execution environment. Reuse compatible models first. If missing and permitted, download/install Whisper, faster-whisper, whisper.cpp or another suitable multilingual ASR model from trusted official sources. Start small and upgrade only if needed. Do not require the user to install anything, assume cloud access to their computer, use sudo or bypass permissions; do not send personal audio externally without authorization.
+            5. Actually execute inference on the file, obtain word/line timestamps and align supplied lyrics. Try compatible vocal separation (e.g. Demucs) only when accompaniment obstructs recognition. Preserve supplied wording, order and repeats; fill gaps only through actual recognition when permitted. Never infer words from spectrum alone or reuse a known incorrect timeline.
+            6. If all feasible options fail, deliver evidence-based section LRC or permitted TXT and briefly state the blocker. Never fabricate line timestamps. Prioritize a UTF-8 file and copyable block, with only a short report of actual methods, validation and uncertain portions.
 
             ## REQUIRED: DIRECT LINKS FOR COPYING LYRICS
 
@@ -7100,15 +7098,15 @@ struct PlayerView: View {
 
             ## STEP 5. BUILD THE LYRIC TIMELINE
 
-            Use the following methods in priority order:
+            Prioritize exact-release LRC, then Method B (spectrum); escalate to Methods A/C (ASR/direct listening) only if B is insufficient. D/E are final fallbacks.
 
-            ### Method A – Verified line-level alignment
+            ### Method A – Advanced line-level alignment (only if spectrum is insufficient)
 
             If supported, use native audio understanding, singing recognition, automatic speech recognition, forced alignment, word or line onset detection and vocal separation. Align supplied lyrics to actual vocal onsets.
 
-            ### Method B – Approximate synchronization from the audio spectrum
+            ### Method B – Fast spectral synchronization (before ASR)
 
-            Use spectrum only after attempting direct listening, existing models and self-provisioned ASR where permitted; DO NOT STOP merely because a model is missing.
+            Use spectral alignment before ASR when no matching LRC exists; escalate only when the result fails or lacks sufficient evidence.
 
             Use spectrum, waveform, beat, pulse, energy, pauses and melodic structure to estimate a usable timeline.
 
@@ -7214,7 +7212,7 @@ struct PlayerView: View {
             3. Continue to alternative sources when a source fails.
             4. Do not request information already supplied.
             5. Do not stop merely because singing recognition, Python or Code Execution is unavailable; use native audio understanding when supported.
-            6. Prefer actual vocal recognition and forced alignment; use spectrum only as supporting evidence or for grounded section-level timing.
+            6. Prefer fast spectral alignment when supported by evidence; escalate to vocal recognition and forced alignment only if insufficient.
             7. Aim for the best practically achievable accuracy.
             8. Do not invent lyrics, timestamps, sources or analysis.
             9. Never claim audio analysis that was not performed.
