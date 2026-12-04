@@ -8274,6 +8274,7 @@ struct PlayerView: View {
                     Text(row.title).font(.headline)
                     Text(row.artist+(row.album.isEmpty ? "":" · "+row.album)).font(.caption)
                     Text(time(row.duration)+" · "+I18n.text(row.hasTiming ? "Synced lyrics":"Plain lyrics")).font(.caption2)
+                        .foregroundStyle(row.hasTiming ? Color(red:0.0,green:0.76,blue:0.33):Color.primary)
                 }
                 Spacer()
                 if lyricSelectedID==row.id{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
