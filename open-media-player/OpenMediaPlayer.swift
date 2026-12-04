@@ -4346,17 +4346,17 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private weak var state:PlayerState?
     private weak var mainWindow:NSWindow?
     private var closing=false
-    private var bringMainForward=false
     private var onClose:(()->Void)?
     private var hoverTimer:Timer?
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
     var active:Bool{panel != nil}
     func open(state:PlayerState,window:NSWindow?,onClose:@escaping()->Void)->Bool{
-        guard panel==nil,let host=state.videoHost,let parent=host.superview,host.window != nil,
-              let screen=window?.screen ?? NSScreen.main else{return false}
+        guard panel==nil,!closing,!state.videoHostInPiP,let host=state.videoHost,let parent=host.superview,
+              let main=host.window,!(main is NSPanel),window==nil || window === main,
+              let screen=main.screen ?? NSScreen.main else{return false}
         self.parent=parent;self.host=host;self.onClose=onClose
-        self.state=state;self.mainWindow=window;closing=false;bringMainForward=false
+        self.state=state;self.mainWindow=main;closing=false
         state.debugEvent("PiP open")
         state.videoHostInPiP=true
         let size=state.player.videoSize
@@ -4370,6 +4370,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=true
         floating.contentAspectRatio=NSSize(width:aspect,height:1)
         floating.isReleasedWhenClosed=false;floating.hidesOnDeactivate=false;floating.isFloatingPanel=true
+        floating.isExcludedFromWindowsMenu=true;floating.becomesKeyOnlyIfNeeded=true
         floating.level = .floating;floating.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
         floating.minSize=NSSize(width:240,height:100);floating.backgroundColor = .clear
         floating.delegate=self
@@ -4402,43 +4403,52 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     }
     func close(returnToMain:Bool=false){
         guard let panel,!closing else{return}
-        bringMainForward=returnToMain
-        // Restore before the PiP NSWindow destroys its rendering surface.
-        finishClose(panel)
-        panel.close()
+        finishClose(panel,returnToMain:returnToMain,alreadyClosing:false)
     }
     func windowWillClose(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
-        finishClose(window)
+        finishClose(window,returnToMain:false,alreadyClosing:true)
     }
-    private func finishClose(_ window:NSPanel){
-        guard !closing else{return};closing=true
+    private func finishClose(_ window:NSPanel,returnToMain:Bool,alreadyClosing:Bool){
+        guard !closing,window === panel else{return}
+        closing=true
         hoverTimer?.invalidate();hoverTimer=nil
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
-        let owner=state,video=host,main=mainWindow
+        let owner=state,video=host
+        let originalMain=mainWindow
+        let originalParent=parent
+        let callback=onClose
+        // Clear ownership before any focus/window notification can re-enter.
+        window.delegate=nil;panel=nil;controls=nil;host=nil;parent=nil;state=nil;mainWindow=nil;onClose=nil
         owner?.debugEvent("PiP close")
         owner?.videoHostInPiP=false
+        callback?()
         if let video{
             if let container=owner?.mainVideoContainer{container.restoreHost()}
-            else if let parent{
+            else if let originalParent{
                 video.removeFromSuperview();video.translatesAutoresizingMaskIntoConstraints=true
-                video.frame=parent.bounds;video.autoresizingMask=[.width,.height];parent.addSubview(video)
+                video.frame=originalParent.bounds;video.autoresizingMask=[.width,.height];originalParent.addSubview(video)
             }
         }
-        if bringMainForward,let main{
-            if main.isMiniaturized{main.deminiaturize(nil)}
-            NSApp.activate(ignoringOtherApps:true);main.makeKeyAndOrderFront(nil)
-        }
-        controls=nil;window.delegate=nil;panel=nil;host=nil;parent=nil;state=nil;mainWindow=nil
-        let callback=onClose;onClose=nil;callback?()
-        if let owner,let video{
-            DispatchQueue.main.async{[weak owner,weak video] in
-                guard let owner,let video,!owner.videoHostInPiP,owner.videoHost === video else{return}
+        // Hide first and release the floating hosting view. Never activate the
+        // application with an orphaned PiP panel still acting as its key window.
+        window.orderOut(nil)
+        window.contentView=nil
+        if !alreadyClosing{window.close()}
+        DispatchQueue.main.async{[weak self,weak owner,weak video,weak originalMain] in
+            guard let self else{return}
+            defer{self.closing=false}
+            guard let owner,!owner.videoHostInPiP else{return}
+            if let video,owner.videoHost === video{
                 owner.mainVideoContainer?.restoreHost()
                 owner.reconnectVideoSurface(video,afterWindowMove:true)
             }
+            if returnToMain,let main=originalMain,NSApp.windows.contains(where:{$0 === main}),!(main is NSPanel){
+                if main.isMiniaturized{main.deminiaturize(nil)}
+                main.makeKeyAndOrderFront(nil)
+                if !NSApp.isActive{NSApp.activate(ignoringOtherApps:true)}
+            }
         }
-        closing=false
     }
 }
 
@@ -6499,7 +6509,7 @@ struct PlayerView: View {
     @OMPState private var pipAutomatic=false
     @OMPState private var pipClosedAt=Date.distantPast
     private func enterPiP(automatic:Bool=false){
-        guard isVideo,!state.casting,!pipActive,!contentFullscreen,state.videoHost?.window != nil else{return}
+        guard isVideo,!state.casting,!pipActive,!pipController.active,!state.videoHostInPiP,!contentFullscreen,state.videoHost?.window != nil else{return}
         cancelMediaSwipe()
         state.videoHost?.setViewportTransform(OMPViewportTransform())
         let started=pipController.open(state:state,window:playerHostWindow,onClose:{
@@ -6522,7 +6532,7 @@ struct PlayerView: View {
             guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
                   window.attachedSheet==nil,NSApp.modalWindow==nil,
                   !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor,
-                  !NSApp.isActive || (!window.isKeyWindow && NSApp.keyWindow != nil && NSApp.keyWindow?.sheetParent==nil) else{return}
+                  !NSApp.isActive || window.isMiniaturized else{return}
             enterPiP(automatic:true)
         }
     }
@@ -10552,7 +10562,13 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset()}
         .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in refreshLoginItem()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in
+            refreshLoginItem()
+            DispatchQueue.main.async{
+                if pipActive,let main=playerHostWindow,main.isVisible,!main.isMiniaturized,
+                   main.isKeyWindow || NSApp.keyWindow === main{pipController.close()}
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)){_ in
             arrowPlayback.cancel()
             if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false);musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false}
@@ -10575,7 +10591,7 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
-                if pipActive && pipAutomatic{pipController.close()}
+                if pipActive{pipController.close()}
                 if musicFullscreen{wakeMusicControls()}
                 applyAlwaysOnTop(window)
             }
@@ -10789,7 +10805,7 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     @NSApplicationDelegateAdaptor(OMPFileOpenDelegate.self) private var fileOpenDelegate
     @StateObject private var player = PlayerState()
     var body: some Scene {
-        WindowGroup(I18n.text("Open Media Player · Preview")) { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
+        Window(I18n.text("Open Media Player · Preview"),id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
             if ProcessInfo.processInfo.environment["CI"] == "true",let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
             }
