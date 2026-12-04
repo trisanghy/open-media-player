@@ -1,105 +1,107 @@
 <h1 align="center">Open Media Player</h1>
-<p align="center"><strong>Your music, movies and photos. One player, your way.</strong></p>
+<p align="center"><strong>Nghe nhạc, xem phim, thưởng thức ảnh — mọi nội dung trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC</p>
 
-<p align="center"><a href="README.md">🇬🇧 English</a> · <a href="README.vi.md">🇻🇳 Tiếng Việt</a></p>
+## 🌐 Languages / Ngôn ngữ
+
+[**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
 
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-demo)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Development preview](https://img.shields.io/badge/status-Preview-blue)](https://github.com/trisanghy/open-media-player/actions) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
 
-<p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Preview builds</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Report an issue</a> · <a href="https://trisanghy.github.io/">More Open Projects</a></p>
+<p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Bản thử nghiệm</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Báo lỗi</a> · <a href="https://trisanghy.github.io/">Các dự án khác</a></p>
 
-> **Development preview — no Stable release yet.** Features and verification coverage may differ between macOS and Windows.
+> **Đang phát triển — chưa có Stable.** Mac và Windows có thể khác nhau về tính năng và kết quả kiểm thử.
 
-## Try or install with one command
+## Mở hoặc cài đặt bằng một lệnh
 
-**macOS · Terminal — try the latest source**
+**macOS · Terminal — trải nghiệm mã nguồn mới nhất**
 
 ```bash
 /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
 ```
 
-**macOS · Terminal — install the latest source preview**
+**macOS · Terminal — cài bản thử nghiệm mới nhất vào máy**
 
 ```bash
 /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-demo/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
 ```
 
-The source launcher builds the current development HEAD, verifies the app signature and opens it. Try mode removes the temporary application on quit; install mode keeps it in `~/Applications`. Compatible Apple developer tools are required; the launcher can request their installation. It may need administrator or system confirmation. [Full setup and troubleshooting](open-media-player/LOCAL-BUILD.md).
+Script lấy HEAD mới nhất của nhánh phát triển, build, kiểm tra chữ ký ứng dụng và mở trình phát. Chế độ thử tự dọn ứng dụng tạm khi thoát; chế độ cài đặt giữ app trong `~/Applications`. Cần bộ công cụ phát triển tương thích của Apple; script hỗ trợ yêu cầu cài khi thiếu. Có thể cần xác nhận quyền hệ thống. [Hướng dẫn chi tiết](open-media-player/LOCAL-BUILD.md).
 
-**Windows x64 · CMD / PowerShell — open the verified preview download**
+**Windows x64 · CMD / PowerShell — mở trang tải bản thử nghiệm đã kiểm thử**
 
 ```bat
 powershell.exe -NoProfile -Command "Start-Process 'https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648'"
 ```
 
-Sign in to GitHub if prompted, download the ZIP, extract it and run OpenMediaPlayer.exe. This command opens the official artifact page; it is not an unattended installer. The preview contains its .NET runtime and VLC dependencies. [All preview runs](https://github.com/trisanghy/open-media-player/actions). No Stable installer is available.
+Đăng nhập GitHub nếu được yêu cầu, tải ZIP, giải nén và mở OpenMediaPlayer.exe. Lệnh mở trang tải chính thức, chưa phải trình cài tự động. ZIP đã đóng gói .NET runtime và thư viện VLC. [Các bản thử nghiệm](https://github.com/trisanghy/open-media-player/actions). Chưa có bộ cài Stable.
 
-## A player built around your own library
+## Một nơi dành cho thư viện media của bạn
 
-Open Media Player brings local media and authorized IPTV sources into one place. Instead of switching between a music app, video player and photo viewer, browse your library, start playback and return to your previous session. On Mac, SwiftUI and AppKit provide a native interface; Windows uses WPF. Both use libVLC for media playback.
+Thay vì mở nhiều phần mềm để nghe nhạc, xem phim và duyệt ảnh, bạn có thể quản lý các nội dung này trong Open Media Player, chuyển nhanh giữa các chế độ phát và tiếp tục phiên đang xem. Ứng dụng cũng hỗ trợ nguồn IPTV mà bạn có quyền truy cập. Giao diện Mac sử dụng SwiftUI/AppKit, Windows sử dụng WPF; cả hai dựa trên libVLC.
 
-<p align="center"><img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="880" alt="Actual Open Media Player macOS library window"></p>
+<p align="center"><img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="880" alt="Ảnh chụp thật thư viện Open Media Player trên Mac"></p>
 
-*Actual archived macOS CI screenshot, preview 0.9.211, before the repository migration. Not a screenshot of the current HEAD.*
+*Ảnh CI Mac lưu từ bản 0.9.211 trước khi tách repo; không phải ảnh của HEAD hiện tại.*
 
-## Explore the features
+## Tính năng nổi bật
 
-| Area | What it offers |
+| Nhóm tính năng | Trải nghiệm |
 |---|---|
-| Music | Local tracks, album artwork, lyrics, playlists, shuffle, repeat one/all and playback history. |
-| Video | Local files, compatible network media, subtitle search/import, fullscreen controls and aspect-ratio options. |
-| Photos | Browse images, slideshow, zoom, pan and rotation; gesture support differs by OS. |
-| IPTV | Import and manage authorized M3U/HLS sources; organize sources separately from local collections. No channels or subscriptions are supplied. |
-| Library | Scan folders, hide or show sources, refresh, favorites, sorting, multi-selection and accent-insensitive search. |
-| Playback | Seek, transport controls, resume options, media keys and sleep-timer options where supported. |
-| Personalization | Themes, typography, motion preferences and a choice of interface language. English and Vietnamese are enabled; other draft languages are not enabled. |
+| Nghe nhạc | Nhạc cục bộ, ảnh bìa, lời đồng bộ, playlist, phát ngẫu nhiên, lặp một bài hoặc toàn bộ và lịch sử phát. |
+| Xem video | Tệp cục bộ, nguồn mạng tương thích, tìm/nhập phụ đề, điều khiển toàn màn hình và tùy chỉnh tỷ lệ hình ảnh. |
+| Xem ảnh | Duyệt ảnh, trình chiếu, phóng to, di chuyển và xoay ảnh; thao tác cử chỉ tùy hệ điều hành. |
+| IPTV | Nhập và quản lý M3U/HLS hợp pháp, tách nguồn IPTV khỏi bộ sưu tập cục bộ. Ứng dụng không cung cấp kênh hoặc tài khoản thuê bao. |
+| Thư viện | Quét thư mục, ẩn/hiện nguồn, quét lại, yêu thích, sắp xếp, chọn nhiều tệp và tìm kiếm không dấu. |
+| Điều khiển phát | Tua, chuyển bài, tùy chọn khôi phục phiên, phím multimedia và hẹn giờ ở nơi hỗ trợ. |
+| Cá nhân hóa | Giao diện, kiểu chữ, hiệu ứng và ngôn ngữ; tiếng Anh và tiếng Việt đã bật, các bản dịch nháp khác chưa bật. |
 
-### Make music more immersive
+### Nghe nhạc theo cách bạn thích
 
-- Synchronized lyrics follow playback. Select a lyric to seek; adjust timing when the recording differs.
-- Customize the font, size, spacing, weight and alignment. On macOS the active line changes brightness without altering its layout.
-- Search for different lyric versions and artwork, import TXT/LRC/SRT, or export lyrics as TXT/LRC.
-- Copy the AI prompt, original audio and available lyric files together where supported. The receiving app determines which clipboard formats it accepts.
-- Audio-reactive spectrum styles, compact and fullscreen presentations; macOS fullscreen keeps lyrics above the spectrum and transport and hides the lyric scrollbar.
+- Lời tự cuộn theo bài đang phát; bấm vào câu để tua tới đoạn tương ứng, chỉnh độ lệch thời gian khi cần.
+- Tùy chỉnh font, cỡ chữ, độ đậm, căn lề và khoảng cách dòng. Trên Mac, câu đang hát chỉ thay đổi độ sáng, không làm chữ nhảy dòng.
+- Tìm lời theo nhiều phiên bản, tìm ảnh bìa, nhập TXT/LRC/SRT và xuất TXT/LRC.
+- Sao chép chung prompt AI, nhạc gốc và tệp lời hiện có ở nơi hỗ trợ. Khả năng dán phụ thuộc ứng dụng nhận clipboard.
+- Spectrum phản ứng với âm thanh, nhiều kiểu hiển thị; trên Mac toàn màn hình, lời nằm phía trên Spectrum và thanh điều khiển, thanh cuộn được ẩn.
 
-### Watch videos, browse photos and manage IPTV
+### Xem phim, duyệt ảnh và IPTV
 
-Switch between local files and authorized stream sources, choose subtitles, and use the player controls without leaving the media view. Fullscreen, picture-in-picture, Cast, AirPlay, touchpad gestures and photo transformations have platform-dependent implementations and still need device-level validation. Windows does not implement a native AirPlay sender.
+Mở video, chọn phụ đề, điều khiển phát ngay trên khung trình phát hoặc tổ chức các nguồn M3U/HLS hợp pháp. Toàn màn hình, PiP, Cast, AirPlay, cử chỉ trackpad và thao tác ảnh phụ thuộc nền tảng, cần kiểm thử thêm trên thiết bị thật. Windows chưa có cơ chế gửi AirPlay native.
 
-## macOS and Windows
+## Nền tảng hỗ trợ
 
 | | macOS | Windows |
 |---|---|---|
-| Architecture | Apple Silicon (ARM64) | x64 |
-| Interface | SwiftUI / AppKit | WPF / .NET 8 |
-| Playback engine | VLCKit / libVLC | LibVLCSharp / libVLC |
-| Preview format | Local source build; CI DMG validation and app archive | Self-contained ZIP |
-| In-app update | Source version selection and staged replacement | CI version picker, local ZIP validation and staging |
-| Status | Development preview | Development preview |
+| Kiến trúc | Apple Silicon (ARM64) | x64 |
+| Giao diện | SwiftUI / AppKit | WPF / .NET 8 |
+| Bộ phát | VLCKit / libVLC | LibVLCSharp / libVLC |
+| Bản thử nghiệm | Build từ nguồn; CI kiểm tra DMG và lưu gói app | ZIP độc lập |
+| Cập nhật trong app | Chọn phiên bản mã nguồn và thay thế sau kiểm tra | Chọn artifact CI, kiểm tra ZIP cục bộ và mở bản riêng |
+| Trạng thái | Preview | Preview |
 
-Intel Mac, 32-bit Windows and older Windows versions are not verified targets. Actual codec, stream, subtitle and receiver support depends on the media, backend and device. See the [cross-platform matrix](open-media-player/PARITY.md) for known differences.
+Mac Intel, Windows 32-bit và Windows đời cũ chưa được xác minh. Khả năng phát codec, luồng mạng, phụ đề và thiết bị Cast tùy thuộc nội dung và môi trường. [Đối chiếu tính năng Mac/Windows](open-media-player/PARITY.md).
 
-## Screenshots and test evidence
+## Ảnh giao diện và kiểm thử
 
-| Library — macOS | Playback — macOS |
+| Thư viện — Mac | Trình phát — Mac |
 |---|---|
-| <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="430" alt="Mac library screenshot"> | <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/playback-real.png" width="430" alt="Mac playback screenshot"> |
+| <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="430" alt="Ảnh thư viện Mac"> | <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/playback-real.png" width="430" alt="Ảnh phát video Mac"> |
 
-[Settings screenshot](open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/settings-real.png) · [Windows real screenshots and test logs](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) · [Mac CI screenshots and logs](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812976962)
+[Ảnh cài đặt](open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/settings-real.png) · [Ảnh thật và log Windows](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) · [Ảnh và log Mac](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812976962)
 
-The two inline screenshots are historical Mac images from 0.9.211. The linked Windows and Mac artifacts are from the first independent CI run, source `4434986`, which passed localization, Mac build/DMG/GUI, Windows playback smoke and parity checks. [Inspect the run](https://github.com/trisanghy/open-media-player/actions/runs/47273434295). These results do not certify subsequent commits or every interactive feature.
+Hai ảnh hiển thị là ảnh lịch sử Mac 0.9.211. Các artifact liên kết lấy từ lần CI đầu tiên của repo độc lập, mã nguồn `4434986`, đã đạt kiểm tra đa ngôn ngữ, build/DMG/GUI Mac, smoke playback Windows và parity gate. [Xem kết quả](https://github.com/trisanghy/open-media-player/actions/runs/47273434295). Không dùng kết quả này để khẳng định mọi commit mới hoặc toàn bộ chức năng đã đạt.
 
-## Downloads and verification
+## Tải xuống và xác minh
 
-| Platform | Preview |
+| Hệ điều hành | Bản thử nghiệm |
 |---|---|
-| Mac ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archived preview launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [Verified CI ZIP](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) · [Test evidence](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
-| Latest development status | [Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
+| Mac ARM64 | [Build từ nguồn](open-media-player/build-latest-mac.sh) · [Mở bản preview lưu trữ](open-media-player/run-latest-mac.sh) |
+| Windows x64 | [ZIP đã qua CI](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812361648) · [Bằng chứng kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
+| Tiến độ mới nhất | [GitHub Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
 
-GitHub artifacts expire and may require authentication. Check the source commit and available checksums before running a downloaded build. Archived Mac previews may lag the source HEAD. Do not bypass system-wide security settings to run an unsigned or untrusted build.
+Artifact có thời hạn lưu và có thể yêu cầu đăng nhập. Kiểm tra commit, checksum nếu có và nguồn tải trước khi mở. Bản Mac đã lưu có thể cũ hơn HEAD. Không tắt cơ chế bảo mật toàn hệ thống để chạy ứng dụng chưa xác minh.
 
-## Build from source
+## Build từ mã nguồn
 
 ```bash
 git clone -b experiment/open-media-player-demo https://github.com/trisanghy/open-media-player.git
@@ -107,12 +109,12 @@ cd open-media-player
 bash open-media-player/build.sh
 ```
 
-Mac: compatible Swift/Clang and macOS SDK. Windows: .NET 8 SDK and Windows build environment; follow the [CI workflow](.github/workflows/open-media-player.yml). For details see [Mac build instructions](open-media-player/LOCAL-BUILD.md) and [localization validation](open-media-player/localization/check.py).
+Mac cần Swift/Clang và SDK macOS tương thích. Windows cần .NET 8 SDK và môi trường build Windows; xem [workflow](.github/workflows/open-media-player.yml). [Hướng dẫn build Mac](open-media-player/LOCAL-BUILD.md) · [Kiểm tra bản dịch](open-media-player/localization/check.py).
 
-## Privacy, rights and support
+## Quyền riêng tư, bản quyền và hỗ trợ
 
-The local library and preferences are managed on the device. Online artwork, lyrics and subtitles use external providers when requested/enabled; search terms and media metadata may be transmitted. Only import streams and media you have permission to use. Never share private stream URLs, account credentials or personal media in issue logs.
+Thư viện cục bộ và tùy chọn được quản lý trên thiết bị. Khi bật hoặc yêu cầu tìm ảnh bìa, lời hay phụ đề trực tuyến, dịch vụ bên ngoài có thể nhận từ khóa và metadata. Chỉ sử dụng media và nguồn phát mà bạn có quyền truy cập. Không gửi URL riêng, tài khoản, token hay tệp media cá nhân vào issue công khai.
 
-Report problems with OS, architecture, app version, source SHA, reproduction steps and a screenshot or redacted log. [Open an issue](https://github.com/trisanghy/open-media-player/issues) · [Development rules](DEVELOPMENT.md) · [Third-party notices](open-media-player/THIRD_PARTY.md) · [Migration history](MIGRATION.md).
+Khi báo lỗi, ghi hệ điều hành, kiến trúc, phiên bản app, commit, các bước tái hiện và ảnh hoặc log đã loại thông tin riêng. [Báo lỗi](https://github.com/trisanghy/open-media-player/issues) · [Quy trình phát triển](DEVELOPMENT.md) · [Thư viện bên thứ ba](open-media-player/THIRD_PARTY.md) · [Nguồn gốc dự án](MIGRATION.md).
 
-Project source licensing and third-party redistribution review remain pending. No Stable release is published automatically.
+Giấy phép mã nguồn và điều kiện phân phối thư viện vẫn cần rà soát. Không tự động phát hành Stable.

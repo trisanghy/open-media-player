@@ -2,7 +2,9 @@
 <p align="center"><strong>Nghe nhạc, xem phim, thưởng thức ảnh — mọi nội dung trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC</p>
 
-<p align="center"><a href="README.md">🇬🇧 English</a> · <a href="README.vi.md">🇻🇳 Tiếng Việt</a></p>
+## 🌐 Languages / Ngôn ngữ
+
+[**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
 
 [![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-demo)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Development preview](https://img.shields.io/badge/status-Preview-blue)](https://github.com/trisanghy/open-media-player/actions) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
 
