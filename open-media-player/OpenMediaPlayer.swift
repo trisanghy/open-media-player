@@ -568,10 +568,12 @@ private struct OMPMediaThumbnail:View {
     @OMPState private var image:NSImage?
     @OMPState private var duration:Double?
     private static let cache:NSCache<NSString,NSImage>={
-        let c=NSCache<NSString,NSImage>();c.countLimit=1200;c.totalCostLimit=128*1024*1024;return c
+        let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
     }()
     @MainActor private static var activeLoads=0
-    @MainActor private static var loadingIDs=Set<String>()
+    @MainActor private static var pending:[String:Task<(NSImage?,Double?),Never>]=[:]
+    @MainActor private static var generations:[String:UUID]=[:]
+    @MainActor private static var backgroundLoads=0
     @MainActor private static var completedDurations:[String:Double]=[:]
     @MainActor private static var localMisses:[String:Double]=[:]
     @MainActor private static var coverStamps:[String:String]=[:]
@@ -622,47 +624,72 @@ private struct OMPMediaThumbnail:View {
         }
     }
     @MainActor static func invalidate(_ id:String){
+        generations[id]=UUID()
+        pending.removeValue(forKey:id)?.cancel()
         cache.removeObject(forKey:id as NSString);completedDurations.removeValue(forKey:id);localMisses.removeValue(forKey:id);coverStamps.removeValue(forKey:id)
     }
-    @MainActor static func prepare(_ item:MediaEntry,knownFacts:OMPCachedFile?=nil) async -> (NSImage?,Double?) {
+    // The lazy cell is only a subscriber. Once a decode starts, its bounded
+    // shared task owns the result, so scrolling away never discards completed work.
+    @MainActor static func prepare(_ item:MediaEntry,knownFacts:OMPCachedFile?=nil,background:Bool=false) async -> (NSImage?,Double?) {
         guard item.url.isFileURL else{return(nil,nil)}
+        let id=item.id
+        while !Task.isCancelled{
+            if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
+            if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+            if let task=pending[id]{return await task.value}
+            if background{
+                guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
+                // Idle indexing never occupies all of the visible-cell slots.
+                if pending[id] != nil{continue}
+            }
+            if activeLoads<4 && (!background || (backgroundLoads<1 && activeLoads<2)){
+                let generation=generations[id]
+                activeLoads+=1
+                if background{backgroundLoads+=1}
+                let task=Task(priority:background ? .utility:.userInitiated){ @MainActor in
+                    defer{
+                        activeLoads-=1
+                        if background{backgroundLoads-=1}
+                        if generations[id]==generation{pending.removeValue(forKey:id)}
+                    }
+                    return await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background)
+                }
+                pending[id]=task
+                return await task.value
+            }
+            try? await Task.sleep(nanoseconds:20_000_000)
+        }
+        return(nil,nil)
+    }
+    @MainActor private static func loadThumbnail(_ item:MediaEntry,knownFacts:OMPCachedFile?,generation:UUID?,background:Bool) async -> (NSImage?,Double?) {
         let id=item.id
         if item.kind == .music{await syncSavedCover(id)}
         if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
-        if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
-        guard await OMPScrollActivity.idle() else{return(nil,nil)}
-        while !Task.isCancelled{
-            guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
-            if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
-            if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
-            if activeLoads<2 && !loadingIDs.contains(id){break}
-            try? await Task.sleep(nanoseconds:50_000_000)
-        }
-        guard !Task.isCancelled else{return(nil,nil)}
-        activeLoads+=1;loadingIDs.insert(id)
-        defer{activeLoads-=1;loadingIDs.remove(id)}
-        let facts=await Task.detached(priority:.utility){knownFacts ?? OMPCachedFile.read(item)}.value
-        let disk=await Task.detached(priority:.utility){OMPThumbnailDisk.read(id,facts:facts)}.value
+        // Disk hits are deliberately not delayed by scroll-idle checks.
+        let priority:TaskPriority=background ? .utility:.userInitiated
+        let facts=await Task.detached(priority:priority){knownFacts ?? OMPCachedFile.read(item)}.value
+        let disk=await Task.detached(priority:priority){OMPThumbnailDisk.read(id,facts:facts)}.value
+        guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         var found=cached(id)
         var length=completedDurations[id]
         if let disk{
             length=disk.duration
-            if found==nil,let bytes=disk.jpeg,let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromData(bytes)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            if found==nil,let bytes=disk.jpeg,let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(bytes)}).value{found=NSImage(cgImage:cg,size:.zero)}
         }else if item.kind == .music {
             let url=item.url,cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
-            if found==nil,let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.musicFile(url,cachedURL)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            if found==nil,let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.musicFile(url,cachedURL)}).value{found=NSImage(cgImage:cg,size:.zero)}
             let asset=AVURLAsset(url:url)
             if found==nil{
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
                 for tag in tags where tag.commonKey == .commonKeyArtwork{
-                    if let data=try? await tag.load(.dataValue),let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromData(data)}).value{found=NSImage(cgImage:cg,size:.zero);break}
+                    if let data=try? await tag.load(.dataValue),let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(data)}).value{found=NSImage(cgImage:cg,size:.zero);break}
                 }
             }
             if length==nil{length=(try? await asset.load(.duration))?.seconds}
         }else{
             if found==nil,item.kind == .photos{
                 let url=item.url
-                if let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromFile(url)}).value{found=NSImage(cgImage:cg,size:.zero)}
+                if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromFile(url)}).value{found=NSImage(cgImage:cg,size:.zero)}
             }
             if found==nil,!Task.isCancelled{
                 let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
@@ -670,7 +697,7 @@ private struct OMPMediaThumbnail:View {
             }
             if item.kind == .video,length==nil{length=(try? await AVURLAsset(url:item.url).load(.duration))?.seconds}
         }
-        guard !Task.isCancelled,await OMPScrollActivity.idle() else{return(nil,nil)}
+        guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let latest=cached(id){found=latest}
         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
         if completedDurations.count>=30000{completedDurations.removeAll();localMisses.removeAll()}
@@ -679,17 +706,21 @@ private struct OMPMediaThumbnail:View {
         else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
         if disk==nil || (disk?.jpeg==nil && found != nil){
             let cg=found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
-            _=await Task.detached(priority:.utility){
+            // Persist after committing RAM state; the cell no longer waits for
+            // JPEG encoding or filesystem writes before showing its result.
+            Task.detached(priority:.utility){
                 let bytes:Data?
                 if let cg{
                     let data=NSMutableData()
                     if let destination=CGImageDestinationCreateWithData(data as CFMutableData,UTType.jpeg.identifier as CFString,1,nil){
-                        CGImageDestinationAddImage(destination,cg,[kCGImageDestinationLossyCompressionQuality:0.72] as CFDictionary)
+                        CGImageDestinationAddImage(destination,cg,[kCGImageDestinationLossyCompressionQuality:0.78] as CFDictionary)
                         bytes=CGImageDestinationFinalize(destination) ? data as Data:nil
                     }else{bytes=nil}
                 }else{bytes=nil}
+                // A changed file must never acquire an old thumbnail record.
+                guard OMPCachedFile.read(item)==facts else{return}
                 OMPThumbnailDisk.save(id,record:.init(facts:facts,duration:safeLength,jpeg:bytes,created:Date()))
-            }.value
+            }
         }
         return(found,safeLength)
     }
@@ -2688,7 +2719,7 @@ final class PlayerState: ObservableObject {
         warmupTask=Task { @MainActor [weak self] in
             for item in entries where item.kind == .music || item.kind == .video || item.kind == .photos {
                 guard !Task.isCancelled else{return}
-                _=await OMPMediaThumbnail.prepare(item,knownFacts:facts[item.id])
+                _=await OMPMediaThumbnail.prepare(item,knownFacts:facts[item.id],background:true)
                 try? await Task.sleep(nanoseconds:15_000_000)
             }
             if !Task.isCancelled{self?.warmupTask=nil}
@@ -6683,6 +6714,19 @@ struct PlayerView: View {
     @OMPState private var selectedMedia = Set<String>()
     @OMPState private var selectionAnchor: String?
     @AppStorage("media.view.gridView.v1") private var gridView = true
+    @AppStorage("media.view.fileDensity.v1") private var fileDensity = 1.0
+    private var safeFileDensity:Double{min(1.9,max(0.65,fileDensity.isFinite ? fileDensity:1))}
+    private func handleLibraryDensity(_ event:NSEvent)->Bool{
+        guard event.type == .magnify else{return false}
+        let delta=Double(event.magnification)
+        guard delta.isFinite else{return true}
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){fileDensity=min(1.9,max(0.65,safeFileDensity*max(0.5,1+delta)))}
+        return true
+    }
+    private var libraryDensityGesture:some View{
+        OMPViewportGestureProbe(enabled:true,handle:{event,_,_ in handleLibraryDensity(event)}).allowsHitTesting(false)
+    }
     @AppStorage("media.librarySort.v1") private var mediaSort = "Name"
     @AppStorage("media.librarySortDescending.v1") private var mediaSortDescending=false
     @OMPState private var keyboardItemID: String?
@@ -8997,17 +9041,19 @@ struct PlayerView: View {
     }
     private func mediaTile(_ item:MediaEntry,width:CGFloat)->some View {
         let selected=selectedMedia.contains(item.id)
+        let thumbHeight=max(54,min(300,width*0.75))
+        let tileHeight=thumbHeight+54
         return OMPLibraryHover{hovered in
         ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
                 VStack(alignment:.leading,spacing:6){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-12),height:112).clipShape(RoundedRectangle(cornerRadius:9))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-12),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:9))
                     Text(state.mediaDisplay(item)).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
                     Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }.padding(6).frame(width:width,height:166,alignment:.topLeading).contentShape(Rectangle()).clipped()
+                }.padding(6).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
             Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:34,height:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
-        }.frame(width:width,height:166)
+        }.frame(width:width,height:tileHeight)
             .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
             .clipped().help(item.name).id(item.id)
@@ -9019,7 +9065,7 @@ struct PlayerView: View {
         HStack(spacing:6){
             Button{openMediaSelection(item)}label:{
                 HStack(spacing:10){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:84,height:48).clipShape(RoundedRectangle(cornerRadius:6))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).clipShape(RoundedRectangle(cornerRadius:6))
                     VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
@@ -9032,7 +9078,7 @@ struct PlayerView: View {
         HStack(spacing:7){
             Button{managePlay(item)}label:{
                 HStack(spacing:10){
-                    Image(systemName:item.kind.icon).foregroundStyle(accent).frame(width:34,height:34).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                    Image(systemName:item.kind.icon).foregroundStyle(accent).frame(width:34*CGFloat(safeFileDensity),height:34*CGFloat(safeFileDensity)).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
                     VStack(alignment:.leading,spacing:3){
                         Text(state.mediaDisplay(item)).font(.system(size:13,weight:.medium)).lineLimit(1)
                         Text(item.group ?? (item.url.isFileURL ? item.url.deletingLastPathComponent().lastPathComponent:item.url.host ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -9084,6 +9130,7 @@ struct PlayerView: View {
                 }else{
                     ScrollViewReader{proxy in
                         ScrollView{LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item)}}.ompThinScrollIndicator()}
+                        .background(libraryDensityGesture)
                         .onChange(of:keyboardItemID){id in if let id{proxy.scrollTo(id,anchor:.center)}}
                     }
                 }
@@ -9102,7 +9149,7 @@ struct PlayerView: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
                     ScrollView{
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:180),spacing:10)],spacing:10){
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:180*CGFloat(safeFileDensity)),spacing:10)],spacing:10){
                             ForEach(collectionRows){list in
                                 Button{savedListID=list.id;sourceID="";clearMediaSelection()}label:{
                                     VStack(alignment:.leading,spacing:8){
@@ -9118,7 +9165,7 @@ struct PlayerView: View {
                                 }
                             }
                         }.ompThinScrollIndicator()
-                    }
+                    }.background(libraryDensityGesture)
                 }
             }
         }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
@@ -9180,7 +9227,7 @@ struct PlayerView: View {
                         iptvGroupHeader(folder,expanded:open)
                         if open{
                             if iptvGrid{
-                                LazyVGrid(columns:[GridItem(.adaptive(minimum:215),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:215*CGFloat(safeFileDensity)),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
                                     .padding(.leading,12)
                             }else{
                                 ForEach(folder.entries){item in managedRow(item).padding(.leading,12)}
@@ -9285,7 +9332,7 @@ struct PlayerView: View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }else{
-                iptvFolderBrowser
+                iptvFolderBrowser.background(libraryDensityGesture)
             }
         }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
             .onChange(of:state.streamImportRevision){_ in if isIPTVManager{sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}}
@@ -9312,7 +9359,7 @@ struct PlayerView: View {
             mediaToolbar
             GeometryReader{geo in
             let available=max(1,geo.size.width-32)
-            let columns=max(1,Int((available+10)/158))
+            let columns=max(1,Int((available+10)/(158*CGFloat(safeFileDensity))))
             let width=max(1,floor((available-CGFloat(columns-1)*10)/CGFloat(columns)))
             ScrollViewReader{proxy in
                 ScrollView{
@@ -9326,6 +9373,7 @@ struct PlayerView: View {
                 .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }.id(libraryScrollKey).frame(width:geo.size.width,height:geo.size.height).clipped()
+                .background(libraryDensityGesture)
             }.frame(maxHeight:.infinity)
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
     }
