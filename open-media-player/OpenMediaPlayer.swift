@@ -2822,6 +2822,16 @@ final class PlayerState: ObservableObject {
             seekFadeTimer=timer;RunLoop.main.add(timer,forMode:.common)
         }
     }
+    // Held navigation keys seek directly; do not restart the audio fade for
+    // every repeat, which would otherwise delay the actual video position.
+    func seekFromKeyboard(_ seconds:Double){
+        guard canSeek,seconds.isFinite else{return}
+        let target=max(0,min(duration,seconds))
+        cancelTrackTransition();cancelSeekFade()
+        audioSeekUntil=Date().addingTimeInterval(2);audioClockPosition=target;audioClockChanged=Date()
+        seekTarget=target;seekDeadline=Date().addingTimeInterval(2);elapsed=target
+        commitSeek(target)
+    }
     func seekLyric(_ index:Int){
         guard lyrics.indices.contains(index) else{return}
         seek(lyrics[index].seconds-lyricOffset)
@@ -3585,15 +3595,21 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
                   window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
             // or temporarily leave the main player without key-window status.
-            let playbackEscape=event.type == .keyDown && (c.fullscreen || c.playbackVisible) && event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
-            if playbackEscape {
+            let plain=event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty
+            let arrow=[UInt16(123),124,125,126].contains(event.keyCode)
+            let playerNavigation=(c.fullscreen || c.playbackVisible) && plain && (arrow || event.keyCode==53)
+            if playerNavigation || (event.type == .keyUp && c.heldArrows.contains(event.keyCode)){
                 guard event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))) else{return event}
-                return c.handler?(event) == true ? nil : event
+                if event.type == .keyUp{
+                    guard c.heldArrows.remove(event.keyCode) != nil else{return event}
+                }
+                let consumed=c.handler?(event)==true
+                if event.type == .keyDown && consumed && arrow{c.heldArrows.insert(event.keyCode)}
+                return consumed ? nil : event
             }
             guard event.window === window,window.isKeyWindow else{return event}
             if event.type == .keyUp{
                 guard c.heldArrows.remove(event.keyCode) != nil else{return event}
-                if window.firstResponder is NSTextView || window.firstResponder is NSTextField{return event}
                 return c.handler?(event) == true ? nil : event
             }
             if window.firstResponder is NSTextView || window.firstResponder is NSTextField { return event }
@@ -7001,26 +7017,42 @@ struct PlayerView: View {
             let direction:Int
             let started:Double
             var repeated=false
-            var lastSeek=0.0
         }
         var presses:[UInt16:Press]=[:]
+        var timers:[UInt16:Timer]=[:]
+        func release(_ code:UInt16)->Press?{
+            timers.removeValue(forKey:code)?.invalidate()
+            return presses.removeValue(forKey:code)
+        }
+        func cancel(){
+            timers.values.forEach{$0.invalidate()};timers.removeAll();presses.removeAll()
+        }
+        deinit{timers.values.forEach{$0.invalidate()}}
     }
     @OMPState private var arrowPlayback=ArrowPlaybackSession()
     private func seekFromArrow(_ direction:Int){
         guard state.canSeek else{return}
-        state.seek(state.elapsed+Double(direction)*5)
+        state.seekFromKeyboard(state.elapsed+Double(direction)*5)
     }
     private func handlePlaybackArrow(_ event:NSEvent,direction:Int)->Bool{
         guard let item=state.current,!browsing else{return false}
-        let now=ProcessInfo.processInfo.systemUptime
-        if !event.isARepeat{
-            arrowPlayback.presses[event.keyCode] = .init(mediaID:item.id,direction:direction,started:now)
-        }else if var press=arrowPlayback.presses[event.keyCode]{
-            guard press.mediaID==item.id else{arrowPlayback.presses.removeValue(forKey:event.keyCode);return true}
-            press.repeated=true
-            if now-press.lastSeek>=0.16{press.lastSeek=now;seekFromArrow(direction)}
-            arrowPlayback.presses[event.keyCode]=press
+        if event.isARepeat{return true}
+        let code=event.keyCode,session=arrowPlayback
+        _=session.release(code)
+        session.presses[code] = .init(mediaID:item.id,direction:direction,started:ProcessInfo.processInfo.systemUptime)
+        // Use our own hold timer, independent of macOS keyboard repeat settings.
+        let timer=Timer(timeInterval:0.20,repeats:true){[weak session] timer in
+            guard let session,var press=session.presses[code] else{timer.invalidate();return}
+            guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
+                  !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{
+                _=session.release(code);return
+            }
+            press.repeated=true;session.presses[code]=press
+            seekFromArrow(press.direction)
         }
+        timer.fireDate=Date().addingTimeInterval(0.35)
+        session.timers[code]=timer
+        RunLoop.main.add(timer,forMode:.common)
         return true
     }
     // Escape works even when the search field owns keyboard focus.
@@ -7028,20 +7060,20 @@ struct PlayerView: View {
     private func navigateEscape()->Bool{
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult,!showSpectrumPicker,!showCastPicker,!showIPTVFolders,!showSleepTimer,!showVideoSizing,!showTransportCC,!showTransportOptions,!showPhotoMusicPicker else{return false}
         if exitFullscreenWithEscape(){
-            arrowPlayback.presses.removeAll()
+            arrowPlayback.cancel()
             return true
         }
         guard !browsing,state.current != nil else{return false}
-        arrowPlayback.presses.removeAll()
+        arrowPlayback.cancel()
         returnToLibrary()
         return true
     }
     private func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
-            guard let press=arrowPlayback.presses.removeValue(forKey:event.keyCode) else{return false}
+            guard let press=arrowPlayback.release(event.keyCode) else{return false}
             guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
             if !press.repeated{
-                if ProcessInfo.processInfo.systemUptime-press.started>=0.40{seekFromArrow(press.direction)}
+                if ProcessInfo.processInfo.systemUptime-press.started>=0.35{seekFromArrow(press.direction)}
                 else if press.direction<0{state.previous()}else{state.next()}
             }
             return true
@@ -7076,10 +7108,17 @@ struct PlayerView: View {
         }
         guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
         let bindings=OMPKeyBinding.decode(shortcutData)
-        if event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty,[UInt16(123),124].contains(event.keyCode){
-            let direction=event.keyCode==123 ? -1:1
-            let action:OMPKeyAction=direction<0 ? .back:.forward
-            if bindings[action.rawValue]?.matches(event)==true,handlePlaybackArrow(event,direction:direction){return true}
+        // Physical arrows are always player controls when viewing media.
+        // Custom shortcuts remain available for all other key combinations.
+        if !browsing,state.current != nil,event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{
+            if videoFullscreen{wakeFullscreen()};if musicFullscreen{wakeMusicControls()}
+            switch event.keyCode{
+            case 123:return handlePlaybackArrow(event,direction:-1)
+            case 124:return handlePlaybackArrow(event,direction:1)
+            case 125:state.volume=max(0,state.volume-0.05);return true
+            case 126:state.volume=min(1,state.volume+0.05);return true
+            default:break
+            }
         }
         if let action=OMPKeyAction.allCases.first(where:{bindings[$0.rawValue]?.matches(event)==true}){
             if event.isARepeat && !action.repeats{return true}
@@ -9713,11 +9752,13 @@ struct PlayerView: View {
         .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in refreshLoginItem()}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)){_ in
+            arrowPlayback.cancel()
             if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false);musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false}
             maybeAutoPiP()
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
+                arrowPlayback.cancel()
                 if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false)}
                 maybeAutoPiP()
             }
@@ -9761,6 +9802,10 @@ struct PlayerView: View {
             }
         }
         .onChange(of:browsing){isBrowsing in
+            arrowPlayback.cancel()
+            if !isBrowsing,let window=playerHostWindow,window.firstResponder is NSTextView || window.firstResponder is NSTextField{
+                window.makeFirstResponder(nil)
+            }
             if isVideo{cancelMediaSwipe()}
             guard !isBrowsing,isVideo,!state.videoHostInPiP else{return}
             DispatchQueue.main.async{
@@ -9772,7 +9817,7 @@ struct PlayerView: View {
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
-        .onChange(of:state.current?.id){id in if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+        .onChange(of:state.current?.id){id in arrowPlayback.cancel();if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
