@@ -30,6 +30,13 @@ static class Program {
   var root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());Directory.CreateDirectory(root);
   try{foreach(var f in new[]{"a.mkv","b.mp3","c.jpg","d.m3u","ignore.txt"})File.WriteAllText(Path.Combine(root,f),"");
    if(Library.Scan(new[]{root,root}).Count!=4)throw new Exception("Scanner");
+    var externalSelection=Library.ExternalFiles(new[]{Path.Combine(root,"c.jpg"),Path.Combine(root,"ignore.txt"),Path.Combine(root,"c.jpg")});
+    if(externalSelection.Count!=1||externalSelection[0].Name!="c.jpg")throw new Exception("External selection order and deduplication");
+    var externalNested=Directory.CreateDirectory(Path.Combine(root,"nested"));File.WriteAllText(Path.Combine(externalNested.FullName,"hidden-video.mp4"),"");
+    var externalSiblings=Library.ExternalSiblings(externalSelection);
+    if(!externalSiblings.Select(e=>e.Name).SequenceEqual(new[]{"a.mkv","b.mp3","c.jpg"}))throw new Exception("External folder: immediate media only");
+    if(Library.ExternalSiblings(Library.ExternalFiles(new[]{Path.Combine(root,"d.m3u")})).Count!=0)throw new Exception("No implicit playlist import");
+    Directory.Delete(externalNested.FullName,true);
    var playlist=Library.Parse("#EXTM3U\n#EXTINF:-1 group-title=\"News\",VTV\nhttps://example.com/live\nhttps://example.com/live\na.mkv",new Uri(Path.Combine(root,"d.m3u")));
    if(playlist.Count!=2||playlist[0].Group!="News"||!playlist[1].Uri.IsFile)throw new Exception("M3U");
    if(!Library.Hls("#EXTM3U\n#EXT-X-TARGETDURATION:6"))throw new Exception("HLS");
@@ -259,7 +266,7 @@ sealed class MainWindow:Window {
   SourceInitialized+=(_,_)=>{if(PresentationSource.FromVisual(this) is HwndSource source)source.AddHook(MediaWindowMessage);};
   Deactivated+=(_,_)=>{if(prefs.AutoPiP&&castName.Length==0&&IsLoaded&&IsVisible&&!videoFocus&&currentMode=="video"&&player.IsPlaying&&pipWindow==null&&DateTime.UtcNow>=pipCooldown&&Application.Current.Windows.OfType<Window>().Count(x=>x.IsVisible)==1)Dispatcher.BeginInvoke(new Action(()=>{if(!IsActive&&!closing&&pipWindow==null)OpenPiP(true);}));};
   Activated+=(_,_)=>{if(pipAutomatic&&pipWindow!=null)ClosePiP();};
-  Loaded+=(_,_)=>{if(Environment.GetEnvironmentVariable("CI")!="true"){if(prefs.Folders==null){prefs.Folders=DefaultFolders();prefs.Save();}_=RestoreLibraryIndex();if(args.Length>0)_=AddFiles(args.Where(File.Exists).ToArray());else {RestoreSession();RestoreLibraryView();}if(!prefs.DefaultPromptShown&&!IsTemporaryPreview()){prefs.DefaultPromptShown=true;prefs.Save();AskDefault();}}else if(Environment.GetEnvironmentVariable("MEDIA_SMOKE_FILE") is string fixture){
+  Loaded+=(_,_)=>{if(Environment.GetEnvironmentVariable("CI")!="true"){if(prefs.Folders==null){prefs.Folders=DefaultFolders();prefs.Save();}_=RestoreLibraryIndex();if(args.Length>0)_=OpenExternalFiles(args);else {RestoreSession();RestoreLibraryView();}if(!prefs.DefaultPromptShown&&!IsTemporaryPreview()){prefs.DefaultPromptShown=true;prefs.Save();AskDefault();}}else if(Environment.GetEnvironmentVariable("MEDIA_SMOKE_FILE") is string fixture){
    if(Environment.GetEnvironmentVariable("OMP_LAYOUT_REPORT") is string layoutPath){
     if(Environment.GetEnvironmentVariable("OMP_LIBRARY_FIXTURE") is string folder){library.AddRange(Library.Scan(new[]{folder}));Render();}
     Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(async ()=>{try{
@@ -1129,7 +1136,7 @@ sealed class MainWindow:Window {
   if(showingTrackList)RenderTrackList();
   foreach(var pair in navButtons)pair.Value.Background=pair.Key==section?selectionAccent:Brushes.Transparent;
   foreach(var pair in filters)pair.Value.Background=pair.Key==mediaFilter?accent:softAccent;
-  IEnumerable<Entry> visible=section switch{"Now playing" when current!=null=>queue,"Recently played"=>history,"Favorites"=>library.Concat(queue).Where(x=>prefs.Favorites.Contains(x.Location)),"IPTV / Streams"=>EnabledSources().SelectMany(s=>s.Entries).Concat(library.Where(x=>x.Kind=="IPTV / Streams"&&x.Uri.IsFile&&sourceScope.Length==0&&folderFilter.Length==0&& !prefs.StreamSources.Any(s=>s.Entries.Any(e=>e.Location==x.Location)))),"Playlists"=>library.Concat(queue).Where(x=>x.Kind==section),_=>library.Concat(queue).Concat(EnabledSources().SelectMany(s=>s.Entries)).Where(e=>e.Kind!="IPTV / Streams"||SourceAccepted(e))};
+  IEnumerable<Entry> visible=section switch{"Now playing" when current!=null=>externalFolderEntries.Any(e=>e.Location==current.Location)?externalFolderEntries:queue,"Recently played"=>history,"Favorites"=>library.Concat(queue).Where(x=>prefs.Favorites.Contains(x.Location)),"IPTV / Streams"=>EnabledSources().SelectMany(s=>s.Entries).Concat(library.Where(x=>x.Kind=="IPTV / Streams"&&x.Uri.IsFile&&sourceScope.Length==0&&folderFilter.Length==0&& !prefs.StreamSources.Any(s=>s.Entries.Any(e=>e.Location==x.Location)))),"Playlists"=>library.Concat(queue).Where(x=>x.Kind==section),_=>library.Concat(queue).Concat(EnabledSources().SelectMany(s=>s.Entries)).Where(e=>e.Kind!="IPTV / Streams"||SourceAccepted(e))};
   var ranks=new Dictionary<string,int>();var query=search.Text;
   var filtered=visible.DistinctBy(x=>x.Location).Where(x=>{
    if(!(mediaFilter=="All media"||x.Kind==mediaFilter)||!MediaVisible(x)||!InsideFolder(x))return false;
@@ -1269,8 +1276,25 @@ sealed class MainWindow:Window {
   buttons.Children.Add(B("Remove source",()=>{if(importingStream||SelectedSource() is not StreamSource source)return;if(MessageBox.Show(dialog,I18n.T("Remove the saved source and its exclusive channels. Original files are not deleted."),I18n.T("Remove source?"),MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;prefs.StreamSources.Remove(source);prefs.DisabledStreamSources.Remove(source.Location);prefs.DisabledStreamGroups.Remove(source.Location);prefs.DisabledStreamChannels.Remove(source.Location);if(sourceScope==source.Location)sourceScope="";RemoveOrphanedStreams(source.Entries.Select(e=>e.Location));prefs.Save();Render();Fill();}));
   Fill();dialog.ShowDialog();
  }
+ List<Entry> externalFolderEntries=new();
+ long externalFolderRevision;
+ void ClearExternalFolder(){externalFolderRevision++;externalFolderEntries.Clear();}
+ async Task OpenExternalFiles(string[] paths){
+  var selected=Library.ExternalFiles(paths);
+  if(selected.Count==0)return;
+  ClearExternalFolder();
+  if(selected[0].Kind=="Playlists"){await AddFiles(selected.Select(e=>e.Uri.LocalPath).ToArray());return;}
+  StopSlideshow();search.Clear();
+  selected=selected.Where(e=>e.Kind!="Playlists").ToList();
+  var first=selected[0];var revision=externalFolderRevision;
+  externalFolderEntries=selected;
+  SetPlaybackList(selected,first);Enqueue(selected);Play(first);
+  var rows=await Task.Run(()=>Library.ExternalSiblings(selected));
+  if(closing||revision!=externalFolderRevision||current is not Entry active||!externalFolderEntries.Any(e=>e.Location==active.Location)||rows.Count==0)return;
+  externalFolderEntries=rows;SetPlaybackList(rows,active);Enqueue(rows);
+ }
  void OpenFiles(){var p=new OpenFileDialog{Multiselect=true,Filter=I18n.T("All media")+"|*.*"};if(p.ShowDialog()==true)_=AddFiles(p.FileNames);}
- async Task AddFiles(string[] paths){var result=new List<Entry>();try{foreach(var path in paths){var u=new Uri(Path.GetFullPath(path));if(Entry.KindOf(u)=="Playlists"){await ImportStream(u,true);}else result.Add(Entry.From(u));}if(result.Count>0){Enqueue(result);SetPlaybackList(result,result[0]);if(result.Count==1&&paths.Length==1)explicitPlaybackList=false;Play(result[0]);}}catch(Exception e){status.Text=e.Message;}}
+ async Task AddFiles(string[] paths){ClearExternalFolder();var result=new List<Entry>();try{foreach(var path in paths){var u=new Uri(Path.GetFullPath(path));if(Entry.KindOf(u)=="Playlists"){await ImportStream(u,true);}else result.Add(Entry.From(u));}if(result.Count>0){Enqueue(result);SetPlaybackList(result,result[0]);if(result.Count==1&&paths.Length==1)explicitPlaybackList=false;Play(result[0]);}}catch(Exception e){status.Text=e.Message;}}
  async Task Select(Entry e){if(e.Kind=="Playlists"&&e.Uri.IsFile){await AddFiles(new[]{e.Uri.LocalPath});return;}SetPlaybackList(entries.Items.OfType<ListBoxItem>().Select(x=>x.Tag).OfType<Entry>(),e);Enqueue(new[]{e});Play(e);}
  async void OpenUrl(){var box=new TextBox{MinWidth=420};if(!Dialog("Open URL / M3U",box))return;if(!Uri.TryCreate(box.Text.Trim(),UriKind.Absolute,out var u)||!Library.Network(u)){status.Text=I18n.T("Invalid stream URL");return;}await ImportStream(u,true);}
  // Stop and detach the previous native media before releasing our reference.
@@ -1280,7 +1304,7 @@ sealed class MainWindow:Window {
   player.Media=null;
   var previous=media;media=null;previous?.Dispose();
  }
- void Play(Entry e){CancelTrackTransition();PlayNow(e);}
+ void Play(Entry e){if(externalFolderEntries.Count>0&&!externalFolderEntries.Any(x=>x.Location==e.Location))ClearExternalFolder();CancelTrackTransition();PlayNow(e);}
  void PlayNow(Entry e,double? sessionPosition=null,bool pauseOnOpen=false){DebugEvent("load "+e.Kind);if(SkipMissingLocal(e))return;if(e.Kind=="Playlists"&&e.Uri.IsFile){_=ImportStream(e.Uri,true);return;}if(e.Kind=="IPTV / Streams"&&!SourceAccepted(e)){if(prefs.StreamSources.Any(s=>s.Entries.Any(x=>x.Location==e.Location))){status.Text=I18n.T("Enable / disable source");return;}_=ImportStream(e.Uri,true);return;}if(castName.Length>0&&((e.Kind=="Photos")!=(castPhotoPlayer!=null)))DisconnectCast(false);CancelSwipe();Interlocked.Increment(ref playbackGeneration);endHandled=false;observedPlayback=false;userPausedPlayback=false;audioClockPosition=0;audioClockChanged=DateTime.UtcNow;audioSeekUntil=DateTime.MinValue;lastPlayingPosition=0;lastPlayingLength=0;autoSubtitleAttempted=false;localSubtitleLoaded=false;originalSubtitle=null;onlineSubtitleResults.Clear();CancelSeekFade();section="Now playing";sourceScope="";expandedPlayer=true;mediaFilter="All media";folderFilter="";chosenIds.Clear();SaveProgress();startupPausePending=pauseOnOpen&&e.Kind!="Photos";startupPauseIssued=false;lastSaved=DateTime.MinValue;pendingResume=e.Kind=="Photos"?null:sessionPosition??(prefs.RestoreLastPosition&&e.Kind=="Videos"&&e.Uri.IsFile&&prefs.Resume.TryGetValue(e.Location,out var position)?(double?)position:null);enrichment?.Cancel();subtitles?.Cancel();ReleasePlaybackMedia();current=e;spectrumReader.Open(e.Kind=="Music"&&e.Uri.IsFile?e.Uri.LocalPath:null);ResetPhotoView();ResetVideoView();if(Environment.GetEnvironmentVariable("CI")!="true"&&e.Uri.IsFile){prefs.LastSession=e;prefs.LastSessionPosition=pendingResume??0;}history.RemoveAll(x=>x.Location==e.Location);history.Insert(0,e);NoteHabit(e);if(Environment.GetEnvironmentVariable("CI")!="true"&&e.Uri.IsFile){prefs.History.RemoveAll(x=>x.Location==e.Location);prefs.History.Insert(0,e);prefs.History=prefs.History.Take(200).ToList();prefs.Save();}pendingSeek=null;SetLyrics(new());lastLyric=-1;RestoreTiming(e);cover.Source=(e.Kind=="Music"?SongArtwork.Load(e.Location):null)??MediaThumbnail.Cached(e);image.Source=null;var edited=SavedSong(e);headline.Text=edited!=null&&edited.Length>0?edited[0]:Path.GetFileNameWithoutExtension(e.Name);artistLabel.Text=edited!=null&&edited.Length>1?edited[1]:" ";Render();if(e.Kind=="Photos"){Mode("photo");try{image.Source=Bitmap(File.ReadAllBytes(e.Uri.LocalPath));status.Text=I18n.T("Photo");if(castPhotoPlayer!=null)SendCastPhoto();}catch(Exception ex){status.Text=ex.Message;}return;}Mode(e.Kind=="Music"?"music":"video");media=new Media(engine,e.Uri);status.Text=I18n.T("Opening ")+e.Name;
   if(e.Kind=="Music"||castName.Length>0){ApplyVolume();player.Play(media);ApplyVolume();}
   else{
