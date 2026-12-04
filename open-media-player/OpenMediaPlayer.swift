@@ -10117,7 +10117,7 @@ struct PlayerView: View {
                         Button(I18n.text("Remove startup video")){state.setStartupVideo(nil)}
                     }.padding(.vertical,8)
                 }
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+            }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
         case "slideshow":
             Text(I18n.text("Slideshow")).font(.title2.bold())
             VStack(alignment:.leading,spacing:10){
@@ -10274,6 +10274,7 @@ struct PlayerView: View {
             }.padding(18)
             Divider()
             HStack(spacing:0){
+                ScrollView{
                 VStack(alignment:.leading,spacing:5){
                     settingsNav("general","General","slider.horizontal.3")
                     settingsNav("appearance","Appearance","paintpalette")
@@ -10284,15 +10285,15 @@ struct PlayerView: View {
                     settingsNav("subtitles","Subtitles","captions.bubble")
                     settingsNav("updates","Updates","arrow.triangle.2.circlepath")
                     settingsNav("debug","Debug","ladybug")
-                    Spacer()
-                }.padding(12).frame(width:190).background(panel.opacity(0.55))
+                }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(width:206).background(panel.opacity(0.55))
                 Divider()
                 ScrollView{
                     VStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
-                        .padding(22).frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(26).frame(maxWidth:.infinity,alignment:.leading)
                 }
             }
-        }.frame(width:720,height:450).background(dark)
+        }.frame(width:760,height:500).background(dark)
     }
 
     private func pickSubtitleFile() {
