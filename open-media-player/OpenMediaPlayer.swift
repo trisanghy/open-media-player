@@ -1652,6 +1652,40 @@ final class PlayerState: ObservableObject {
     private var smokeTicks = 0
     private var playbackGeneration = UUID()
     private var pendingVideo = false
+    private var videoPendingSince:Date?
+    private var videoRecoveryAttempts=0
+    @Published private(set) var videoStartupFailed=false
+    private var videoSurfaceVisible:Bool{
+        let view:NSView?=useFrameOutput ? frameOutput:nativeDrawable
+        guard let view,let window=view.window else{return false}
+        return window.isVisible && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
+    }
+    private func queueVideoStart(){
+        pendingVideo=true;videoPendingSince=Date()
+        videoOutputDeadline=Date().addingTimeInterval(8)
+        startVideoIfReady()
+    }
+    private func recoverLocalVideo(_ item:MediaEntry){
+        guard !casting,!userPausedPlayback else{return}
+        guard videoRecoveryAttempts<2 else{
+            pendingVideo=false;videoPendingSince=nil;videoOutputDeadline=nil
+            videoStartupFailed=true;playing=false
+            endObserver.invalidate();player.stop()
+            NSLog("OMP video startup failed after bounded recovery: %@",String(describing:player.state))
+            return
+        }
+        videoRecoveryAttempts+=1
+        let position=max(elapsed,pendingResume ?? 0,videoOutputRetryPosition ?? 0)
+        NSLog("OMP video recovery attempt %d; pending=%@ state=%@ surface=%@",videoRecoveryAttempts,String(pendingVideo),String(describing:player.state),String(videoSurfaceVisible))
+        cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
+        player.stop();frameOutput.detach(player);player.drawable=nil
+        // Alternate output modes. The second attempt retries the software decoder.
+        softwareDecode = !useFrameOutput || videoRecoveryAttempts==2
+        useFrameOutput=softwareDecode && frameOutput.attach(player)
+        if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
+        player.media=makeMedia(item);videoOutputRetryPosition=position
+        queueVideoStart()
+    }
     private var softwareDecode = false
     @Published private(set) var useFrameOutput = false
     let frameOutput = OMPFrameView(frame:.zero)
@@ -1765,39 +1799,20 @@ final class PlayerState: ObservableObject {
             if !casting{return} // local player was reloaded; do not reuse remote clock state
         }
         if casting{videoOutputDeadline=nil}
-        else if videoOutputReady {
+        else if !pendingVideo && videoOutputReady && running {
             videoOutputDeadline = nil
             if let position = videoOutputRetryPosition, playing, player.isSeekable, duration > 0 {
                 videoOutputRetryPosition = nil
                 seek(position)
             }
-        } else if let deadline = videoOutputDeadline, Date() >= deadline,!userPausedPlayback,
-                  let item = current, item.kind == .video, item.url.isFileURL {
-            videoOutputDeadline = nil
-            if useFrameOutput && !outputFailureReported{
-                outputFailureReported=true;videoOutputRetryPosition=max(elapsed,pendingResume ?? 0)
-                cancelSeekFade();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;resetEndDetection();player.stop()
-                frameOutput.detach(player);useFrameOutput=false;softwareDecode=false
-                player.drawable=nativeDrawable;player.media=makeMedia(item);pendingVideo=true;startVideoIfReady();return
+        } else if let deadline=videoOutputDeadline,Date()>=deadline,!userPausedPlayback,
+                  let item=current,item.kind == .video,item.url.isFileURL {
+            if videoSurfaceVisible || pendingVideo{
+                recoverLocalVideo(item)
+                return
             }
-            if !useFrameOutput && !outputFailureReported {
-                outputFailureReported=true;videoOutputRetryPosition = elapsed
-                cancelSeekFade();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;resetEndDetection();player.stop()
-                player.drawable = nil
-                useFrameOutput = frameOutput.attach(player)
-                if useFrameOutput {
-                    softwareDecode = true
-                    player.media = makeMedia(item)
-                    pendingVideo = true
-                    startVideoIfReady()
-                    return
-                }
-                player.drawable = nativeDrawable
-            }
-            if !outputFailureReported {
-                outputFailureReported = true
-                NSLog("OMP video output failed: no presented frames after renderer attempts")
-            }
+            // A minimized or temporarily detached surface is not a decoder failure.
+            videoOutputDeadline=Date().addingTimeInterval(5)
         }
         if playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
         let state = player.state
@@ -2309,12 +2324,13 @@ final class PlayerState: ObservableObject {
         loadingSongInfo=item.kind == .music
         cover=(item.kind == .music ? (OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id);lyrics=[];plainLyrics="";restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus="";artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? "";trackTitle=savedSong(item.id)?.first ?? EnrichmentTools.cleanTitle(item.url)
         seekTarget=nil;playbackGeneration = UUID(); pendingVideo = false
+        videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         resetEndDetection();player.stop()
         frameOutput.detach(player)
         useFrameOutput=false
-        player.drawable = nativeDrawable
+        player.drawable = nil
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
         current = item
@@ -2333,16 +2349,15 @@ final class PlayerState: ObservableObject {
             player.media=nil
             return
         }
-        if item.kind != .music && !casting && softwareDecode {
-            player.drawable = nil
-            useFrameOutput = frameOutput.attach(player)
-            if !useFrameOutput { player.drawable = nativeDrawable;softwareDecode=false }
+        if item.kind != .music && !casting {
+            if softwareDecode{useFrameOutput=frameOutput.attach(player)}
+            if !useFrameOutput{player.drawable=nativeDrawable;softwareDecode=false}
         }
         player.media = makeMedia(item)
         if item.kind == .music || casting {
             beginPlayback()
         } else {
-            pendingVideo = true
+            queueVideoStart()
             let generation = playbackGeneration
             DispatchQueue.main.asyncAfter(deadline:.now()+0.3) { [weak self] in
                 guard let self,self.playbackGeneration == generation,self.pendingVideo else{return}
@@ -2361,17 +2376,20 @@ final class PlayerState: ObservableObject {
         return media
     }
     private func beginPlayback() {
-        pendingVideo = false
-        if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(5) }
+        pendingVideo = false;videoPendingSince=nil
+        if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         armEndDetection();player.play()
         applyVolume()
         player.rate = speed
     }
     func startVideoIfReady() {
-        guard pendingVideo, current != nil else{return}
-        let view: NSView? = useFrameOutput ? frameOutput : nativeDrawable
-        guard let view, let window = view.window, window.isVisible,
-              view.bounds.width > 1, view.bounds.height > 1 else {return}
+        guard pendingVideo,current != nil,!userPausedPlayback else{return}
+        // Software callbacks do not require a native drawable to start decoding.
+        // Allow a short grace period for SwiftUI to attach the visible surface.
+        if !videoSurfaceVisible{
+            guard useFrameOutput,let since=videoPendingSince,Date().timeIntervalSince(since)>1 else{return}
+        }
+        if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()
     }
     @MainActor private func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double) async {
@@ -2619,7 +2637,7 @@ final class PlayerState: ObservableObject {
         if endHandled,let current{restartFromBeginning(current);return}
         if player.isPlaying { userPausedPlayback=true;player.pause() }
         else if pendingVideo { userPausedPlayback=false;startVideoIfReady() }
-        else if let item=current,item.kind == .video,player.state == .error{load(item)}
+        else if let item=current,item.kind == .video,(videoStartupFailed || player.state == .error || (duration==0 && player.state == .stopped)){load(item)}
         else { userPausedPlayback=false;audioClockChanged=Date();if current?.kind == .video{videoOutputDeadline=Date().addingTimeInterval(5)};player.play();player.rate = speed }
     }
     var canSeek:Bool {duration>0 && player.isSeekable}
@@ -5561,6 +5579,8 @@ struct PlayerView: View {
                                 Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary)
                                 Button(I18n.text("Disconnect Cast")){state.disconnectCast()}.buttonStyle(.bordered).tint(accent)
                             }.foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black)
+                        }else if state.videoStartupFailed{
+                            Button(I18n.text("Play")){state.toggle()}.buttonStyle(.borderedProminent).tint(accent)
                         }else if pipActive{
                             VStack(spacing:12){
                                 Image(systemName:"pip").font(.largeTitle)
