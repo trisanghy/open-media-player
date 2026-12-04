@@ -4244,7 +4244,6 @@ private enum OMPPremiumSpectrum{
     static func liquid(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
         let palette=[violet,cyan,mint,green,amber,pink,violet]
         let base=size.height*0.88
-        let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
         for layer in (0..<4).reversed(){
             let pts=points(size,levels,phase,layer,112,1)
             let surface=polygon(pts,base:base)
@@ -4275,21 +4274,6 @@ private enum OMPPremiumSpectrum{
                 reflected.scaleBy(x:1,y:-0.35)
                 reflected.addFilter(.blur(radius:5))
                 reflected.fill(surface,with:shade(palette.map{$0.opacity(0.25)},size))
-            }
-        }
-        // Small liquid droplets emerge only with strong bass energy.
-        if bass>0.27{
-            for i in 0..<5{
-                let x=Double(i+1)/7
-                let envelope=level(levels,x)
-                let lift=sin(phase*1.4+Double(i)*2.1)*0.5+0.5
-                let radius=CGFloat(3+envelope*9)
-                let px=size.width*CGFloat(x)
-                let py=size.height*CGFloat(0.30-0.23*lift*bass)
-                let bubble=Path(ellipseIn:CGRect(x:px-radius,y:py-radius,width:radius*2,height:radius*2))
-                var halo=ctx;halo.addFilter(.blur(radius:7))
-                halo.fill(bubble,with:.color(palette[i].opacity(bass*0.55)))
-                ctx.fill(bubble,with:.color(palette[i].opacity(min(0.95,bass*1.1))))
             }
         }
     }
