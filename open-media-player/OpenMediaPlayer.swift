@@ -2842,7 +2842,18 @@ final class PlayerState: ObservableObject {
                 _ = playedBack.popLast();playedForward.append(current)
             }
         }
+        let liveVideoSwitch = (current.kind == .video || current.kind == .streams) && (item.kind == .video || item.kind == .streams)
+        if liveVideoSwitch{
+            // Silence the outgoing decoder before replacing its media.
+            userPausedPlayback=true
+            if player.isPlaying{player.pause()}
+        }
         enqueue([item]);load(item)
+        if liveVideoSwitch,current.id != item.id,self.current?.id==item.id{
+            // The drawable is already mounted for a video-to-video swipe.
+            // Start decoding now rather than waiting for a transition timer.
+            startVideoIfReady()
+        }
     }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
@@ -5503,6 +5514,7 @@ struct PlayerView: View {
         var settling=false
         var token=UUID()
         var suppressMomentum=false
+        var committedLiveVideo=false
         var pendingMusic:MediaEntry?
         var pendingDirection=0
         var pendingOrigin:String?
@@ -5547,8 +5559,37 @@ struct PlayerView: View {
     }
     private func cancelMediaSwipe(){
         let session=swipeSession
-        session.token=UUID();session.active=false;session.settling=false;session.target=nil
+        session.token=UUID();session.active=false;session.settling=false;session.target=nil;session.committedLiveVideo=false
         clearSwipeVisuals();state.resumeSlideshowAfterSwipe()
+    }
+    // Commit once the horizontal gesture crosses its threshold, even before
+    // fingers lift. Keep only the old frozen frame above the new live surface.
+    private func finishLiveVideoSwipe(_ item:MediaEntry,direction:Int){
+        let session=swipeSession
+        guard !session.committedLiveVideo,let old=state.current,old.id==session.origin,old.id != item.id else{return}
+        let snapshot=captureOutgoingMedia(old)
+        let token=UUID();session.token=token
+        session.active=false;session.settling=false;session.committedLiveVideo=true
+        session.suppressMomentum=true;session.target=nil
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){
+            swipePreview=nil
+            swipePreviewDirection=direction
+            swipeOutgoingMedia=reduceMotion ? nil:snapshot
+            videoDragSnapshot=nil
+            state.commitMediaSwipe(item,direction:direction)
+            mediaViewport=OMPViewportTransform()
+        }
+        guard !reduceMotion else{clearSwipeVisuals();return}
+        let destination=CGFloat(-direction)
+        DispatchQueue.main.async{
+            guard session.token==token else{return}
+            withAnimation(.timingCurve(0.18,0.78,0.22,1,duration:0.18)){swipeFraction=destination}
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.18){
+                guard session.token==token else{return}
+                clearSwipeVisuals()
+            }
+        }
     }
     private func finishMediaSwipe(commit:Bool){
         let session=swipeSession
@@ -5557,6 +5598,10 @@ struct PlayerView: View {
         let direction=session.direction
         session.active=false;session.settling=true
         let valid=target != nil && state.current?.id==session.origin
+        if valid,isVideo,let target,[MediaKind.video,.streams].contains(target.kind){
+            finishLiveVideoSwipe(target,direction:direction)
+            return
+        }
         if !reduceMotion,valid,state.current?.kind == .music,let target,target.kind == .music{
             finishMusicSwipe(target,direction:direction)
             return
@@ -5679,6 +5724,13 @@ struct PlayerView: View {
         guard event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
         let session=swipeSession
         if !event.momentumPhase.isEmpty{return session.suppressMomentum}
+        if session.committedLiveVideo{
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled){
+                session.committedLiveVideo=false;session.active=false;return true
+            }
+            guard event.phase.contains(.began) else{return true}
+            session.committedLiveVideo=false
+        }
         if session.settling{return true}
         if event.phase.contains(.began) || (!session.active && (event.phase.contains(.mayBegin) || event.phase.contains(.changed))){
             if session.pendingMusic != nil{completePendingMusicSwipe()}
@@ -5704,12 +5756,19 @@ struct PlayerView: View {
         guard session.tracker.consumesHorizontal else{return false}
         if !session.suppressMomentum{
             state.pauseSlideshowForSwipe();session.suppressMomentum=true
-            if isVideo,let item=state.current{videoDragSnapshot=captureOutgoingMedia(item)}
         }
         let direction=session.tracker.x<0 ? 1:-1
         if direction != session.direction{
             session.direction=direction;session.target=state.swipeNeighbor(direction)
-            swipePreview=session.target;swipePreviewDirection=direction
+            swipePreview=isVideo ? nil:session.target;swipePreviewDirection=direction
+        }
+        if isVideo,let target=session.target,[MediaKind.video,.streams].contains(target.kind){
+            if session.tracker.releaseDirection(width:Double(min(width,320)))==direction{
+                if !reduceMotion{swipeFraction=CGFloat(session.tracker.progress(width:Double(width),hasNeighbor:true))}
+                finishLiveVideoSwipe(target,direction:direction)
+            }
+            wakeFullscreen()
+            return true
         }
         if !reduceMotion{
             var tx=Transaction();tx.disablesAnimations=true
@@ -5808,24 +5867,20 @@ struct PlayerView: View {
     }
     private var videoSwipeSurface:some View{
         GeometryReader{geo in
-            // The live AppKit video view must never receive a SwiftUI page offset.
-            // Animate only bitmap snapshots above the stationary video surface.
+            // Keep the decoder drawable stationary. The departing frozen frame
+            // slides away and reveals the new video itself, never a thumbnail.
             ZStack{
                 NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport)
                     .frame(width:geo.size.width,height:geo.size.height)
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
                 if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
-                    Color.black.allowsHitTesting(false)
-                    OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image)
-                        .frame(width:geo.size.width,height:geo.size.height)
-                        .offset(x:swipeFraction*geo.size.width)
-                        .allowsHitTesting(false)
-                    if let item=swipePreview{
-                        OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item))
-                            .frame(width:geo.size.width,height:geo.size.height)
-                            .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
-                            .allowsHitTesting(false)
+                    ZStack{
+                        Color.black
+                        if let image=snapshot.image{Image(nsImage:image).resizable().scaledToFit()}
                     }
+                    .frame(width:geo.size.width,height:geo.size.height)
+                    .offset(x:swipeFraction*geo.size.width)
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
         }
