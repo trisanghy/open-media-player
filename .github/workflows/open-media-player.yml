@@ -41,13 +41,25 @@ jobs:
       - name: Build native ARM64 preview (no release)
         id: native_build
         run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
-      - name: Create and verify full DMG internally (not uploaded)
+      - name: Create and verify full macOS DMG
         id: dmg
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
           cd open-media-player
           bash package-dmg.sh "$PWD/dist/Open Media Player.app" "$PWD/dist/OpenMediaPlayer-mac-arm64.dmg"
           printf '%s\n' 'verified' > dist/DMG-VALIDATION.txt
+      - name: Upload verified macOS ARM64 DMG
+        if: ${{ always() && !cancelled() && steps.dmg.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMediaPlayer-mac-arm64-DMG-${{ github.sha }}
+          path: |
+            open-media-player/dist/OpenMediaPlayer-mac-arm64.dmg
+            open-media-player/dist/SHA256SUMS.txt
+            open-media-player/dist/DMG-VALIDATION.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Capture actual Mac home window
         id: home
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
