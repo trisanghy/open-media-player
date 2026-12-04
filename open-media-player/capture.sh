@@ -146,7 +146,7 @@ for n in $(seq 1 60); do
       test ! -s dist/playback.json.surface-result || break
       sleep 1
     done
-    python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["enteredPiP"] and r["returnedToMain"] and r["repeatedVideoSwitches"],r' dist/playback.json.surface-result
+    python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["enteredPiP"] and r["returnedToMain"] and r["repeatedVideoSwitches"] and r["repeatedPiPReturns"],r' dist/playback.json.surface-result
     capture dist/playback-return-real.png
     dist/video-pixels dist/playback-return-real.png
     cat dist/playback.json dist/playback.json.surface-result
