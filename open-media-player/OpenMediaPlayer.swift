@@ -5197,16 +5197,33 @@ private enum OMPLyricsCommunity {
         query.queryItems=[.init(name:"q",value:payload.trackName+" "+payload.artistName)]
         return query.url!
     }
-    static func candidateIDs(_ payload:Payload) async throws -> [Int] {
+    static func lookupURL(_ payload:Payload,includeDuration:Bool,includeAlbum:Bool)->URL {
         var lookup=URLComponents(string:"https://lrclib.net/api/get")!
-        lookup.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName),
-                           .init(name:"duration",value:String(Int(payload.duration.rounded())))]
-        if !payload.albumName.isEmpty{lookup.queryItems?.append(.init(name:"album_name",value:payload.albumName))}
+        var items=[URLQueryItem(name:"track_name",value:payload.trackName),URLQueryItem(name:"artist_name",value:payload.artistName)]
+        if includeDuration{items.append(.init(name:"duration",value:String(Int(payload.duration.rounded()))))}
+        if includeAlbum && !payload.albumName.isEmpty{items.append(.init(name:"album_name",value:payload.albumName))}
+        lookup.queryItems=items
+        return lookup.url!
+    }
+    static func lookupRecord(_ url:URL) async throws -> Existing? {
+        let (bytes,http)=try await send(request(url))
+        NSLog("LRCLIB metadata %@ HTTP %d",url.absoluteString,http.statusCode)
+        if http.statusCode==404{return nil}
+        guard http.statusCode==200 else{throw issue("LRCLIB lookup: HTTP \(http.statusCode)")}
+        return try JSONDecoder().decode(Existing.self,from:bytes)
+    }
+    static func candidateIDs(_ payload:Payload) async throws -> [Int] {
         var candidates=[Existing]()
-        let (bytes,http)=try await send(request(lookup.url!))
-        NSLog("LRCLIB metadata HTTP %d",http.statusCode)
-        if http.statusCode==200{candidates.append(try JSONDecoder().decode(Existing.self,from:bytes))}
-        else if http.statusCode != 404{throw issue("LRCLIB lookup: HTTP \(http.statusCode)")}
+        // A cached duration-qualified 404 can coexist with a successful broad lookup.
+        // Relax only the query, not the validation of the returned metadata.
+        let urls=[lookupURL(payload,includeDuration:true,includeAlbum:true),
+                  lookupURL(payload,includeDuration:false,includeAlbum:true),
+                  lookupURL(payload,includeDuration:false,includeAlbum:false)]
+        var requested=Set<URL>()
+        for url in urls where requested.insert(url).inserted {
+            if requested.count>1{try await Task.sleep(nanoseconds:350_000_000)}
+            if let row=try await lookupRecord(url),metadataMatches(row,payload){candidates.append(row)}
+        }
         // Structured and keyword searches can return different cached snapshots.
         // Always merge both result sets before deciding that a record is absent.
         var structured=URLComponents(string:"https://lrclib.net/api/search")!
@@ -5220,6 +5237,32 @@ private enum OMPLyricsCommunity {
         }
         var seen=Set<Int>()
         return candidates.filter{metadataMatches($0,payload) && seen.insert($0.id).inserted}.map{$0.id}
+    }
+    // Read-back is independent of cached search results. Prefer the known ID,
+    // then the no-duration query which may already expose a newly committed track.
+    static func verifyAccepted(_ payload:Payload,knownID:Int) async throws -> Int? {
+        var checked=Set<Int>()
+        func verify(_ id:Int) async throws -> Bool {
+            guard id>0,checked.insert(id).inserted else{return false}
+            try await Task.sleep(nanoseconds:350_000_000)
+            guard let row=try await direct(id),matches(row,payload) else{return false}
+            let expectedCredits=EnrichmentTools.lrc(payload.syncedLyrics).filter{OMPLyricExport.isCredit($0.text)}
+            let actualCredits=EnrichmentTools.lrc(row.syncedLyrics ?? "").filter{OMPLyricExport.isCredit($0.text)}
+            NSLog("LRCLIB verified id=%d; contributor credit matches=%@",id,expectedCredits==actualCredits ? "true":"false")
+            return true
+        }
+        if knownID>0,try await verify(knownID){return knownID}
+        let broadURLs=[lookupURL(payload,includeDuration:false,includeAlbum:true),
+                       lookupURL(payload,includeDuration:false,includeAlbum:false)]
+        var requested=Set<URL>()
+        for url in broadURLs where requested.insert(url).inserted {
+            try await Task.sleep(nanoseconds:350_000_000)
+            if let row=try await lookupRecord(url),metadataMatches(row,payload),try await verify(row.id){return row.id}
+        }
+        for id in try await candidateIDs(payload) where !checked.contains(id){
+            if try await verify(id){return id}
+        }
+        return nil
     }
     static func pendingKey(_ payload:Payload)->String {
         let content=payload.syncedLyrics.isEmpty ? cleanPlain(payload.plainLyrics):songLines(payload.syncedLyrics).map{"\($0.seconds)|\($0.text)"}.joined(separator:"\n")
@@ -5249,18 +5292,9 @@ private enum OMPLyricsCommunity {
         // An accepted upload must never become another POST just because search is stale.
         if accepted {
             do {
-                var ids=[Int]()
-                if knownID>0{ids.append(knownID)}
-                if knownID>0,let row=try await direct(knownID),matches(row,original){
-                    return Receipt(published:true,url:shareURL(knownID),verifiedID:true)
-                }
-                ids.append(contentsOf:try await candidateIDs(original))
-                for id in Set(ids).sorted() where id != knownID {
-                    try await Task.sleep(nanoseconds:350_000_000)
-                    if let row=try await direct(id),matches(row,original){
-                        defaults.set(id,forKey:key)
-                        return Receipt(published:true,url:shareURL(id),verifiedID:true)
-                    }
+                if let id=try await verifyAccepted(original,knownID:knownID){
+                    defaults.set(id,forKey:key)
+                    return Receipt(published:true,url:shareURL(id),verifiedID:true)
                 }
             }catch{NSLog("LRCLIB accepted; verification deferred: %@",error.localizedDescription)}
             return Receipt(published:true,url:searchURL(original),verifiedID:false)
@@ -5350,15 +5384,16 @@ private enum OMPLyricsCommunity {
         defaults.set(existing?.id ?? 0,forKey:key)
         defaults.set(existing?.id ?? 0,forKey:canonicalKey)
         NSLog("LRCLIB HTTP 201 accepted; target id=%d",existing?.id ?? 0)
-        if let id=existing?.id {
-            do {
-                try await Task.sleep(nanoseconds:350_000_000)
-                if let row=try await direct(id),matches(row,payload){
-                    return Receipt(published:true,url:shareURL(id),verifiedID:true)
-                }
-            }catch{NSLog("LRCLIB accepted; read-back deferred: %@",error.localizedDescription)}
-        }
-        // New tracks may be invisible until the index refreshes. Do not poll a cached miss.
+        // Also verify newly created records immediately, even without a known ID.
+        // A stale search index must not prevent a direct database lookup from succeeding.
+        do {
+            if let id=try await verifyAccepted(payload,knownID:existing?.id ?? 0){
+                defaults.set(id,forKey:key)
+                defaults.set(id,forKey:canonicalKey)
+                return Receipt(published:true,url:shareURL(id),verifiedID:true)
+            }
+        }catch{NSLog("LRCLIB accepted; read-back deferred: %@",error.localizedDescription)}
+        // A genuinely invisible record remains pending; never repeat the POST.
         return Receipt(published:true,url:searchURL(payload),verifiedID:false)
     }
 }
