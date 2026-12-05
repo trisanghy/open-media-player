@@ -7459,10 +7459,12 @@ struct PlayerView: View {
     @OMPState private var audioOutputs:[OMPSystemRoutePicker.Output]=[]
     @OMPState private var selectedAudioOutput:AudioDeviceID=0
     @OMPState private var routePickerMessage=""
+    @OMPState private var routePickerAudio=false
     private func refreshAudioOutputs(){
         audioOutputs=OMPSystemRoutePicker.outputs();selectedAudioOutput=OMPSystemRoutePicker.current()
     }
     private func openSystemRouteChooser(audio:Bool){
+        routePickerAudio=audio
         if !audio,state.current?.kind == .music{
             tvOutput.awaitDisplay(state:state,host:playerHostWindow,mirror:{
                 showCastPicker=false
@@ -7476,8 +7478,10 @@ struct PlayerView: View {
         showCastPicker=false
         OMPSystemRoutePicker.openChooser(audio:audio){ok in
             if !ok{
-                // Safe fallback: the user can choose a route in the system pane.
-                openAirPlaySettings(audio:audio)
+                // Do not unexpectedly open Settings. The OS chooser may change
+                // across macOS releases; retain an explicit manual fallback.
+                routePickerMessage=uiLanguage=="vi" ? "Không mở được bộ chọn tự động. Chọn thiết bị trong Control Center; hoặc mở cài đặt nếu cần.":"Could not open the chooser automatically. Choose a device in Control Center, or open Settings if needed."
+                showCastPicker=true
             }
         }
     }
@@ -7589,7 +7593,7 @@ struct PlayerView: View {
                             let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
                             _=AXIsProcessTrustedWithOptions(options)
                         }.font(.caption)
-                        Button(uiLanguage=="vi" ? "Mở cài đặt hệ thống":"Open system settings"){openAirPlaySettings(audio:showAudioOutputs)}.font(.caption)
+                        Button(uiLanguage=="vi" ? "Mở cài đặt hệ thống":"Open system settings"){openAirPlaySettings(audio:routePickerAudio)}.font(.caption)
                     }
                     if tvOutput.waitingForDisplay{Text(uiLanguage=="vi" ? "Đang chờ kết nối màn hình TV…":"Waiting for TV display…").font(.caption);Button(uiLanguage=="vi" ? "Hủy":"Cancel"){tvOutput.cancelDisplayWait()}.font(.caption)}
                     if state.current?.kind == .music{
