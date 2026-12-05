@@ -828,7 +828,7 @@ sealed class MainWindow:Window {
  }
  void UpdateLyricsVisibility(){bool show=lyricsShown&&current?.Kind=="Music";lyricCard.Visibility=show?Visibility.Visible:Visibility.Collapsed;lyricColumn.Width=show?new GridLength(lyricsExpanded?1.6:.95,GridUnitType.Star):new GridLength(0);UpdateSpectrumLayout();}
  FrameworkElement? transportTimelineRow,transportVolumeRow,transportArtistRow;
- void UpdateTransportRowSpacing(){double extra=Math.Max(0,(fullscreen?88:98)*(TransportHeightPreference(fullscreen)-1));double gap=extra*.75;if(transportTimelineRow!=null)transportTimelineRow.Margin=new Thickness(0,gap,0,0);if(transportVolumeRow!=null)transportVolumeRow.Margin=new Thickness(0,gap,0,0);if(transportArtistRow!=null)transportArtistRow.Margin=new Thickness(0,extra*.16,0,0);}
+ void UpdateTransportRowSpacing(){double height=fullscreen?Math.Max(82,88*TransportHeightPreference(true)):Math.Max(92,98*TransportHeightPreference(false))-10;double innerHeight=height-10;double gap=Math.Max(0,(innerHeight-74)/3);double extra=Math.Max(0,height-88);if(transportTimelineRow!=null)transportTimelineRow.Margin=new Thickness(0,gap,0,0);if(transportVolumeRow!=null)transportVolumeRow.Margin=new Thickness(0,gap,0,0);if(transportArtistRow!=null)transportArtistRow.Margin=new Thickness(0,Math.Min(4,extra*.05),0,0);}
  Border BuildTransport(){
   var container=new Border{Background=panel,CornerRadius=new CornerRadius(15),Margin=new Thickness(8,5,8,5),Padding=new Thickness(10,4,10,4),BorderBrush=outline,BorderThickness=new Thickness(1)};
   var layout=new Grid{ClipToBounds=true};container.Child=layout;layout.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(210)});layout.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});layout.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(220)});
@@ -1500,7 +1500,7 @@ sealed class MainWindow:Window {
   if(show){fullscreenToolbar.Visibility=Visibility.Visible;fullscreenToolbar.IsHitTestVisible=true;fullscreenToolbar.Opacity=1;if(EffectsEnabled)fullscreenToolbar.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(180)));}
   else{fullscreenToolbar.IsHitTestVisible=false;if(EffectsEnabled){var fade=new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(180));fade.Completed+=(_,_)=>{if(!fullscreenVisible)fullscreenToolbar.Visibility=Visibility.Collapsed;};fullscreenToolbar.BeginAnimation(UIElement.OpacityProperty,fade);}else fullscreenToolbar.Visibility=Visibility.Collapsed;}
  }
- void WakeVideoToolbar(){if(!videoFocus)return;double extra=Math.Max(0,TransportHeightPreference(true)-1);fullscreenToolbar.Padding=new Thickness(12,12*TransportHeightPreference(true),12,12*TransportHeightPreference(true));if(fullscreenToolbar.Child is StackPanel stack&&stack.Children.Count>1&&stack.Children[1] is FrameworkElement row)row.Margin=new Thickness(0,extra*30,0,0);fullscreenActivity=DateTime.UtcNow;SetVideoToolbar(true);}
+ void WakeVideoToolbar(){if(!videoFocus)return;double extra=Math.Max(0,TransportHeightPreference(true)-1);fullscreenToolbar.Padding=new Thickness(12,12+extra*18,12,12+extra*18);if(fullscreenToolbar.Child is StackPanel stack&&stack.Children.Count>1&&stack.Children[1] is FrameworkElement row)row.Margin=new Thickness(0,7+extra*18,0,0);fullscreenActivity=DateTime.UtcNow;SetVideoToolbar(true);}
  void ToggleVideoFullscreen(){
   if(windowRoot==null)return;
   if(pipWindow!=null)ClosePiP();

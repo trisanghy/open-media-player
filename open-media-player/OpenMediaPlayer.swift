@@ -6562,7 +6562,7 @@ struct PlayerView: View {
     }
     private var fullscreenToolbar:some View{
         let buttonScale=fullscreenToolbarScale(photo:false)
-        return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*30){
+        return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*18){
             HStack(spacing:8){
                 Text(time(state.elapsed)).monospacedDigit()
                 Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
@@ -6584,7 +6584,7 @@ struct PlayerView: View {
                 if state.current?.kind == .video{subtitleCCMenu(fullscreen:true)}
                 transportIcon("arrow.down.right.and.arrow.up.left","Exit video fullscreen",action:leaveVideoFullscreen)
             }.foregroundStyle(.white)
-        }.environment(\.ompTransportButtonScale,buttonScale).padding(.horizontal,12).padding(.vertical,12*transportHeightPreference(true))
+        }.environment(\.ompTransportButtonScale,buttonScale).padding(.horizontal,12).padding(.vertical,12+max(0,transportHeightPreference(true)-1)*18)
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
         .opacity(fullscreenControls ? 1:0)
@@ -9930,10 +9930,11 @@ struct PlayerView: View {
 
     private func playbackControls(height:CGFloat)->some View {
         let innerHeight=max(82,height-16)
-        // Both columns share the same vertical row centres; the height slider
-        // distributes extra room between the rows instead of empty padding.
-        let rowGap=max(0,(innerHeight-80)*0.75)
-        let titleGap=4+max(0,height-106)*0.16
+        // The 48pt button row and 32pt slider row share the same geometry
+        // in both columns. Divide remaining space into three equal gaps:
+        // above, between, and below. Centering the stack supplies the outer two.
+        let rowGap=max(0,(innerHeight-80)/3)
+        let titleGap=4+min(4,max(0,height-106)*0.05)
         return HStack(spacing:12){
             HStack(spacing:9){
                 artwork(48)
