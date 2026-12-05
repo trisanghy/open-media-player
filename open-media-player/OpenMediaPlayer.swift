@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 import AVFoundation
 import MediaPlayer
 import CoreAudio
-import ApplicationServices
 import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
@@ -5863,46 +5862,85 @@ private enum OMPSystemRoutePicker{
         var address=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultOutputDevice,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
         return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,UInt32(MemoryLayout<AudioDeviceID>.size),&device)
     }
-    private static func attribute(_ item:AXUIElement,_ key:String)->CFTypeRef?{
-        var value:CFTypeRef?
-        guard AXUIElementCopyAttributeValue(item,key as CFString,&value) == .success else{return nil}
-        return value
+}
+
+// Offline visual guide; this is a schematic rather than a version-specific screenshot.
+private struct OMPAirPlayGuideView:View{
+    let audio:Bool
+    let vi:Bool
+    let cancel:()->Void
+    let proceed:()->Void
+    private func t(_ vietnamese:String,_ english:String)->String{vi ? vietnamese:english}
+    private func mockRow(_ icon:String,_ text:String,highlight:Bool=false)->some View{
+        HStack(spacing:8){
+            Image(systemName:icon).frame(width:20)
+            Text(text).lineLimit(1)
+            Spacer(minLength:4)
+            if highlight{Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor)}
+        }.font(.system(size:12,weight:highlight ? .semibold:.regular))
+            .padding(8).background(highlight ? Color.accentColor.opacity(0.15):Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:6))
     }
-    private static func children(_ item:AXUIElement,_ key:String="AXChildren")->[AXUIElement]{
-        attribute(item,key) as? [AXUIElement] ?? []
+    private var illustration:some View{
+        VStack(spacing:0){
+            HStack(spacing:5){
+                Circle().fill(Color.red).frame(width:8,height:8)
+                Circle().fill(Color.yellow).frame(width:8,height:8)
+                Circle().fill(Color.green).frame(width:8,height:8)
+                Spacer()
+                Text(t("Cài đặt hệ thống","System Settings")).font(.system(size:11,weight:.medium))
+                Spacer()
+            }.padding(10).background(Color.primary.opacity(0.05))
+            Divider()
+            HStack(alignment:.top,spacing:12){
+                VStack(alignment:.leading,spacing:5){
+                    mockRow("wifi","Wi-Fi")
+                    mockRow("bluetooth","Bluetooth")
+                    mockRow(audio ? "speaker.wave.2":"display",audio ? t("Âm thanh","Sound"):t("Màn hình","Displays"),highlight:true)
+                }.frame(width:140)
+                Rectangle().fill(Color.primary.opacity(0.12)).frame(width:1,height:130)
+                VStack(alignment:.leading,spacing:8){
+                    Text(audio ? t("Đầu ra","Output"):t("Màn hình","Displays")).font(.system(size:15,weight:.semibold))
+                    if audio{
+                        mockRow("laptopcomputer",t("Loa MacBook","MacBook speakers"))
+                        mockRow("airplay.audio",t("Tên TV AirPlay","AirPlay TV"),highlight:true)
+                    }else{
+                        HStack(spacing:15){
+                            Image(systemName:"laptopcomputer").font(.system(size:30))
+                            Image(systemName:"tv").font(.system(size:36)).foregroundStyle(Color.accentColor)
+                            Spacer()
+                            Image(systemName:"plus.circle.fill").font(.system(size:20)).foregroundStyle(Color.accentColor)
+                        }.padding(.vertical,3)
+                        mockRow("tv",t("Thêm màn hình / TV","Add display / TV"),highlight:true)
+                        Text(t("Sử dụng làm: Màn hình mở rộng","Use as: Extended display")).font(.system(size:11)).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }.padding(12)
+        }.background(Color.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(Color.primary.opacity(0.12)))
+            .accessibilityLabel(t("Hình minh họa chọn thiết bị trong Cài đặt hệ thống","Illustration of choosing a device in System Settings"))
     }
-    private static func identifier(_ item:AXUIElement)->String{attribute(item,"AXIdentifier") as? String ?? ""}
-    private static func element(_ root:AXUIElement,ids:Set<String>,depth:Int=5)->AXUIElement?{
-        if ids.contains(identifier(root)){return root}
-        guard depth>0 else{return nil}
-        for child in children(root).prefix(60){if let found=element(child,ids:ids,depth:depth-1){return found}}
-        return nil
-    }
-    private static func press(_ element:AXUIElement)->Bool{
-        AXUIElementPerformAction(element,kAXPressAction as CFString) == .success
-    }
-    static func openChooser(audio:Bool,completion:@escaping(Bool)->Void){
-        guard AXIsProcessTrusted() else{completion(false);return}
-        guard let process=NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.controlcenter").first else{completion(false);return}
-        let pid=process.processIdentifier
-        DispatchQueue.global(qos:.userInitiated).async{
-            let app=AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app,0.25)
-            let extras=children(app,"AXExtrasMenuBar")
-            let pinned:Set<String>=audio ? ["com.apple.menuextra.sound","com.apple.menuextra.volume"]:["com.apple.menuextra.screen-mirroring","com.apple.menuextra.screenMirroring"]
-            let modules:Set<String>=audio ? ["controlcenter-sound","controlcenter-sound-module"]:["controlcenter-screen-mirroring","controlcenter-screenMirroring"]
-            func finish(_ ok:Bool){DispatchQueue.main.async{completion(ok)}}
-            for root in extras{if let item=element(root,ids:pinned),press(item){finish(true);return}}
-            guard let root=extras.first(where:{element($0,ids:["com.apple.menuextra.controlcenter"]) != nil}),
-                  let button=element(root,ids:["com.apple.menuextra.controlcenter"]),press(button) else{finish(false);return}
-            for _ in 0..<8{
-                Thread.sleep(forTimeInterval:0.15)
-                for window in children(app,"AXWindows"){
-                    if let item=element(window,ids:modules),press(item){finish(true);return}
+    var body:some View{
+        VStack(alignment:.leading,spacing:15){
+            HStack(spacing:12){
+                Image(systemName:audio ? "airplay.audio":"airplay.video").font(.system(size:27,weight:.medium))
+                    .foregroundStyle(Color.accentColor).frame(width:50,height:50)
+                    .background(Color.accentColor.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
+                VStack(alignment:.leading,spacing:4){
+                    Text(audio ? t("Kết nối âm thanh AirPlay","Connect AirPlay audio"):t("Kết nối màn hình AirPlay","Connect an AirPlay display")).font(.system(size:20,weight:.semibold))
+                    Text(t("Mac và TV cần ở cùng mạng Wi-Fi.","Mac and TV should be on the same Wi-Fi.")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            finish(false)
-        }
+            illustration
+            Text(t("Hình minh họa · Vị trí có thể khác theo macOS.","Illustration · Layout may vary by macOS version.")).font(.caption2).foregroundStyle(.secondary)
+            Text(audio ? t("1. Trong Âm thanh → Đầu ra, chọn tên TV hoặc loa AirPlay.","1. In Sound → Output, choose your TV or AirPlay speaker."):t("1. Trong Màn hình, bấm + (Thêm màn hình) và chọn TV.","1. In Displays, click + (Add Display) and select your TV.")).fixedSize(horizontal:false,vertical:true)
+            Text(audio ? t("2. Nhập mã trên TV nếu được yêu cầu. Âm thanh sẽ phát trên thiết bị đã chọn.","2. Enter the TV code if prompted. Audio plays on the selected device."):t("2. Chọn Màn hình mở rộng hoặc Phản chiếu. Khi kết nối trong lúc nghe nhạc, ứng dụng sẽ tự mở giao diện toàn màn hình phù hợp.","2. Choose Extended Display or Mirroring. When connecting during music playback, the app opens the corresponding fullscreen mode.")).fixedSize(horizontal:false,vertical:true)
+            HStack{
+                Text(t("Chỉ hiện ở lần đầu.","Shown on first use.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(t("Để sau","Not now"),action:cancel).keyboardShortcut(.cancelAction)
+                Button(t("Mở cài đặt","Open Settings"),action:proceed).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.padding(.top,4)
+        }.padding(24).frame(width:520)
     }
 }
 
@@ -7504,37 +7542,60 @@ struct PlayerView: View {
     @OMPState private var showAudioOutputs=false
     @OMPState private var audioOutputs:[OMPSystemRoutePicker.Output]=[]
     @OMPState private var selectedAudioOutput:AudioDeviceID=0
-    @OMPState private var routePickerMessage=""
-    @OMPState private var routePickerAudio=false
+    @AppStorage("media.airplay.guide.audio.v1") private var airPlayAudioGuideSeen=false
+    @AppStorage("media.airplay.guide.display.v1") private var airPlayDisplayGuideSeen=false
+    @OMPState private var showAirPlayGuide=false
+    @OMPState private var guideAudio=true
+    @OMPState private var guideOpenSettings=false
+    @OMPState private var airPlayOpenFailed=false
     private func refreshAudioOutputs(){
         audioOutputs=OMPSystemRoutePicker.outputs();selectedAudioOutput=OMPSystemRoutePicker.current()
     }
-    private func openSystemRouteChooser(audio:Bool){
-        routePickerMessage="";routePickerAudio=audio
+    private func openSystemRouteChooser(audio:Bool,showGuide:Bool=false){
+        showCastPicker=false
+        guideAudio=audio;guideOpenSettings=false
+        if showGuide || !(audio ? airPlayAudioGuideSeen:airPlayDisplayGuideSeen){
+            DispatchQueue.main.async{showAirPlayGuide=true}
+        }else{
+            DispatchQueue.main.async{openAirPlaySettings(audio:audio)}
+        }
+    }
+    private func openAirPlaySettings(audio:Bool){
+        showCastPicker=false
         if !audio,state.current?.kind == .music{
             tvOutput.awaitDisplay(state:state,host:playerHostWindow,mirror:{
                 showCastPicker=false
                 if !musicFullscreen{toggleMusicFullscreen()}
             })
         }
-        if !AXIsProcessTrusted(){
-            routePickerMessage=uiLanguage=="vi" ? "Chọn thiết bị trong Control Center của Mac.":"Select the device in Mac Control Center."
-            return
-        }
-        showCastPicker=false
-        OMPSystemRoutePicker.openChooser(audio:audio){ok in
-            if !ok{
-                // Do not unexpectedly open Settings. The OS chooser may change
-                // across macOS releases; retain an explicit manual fallback.
-                routePickerMessage=uiLanguage=="vi" ? "Chọn thiết bị trong Control Center của Mac.":"Select the device in Mac Control Center."
-                showCastPicker=true
-            }
-        }
-    }
-    private func openAirPlaySettings(audio:Bool){
-        showCastPicker=false
         let pane=audio ? "com.apple.Sound-Settings.extension":"com.apple.Displays-Settings.extension"
-        if let url=URL(string:"x-apple.systempreferences:"+pane){NSWorkspace.shared.open(url)}
+        if let url=URL(string:"x-apple.systempreferences:"+pane),NSWorkspace.shared.open(url){return}
+        if let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.systempreferences"),NSWorkspace.shared.open(url){return}
+        if !audio{tvOutput.cancelDisplayWait()}
+        airPlayOpenFailed=true
+    }
+    private var airPlayGuidePanel:some View{
+        OMPAirPlayGuideView(audio:guideAudio,vi:uiLanguage=="vi",
+            cancel:{guideOpenSettings=false;showAirPlayGuide=false},
+            proceed:{guideOpenSettings=true;showAirPlayGuide=false})
+    }
+    private func airPlayGuideDismissed(){
+        guard guideOpenSettings else{return}
+        guideOpenSettings=false
+        let audio=guideAudio
+        if audio{airPlayAudioGuideSeen=true}else{airPlayDisplayGuideSeen=true}
+        DispatchQueue.main.async{openAirPlaySettings(audio:audio)}
+    }
+    private func airPlaySettingsButton(audio:Bool)->some View{
+        Button{openSystemRouteChooser(audio:audio)}label:{
+            HStack(spacing:8){
+                Image(systemName:"gearshape")
+                Text(uiLanguage=="vi" ? "Chọn trên macOS":"Choose on macOS")
+                Spacer()
+                Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold))
+            }.font(.system(size:12,weight:.semibold)).padding(.horizontal,10).frame(maxWidth:.infinity).frame(height:34)
+                .contentShape(Rectangle())
+        }.buttonStyle(.borderedProminent)
     }
     private func castRouteRow(_ title:String,icon:String,selected:Bool=false,enabled:Bool=true,action:@escaping()->Void)->some View{
         Button(action:action){
@@ -7556,7 +7617,7 @@ struct PlayerView: View {
     private func castButton(fullscreen:Bool=false,photos:Bool=false)->some View{
         transportIcon("airplay.video","Cast / AirPlay"){
             wakeFullscreen();wakePhotoControls();wakeMusicControls();showCastPicker.toggle()
-            if showCastPicker{state.scanCastDevices();refreshAudioOutputs();routePickerMessage="";airPlayDiscovery.scan()}
+            if showCastPicker{state.scanCastDevices();refreshAudioOutputs();airPlayDiscovery.scan()}
         }.foregroundStyle(state.casting ? accent:Color.primary)
         .popover(isPresented:Binding(get:{showCastPicker && videoFullscreen==fullscreen && photoFullscreen==photos},set:{if !$0 && videoFullscreen==fullscreen && photoFullscreen==photos{showCastPicker=false}}),arrowEdge:.bottom){
             VStack(alignment:.leading,spacing:12){
@@ -7623,51 +7684,52 @@ struct PlayerView: View {
                 }
                 VStack(spacing:5){
                     castRouteRow(uiLanguage=="vi" ? "Đầu ra âm thanh":"Audio output",icon:"airplay.audio"){
-                        showAudioOutputs.toggle();showDisplayOutputs=false;refreshAudioOutputs();routePickerMessage=""
+                        showAudioOutputs.toggle();showDisplayOutputs=false;refreshAudioOutputs()
                     }
                     if showAudioOutputs{
-                        ScrollView{
-                            VStack(spacing:4){
-                                ForEach(audioOutputs){device in
-                                    castRouteRow(device.name,icon:device.transport==kAudioDeviceTransportTypeAirPlay ? "airplay.audio":"speaker.wave.2",selected:selectedAudioOutput==device.id){
-                                        let result=OMPSystemRoutePicker.select(device.id);refreshAudioOutputs()
-                                        routePickerMessage=result==noErr ? "":(uiLanguage=="vi" ? "Chọn thiết bị trong Control Center của Mac.":"Select the device in Mac Control Center.")
+                        let extra=airPlayDiscovery.names.filter{name in !audioOutputs.contains{device in device.name.caseInsensitiveCompare(name) == .orderedSame}}
+                        let count=audioOutputs.count+extra.count
+                        if count>0{
+                            ScrollView{
+                                VStack(spacing:4){
+                                    ForEach(audioOutputs){device in
+                                        castRouteRow(device.name,icon:device.transport==kAudioDeviceTransportTypeAirPlay ? "airplay.audio":"speaker.wave.2",selected:selectedAudioOutput==device.id){
+                                            openSystemRouteChooser(audio:true)
+                                        }.frame(height:40)
+                                    }
+                                    ForEach(extra,id:\.self){name in
+                                        castRouteRow(name,icon:"airplay.audio"){openSystemRouteChooser(audio:true)}.frame(height:40)
                                     }
                                 }
-                                ForEach(airPlayDiscovery.names.filter{name in !audioOutputs.contains{device in device.name.caseInsensitiveCompare(name) == .orderedSame}},id:\.self){name in
-                                    castRouteRow(name,icon:"airplay.audio"){openSystemRouteChooser(audio:true)}
-                                }
-                                Button(uiLanguage=="vi" ? "Chọn trên macOS":"Choose on macOS"){openSystemRouteChooser(audio:true)}.font(.caption)
-                            }
-                        }.frame(maxHeight:160)
+                            }.frame(height:CGFloat(min(count,3)*44-4))
+                        }
+                        airPlaySettingsButton(audio:true)
                     }
                     castRouteRow(uiLanguage=="vi" ? "AirPlay màn hình":"AirPlay display",icon:"airplay.video"){
-                        showDisplayOutputs.toggle();showAudioOutputs=false;routePickerMessage=""
+                        showDisplayOutputs.toggle();showAudioOutputs=false
                         if showDisplayOutputs && airPlayDiscovery.names.isEmpty && !airPlayDiscovery.scanning{airPlayDiscovery.scan()}
                     }
                     if showDisplayOutputs{
-                        ScrollView{
-                            VStack(spacing:4){
-                                let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
-                                ForEach(airPlayDiscovery.names,id:\.self){name in
-                                    let connected=screens.first{screen in screen.localizedName.caseInsensitiveCompare(name) == .orderedSame}
-                                    castRouteRow(name,icon:"tv",selected:connected != nil){
-                                        if let connected,state.current?.kind == .music{tvOutput.openDisplay(state:state,screen:connected);showCastPicker=false}
-                                        else{openSystemRouteChooser(audio:false)}
+                        let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
+                        if !airPlayDiscovery.names.isEmpty{
+                            ScrollView{
+                                VStack(spacing:4){
+                                    ForEach(airPlayDiscovery.names,id:\.self){name in
+                                        let connected=screens.first{screen in screen.localizedName.caseInsensitiveCompare(name) == .orderedSame}
+                                        castRouteRow(name,icon:"tv",selected:connected != nil){
+                                            if let connected,state.current?.kind == .music{tvOutput.openDisplay(state:state,screen:connected);showCastPicker=false}
+                                            else{openSystemRouteChooser(audio:false)}
+                                        }.frame(height:40)
                                     }
                                 }
-                                if airPlayDiscovery.names.isEmpty{
-                                    Text(uiLanguage=="vi" ? (airPlayDiscovery.scanning ? "Đang tìm AirPlay…":"Chưa tìm thấy thiết bị AirPlay"):(airPlayDiscovery.scanning ? "Searching for AirPlay…":"No AirPlay devices found")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Button(uiLanguage=="vi" ? "Chọn trên macOS":"Choose on macOS"){openSystemRouteChooser(audio:false)}.font(.caption)
-                                if tvOutput.waitingForDisplay{
-                                    HStack{Text(uiLanguage=="vi" ? "Chờ kết nối TV…":"Waiting for TV…").font(.caption);Spacer();Button(uiLanguage=="vi" ? "Hủy":"Cancel"){tvOutput.cancelDisplayWait()}.font(.caption)}
-                                }
-                            }
-                        }.frame(maxHeight:170)
-                    }
-                    if !routePickerMessage.isEmpty{
-                        Text(routePickerMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            }.frame(height:CGFloat(min(airPlayDiscovery.names.count,3)*44-4))
+                        }else{
+                            Text(uiLanguage=="vi" ? (airPlayDiscovery.scanning ? "Đang tìm AirPlay…":"Chưa tìm thấy thiết bị AirPlay"):(airPlayDiscovery.scanning ? "Searching for AirPlay…":"No AirPlay devices found")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        airPlaySettingsButton(audio:false)
+                        if tvOutput.waitingForDisplay{
+                            HStack{Text(uiLanguage=="vi" ? "Chờ kết nối TV…":"Waiting for TV…").font(.caption);Spacer();Button(uiLanguage=="vi" ? "Hủy":"Cancel"){tvOutput.cancelDisplayWait()}.font(.caption)}
+                        }
                     }
                     if state.current?.kind == .music{
                         DisclosureGroup(uiLanguage=="vi" ? "Tùy chọn AirPlay":"AirPlay options",isExpanded:$showAirPlayDetails){
@@ -7675,13 +7737,8 @@ struct PlayerView: View {
                                 castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa":"Refresh artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
                                 castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh: ":"Artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):"Bitmap"),icon:"photo"){state.switchAirPlayArtworkMode()}
                                 castRouteRow(uiLanguage=="vi" ? "Sao chép chẩn đoán":"Copy diagnostics",icon:"doc.on.doc"){state.copyAirPlayDiagnostics()}
-                                if !AXIsProcessTrusted(){
-                                    Button(uiLanguage=="vi" ? "Cho phép mở Control Center tự động":"Allow automatic Control Center access"){
-                                        let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
-                                        _=AXIsProcessTrustedWithOptions(options)
-                                    }.font(.caption)
-                                }
-                                Button(uiLanguage=="vi" ? "Mở cài đặt hệ thống":"Open system settings"){openAirPlaySettings(audio:routePickerAudio)}.font(.caption)
+                                Button(uiLanguage=="vi" ? "Hướng dẫn kết nối âm thanh":"Audio connection guide"){openSystemRouteChooser(audio:true,showGuide:true)}.font(.caption)
+                                Button(uiLanguage=="vi" ? "Hướng dẫn kết nối màn hình":"Display connection guide"){openSystemRouteChooser(audio:false,showGuide:true)}.font(.caption)
                             }.padding(.top,5)
                         }.font(.caption).foregroundStyle(.secondary)
                     }
@@ -12098,6 +12155,8 @@ struct PlayerView: View {
     // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
     private var playerPrimaryPresentation: AnyView {
         AnyView(AnyView(playerContentLifecycle)
+        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel}
+        .alert(uiLanguage=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(I18n.text("OK"),role:.cancel){}} message:{Text(uiLanguage=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
         .sheet(isPresented:$defaultPrompt) { defaultGroupSheet }
         .alert(I18n.text("Default media player"),isPresented:$showDefaultResult) {
             Button(I18n.text("OK"),role:.cancel) {}
