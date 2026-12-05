@@ -5726,6 +5726,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var audioTrackID=""
     private var audioKey=""
     private var token=""
+    private var lastControlTime = 0.0
     private var failures=0
     private var failureWindow=Date()
     private var coverIdentity:ObjectIdentifier?
@@ -5780,7 +5781,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         guard let ip=Self.localAddress(),let host=IPv4Address(ip) else{status="No private LAN IPv4 address found / Không tìm thấy IP mạng nội bộ";return}
         self.state=state
         code=String(format:"%06d",Int.random(in:0...999999))
-        token=UUID().uuidString+UUID().uuidString;failures=0;failureWindow=Date()
+        token=UUID().uuidString+UUID().uuidString;failures=0;failureWindow=Date();lastControlTime=0
         do{
             let parameters=NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host:.ipv4(host),port:.any)
@@ -5920,8 +5921,37 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             guard audioRequests.count<4 else{reply("Too many audio connections","429 Too Many Requests");return}
             serveAudio(source.0,mime:source.1,key:source.2,method:method,requestLines:lines,connection:connection,id:id);return
         }
-        guard method=="GET",!token.isEmpty,supplied==token else{reply("Pair first","401 Unauthorized");return}
+        guard !token.isEmpty,supplied==token else{reply("Pair first","401 Unauthorized");return}
         guard let state else{reply("Stopped","503 Service Unavailable");return}
+        if method=="POST",path.hasPrefix("/control/"){
+            let parts=path.split(separator:"/",omittingEmptySubsequences:true)
+            guard parts.count==2 || parts.count==3 else{reply("Invalid command","400 Bad Request");return}
+            // This controller is for music only. Never act on other media or
+            // accept arbitrary paths, shell commands or unauthenticated requests.
+            guard state.current?.kind == .music else{reply("No music","409 Conflict");return}
+            let now=ProcessInfo.processInfo.systemUptime
+            guard now-lastControlTime>=0.07 else{reply("Slow down","429 Too Many Requests");return}
+            let command=String(parts[1])
+            let value=parts.count==3 ? Double(parts[2]):nil
+            if ["play","pause","next","previous","shuffle","repeat"].contains(command),parts.count != 2{reply("Invalid command","400 Bad Request");return}
+            switch command{
+            case "play":if !state.playing{state.toggle()}
+            case "pause":if state.playing{state.toggle()}
+            case "next":state.next()
+            case "previous":state.previous()
+            case "shuffle":state.shuffle.toggle()
+            case "repeat":state.cycleRepeat()
+            case "seek":
+                guard let value,value.isFinite,state.duration.isFinite,state.duration>0,state.canSeek else{reply("Cannot seek","409 Conflict");return}
+                state.seek(min(state.duration,max(0,value)))
+            case "volume":
+                guard let value,value.isFinite else{reply("Invalid volume","400 Bad Request");return}
+                state.volume=min(1,max(0,value))
+            default:reply("Unknown command","404 Not Found");return
+            }
+            lastControlTime=now;reply("OK");return
+        }
+        guard method=="GET" else{reply("Method not allowed","405 Method Not Allowed");return}
         if path=="/cover"{
             guard state.current?.kind == .music,let image=state.cover else{reply("No cover","404 Not Found");return}
             let identity=ObjectIdentifier(image)
@@ -5943,13 +5973,14 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         let source=audioSource(state)
         let safe:(Double)->Double={$0.isFinite ? $0:0}
         let obj:[String:Any]=[
-            "track":music ? (state.current?.id ?? ""):"","music":music,"title":music ? (state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle):"",
+            "track":music ? state.current.map{String($0.id.hashValue)} ?? "":"","music":music,"title":music ? (state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle):"",
             "artist":music ? state.artist:"","elapsed":safe(state.elapsed),"duration":safe(state.duration),
             "playing":music && state.playing,"speed":safe(Double(state.speed)),"offset":safe(state.lyricOffset+offset),
             "lyrics":rows.map{["t":safe($0.seconds),"text":$0.text] as [String:Any]},
             "plain":music ? String(state.plainLyrics.prefix(30000)):"",
             "cover":music ? state.cover.map{String(ObjectIdentifier($0).hashValue)} ?? "":"",
-            "bands":music ? levels:[],"audio":source?.2 ?? ""
+            "bands":music ? levels:[],"audio":source?.2 ?? "",
+            "volume":safe(state.volume),"shuffle":state.shuffle,"repeat":state.repeatMode.rawValue,"canSeek":music && state.canSeek
         ]
         guard let data=try? JSONSerialization.data(withJSONObject:obj) else{reply("State unavailable","503 Service Unavailable");return}
         send(data,type:"application/json; charset=utf-8",connection:connection,id:id)
@@ -5971,35 +6002,49 @@ button{font:inherit;cursor:pointer;transition:background .2s,box-shadow .2s;bord
 #join{display:block;width:100%;min-height:42px;height:6.7vh;margin-top:14px;border-radius:11px;background:#c4cbe3;color:#1c2231;font-size:1.25vw;font-weight:600;border-color:transparent}
 #join:disabled{opacity:.55}#join:hover{background:#dce1f0}#err{min-height:1.5em;margin:12px 0 3px;color:#e2b8ad;font-size:1vw}#hint{color:#9298a7;font-size:.95vw;margin-top:8px}
 #main{display:none;position:relative;height:100vh}
-#art{position:absolute;left:6vw;top:0;bottom:0;width:32vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
-#artwork{position:relative;width:32vw;height:32vw;max-width:48vh;max-height:48vh;background:#272b35;border-radius:14px;overflow:hidden;box-shadow:0 14px 50px rgba(0,0,0,.25)}
+#art{position:absolute;left:6vw;top:3vh;bottom:17vh;width:32vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+#artwork{position:relative;width:43vh;height:43vh;max-width:32vw;max-height:43vh;flex-shrink:0;background:#272b35;border-radius:14px;overflow:hidden;box-shadow:0 14px 50px rgba(0,0,0,.25)}
 #cover{display:block;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .4s ease}#cover.ready{opacity:1}
 #note{position:absolute;top:0;bottom:0;left:0;right:0;display:flex;align-items:center;justify-content:center;color:#8b91a0;font-size:6vw;pointer-events:none}
-#title{font-weight:500;font-size:2.6vw;line-height:1.2;max-width:100%;margin:3vh 0 8px;overflow-wrap:break-word}#artist{color:#b3b4c0;font-size:1.35vw;line-height:1.35}
-#right{position:absolute;left:44vw;right:6vw;top:7vh;bottom:5vh;display:flex;flex-direction:column}
+#title{font-weight:600;font-size:2.35vw;line-height:1.2;max-width:100%;margin:2vh 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#artist{color:#b3b4c0;font-size:1.35vw;line-height:1.35}
+#right{position:absolute;left:44vw;right:6vw;top:5vh;bottom:18vh;display:flex;flex-direction:column}
 #lyricsWrap{position:relative;flex:1;min-height:0;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,transparent,#000 11%,#000 86%,transparent);mask-image:linear-gradient(to bottom,transparent,#000 11%,#000 86%,transparent)}
 #lyrics{position:absolute;top:0;left:0;right:0;padding:0 1vw;transform:translate3d(0,0,0);-webkit-transform:translate3d(0,0,0);transition:transform .62s cubic-bezier(.22,.7,.25,1);will-change:transform}
 .line{font-size:2.28vw;font-weight:500;line-height:1.35;padding:1.25vh 0;color:#fff;opacity:.30;transition:opacity .35s ease;overflow-wrap:break-word}
 .line.near{opacity:.58}.line.active{opacity:1}.line.plain{opacity:.8}#lyrics.instant{transition:none}
-#wave{display:block;width:100%;height:13vh;flex-shrink:0;margin-top:1vh}
+#wave{display:block;width:100%;height:10vh;flex-shrink:0;margin-top:1vh}
 #bar{height:3px;background:rgba(255,255,255,.15);border-radius:2px;overflow:hidden;margin-top:1vh;flex-shrink:0}
 #progress{height:100%;width:100%;background:#d8dbe7;transform:scaleX(0);transform-origin:left center;will-change:transform}
 #footer{display:flex;align-items:center;justify-content:space-between;min-height:6vh;padding-top:1vh;font-size:1vw;color:#aeb3c0;flex-shrink:0}
 #listen{font-size:1vw;padding:8px 14px;background:#242832;color:#d2d6e2;border-radius:8px}#listen.on{background:#c4cbe3;color:#202536}#msg{margin:0;min-height:1em}
+#transport{position:absolute;bottom:3vh;left:6vw;right:6vw;height:12vh;min-height:60px;padding:1.3vh 1.6vw;background:rgba(25,27,35,.82);border:1px solid rgba(255,255,255,.13);border-radius:13px;display:flex;flex-direction:column;justify-content:center}
+#timeline{display:flex;align-items:center;justify-content:center;font:1vw monospace;color:#c7c9d2;height:3vh;min-height:19px}
+#elapsed,#remaining{width:5em;text-align:center;flex-shrink:0}
+input[type=range]{-webkit-appearance:none;appearance:none;min-width:0;height:4px;border-radius:4px;background:#656875;outline:none;cursor:pointer;margin:0 1vw}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;background:#e3e4ee;border-radius:50%}
+input[type=range]:focus{box-shadow:0 0 0 4px rgba(196,203,225,.28)}#seek{flex:1}
+#actions{display:flex;align-items:center;justify-content:space-between;flex:1;min-height:28px}
+#leftActions,#middleActions,#rightActions{display:flex;align-items:center;min-width:0}#leftActions,#rightActions{width:30%}#rightActions{justify-content:flex-end}#middleActions{justify-content:center;flex:1}
+.ctrl{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:transparent;color:#e5e6ed;border:1px solid transparent;border-radius:9px;width:3.4vw;height:4.7vh;min-width:25px;min-height:24px;margin:0 .15vw;padding:0}
+.ctrl svg{width:1.45vw;height:1.45vw;min-width:14px;min-height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.ctrl.on{color:#bfc8f5;background:rgba(172,183,234,.15)}.ctrl:hover{background:rgba(255,255,255,.10)}.ctrl:disabled{opacity:.35}.ctrl.primary{background:#d7dbea;color:#202430;border-radius:50%;width:5.4vh;height:5.4vh}.ctrl.primary svg{fill:currentColor;stroke:none;width:2vw;height:2vw}
+#volume{width:8vw;flex-shrink:1}#listen{white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;min-height:24px;padding:5px 10px;font-size:.9vw}#msg{font-size:.95vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:12vw}
+#repeatOne{display:none;font-size:10px;font-weight:bold;position:absolute;right:5px;bottom:2px}#repeat{position:relative}#repeat.one #repeatOne{display:block}
+@media(max-height:420px){#transport{height:16vh;bottom:2vh}#art{bottom:21vh}#right{bottom:21vh}.pair-card{padding:2vh 3vw}.logo{width:34px;height:34px;margin-bottom:5px}}
 @media(prefers-reduced-motion:reduce){#lyrics,.line,#cover{transition:none}}
 </style></head><body><div id="bg"></div><div id="shade"></div>
 <section id="pair"><div class="pair-card"><div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="28" height="19" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 11l8 4-8 4z" fill="currentColor"/><path d="M11 28h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div><div class="eyebrow">TV Receiver</div><h1>Open Media Player</h1><p>Nhập mã 6 số hiển thị trên máy tính.</p><input id="pin" type="tel" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="000000" aria-label="Mã kết nối 6 số"><button id="join">Kết nối</button><div id="err" role="status"></div><div id="hint">Mạng nội bộ · Không cần tài khoản</div></div></section>
-<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><div id="bar"><div id="progress"></div></div><div id="footer"><p id="msg"></p><button id="listen">Phát âm thanh trên TV</button></div><audio id="audio" preload="metadata"></audio></div></section>
+<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><audio id="audio" preload="metadata"></audio></div><div id="transport"><div id="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Tua nhạc"><span id="remaining">-0:00</span></div><div id="actions"><div id="leftActions"><button id="listen">Âm thanh TV</button><span id="msg" role="status"></span></div><div id="middleActions"><button type="button" id="shuffle" class="ctrl " aria-label="Phát ngẫu nhiên" title="Phát ngẫu nhiên"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c1.5 0 3-1 4-3m4-6c1.5-2 2.5-3 4-3h3m-4-4 4 4-4 4"/></svg></button><button type="button" id="prev" class="ctrl " aria-label="Bài trước" title="Bài trước"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m14-14L7 12l12 7z" fill="currentColor"/></svg></button><button type="button" id="play" class="ctrl primary" aria-label="Phát / Tạm dừng" title="Phát / Tạm dừng"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playGlyph" d="M8 5l12 7-12 7z"/></svg></button><button type="button" id="next" class="ctrl " aria-label="Bài tiếp" title="Bài tiếp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l12 7-12 7z" fill="currentColor"/></svg></button><button type="button" id="repeat" class="ctrl " aria-label="Lặp lại" title="Lặp lại"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V7a3 3 0 013-3h12m-3-3 3 3-3 3M20 14v3a3 3 0 01-3 3H5m3 3-3-3 3-3"/></svg></button></div><div id="rightActions"><button type="button" id="mute" class="ctrl " aria-label="Tắt / bật tiếng" title="Tắt / bật tiếng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 010 6m2-8a7 7 0 010 10"/></svg></button><input id="volume" type="range" min="0" max="1" step=".05" value=".8" aria-label="Âm lượng"><button type="button" id="full" class="ctrl " aria-label="Toàn màn hình" title="Toàn màn hình"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button></div></div></div></section>
 <script>
 (function(){'use strict';
 var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,busy=false,pairing=false,listen=false,audioKey='',audio=$('audio'),coverKey='',pendingCover='',lyricKey='',nodes=[],active=-2,rows=[],clock=0,frameAt=0,targets=[],levels=[],visible=false,epoch=0,audioAttempt=false,audioBlocked=false;
-var canvas=$('wave'),ctx=canvas.getContext('2d'),gradient=ctx.createLinearGradient(0,0,canvas.width,0);
+var canvas=$('wave'),ctx=canvas.getContext('2d'),gradient=ctx.createLinearGradient(0,0,canvas.width,0),commandBusy=false,seekEditing=false,volumeEditing=false,holdSeekUntil=0,holdVolumeUntil=0,oldVolume=.8,lastProgressAt=0;
 gradient.addColorStop(0,'#8d99d8');gradient.addColorStop(.48,'#9bd7dd');gradient.addColorStop(1,'#a4cba9');
 for(var i=0;i<64;i++){targets.push(0);levels.push(0)}
 function req(path,method,done){var x=new XMLHttpRequest();x.open(method||'GET',path,true);x.timeout=4000;if(token)x.setRequestHeader('X-OMP-Token',token);x.onload=function(){done(x.status,x.responseText)};x.onerror=x.ontimeout=function(){done(0,'Network error')};x.send()}
 function pair(){if(pairing)return;var p=$('pin').value.replace(/\s/g,'');if(!/^\d{6}$/.test(p)){$('err').textContent='Nhập đủ 6 chữ số.';return}
 pairing=true;$('join').disabled=true;$('join').textContent='Đang kết nối…';$('err').textContent='';
-req('/pair/'+p,'POST',function(status,value){pairing=false;$('join').disabled=false;$('join').textContent='Kết nối';if(status!==200){$('err').textContent=status===403?'Mã không đúng hoặc đã hết hiệu lực.':status===429?'Thử lại sau một phút.':'Không kết nối được. Thử lại.';return}token=value;epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()})}
+req('/pair/'+p,'POST',function(status,value){pairing=false;$('join').disabled=false;$('join').textContent='Kết nối';if(status!==200){$('err').textContent=status===403?'Mã không đúng hoặc đã hết hiệu lực.':status===429?'Thử lại sau một phút.':'Không kết nối được. Thử lại.';return}token=value;try{sessionStorage.setItem("omp-tv-token",token)}catch(e){}epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()})}
 $('join').onclick=pair;$('pin').onkeydown=function(e){if(e.key==='Enter'||e.keyCode===13){e.preventDefault();pair()}};$('pin').oninput=function(){this.value=this.value.replace(/\D/g,'').slice(0,6)};
 function setBands(b){for(var j=0;j<64;j++)targets[j]=b&&isFinite(b[j])?Math.max(0,Math.min(1,b[j])):0}
 function buildLyrics(s){var list=s.lyrics||[],key=JSON.stringify([s.track||s.title,s.plain,list]);if(key===lyricKey)return;lyricKey=key;rows=list;active=-2;nodes=[];var box=$('lyrics');box.className='instant';box.textContent='';var frag=document.createDocumentFragment(),source=rows.length?rows.map(function(x){return x.text}):(s.plain?s.plain.split('\n').filter(function(x){return x.trim()}):['Chưa có lời đồng bộ']);source.forEach(function(text){var node=document.createElement('div');node.className=rows.length?'line':'line plain';node.textContent=text;frag.appendChild(node);nodes.push(node)});box.appendChild(frag);box.style.transform='translate3d(0,0,0)';setLine(-1,true)}
@@ -6014,26 +6059,49 @@ window.addEventListener('resize',function(){if(visible)setLine(active,true)});
 function activeLine(t){var low=0,high=rows.length;while(low<high){var mid=(low+high)>>1;if(rows[mid].t<=t)low=mid+1;else high=mid}return low-1}
 function listenLabel(text){$('listen').textContent=text;$('listen').className=listen?'on':''}
 function syncAudio(s,t){if(!listen)return;if(!s.audio){audio.pause();if(audioKey){audio.removeAttribute('src');audio.load();audioKey=''}listenLabel('Định dạng TV không hỗ trợ');return}
-if(audioKey!==s.audio){audioKey=s.audio;audio.src='/audio/'+token+'/'+audioKey;audio.load();audioAttempt=false;audioBlocked=false;listenLabel('Đang phát âm thanh TV')}
+if(audioKey!==s.audio){audioKey=s.audio;audio.src='/audio/'+token+'/'+audioKey;audio.load();audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV · Bật')}
 if(audio.readyState>=1){if(Math.abs(audio.currentTime-t)>0.8){try{audio.currentTime=Math.max(0,t)}catch(e){}}try{audio.playbackRate=s.speed||1}catch(e){}}
 if(s.playing&&audio.paused&&!audioAttempt&&!audioBlocked){audioAttempt=true;try{var p=audio.play();if(p&&p.then)p.then(function(){audioAttempt=false},function(){audioAttempt=false;audioBlocked=true;listenLabel('Bấm để bật lại âm thanh')});else audioAttempt=false}catch(e){audioAttempt=false;audioBlocked=true}}else if(!s.playing&&!audio.paused)audio.pause()}
-$('listen').onclick=function(){if(audioBlocked&&listen){audioBlocked=false;audioAttempt=false;if(snapshot)syncAudio(snapshot,clock);return}listen=!listen;audioAttempt=false;audioBlocked=false;if(listen){listenLabel('Âm thanh TV · tắt tiếng Mac nếu cần');if(snapshot)syncAudio(snapshot,clock)}else{audio.pause();listenLabel('Phát âm thanh trên TV')}};
+$('listen').onclick=function(){if(audioBlocked&&listen){audioBlocked=false;audioAttempt=false;if(snapshot)syncAudio(snapshot,clock);return}listen=!listen;audioAttempt=false;audioBlocked=false;if(listen){listenLabel('Âm thanh TV · Bật');if(snapshot)syncAudio(snapshot,clock)}else{audio.pause();listenLabel('Âm thanh TV')}};
 audio.onerror=function(){audioAttempt=false;audioBlocked=true;listenLabel('TV không giải mã được file')};
 audio.onloadedmetadata=function(){if(listen&&snapshot){try{audio.currentTime=clock}catch(e){}syncAudio(snapshot,clock)}};
 function clearCover(){coverKey='';pendingCover='';$('cover').className='';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('note').style.display='flex'}
 function updateCover(key){if(!key){if(coverKey||pendingCover)clearCover();return}if(key===coverKey||key===pendingCover)return;pendingCover=key;var session=epoch;req('/cover','GET',function(c,b){if(session!==epoch||pendingCover!==key)return;if(c!==200||!b){pendingCover='';return}var src='data:image/jpeg;base64,'+b,im=new Image();im.onload=function(){if(session!==epoch||pendingCover!==key)return;pendingCover='';if(!snapshot||snapshot.cover!==key)return;coverKey=key;$('cover').src=src;$('cover').className='ready';$('note').style.display='none';$('bg').style.backgroundImage='url('+src+')'};im.onerror=function(){if(session===epoch&&pendingCover===key)pendingCover=''};im.src=src})}
-function resetPair(){epoch++;visible=false;token='';snapshot=null;lyricKey='';active=-2;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;audioAttempt=false;audioBlocked=false;listenLabel('Phát âm thanh trên TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
+function resetPair(){try{sessionStorage.removeItem('omp-tv-token')}catch(e){}epoch++;visible=false;commandBusy=false;token='';snapshot=null;lyricKey='';active=-2;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
+function formatTime(t){t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+':'+('0'+t%60).slice(-2)}
+function command(name,value){if(commandBusy||!snapshot||!snapshot.music)return;commandBusy=true;var session=epoch;req('/control/'+name+(typeof value==='number'?'/'+value.toFixed(3):''),'POST',function(status){if(session!==epoch)return;commandBusy=false;if(status===401){resetPair();return}if(status!==200){$('msg').textContent='Không thực hiện được';holdSeekUntil=0;holdVolumeUntil=0}poll()})}
+function togglePlay(){if(snapshot)command(snapshot.playing?'pause':'play')}
+$('play').onclick=togglePlay;$('prev').onclick=function(){command('previous')};$('next').onclick=function(){command('next')};$('shuffle').onclick=function(){command('shuffle')};$('repeat').onclick=function(){command('repeat')};
+$('seek').oninput=function(){seekEditing=true;$('elapsed').textContent=formatTime(+this.value);$('remaining').textContent='-'+formatTime((snapshot?snapshot.duration:0)-this.value)};
+$('seek').onchange=function(){seekEditing=false;holdSeekUntil=performance.now()+950;command('seek',+this.value)};
+$('seek').onblur=function(){seekEditing=false};
+$('volume').oninput=function(){volumeEditing=true;if(listen)audio.volume=+this.value};
+$('volume').onchange=function(){volumeEditing=false;holdVolumeUntil=performance.now()+950;if(listen){audio.volume=+this.value}else command('volume',+this.value)};
+$('volume').onblur=function(){volumeEditing=false};
+$('mute').onclick=function(){var current=listen?audio.volume:(snapshot?snapshot.volume:0);var value=current>0?0:oldVolume;if(current>0)oldVolume=current;if(listen){audio.volume=value;$('volume').value=value}else{holdVolumeUntil=performance.now()+950;$('volume').value=value;command('volume',value)}};
+$('full').onclick=function(){var d=document,el=d.documentElement;if(d.fullscreenElement||d.webkitFullscreenElement){var exit=d.exitFullscreen||d.webkitExitFullscreen;if(exit)exit.call(d)}else{var go=el.requestFullscreen||el.webkitRequestFullscreen;if(go){try{var pr=go.call(el);if(pr&&pr.catch)pr.catch(function(){$('msg').textContent='TV không hỗ trợ toàn màn hình'})}catch(e){$('msg').textContent='TV không hỗ trợ toàn màn hình'}}else $('msg').textContent='TV không hỗ trợ toàn màn hình'}};
+document.addEventListener('keydown',function(e){if(!visible)return;var key=e.keyCode,tag=(e.target.tagName||'').toLowerCase();if(key===179||key===415||key===19||key===10252){e.preventDefault();if(key===415)command('play');else if(key===19)command('pause');else togglePlay();return}if(key===176){e.preventDefault();command('next');return}if(key===177){e.preventDefault();command('previous');return}if(tag==='input')return;if(key===32&&tag!=='button'){e.preventDefault();togglePlay()}if(key===70){e.preventDefault();$('full').click()}if(key===37||key===39||key===38||key===40){var list=Array.prototype.slice.call(document.querySelectorAll('#transport button:not([disabled]),#transport input:not([disabled])')),i=list.indexOf(document.activeElement);if(list.length){e.preventDefault();list[(i<0?0:(i+(key===37||key===38?-1:1)+list.length)%list.length)].focus()}}});
+function updateControls(s){var ids=['play','prev','next','shuffle','repeat','mute','volume'];for(var i=0;i<ids.length;i++)$(ids[i]).disabled=!s.music;
+$('seek').disabled=!s.canSeek;
+$('playGlyph').setAttribute('d',s.playing?'M7 5h4v14H7zM14 5h4v14h-4z':'M8 5l12 7-12 7z');
+$('play').setAttribute('aria-label',s.playing?'Tạm dừng':'Phát');
+$('shuffle').className='ctrl'+(s.shuffle?' on':'');$('shuffle').setAttribute('aria-pressed',String(!!s.shuffle));
+$('repeat').className='ctrl'+(s.repeat?' on':'')+(s.repeat===2?' one':'');$('repeat').setAttribute('aria-pressed',String(!!s.repeat));
+if(!volumeEditing&&performance.now()>holdVolumeUntil)$('volume').value=listen?audio.volume:s.volume;
+$('mute').className='ctrl'+((listen?audio.volume:s.volume)===0?' on':'');
+if(!seekEditing)$('seek').max=Math.max(1,s.duration||0)}
 function poll(){if(busy||!token)return;busy=true;var sent=performance.now(),session=epoch;req('/state','GET',function(status,value){busy=false;if(session!==epoch)return;if(status===401){resetPair();return}if(status!==200){snapshot=null;setBands(null);audio.pause();$('msg').textContent='Mất kết nối · đang thử lại';return}
 try{var s=JSON.parse(value),now=performance.now(),previous=snapshot,changed=!previous||previous.track!==s.track||previous.title!==s.title;var elapsed=Math.max(0,s.elapsed+(s.playing?Math.min(.12,(now-sent)/2000)*s.speed:0)),predicted=previous?clock:elapsed;
 snapshot=s;anchor=now;if(changed||!s.playing||!previous.playing||Math.abs(predicted-elapsed)>.65){clock=elapsed}else{clock=predicted+(elapsed-predicted)*.22}
-if(changed){clearCover();setBands(null)}buildLyrics(s);setBands(s.playing?s.bands:null);syncAudio(s,elapsed);
-$('title').textContent=s.music?s.title:'Open Media Player';$('artist').textContent=s.artist;$('msg').textContent=s.music?(s.playing?'':'Tạm dừng'):'Đang chờ nhạc';updateCover(s.cover)
+if(changed){clearCover();setBands(null);holdSeekUntil=0;seekEditing=false;for(var k=0;k<levels.length;k++)levels[k]=0}buildLyrics(s);setBands(s.playing?s.bands:null);syncAudio(s,elapsed);updateControls(s);
+var title=s.music?s.title:'Open Media Player';if($('title').textContent!==title)$('title').textContent=title;if($('artist').textContent!==s.artist)$('artist').textContent=s.artist;var msg=s.music?(s.playing?'':'Tạm dừng'):'Đang chờ nhạc';if($('msg').textContent!==msg)$('msg').textContent=msg;updateCover(s.cover)
 }catch(e){snapshot=null;setBands(null)}})}
 function draw(dt){var max=0;for(var i=0;i<64;i++){var tau=targets[i]>levels[i] ? .085 : .18;levels[i]+=(targets[i]-levels[i])*(1-Math.exp(-dt/tau));if(levels[i]<.0005)levels[i]=0;max=Math.max(max,levels[i])}
 ctx.clearRect(0,0,canvas.width,canvas.height);if(max<.002)return;var w=canvas.width,h=canvas.height,dx=w/63,points=[];
 for(var k=0;k<64;k++){var edge=Math.sin(Math.PI*k/63);points.push([k*dx,h-6-levels[k]*(h-14)*(.45+.55*edge)])}
 ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(var j=1;j<points.length-1;j++){ctx.quadraticCurveTo(points[j][0],points[j][1],(points[j][0]+points[j+1][0])*.5,(points[j][1]+points[j+1][1])*.5)}ctx.lineTo(points[63][0],points[63][1]);ctx.strokeStyle=gradient;ctx.lineWidth=2.2;ctx.lineCap='round';ctx.stroke();ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();ctx.globalAlpha=.14;ctx.fillStyle=gradient;ctx.fill();ctx.globalAlpha=1}
-function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;if(snapshot){var s=snapshot;if(s.playing&&now-anchor<1200)clock+=dt*(s.speed||1);var t=listen&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setLine(activeLine(t+s.offset),false);$('progress').style.transform='scaleX('+(s.duration?Math.min(1,Math.max(0,t/s.duration)):0)+')'}draw(dt)}
+function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;if(snapshot){var s=snapshot;if(s.playing&&now-anchor<1200)clock+=dt*(s.speed||1);var t=listen&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setLine(activeLine(t+s.offset),false);if(!seekEditing&&now>holdSeekUntil&&now-lastProgressAt>80){lastProgressAt=now;$('seek').value=Math.min(s.duration||0,Math.max(0,t));$('elapsed').textContent=formatTime(t);$('remaining').textContent='-'+formatTime((s.duration||0)-t)}}draw(dt)}
+try{var saved=sessionStorage.getItem('omp-tv-token');if(saved){token=saved;epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()}}catch(e){}
 setInterval(poll,140);requestAnimationFrame(frame);
 })();
 </script></body></html>
