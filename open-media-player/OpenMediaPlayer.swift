@@ -487,8 +487,9 @@ private struct OMPAdvancedPhotoMetadata:View{
         let clean=EnrichmentTools.songTitle(title.isEmpty ? filename:title)
         let artistKey=EnrichmentTools.artistKey(artist)
         let titleKey=EnrichmentTools.songKey(clean)
-        guard !titleKey.isEmpty,ProcessInfo.processInfo.environment["CI"] != "true" else{return nil}
-        let key=titleKey+"|"+artistKey
+        // Unknown performer must not match unrelated recordings by title alone.
+        guard !titleKey.isEmpty,!artistKey.isEmpty,ProcessInfo.processInfo.environment["CI"] != "true" else{return nil}
+        let key="strict-v2|"+titleKey+"|"+artistKey
         if let image=cache.object(forKey:key as NSString){return image}
         if let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
         guard pending<10 else{return nil}
@@ -515,7 +516,6 @@ private struct OMPAdvancedPhotoMetadata:View{
         }
         let matches=rows.filter{row in
             guard (row["score"] as? Int ?? 0)>=75,let name=row["title"] as? String else{return false}
-            if artistKey.isEmpty{return candidates.contains(EnrichmentTools.songKey(name))}
             return artists(row).contains{EnrichmentTools.artworkMatches(titles:candidates,artist:artist,title:name,performer:$0)}
         }
         if artistKey.isEmpty,Set(matches.flatMap{artists($0)}).count != 1{return nil}
@@ -1875,6 +1875,13 @@ final class PlayerState: ObservableObject {
             NSLog("OMP: background music native EOF")
             photoMusicEndHandled=true;nextPhotoMusic(automatic:true)
         }else if current != nil,!endHandled{
+            // A stale native event or a stopped renderer is not a finished song.
+            if current?.kind == .music,current?.url.isFileURL == true,!casting{
+                let length=max(duration,lastPlayingLength,OMPPlaybackEndObserver.duration(player))
+                let position=max(lastPlayingPosition,audioClockPosition,Double(player.time.intValue)/1000)
+                guard observedPlayback,seekTarget==nil,pendingResume==nil,Date()>=audioSeekUntil,player.state == .ended || player.state == .stopped else{return}
+                if length>0,!LibraryTools.nearEnd(position,length){debugEvent("Ignored premature native music EOF");return}
+            }
             NSLog("OMP: native EOF")
             handlePlaybackEnd()
         }
@@ -2783,7 +2790,9 @@ final class PlayerState: ObservableObject {
             return
         }
         let finiteLocal=(current?.url.isFileURL == true) && (current?.kind == .video || current?.kind == .music) && lastPlayingLength>0
-        let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended,stopped:state == .stopped,localFinite:finiteLocal,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
+        let localMusic=current?.kind == .music && current?.url.isFileURL == true && !casting
+        let prematureMusicEnd=localMusic && lastPlayingLength>0 && !LibraryTools.nearEnd(max(lastPlayingPosition,audioClockPosition,actual),lastPlayingLength)
+        let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended && !prematureMusicEnd,stopped:state == .stopped && !prematureMusicEnd,localFinite:finiteLocal && !localMusic,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
         let stalled=audioClockStalled(actual)
         let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
@@ -2805,7 +2814,7 @@ final class PlayerState: ObservableObject {
                 try? data.write(to:URL(fileURLWithPath:output),options:.atomic)
             }
         }
-        if !userPausedPlayback && !startupPausePending && (ended || localMediaEOF){
+        if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF){
             debugEvent("EOF detected source="+(ended ? "terminal-state":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
             handlePlaybackEnd()
         }
@@ -3479,7 +3488,9 @@ final class PlayerState: ObservableObject {
             if self.cover==nil {
                 let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first
                 let folder=item.url.deletingLastPathComponent()
-                for candidate in [side,folder.appendingPathComponent("cover.jpg"),folder.appendingPathComponent("folder.jpg"),folder.appendingPathComponent("poster.jpg")].compactMap({$0}) {
+                // A shared folder may contain unrelated songs; only same-name sidecars are safe for music.
+                let candidates=item.kind == .music ? [side].compactMap{$0}:[side,folder.appendingPathComponent("cover.jpg"),folder.appendingPathComponent("folder.jpg"),folder.appendingPathComponent("poster.jpg")].compactMap{$0}
+                for candidate in candidates {
                     if let image=NSImage(contentsOf:candidate){if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image};break}
                 }
             }
