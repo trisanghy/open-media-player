@@ -4018,7 +4018,7 @@ final class PlayerSystemControls: NSObject {
         // Encode an opaque, standard sRGB JPEG; do not rely on NSImage's
         // lazy representations or a logical size that differs from pixels.
         let jpeg=NSMutableData()
-        guard let destination=CGImageDestinationCreateWithData(jpeg,"public.jpeg" as CFString,1,nil) else{return nil}
+        guard let destination=CGImageDestinationCreateWithData(jpeg as CFMutableData,"public.jpeg" as CFString,1,nil) else{return nil}
         CGImageDestinationAddImage(destination,raster,[kCGImageDestinationLossyCompressionQuality:0.92] as CFDictionary)
         guard CGImageDestinationFinalize(destination),let source=CGImageSourceCreateWithData(jpeg as CFData,nil),let normalized=CGImageSourceCreateImageAtIndex(source,0,nil) else{return nil}
         return MPMediaItemArtwork(boundsSize:CGSize(width:size,height:size)){requested in
