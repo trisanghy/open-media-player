@@ -9,5 +9,5 @@ static class I18n {
  public static IReadOnlyDictionary<string,string> Languages=>Data.languages;
  public static string[] Enabled=>Data.enabled;
  public static void Set(string language){Language=Enabled.Contains(language)?language:"en";}
- public static string T(string key,params object[] args){var value=Data.strings.TryGetValue(Language,out var dict)&&dict.TryGetValue(key,out var text)?text:key;for(int i=0;i<args.Length;i++)value=value.Replace("{"+i+"}",args[i]?.ToString()??"");return value;}
+ public static string T(string key,params object[] args){var value=Data.strings.TryGetValue(Language,out var dict)&&dict.TryGetValue(key,out var text)?text:Data.strings.TryGetValue("en",out var english)&&english.TryGetValue(key,out var fallback)?fallback:key;for(int i=0;i<args.Length;i++)value=value.Replace("{"+i+"}",args[i]?.ToString()??"");return value;}
 }
