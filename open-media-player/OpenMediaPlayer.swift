@@ -5192,7 +5192,7 @@ private enum OMPLyricsCommunity {
     }
     static func searchURL(_ payload:Payload)->URL {
         var query=URLComponents(string:"https://lrclib.net/api/search")!
-        query.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName)]
+        query.queryItems=[.init(name:"q",value:payload.trackName+" "+payload.artistName)]
         return query.url!
     }
     static func candidateIDs(_ payload:Payload) async throws -> [Int] {
@@ -5205,11 +5205,17 @@ private enum OMPLyricsCommunity {
         NSLog("LRCLIB metadata HTTP %d",http.statusCode)
         if http.statusCode==200{candidates.append(try JSONDecoder().decode(Existing.self,from:bytes))}
         else if http.statusCode != 404{throw issue("LRCLIB lookup: HTTP \(http.statusCode)")}
-        try await Task.sleep(nanoseconds:350_000_000)
-        let (results,searchStatus)=try await send(request(searchURL(payload)))
-        NSLog("LRCLIB search HTTP %d",searchStatus.statusCode)
-        guard searchStatus.statusCode==200 else{throw issue("LRCLIB search: HTTP \(searchStatus.statusCode)")}
-        candidates.append(contentsOf:try JSONDecoder().decode([Existing].self,from:results))
+        // Structured and keyword searches can return different cached snapshots.
+        // Always merge both result sets before deciding that a record is absent.
+        var structured=URLComponents(string:"https://lrclib.net/api/search")!
+        structured.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName)]
+        for url in [searchURL(payload),structured.url!] {
+            try await Task.sleep(nanoseconds:350_000_000)
+            let (results,searchStatus)=try await send(request(url))
+            NSLog("LRCLIB search %@ HTTP %d",url.absoluteString,searchStatus.statusCode)
+            guard searchStatus.statusCode==200 else{throw issue("LRCLIB search: HTTP \(searchStatus.statusCode)")}
+            candidates.append(contentsOf:try JSONDecoder().decode([Existing].self,from:results))
+        }
         var seen=Set<Int>()
         return candidates.filter{metadataMatches($0,payload) && seen.insert($0.id).inserted}.map{$0.id}
     }
