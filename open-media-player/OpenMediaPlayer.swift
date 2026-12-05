@@ -5453,7 +5453,7 @@ private extension View {
 // A common optical grid, not an SF Symbol point-size approximation.
 private struct OMPTransportGlyph:Shape{
     let name:String
-    static let names:Set<String>=["captions.bubble","aspectratio","pip.enter","pip.exit","ellipsis.circle","rectangle.split.1x2","rectangle","arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left"]
+    static let names:Set<String>=["captions.bubble","aspectratio","pip.enter","pip.exit","ellipsis.circle","rectangle.split.1x2","rectangle","arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left","airplay.video","tv","tv.fill","timer"]
     func path(in rect:CGRect)->Path{
         var p=Path()
         func line(_ points:[CGPoint]){
@@ -5479,6 +5479,20 @@ private struct OMPTransportGlyph:Shape{
             box(11,12,8,6,1)
             if name=="pip.enter"{line([pt(5,6),pt(9,10),pt(9,6)]);line([pt(5,10),pt(9,10)])}
             else{line([pt(10,11),pt(5,6),pt(5,10)]);line([pt(5,6),pt(9,6)])}
+        case "airplay.video":
+            line([pt(7,18),pt(4,18),pt(2,16),pt(2,5),pt(4,3),pt(20,3),pt(22,5),pt(22,16),pt(20,18),pt(17,18)])
+            line([pt(6,22),pt(12,14),pt(18,22),pt(6,22)])
+        case "tv","tv.fill":
+            box(2,3,20,15)
+            line([pt(12,18),pt(12,21)])
+            line([pt(7,21),pt(17,21)])
+            if name=="tv.fill"{
+                line([pt(8,10),pt(11,13),pt(16,8)])
+            }
+        case "timer":
+            p.addArc(center:pt(12,13),radius:9,startAngle:.degrees(-58),endAngle:.degrees(224),clockwise:false)
+            line([pt(12,3),pt(12,1)])
+            line([pt(12,13),pt(7.5,8.5)])
         case "ellipsis.circle":
             p.addEllipse(in:CGRect(x:2,y:2,width:20,height:20))
             for x:CGFloat in [7,12,17]{p.addEllipse(in:CGRect(x:x-0.5,y:11.5,width:1,height:1))}
@@ -5519,7 +5533,10 @@ private struct OMPTransportSymbol:View{
                 OMPTransportGlyph(name:name).stroke(style:StrokeStyle(lineWidth:1.8*scale,lineCap:.round,lineJoin:.round))
                     .frame(width:24*scale,height:24*scale)
             }else{
-                Image(systemName:name).resizable().scaledToFit().frame(width:20*scale,height:20*scale)
+                Image(systemName:name)
+                    .font(.system(size:21*scale,weight:.regular))
+                    .imageScale(.medium)
+                    .frame(width:24*scale,height:24*scale)
             }
         }.frame(width:34*scale,height:34*scale).contentShape(Rectangle())
     }
@@ -5530,7 +5547,9 @@ private struct OMPTransportModeSymbol:View{
     @Environment(\.ompTransportButtonScale) private var scale
     var body:some View{
         Image(systemName:name)
-            .font(.system(size:20*scale,weight:active ? .medium:.regular))
+            .font(.system(size:21*scale,weight:.regular))
+            .imageScale(.medium)
+            .frame(width:24*scale,height:24*scale)
             .frame(width:34*scale,height:34*scale)
             .contentShape(Rectangle())
     }
