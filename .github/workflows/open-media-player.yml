@@ -119,6 +119,9 @@ jobs:
             open-media-player/dist/home-real.png
             open-media-player/dist/home-small-real.png
             open-media-player/dist/external-open-real.png
+            open-media-player/dist/music-real.png
+            open-media-player/dist/music-external-open.json
+            open-media-player/dist/music-capture.log
             open-media-player/dist/playback-return-real.png
             open-media-player/dist/layout-small.json
             open-media-player/dist/layout-small.log
@@ -143,7 +146,7 @@ jobs:
           out="open-media-player/previews-local/$GITHUB_SHA"
           mkdir -p "$out"
           cp open-media-player/dist/APP-SHA256.txt open-media-player/dist/OpenMediaPlayer-mac-app.zip open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt open-media-player/dist/MAC-DMG-TEST-STATUS.txt open-media-player/dist/MAC-HOME-TEST-STATUS.txt "$out/"
-          for file in settings-real.png home-real.png home-small-real.png layout-small.json layout-small.log playback-real.png playback-failed.png playback-failure.txt playback.json DMG-VALIDATION.txt SHA256SUMS.txt; do
+          for file in settings-real.png home-real.png home-small-real.png external-open-real.png music-real.png playback-return-real.png music-external-open.json layout-small.json layout-small.log playback-real.png playback-failed.png playback-failure.txt playback.json DMG-VALIDATION.txt SHA256SUMS.txt; do
             if test -s "open-media-player/dist/$file"; then cp "open-media-player/dist/$file" "$out/"; fi
           done
           printf '%s\n' "$GITHUB_SHA" > "$out/source-sha.txt"
@@ -376,7 +379,7 @@ jobs:
           git checkout -B evidence origin/experiment/open-media-player-lab
           gallery="open-media-player/previews/$GITHUB_SHA/gallery"
           mkdir -p "$gallery"
-          for f in home-real.png playback-real.png settings-real.png home-small-real.png external-open-real.png playback-return-real.png; do
+          for f in home-real.png playback-real.png settings-real.png home-small-real.png external-open-real.png playback-return-real.png music-real.png; do
             test -s "$EVIDENCE/mac/$f"
             cp "$EVIDENCE/mac/$f" "$gallery/"
           done
@@ -393,10 +396,144 @@ jobs:
               assert image.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'), image
           (gallery/'evidence.json').write_text(json.dumps({'source':sha,'version':version,'run':os.environ['GITHUB_RUN_ID'],'screenshots':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in images}},indent=2)+'\n')
           labels = {
-              'README.md': ('Ảnh chụp thực tế', 'Mã nguồn', 'Kết quả kiểm thử', ['Thư viện Mac','Video Mac','Xem ảnh Mac','Cài đặt Mac','Thư viện Windows','Nhạc Windows','Nhạc toàn màn hình Windows','Ảnh Windows']),
-              'README.en.md': ('Actual application screenshots','Source','Test results',['Mac library','Mac video','Mac photo viewer','Mac settings','Windows library','Windows music','Windows fullscreen music','Windows photos'])
+            "README.md": [
+              "Ảnh chụp thực tế",
+              "Mã nguồn",
+              "Kết quả kiểm thử",
+              [
+                "Thư viện Mac",
+                "Video Mac",
+                "Nhạc Mac",
+                "Xem ảnh Mac",
+                "Cài đặt Mac",
+                "Cửa sổ nhỏ Mac",
+                "Thư viện Windows",
+                "Nhạc Windows",
+                "Nhạc toàn màn hình Windows",
+                "Ảnh Windows"
+              ]
+            ],
+            "README.en.md": [
+              "Actual application screenshots",
+              "Source",
+              "Test results",
+              [
+                "Mac library",
+                "Mac video",
+                "Mac music",
+                "Mac photos",
+                "Mac settings",
+                "Mac compact window",
+                "Windows library",
+                "Windows music",
+                "Windows fullscreen music",
+                "Windows photos"
+              ]
+            ],
+            "README.zh-CN.md": [
+              "真实应用截图",
+              "源代码",
+              "测试结果",
+              [
+                "Mac 媒体库",
+                "Mac 视频",
+                "Mac 音乐",
+                "Mac 照片",
+                "Mac 设置",
+                "Mac 紧凑窗口",
+                "Windows 媒体库",
+                "Windows 音乐",
+                "Windows 全屏音乐",
+                "Windows 照片"
+              ]
+            ],
+            "README.ja.md": [
+              "実際のアプリのスクリーンショット",
+              "ソース",
+              "テスト結果",
+              [
+                "Mac ライブラリ",
+                "Mac 動画",
+                "Mac 音楽",
+                "Mac 写真",
+                "Mac 設定",
+                "Mac 小型ウィンドウ",
+                "Windows ライブラリ",
+                "Windows 音楽",
+                "Windows 全画面音楽",
+                "Windows 写真"
+              ]
+            ],
+            "README.ko.md": [
+              "실제 앱 스크린샷",
+              "소스",
+              "테스트 결과",
+              [
+                "Mac 라이브러리",
+                "Mac 동영상",
+                "Mac 음악",
+                "Mac 사진",
+                "Mac 설정",
+                "Mac 작은 창",
+                "Windows 라이브러리",
+                "Windows 음악",
+                "Windows 전체 화면 음악",
+                "Windows 사진"
+              ]
+            ],
+            "README.ru.md": [
+              "Реальные снимки приложения",
+              "Исходный код",
+              "Результаты тестов",
+              [
+                "Медиатека Mac",
+                "Видео Mac",
+                "Музыка Mac",
+                "Фото Mac",
+                "Настройки Mac",
+                "Маленькое окно Mac",
+                "Медиатека Windows",
+                "Музыка Windows",
+                "Полноэкранная музыка Windows",
+                "Фото Windows"
+              ]
+            ],
+            "README.es.md": [
+              "Capturas reales",
+              "Código fuente",
+              "Pruebas",
+              [
+                "Biblioteca Mac",
+                "Vídeo Mac",
+                "Música Mac",
+                "Fotos Mac",
+                "Configuración Mac",
+                "Ventana pequeña Mac",
+                "Biblioteca Windows",
+                "Música Windows",
+                "Música a pantalla completa Windows",
+                "Fotos Windows"
+              ]
+            ],
+            "README.fr.md": [
+              "Captures réelles",
+              "Source",
+              "Tests",
+              [
+                "Médiathèque Mac",
+                "Vidéo Mac",
+                "Musique Mac",
+                "Photos Mac",
+                "Paramètres Mac",
+                "Petite fenêtre Mac",
+                "Médiathèque Windows",
+                "Musique Windows",
+                "Musique plein écran Windows",
+                "Photos Windows"
+              ]
+            ]
           }
-          names = ['home-real.png','playback-real.png','external-open-real.png','settings-real.png','home-win.png','music-win.png','music-fullscreen-win.png','photo-win.png']
+          names = ['home-real.png','playback-real.png','music-real.png','external-open-real.png','settings-real.png','home-small-real.png','home-win.png','music-win.png','music-fullscreen-win.png','photo-win.png']
           for filename,(title,source,tests,descriptions) in labels.items():
               p=pathlib.Path(filename)
               old=p.read_text()
@@ -411,7 +548,7 @@ jobs:
           PY
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -f "$gallery" README.md README.en.md
+          git add -f "$gallery" README.md README.en.md README.zh-CN.md README.ja.md README.ko.md README.ru.md README.es.md README.fr.md
           git commit -m "docs: archive verified $OMP_VERSION screenshots [skip ci]"
           git push origin HEAD:refs/heads/experiment/open-media-player-lab
           echo "evidence_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
