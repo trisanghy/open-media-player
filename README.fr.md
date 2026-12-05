@@ -1,104 +1,69 @@
 # Open Media Player
 
-**Tous vos médias dans une application. Nombreux codecs et musique sans perte.**
+**Musique, vidéos, photos et IPTV dans une seule application.**
 
-macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
+macOS Apple Silicon · Windows x64 · libVLC
 
-## 🌐 Languages / Ngôn ngữ
+[🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
+[![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
+Lecteur natif basé sur libVLC avec médiathèque unifiée, paroles synchronisées, visualiseurs, gestes, recommandations locales et sortie TV. La version 0.10.0 est en validation ; consultez GitHub Releases pour son état de publication réel. Les fonctions décrites concernent principalement macOS.
 
-> Version de développement Preview ; aucune version Stable pour le moment. Les fonctions et les tests peuvent varier entre macOS et Windows.
+[Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
-## Une médiathèque intuitive tout-en-un
+<!-- VERIFIED_SCREENSHOTS_BEGIN -->
+Dernières captures Mac réelles archivées : 0.9.393 (53f6cd2), et non 0.10.0.
 
-Gérez musique, films, photos, listes et IPTV dans une seule interface. Analysez les dossiers, parcourez les fichiers, recherchez, triez, ajoutez aux favoris et reprenez la lecture sans changer d’application.
+| Médiathèque | Vidéo |
+|---|---|
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" width="480" alt="Médiathèque"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" width="480" alt="Vidéo"> |
+| **Paramètres** | **Petite fenêtre** |
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" width="480" alt="Paramètres"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" width="480" alt="Petite fenêtre"> |
+<!-- VERIFIED_SCREENSHOTS_END -->
 
-Les deux plateformes utilisent libVLC, le moteur de VLC Media Player, avec pour objectif une compatibilité de codecs aussi large. La gestion de fichiers, les paroles synchronisées, les pochettes et le spectre enrichissent l’expérience intégrée.
+## Fonctionnalités
 
-### Musique sans perte et audio multiformat
+### 1. Vidéo
 
-Audio sans perte et haute qualité : FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. La médiathèque reconnaît également TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD). Audio courant : MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+Lecture locale et réseau compatible, plein écran avec barre masquée automatiquement, vitesse, reprise, ajustement/remplissage/étirement/taille réelle. Zoom centré sur le pointeur, rotation, déplacement, navigation au bord en zoom (Mac), PiP et PiP automatique. Recherche/import de sous-titres, style, décalage et prompt IA SRT.
 
-Vidéo : MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. Photos : JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. IPTV : M3U/M3U8, HLS.
+### 2. Musique
 
-> Il s’agit des formats reconnus par la médiathèque, sans garantie de décodage de toutes les variantes. La prise en charge dépend de libVLC, du conteneur, du système et de l’appareil. Aucun test exhaustif ne démontre un décodage supérieur à VLC ou une sortie bit-perfect.
+Formats sans perte et courants, lecture séquentielle/aléatoire/répétée, pochettes et tags, disque et arrière-plan flou, spectres en barres/ondes/circulaires. Préchargement des titres voisins et changement rapide, paroles synchronisées, défilement, accès par ligne, police et espacement indépendants. LRCLIB recherche et contribution confirmée, import TXT/LRC/SRT, export TXT/LRC, prompts IA et export d'analyse FFT locale (pas de reconnaissance vocale).
 
-## Essayer ou installer en une commande
+### 3. Photos
 
-**macOS : essayer le code source le plus récent**
+JPEG/PNG/HEIC, fichiers voisins Finder, bande de miniatures, navigation rapide, zoom/rotation/déplacement et changement au bord en zoom. Diaporama, aléatoire/boucle, durée et transitions, deux portraits côte à côte, coins et fond, musique de fond indépendante, métadonnées Mac.
+
+### 4. IPTV / HLS
+
+M3U/M3U8, HTTP(S), HLS avec confirmation des droits. Sources, groupes, chaînes, recherche, tri, favoris, actualisation et activation individuelle. Nom de chaîne réel, Cast/PiP compatibles et récupération de flux. Aucune chaîne, abonnement ou contournement DRM fourni.
+
+### 5. Médiathèque
+
+Analyse des dossiers, glisser-déposer, index et cache locaux, grille/liste, filtres, recherche, collections mixtes, historique, reprise et position de défilement. Recommandations par modèle bayésien local et effacement de l'historique.
+
+### 6. TV et système
+
+Bouton TV automatique pour écran externe, AirPlay macOS, lecteur indépendant sur écran étendu, paroles/spectre et zoom/rotation/déplacement synchronisés. Récepteur LAN distinct. Minuteur de veille, maintien de l'écran, thèmes, raccourcis, taille des commandes, diagnostic et mises à jour.
+
+Interface : catalogues anglais et vietnamien complets ; français, chinois, japonais, coréen, russe et espagnol en Beta avec repli anglais pour les textes non traduits.
+
+## Installation et mise à jour
+
+**macOS · Terminal (Lab)**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
 ```
 
-**macOS : installer la dernière version Preview**
-
-```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
-```
-
-Le script compile la dernière révision et vérifie la signature. Le mode try supprime l’application temporaire à la fermeture ; install la conserve dans `~/Applications`. Des outils Apple compatibles sont nécessaires ; le script peut demander leur installation et une confirmation système. [macOS](open-media-player/LOCAL-BUILD.md).
-
-**Windows x64 · CMD / PowerShell — installer ou mettre à jour la dernière version Lab testée**
+**Windows x64 · CMD / PowerShell (Lab)**
 
 ```bat
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Le script sélectionne le dernier artefact Windows disponible, vérifie SHA-256, installe dans le dossier utilisateur et crée un raccourci. Sans GH_TOKEN/GITHUB_TOKEN, connectez-vous à GitHub dans le navigateur, téléchargez le ZIP et indiquez son chemin. Ce n’est pas une version Stable.
+Mac : Apple Silicon et outils de développement. Windows Lab : artefact testé, connexion GitHub parfois nécessaire. Ces versions ne sont pas Stable. Compatibilité selon libVLC, système et fichier.
 
-## Fonctionnalités
-
-- **Musique** — Titres locaux, pochettes, paroles synchronisées, listes, lecture aléatoire, répétition et historique.
-- **Vidéo** — Fichiers locaux et flux compatibles, recherche et import de sous-titres, plein écran et format d’image.
-- **Photos** — Visionneuse, diaporama, zoom, déplacement et rotation ; gestes selon le système.
-- **IPTV** — Sources M3U/HLS autorisées. Aucun canal ni abonnement fourni.
-- **Bibliothèque** — Analyse des dossiers, visibilité des sources, actualisation, favoris, tri, sélection multiple et recherche sans diacritiques.
-- **Lecture** — Navigation temporelle, changement de piste, reprise, touches multimédias et minuterie selon la plateforme.
-- **Personnalisation** — Thèmes, typographie, animations et langue. Anglais et vietnamien actifs dans l’application.
-
-### Musique et paroles
-
-Cliquez sur une ligne synchronisée pour atteindre sa position et corrigez le décalage temporel. Personnalisez police, taille, graisse, interligne et alignement. Recherchez paroles et pochettes, importez TXT/LRC/SRT et exportez TXT/LRC. Copiez ensemble prompt IA, audio original et paroles disponibles ; le collage dépend de l’application destinataire. En plein écran Mac, les paroles restent au-dessus du spectre et des commandes, sans barre de défilement ; seule la luminosité de la ligne active change.
-
-## Plateformes et limites
-
-Mac : Apple Silicon ARM64, SwiftUI/AppKit, VLCKit, compilation source, vérification DMG et choix de version. Windows : x64, WPF/.NET 8, LibVLCSharp, ZIP autonome, sélection CI et validation locale. Mac Intel, Windows 32 bits et anciennes versions non vérifiés. PiP, Cast, AirPlay, gestes et transformations nécessitent des tests sur appareils ; pas d’émetteur AirPlay natif sous Windows. [Mac / Windows](open-media-player/PARITY.md).
-
-## Captures réelles et tests
-
-| macOS — Library | macOS — Playback |
-|---|---|
-| <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="430" alt="macOS library"> | <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/playback-real.png" width="430" alt="macOS playback"> |
-
-Les images proviennent du CI Mac 0.9.211 avant migration, pas du HEAD actuel. Le premier CI indépendant (4434986) a réussi les contrôles de localisation, build/DMG/GUI Mac, lecture Windows et parité. Cela ne valide pas les commits ultérieurs ni toutes les interactions.
-
-[CI](https://github.com/trisanghy/open-media-player/actions/runs/47273434295) · [Windows screenshots](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) · [Mac screenshots](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812976962)
-
-## Téléchargement et vérification
-
-| OS | Preview |
-|---|---|
-| macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
-
-Les artefacts GitHub expirent et peuvent nécessiter une connexion. Vérifiez le commit et les sommes disponibles. La version Mac archivée peut être antérieure au HEAD. Ne désactivez pas les protections système. [Actions](https://github.com/trisanghy/open-media-player/actions).
-
-## Compiler depuis les sources
-
-```bash
-git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
-cd open-media-player
-bash open-media-player/build.sh
-```
-
-Mac nécessite Swift/Clang et un SDK macOS compatibles ; Windows nécessite le SDK .NET 8 et un environnement de compilation Windows. [CI](.github/workflows/open-media-player.yml).
-
-## Confidentialité, droits et assistance
-
-La bibliothèque et les réglages restent sur l’appareil. Les recherches en ligne de pochettes, paroles et sous-titres peuvent transmettre les termes et métadonnées à des services externes. Utilisez seulement des contenus autorisés ; ne publiez pas d’URL privées, de jetons, d’identifiants ou de fichiers personnels. Pour signaler un problème, indiquez OS, architecture, version, SHA, étapes et journaux anonymisés. La licence et la redistribution restent à examiner ; aucune publication Stable automatique.
-
-[Issues](https://github.com/trisanghy/open-media-player/issues) · [Development](DEVELOPMENT.md) · [Third party](open-media-player/THIRD_PARTY.md) · [Migration](MIGRATION.md) · [Open Projects](https://trisanghy.github.io/)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
