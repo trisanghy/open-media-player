@@ -5671,9 +5671,35 @@ private struct OMPTimedLyricsView: View, Equatable {
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     @OMPState private var hover:Int?
-    @State private var typographySettling=false
+    @OMPState private var typographySettling=false
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
+    }
+    // Keep each row's generic view expression small for standalone CLT Swift.
+    private func lyricLabel(_ index:Int,selected:Bool)->some View{
+        let verticalPadding:CGFloat=5+CGFloat(typography.spacing)*2/3
+        let opacity:Double=selected ? 1:0.48
+        let label=Text(lines[index].text)
+            .font(typography.font)
+            .multilineTextAlignment(typography.textAlignment)
+            .lineSpacing(CGFloat(typography.spacing))
+        return label.fixedSize(horizontal:false,vertical:true)
+            .padding(.horizontal,10)
+            .padding(.vertical,verticalPadding)
+            .frame(maxWidth:.infinity,alignment:typography.alignment)
+            .foregroundStyle(Color.primary)
+            .opacity(opacity)
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:selected)
+            .contentShape(Rectangle())
+    }
+    private func lyricRow(_ index:Int,viewportHeight:CGFloat)->some View{
+        let selected=active==index
+        let blurEnabled=canSeek && !reduceMotion && !selected && !typographySettling
+        let button=Button{seek(index)}label:{lyricLabel(index,selected:selected)}
+            .buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
+        return button.onHover{hover=$0 ? index:nil}.id(index)
+            .help(I18n.text("Seek to lyric"))
+            .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
     }
     var body:some View {
         GeometryReader{geo in
@@ -5683,24 +5709,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                     // estimated lazy row heights jumping while scrollTo animates.
                     VStack(alignment:.leading,spacing:3){
                         ForEach(lines.indices,id:\.self){i in
-                            let selected=active==i
-                            Button{seek(i)}label:{
-                                Text(lines[i].text)
-                                    .font(typography.font)
-                                    .multilineTextAlignment(typography.textAlignment)
-                                    .lineSpacing(CGFloat(typography.spacing))
-                                    .fixedSize(horizontal:false,vertical:true)
-                                    .padding(.horizontal,10).padding(.vertical,CGFloat(5+typography.spacing*2/3))
-                                    // Selection changes only opacity, never font metrics or wrapping.
-                                    .frame(maxWidth:.infinity,alignment:typography.alignment)
-                                    .foregroundStyle(Color.primary)
-                                    .opacity(selected ? 1.0:0.48)
-                                    .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:selected)
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
-                             .onHover{hover=$0 ? i:nil}.id(i)
-                             .help(I18n.text("Seek to lyric"))
-                             .modifier(OMPLyricEdgeBlur(enabled:canSeek && !reduceMotion && !selected && !typographySettling,viewportHeight:geo.size.height,lineHeight:typography.edgeLineHeight))
+                            lyricRow(i,viewportHeight:geo.size.height)
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
