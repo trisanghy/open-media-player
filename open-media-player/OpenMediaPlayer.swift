@@ -1182,11 +1182,13 @@ private final class OMPPhotoWindowSnapshot{
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
         if borderless{
-            // Preserve the titled/closable window identity for SwiftUI and Dock.
-            // Full-size content + hidden title and traffic lights provides the
-            // chrome-free presentation without rebuilding the window or video surface.
-            window.styleMask.insert(.fullSizeContentView)
-            window.titlebarSeparatorStyle = .none
+            // A hidden title is still a titled AppKit window and can retain a
+            // top strip and rounded corners. Remove the titlebar itself, but
+            // keep .resizable so this same window can remain key for F/Escape.
+            // The original style and frame are restored by the snapshot.
+            if window.styleMask.contains(.titled) || window.styleMask != [.resizable]{
+                window.styleMask=[.resizable]
+            }
             window.hasShadow=false;window.backgroundColor = .black
             window.level = .normal
             NSApp.presentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
@@ -1195,7 +1197,10 @@ private final class OMPPhotoWindowSnapshot{
             NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
             window.level=NSWindow.Level(rawValue:NSWindow.Level.mainMenu.rawValue+1)
         }
-        window.titleVisibility = .hidden;window.titlebarAppearsTransparent=true
+        if window.styleMask.contains(.titled){
+            window.titleVisibility = .hidden;window.titlebarAppearsTransparent=true
+            window.titlebarSeparatorStyle = .none
+        }
         window.isMovable=false
         for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{window.standardWindowButton(type)?.isHidden=true}
         window.setFrame(target,display:true,animate:false)
@@ -1210,6 +1215,8 @@ private final class OMPPhotoWindowSnapshot{
         window.hasShadow=shadow;window.backgroundColor=backgroundColor
         for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
         window.setFrame(frame,display:true,animate:false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        if window.canBecomeKey{window.makeKeyAndOrderFront(nil)}
     }
 }
 private struct OMPLayoutTestWindow: NSViewRepresentable {
@@ -12137,7 +12144,9 @@ struct PlayerView: View {
     private var playerLayout: some View {
         GeometryReader { viewport in
             let width=viewport.size.width
-            let safeTop=avoidNotch ? min(notchTop,viewport.size.height):0
+            // Photos and video are edge-to-edge. The notch inset is for
+            // interactive headers/music UI, not the media canvas.
+            let safeTop=avoidNotch && !photoFullscreen && !videoFullscreen ? min(notchTop,viewport.size.height):0
             let height=max(0,viewport.size.height-safeTop)
             let headerHeight:CGFloat=contentFullscreen ? 0:56
             let controlScale=transportScale(CGSize(width:width,height:height),fullscreen:false)
@@ -12161,13 +12170,15 @@ struct PlayerView: View {
             }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
         }
         .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
-        .ignoresSafeArea(.container,edges:(videoFullscreenFallback || musicFullscreenFallback || (photoFullscreen && photoWindowSnapshot != nil)) ? .all:[])
+        .ignoresSafeArea(.container,edges:contentFullscreen ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
         .background{
             if musicBackdropActive{
                 OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
                     .ignoresSafeArea(.container,edges:.top)
+            }else if photoFullscreen || videoFullscreen{
+                Color.black.ignoresSafeArea()
             }else{
                 dark.ignoresSafeArea(.container,edges:.top)
             }
