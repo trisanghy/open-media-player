@@ -191,12 +191,17 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
       - name: Build self-contained Windows x64 preview
         shell: pwsh
         run: |
           dotnet --version
           if (!(dotnet --version).StartsWith('8.0.')) { throw 'Expected .NET SDK 8.0' }
-          dotnet publish open-media-player/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:RuntimeIdentifiers=win-x64" "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
+          # Visual Studio MSBuild supplies the PRI/Appx packaging tasks used by transitive Windows SDK dependencies.
+          msbuild -version
+          msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /restore /t:Publish /p:Configuration=Release /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
       - name: Run Windows library regression tests

@@ -16,7 +16,7 @@ for y in stride(from:0,to:h,by:12){
     }
 }
 guard let image=ctx.makeImage() else{fatalError("fixture")}
-let ci=CIContext(options:[.cacheIntermediates:false])
+let ci=CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:false])
 for (ext,uti) in [("jpg","public.jpeg"),("heic","public.heic")]{
     let url=root.appendingPathComponent("synthetic."+ext)
     guard let dest=CGImageDestinationCreateWithURL(url as CFURL,uti as CFString,1,nil) else{print("SKIP "+ext+" encoder unavailable");continue}
@@ -30,7 +30,7 @@ for (ext,uti) in [("jpg","public.jpeg"),("heic","public.heic")]{
             let start=ProcessInfo.processInfo.systemUptime
             var decoded:CGImage?
             if method=="coreimage-hardware"{
-                if let input=CIImage(contentsOf:url,options:[.useHardwareAcceleration:true,.applyOrientationProperty:true]){
+                if let input=CIImage(contentsOf:url,options:[.applyOrientationProperty:true]){
                     decoded=ci.createCGImage(input,from:input.extent)
                 }
             }else if let src=CGImageSourceCreateWithURL(url as CFURL,nil){

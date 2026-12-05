@@ -2419,33 +2419,52 @@ final class PlayerState: ObservableObject {
         guard embedMusicMetadata,musicTagIdle,musicTagTask==nil,Date()>=nextMusicTagCheck,
               ProcessInfo.processInfo.environment["CI"] != "true" else{return}
         nextMusicTagCheck=Date().addingTimeInterval(8)
-        musicTagTask=Task{@MainActor [weak self] in
+        musicTagTask=Task<Void,Never>{@MainActor [weak self] in
             guard let self else{return}
             defer{self.musicTagTask=nil}
-            guard self.embedMusicMetadata,self.musicTagIdle else{return}
-            for item in self.library+self.items where item.kind == .music && item.url.isFileURL && item.url.pathExtension.lowercased()=="mp3" && self.isVisibleInLibrary(item){
-                guard item.id != self.current?.id,item.id != self.photoMusic?.id else{continue}
-                let pair=self.savedSong(item.id) ?? []
-                let selection=self.selectedLyrics[item.id] ?? self.automaticLyrics[item.id]
-                let artwork=[OMPSongArt.manualFile(item.id),OMPSongArt.file(item.id)].first{FileManager.default.fileExists(atPath:$0.path)}
-                let signature=String(describing:pair)+"|"+(selection?.result.id ?? "")+"|"+String(selection?.timed ?? false)+"|"+(artwork.map{OMPSongArt.stamp($0)} ?? "")
-                guard self.musicTagAttempts[item.id] != signature else{continue}
-                self.musicTagAttempts[item.id]=signature
-                guard !pair.isEmpty || selection != nil || artwork != nil else{continue}
-                let title=pair.first ?? "",artist=pair.count>1 ? pair[1]:""
-                let album=selection?.result.album ?? ""
-                let plain=selection?.result.displayText ?? "",timed=selection?.timed == true ? (selection?.result.synced ?? ""):""
-                do{
-                    let staged=try await Task.detached(priority:.utility){try OMPMusicFileTags.stage(item.url,title:title,artist:artist,album:album,artwork:artwork,plain:plain,timed:timed)}.value
-                    if let staged{
-                        defer{staged.discard()}
-                        guard self.embedMusicMetadata,self.musicTagIdle,item.id != self.current?.id,item.id != self.photoMusic?.id,self.isVisibleInLibrary(item) else{self.musicTagAttempts.removeValue(forKey:item.id);return}
-                        try staged.commit()
-                        self.debugEvent("music tags saved ext=mp3")
+            await self.writeNextIdleMusicTag()
+        }
+    }
+    private func writeNextIdleMusicTag() async {
+        guard embedMusicMetadata,musicTagIdle else{return}
+        let candidates:[MediaEntry]=library+items
+        for item in candidates{
+            guard item.kind == .music,item.url.isFileURL else{continue}
+            guard item.url.pathExtension.lowercased()=="mp3",isVisibleInLibrary(item) else{continue}
+            let id=item.id
+            guard id != current?.id,id != photoMusic?.id else{continue}
+            let pair:[String]=savedSong(id) ?? []
+            let selection:OMPSelectedLyric?=selectedLyrics[id] ?? automaticLyrics[id]
+            let files:[URL]=[OMPSongArt.manualFile(id),OMPSongArt.file(id)]
+            let artwork:URL?=files.first(where:{FileManager.default.fileExists(atPath:$0.path)})
+            let lyricID:String=selection?.result.id ?? ""
+            let isTimed:Bool=selection?.timed ?? false
+            let artStamp:String=artwork.map{OMPSongArt.stamp($0)} ?? ""
+            let signature=[String(describing:pair),lyricID,String(isTimed),artStamp].joined(separator:"|")
+            guard musicTagAttempts[id] != signature else{continue}
+            musicTagAttempts[id]=signature
+            guard !pair.isEmpty || selection != nil || artwork != nil else{continue}
+            let title:String=pair.first ?? ""
+            let artist:String=pair.count>1 ? pair[1]:""
+            let album:String=selection?.result.album ?? ""
+            let plain:String=selection?.result.displayText ?? ""
+            let timed:String=isTimed ? (selection?.result.synced ?? ""):""
+            let url:URL=item.url
+            do{
+                let work=Task.detached(priority:.utility){() throws -> OMPMusicFileTags.Staged? in
+                    try OMPMusicFileTags.stage(url,title:title,artist:artist,album:album,artwork:artwork,plain:plain,timed:timed)
+                }
+                if let staged=try await work.value{
+                    defer{staged.discard()}
+                    guard embedMusicMetadata,musicTagIdle,id != current?.id,id != photoMusic?.id,isVisibleInLibrary(item) else{
+                        musicTagAttempts.removeValue(forKey:id)
+                        return
                     }
-                }catch{self.debugEvent("music tags skipped: "+error.localizedDescription)}
-                return
-            }
+                    try staged.commit()
+                    debugEvent("music tags saved ext=mp3")
+                }
+            }catch{debugEvent("music tags skipped: "+error.localizedDescription)}
+            return
         }
     }
     private var metadataAttempts:[String:Date]=[:]
