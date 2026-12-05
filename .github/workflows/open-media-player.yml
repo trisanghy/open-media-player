@@ -118,6 +118,8 @@ jobs:
             open-media-player/dist/settings-real.png
             open-media-player/dist/home-real.png
             open-media-player/dist/home-small-real.png
+            open-media-player/dist/external-open-real.png
+            open-media-player/dist/playback-return-real.png
             open-media-player/dist/layout-small.json
             open-media-player/dist/layout-small.log
             open-media-player/dist/launch.log
@@ -340,10 +342,83 @@ jobs:
           test "$MAC_VIDEO" = success
           test "$WIN_RESULT" = success
           test "$LOCALE_RESULT" = success
+  archive-release-evidence:
+    name: Archive actual release-candidate screenshots
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && (contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[publish stable]')) && success() }}
+    needs: [parity-gate]
+    runs-on: ubuntu-latest
+    outputs:
+      evidence_sha: ${{ steps.archive.outputs.evidence_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve exact tested version
+        run: |
+          echo "OMP_VERSION=$(bash open-media-player/version.sh "$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-preview-${{ env.OMP_SHORT_SHA }}-success
+          path: ${{ runner.temp }}/omp-evidence/mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-test-evidence-${{ env.OMP_SHORT_SHA }}
+          path: ${{ runner.temp }}/omp-evidence/windows
+      - name: Publish screenshot gallery from the exact tested build
+        id: archive
+        env:
+          EVIDENCE: ${{ runner.temp }}/omp-evidence
+        run: |
+          set -euo pipefail
+          git fetch origin experiment/open-media-player-lab
+          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          git checkout -B evidence origin/experiment/open-media-player-lab
+          gallery="open-media-player/previews/$GITHUB_SHA/gallery"
+          mkdir -p "$gallery"
+          for f in home-real.png playback-real.png settings-real.png home-small-real.png external-open-real.png playback-return-real.png; do
+            test -s "$EVIDENCE/mac/$f"
+            cp "$EVIDENCE/mac/$f" "$gallery/"
+          done
+          for f in home-win.png music-win.png music-fullscreen-win.png photo-win.png lyrics-editor-win.png transport-modes-win.png; do
+            test -s "$EVIDENCE/windows/$f"
+            cp "$EVIDENCE/windows/$f" "$gallery/"
+          done
+          python3 - <<'PY'
+          import os, re, pathlib, json, hashlib
+          sha, version = os.environ['GITHUB_SHA'], os.environ['OMP_VERSION']
+          gallery = pathlib.Path('open-media-player/previews') / sha / 'gallery'
+          images = sorted(gallery.glob('*.png'))
+          for image in images:
+              assert image.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'), image
+          (gallery/'evidence.json').write_text(json.dumps({'source':sha,'version':version,'run':os.environ['GITHUB_RUN_ID'],'screenshots':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in images}},indent=2)+'\n')
+          labels = {
+              'README.md': ('Ảnh chụp thực tế', 'Mã nguồn', 'Kết quả kiểm thử', ['Thư viện Mac','Video Mac','Xem ảnh Mac','Cài đặt Mac','Thư viện Windows','Nhạc Windows','Nhạc toàn màn hình Windows','Ảnh Windows']),
+              'README.en.md': ('Actual application screenshots','Source','Test results',['Mac library','Mac video','Mac photo viewer','Mac settings','Windows library','Windows music','Windows fullscreen music','Windows photos'])
+          }
+          names = ['home-real.png','playback-real.png','external-open-real.png','settings-real.png','home-win.png','music-win.png','music-fullscreen-win.png','photo-win.png']
+          for filename,(title,source,tests,descriptions) in labels.items():
+              p=pathlib.Path(filename)
+              old=p.read_text()
+              rows=[f'**{title} — {version}** · {source}: `{sha[:8]}` · [{tests}](https://github.com/trisanghy/open-media-player/actions/runs/{os.environ["GITHUB_RUN_ID"]})','', '| '+descriptions[0]+' | '+descriptions[1]+' |','|---|---|']
+              for i in range(0,len(names),2):
+                  if i: rows.append('| **'+descriptions[i]+'** | **'+descriptions[i+1]+'** |')
+                  rows.append('| '+ ' | '.join(f'<img src="{gallery.as_posix()}/{names[j]}" width="480" alt="{descriptions[j]}">' for j in (i,i+1))+' |')
+              body='<!-- VERIFIED_SCREENSHOTS_BEGIN -->\n'+'\n'.join(rows)+'\n<!-- VERIFIED_SCREENSHOTS_END -->'
+              new,n=re.subn(r'<!-- VERIFIED_SCREENSHOTS_BEGIN -->.*?<!-- VERIFIED_SCREENSHOTS_END -->',lambda _:body,old,flags=re.S)
+              assert n==1, filename
+              p.write_text(new)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f "$gallery" README.md README.en.md
+          git commit -m "docs: archive verified $OMP_VERSION screenshots [skip ci]"
+          git push origin HEAD:refs/heads/experiment/open-media-player-lab
+          echo "evidence_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   publish-stable:
     name: Publish explicitly approved stable release
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && contains(github.event.head_commit.message, '[publish stable]') && success() }}
-    needs: [parity-gate]
+    needs: [parity-gate, archive-release-evidence]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -351,6 +426,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Require documented redistribution review
+        run: |
+          test -s LICENSE || { echo "Project license missing; publication blocked." >&2; exit 1; }
+          test -s open-media-player/RELEASE-LICENSE-REVIEW.md || { echo "Document completed third-party redistribution review before publishing." >&2; exit 1; }
       - name: Resolve release version and verify source
         shell: bash
         run: |
@@ -386,14 +465,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVIDENCE_SHA: ${{ needs.archive-release-evidence.outputs.evidence_sha }}
         run: |
           set -euo pipefail
           git fetch origin experiment/open-media-player-lab
           git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
           tag="v$OMP_VERSION"
+          test -n "$EVIDENCE_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$EVIDENCE_SHA"
+          git diff --quiet "$GITHUB_SHA" "$EVIDENCE_SHA" -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
           if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
             git fetch origin main
-            git merge-base --is-ancestor origin/main "$GITHUB_SHA"
+            git merge-base --is-ancestor origin/main "$EVIDENCE_SHA"
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
             test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
@@ -402,5 +485,5 @@ jobs:
           else
             gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release. macOS Apple Silicon DMG and self-contained Windows x64 ZIP. Both platform builds and playback/UI regression gates passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized."
           fi
-          git push origin "$GITHUB_SHA:refs/heads/main"
+          git push origin "$EVIDENCE_SHA:refs/heads/main"
           gh release edit "$tag" --draft=false --prerelease=false --latest
