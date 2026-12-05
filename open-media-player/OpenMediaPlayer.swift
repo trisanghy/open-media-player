@@ -1125,6 +1125,35 @@ private struct OMPPhotoWindowReader:NSViewRepresentable{
     }
     func updateNSView(_ view:OMPPhotoWindowAnchor,context:Context){view.report=report}
 }
+// SwiftUI's window scene can lose the ordinary Dock reopen path when
+// the presentation style changes. Keep an explicit weak reference to the
+// real player window, never to the TV display or PiP panel.
+private final class OMPMainWindowReopen{
+    static let shared=OMPMainWindowReopen()
+    static let recover=Notification.Name("OMPMainWindowRecover")
+    weak var window:NSWindow?
+    private var generation=UUID()
+    func attach(_ window:NSWindow){self.window=window}
+    func detach(_ window:NSWindow){if self.window === window{self.window=nil;generation=UUID()}}
+    func reopen()->Bool{
+        guard let window,NSApp.windows.contains(where:{$0 === window}),!(window is NSPanel) else{return false}
+        let request=UUID();generation=request
+        if NSApp.isHidden{NSApp.unhide(nil)}
+        NSApp.activate(ignoringOtherApps:true)
+        if window.isMiniaturized{window.deminiaturize(nil)}
+        window.orderFrontRegardless()
+        if window.canBecomeKey{window.makeKeyAndOrderFront(nil)}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.30){[weak self,weak window] in
+            guard let self,let window,self.generation==request,self.window === window,NSApp.isActive,
+                  NSApp.modalWindow==nil,window.attachedSheet==nil else{return}
+            if !window.isVisible || !window.canBecomeKey || (!window.isKeyWindow && NSApp.keyWindow==nil){
+                NotificationCenter.default.post(name:Self.recover,object:window)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        return true
+    }
+}
 private final class OMPPhotoWindowSnapshot{
     weak var window:NSWindow?
     let frame:NSRect
@@ -1133,6 +1162,7 @@ private final class OMPPhotoWindowSnapshot{
     let behavior:NSWindow.CollectionBehavior
     let titleVisibility:NSWindow.TitleVisibility
     let titlebarTransparent:Bool
+    let titlebarSeparator:NSWindow.TitlebarSeparatorStyle
     let movable:Bool
     let shadow:Bool
     let backgroundColor:NSColor
@@ -1140,7 +1170,7 @@ private final class OMPPhotoWindowSnapshot{
     let presentation:NSApplication.PresentationOptions
     init(_ window:NSWindow){
         self.window=window;frame=window.frame;style=window.styleMask;level=window.level;behavior=window.collectionBehavior
-        titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;movable=window.isMovable
+        titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;titlebarSeparator=window.titlebarSeparatorStyle;movable=window.isMovable
         shadow=window.hasShadow;backgroundColor=window.backgroundColor ?? .windowBackgroundColor
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
@@ -1149,13 +1179,14 @@ private final class OMPPhotoWindowSnapshot{
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
         if borderless{
-            // Keep the existing NSWindow and video surface, but remove .titled
-            // entirely. fullSizeContentView alone does not remove window chrome.
-            // .resizable allows the borderless window to remain key for Esc.
-            window.styleMask=[.borderless,.resizable]
+            // Preserve the titled/closable window identity for SwiftUI and Dock.
+            // Full-size content + hidden title and traffic lights provides the
+            // chrome-free presentation without rebuilding the window or video surface.
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarSeparatorStyle = .none
             window.hasShadow=false;window.backgroundColor = .black
             window.level = .normal
-            NSApp.presentationOptions=[.hideDock,.hideMenuBar]
+            NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
         }else{
             window.styleMask.insert(.fullSizeContentView)
             NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
@@ -1172,7 +1203,7 @@ private final class OMPPhotoWindowSnapshot{
         NSApp.presentationOptions=presentation
         guard let window else{return}
         window.level=level;window.collectionBehavior=behavior;window.styleMask=style
-        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;window.isMovable=movable
+        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;window.titlebarSeparatorStyle=titlebarSeparator;window.isMovable=movable
         window.hasShadow=shadow;window.backgroundColor=backgroundColor
         for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
         window.setFrame(frame,display:true,animate:false)
@@ -11596,7 +11627,7 @@ struct PlayerView: View {
         .background(OMPLayoutTestWindow().allowsHitTesting(false))
         .background(OMPPhotoWindowReader{window in
             if playerHostWindow !== window{
-                playerHostWindow=window;nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
+                playerHostWindow=window;OMPMainWindowReopen.shared.attach(window);nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window);updateSpectrumRefreshRate()
             }
@@ -11605,6 +11636,15 @@ struct PlayerView: View {
     private var playerWindowLifecycle: some View {
         playerLayout
         .onAppear{tvOutput.restoreLAN(state:state)}
+        .onReceive(NotificationCenter.default.publisher(for:OMPMainWindowReopen.recover)){note in
+            guard let window=note.object as? NSWindow,window === playerHostWindow else{return}
+            if musicFullscreen{leaveMusicFullscreen()}
+            if videoFullscreen{leaveVideoFullscreen()}
+            if photoFullscreen{leavePhotoFullscreen()}
+            if window.isMiniaturized{window.deminiaturize(nil)}
+            window.makeKeyAndOrderFront(nil)
+            state.debugEvent("Recovered player window from Dock reopen")
+        }
         .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
@@ -11640,11 +11680,13 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
+                OMPMainWindowReopen.shared.detach(window)
                 state.saveProgress()
                 tvOutput.closeDisplay();tvOutput.stopLAN()
                 pipController.close()
                 if videoFullscreenFallback{leaveVideoFullscreen()}
                 if musicFullscreen{leaveMusicFullscreen()}
+                if photoFullscreen{leavePhotoFullscreen()}
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
@@ -11876,6 +11918,11 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
             let urls=self.pending;self.pending=[]
             player.openExternalFiles(urls)
         }
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        // If the player exists, raise that exact window. Otherwise let SwiftUI
+        // recreate its normal window scene through the default reopen handling.
+        return !OMPMainWindowReopen.shared.reopen()
     }
     func application(_ application:NSApplication,open urls:[URL]){receive(urls)}
     func application(_ sender:NSApplication,openFiles filenames:[String]){
