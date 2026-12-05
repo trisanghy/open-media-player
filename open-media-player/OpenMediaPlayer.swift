@@ -8507,7 +8507,7 @@ struct PlayerView: View {
                     Spacer()
                     if airPlayDiscovery.scanning{ProgressView().controlSize(.small)}
                     Button{airPlayDiscovery.scan();refreshAudioOutputs()}label:{Image(systemName:"arrow.clockwise").foregroundStyle(accent)}
-                        .buttonStyle(.plain).disabled(airPlayDiscovery.scanning).help(uiLanguage=="vi" ? "Tìm thiết bị AirPlay":"Find AirPlay devices")
+                        .buttonStyle(.plain).disabled(airPlayDiscovery.scanning).help(I18n.text("Find AirPlay devices"))
                 }
                 VStack(spacing:5){
                     castRouteRow(I18n.text("Audio output"),icon:"airplay.audio"){
@@ -8563,7 +8563,7 @@ struct PlayerView: View {
                         }.clipped().transition(reduceMotion ? .identity:.opacity.combined(with:.offset(y:-5)))
                     }
                     if state.current?.kind == .music{
-                        DisclosureGroup(uiLanguage=="vi" ? "Tùy chọn AirPlay":"AirPlay options",isExpanded:$showAirPlayDetails.animation(reduceMotion ? nil:.easeInOut(duration:0.24))){
+                        DisclosureGroup(I18n.text("AirPlay options"),isExpanded:$showAirPlayDetails.animation(reduceMotion ? nil:.easeInOut(duration:0.24))){
                             VStack(spacing:4){
                                 castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa":"Refresh artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
                                 castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh: ":"Artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):"Bitmap"),icon:"photo"){state.switchAirPlayArtworkMode()}
@@ -8602,7 +8602,7 @@ struct PlayerView: View {
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty && !tvOutput.status.isEmpty{Text(tvOutput.status).font(.caption).foregroundStyle(.secondary)}
                     if tvOutput.windowOpen || !tvOutput.address.isEmpty{
                         HStack{
-                            Text(uiLanguage=="vi" ? "Lệch lời TV":"TV lyric offset").font(.caption)
+                            Text(I18n.text("TV lyric offset")).font(.caption)
                             Button("−"){tvOutput.offset=max(-10,tvOutput.offset-0.25)}
                             Text(String(format:"%+.2fs",tvOutput.offset)).monospacedDigit().font(.caption)
                             Button("+"){tvOutput.offset=min(10,tvOutput.offset+0.25)}
@@ -9264,8 +9264,8 @@ struct PlayerView: View {
                         }else if state.videoHostOnTV{
                             VStack(spacing:12){
                                 Image(systemName:"tv").font(.largeTitle)
-                                Text(uiLanguage=="vi" ? "Đang phát trên TV":"Playing on TV")
-                                Button(uiLanguage=="vi" ? "Trở về Mac":"Return to Mac"){tvOutput.closeDisplay()}.buttonStyle(.borderedProminent)
+                                Text(I18n.text("Playing on TV"))
+                                Button(I18n.text("Return to Mac")){tvOutput.closeDisplay()}.buttonStyle(.borderedProminent)
                             }.foregroundStyle(.white)
                         }else if pipActive{
                             VStack(spacing:12){
@@ -10197,8 +10197,8 @@ struct PlayerView: View {
         return VStack(alignment:.leading,spacing:13){
             Text(I18n.text("Lyrics typography")).font(.headline)
             Picker(uiLanguage=="vi" ? "Màn hình áp dụng":"Apply to",selection:$editFullscreenLyricSize){
-                Text(uiLanguage=="vi" ? "Cửa sổ":"Window").tag(false)
-                Text(uiLanguage=="vi" ? "Toàn màn hình / TV":"Fullscreen / TV").tag(true)
+                Text(I18n.text("Window")).tag(false)
+                Text(I18n.text("Fullscreen / TV")).tag(true)
             }.pickerStyle(.segmented)
             Picker(I18n.text("Font style"),selection:$lyricFontFamily){
                 Text(I18n.text("System font")).tag("system")
@@ -11085,7 +11085,7 @@ struct PlayerView: View {
                     HStack(spacing:6){
                         Image(systemName:"waveform.path")
                         VStack(alignment:.leading,spacing:2){
-                            Text(uiLanguage == "vi" ? "Xuất TXT AI Free":"Export AI Free TXT")
+                            Text(I18n.text("Export AI Free TXT"))
                             Text(uiLanguage == "vi" ? "(Dùng cho AI bản free hoặc hết hạn mức)":"(For free AI or when limits are reached)")
                                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         }
@@ -11195,7 +11195,7 @@ struct PlayerView: View {
                 Spacer()
                 if !lyricResults.isEmpty{
                     Text("\(lyricResults.count)").font(.caption).monospacedDigit()
-                    Button(uiLanguage=="vi" ? "Xóa kết quả":"Clear results"){lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false}.disabled(lyricSearching)
+                    Button(I18n.text("Clear results")){lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false}.disabled(lyricSearching)
                 }
             }
             Toggle(I18n.text("Use synced timestamps"),isOn:$lyricUseTiming)
@@ -11419,10 +11419,10 @@ struct PlayerView: View {
             if editingSong?.id==state.current?.id{
                 lyricExportMenu
                 Menu{
-                    Button(uiLanguage=="vi" ? "Chia sẻ lời đang dùng":"Share current lyrics"){shareCommunityLyrics(imported:false)}
+                    Button(I18n.text("Share current lyrics")){shareCommunityLyrics(imported:false)}
                         .disabled(state.lyrics.isEmpty && state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     if editorTab=="import"{
-                        Button(uiLanguage=="vi" ? "Chia sẻ lời vừa nhập":"Share imported lyrics"){shareCommunityLyrics(imported:true)}
+                        Button(I18n.text("Share imported lyrics")){shareCommunityLyrics(imported:true)}
                             .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                     Button(uiLanguage=="vi" ? "Chọn tệp LRC / TXT / SRT":"Choose LRC / TXT / SRT file",action:chooseCommunityLyricsFile)
@@ -11432,12 +11432,12 @@ struct PlayerView: View {
             }
             Spacer(minLength:4)
             if editorTab=="import"{
-                Button(uiLanguage=="vi" ? "Lưu và sử dụng lời":"Save and use lyrics",action:saveImportedLyrics)
+                Button(I18n.text("Save and use lyrics"),action:saveImportedLyrics)
                     .buttonStyle(.borderedProminent)
                     .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }else{
                 let selected=editorTab=="lyrics" ? lyricResults.first(where:{$0.id==lyricSelectedID}):nil
-                Button(selected == nil ? I18n.text("Save"):(uiLanguage=="vi" ? "Lưu và sử dụng lời":"Save and use lyrics")){
+                Button(selected == nil ? I18n.text("Save"):(I18n.text("Save and use lyrics"))){
                     guard let item=editingSong else{return}
                     state.editMetadata(item,title:manualTitle,artist:manualArtist)
                     if let selected{
