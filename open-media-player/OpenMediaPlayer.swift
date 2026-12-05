@@ -5453,7 +5453,7 @@ private extension View {
 // A common optical grid, not an SF Symbol point-size approximation.
 private struct OMPTransportGlyph:Shape{
     let name:String
-    static let names:Set<String>=["captions.bubble","aspectratio","pip.enter","pip.exit","ellipsis.circle","rectangle.split.1x2","rectangle","arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left","airplay.video","tv","tv.fill","timer","play.fill","pause.fill","stop.fill","backward.end.fill","forward.end.fill","shuffle","repeat","repeat.1","heart","heart.fill"]
+    static let names:Set<String>=["captions.bubble","aspectratio","pip.enter","pip.exit","ellipsis.circle","rectangle.split.1x2","rectangle","arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left","airplay.video","tv","tv.fill","timer","heart","heart.fill"]
     func path(in rect:CGRect)->Path{
         var p=Path()
         func line(_ points:[CGPoint]){
@@ -5465,30 +5465,6 @@ private struct OMPTransportGlyph:Shape{
             p.addRoundedRect(in:CGRect(x:x,y:y,width:w,height:h),cornerSize:CGSize(width:r,height:r))
         }
         switch name{
-        case "play.fill":
-            line([pt(7,3),pt(21,12),pt(7,21),pt(7,3)])
-        case "pause.fill":
-            box(5,3,4,18,1);box(15,3,4,18,1)
-        case "stop.fill":
-            box(3,3,18,18,2)
-        case "backward.end.fill":
-            line([pt(19,4),pt(6,12),pt(19,20),pt(19,4)])
-            line([pt(3,4),pt(3,20)])
-        case "forward.end.fill":
-            line([pt(5,4),pt(18,12),pt(5,20),pt(5,4)])
-            line([pt(21,4),pt(21,20)])
-        case "shuffle":
-            p.move(to:pt(2,6));p.addCurve(to:pt(20,18),control1:pt(10,6),control2:pt(12,18))
-            line([pt(16,14),pt(20,18),pt(16,22)])
-            p.move(to:pt(2,18));p.addCurve(to:pt(8,15),control1:pt(5,18),control2:pt(6,17))
-            p.move(to:pt(15,8));p.addQuadCurve(to:pt(20,6),control:pt(17,6))
-            line([pt(16,2),pt(20,6),pt(16,10)])
-        case "repeat","repeat.1":
-            p.move(to:pt(3,10));p.addQuadCurve(to:pt(7,5),control:pt(3,5));p.addLine(to:pt(21,5))
-            line([pt(17,1),pt(21,5),pt(17,9)])
-            p.move(to:pt(21,14));p.addQuadCurve(to:pt(17,19),control:pt(21,19));p.addLine(to:pt(3,19))
-            line([pt(7,15),pt(3,19),pt(7,23)])
-            if name=="repeat.1"{line([pt(10,10),pt(12,8),pt(12,16)])}
         case "heart","heart.fill":
             p.move(to:pt(12,21))
             p.addCurve(to:pt(2,9),control1:pt(8,17),control2:pt(2,13))
@@ -5579,7 +5555,11 @@ private struct OMPTransportModeSymbol:View{
     let active:Bool
     @Environment(\.ompTransportButtonScale) private var scale
     var body:some View{
-        OMPTransportSymbol(name:name)
+        Image(systemName:name)
+            .font(.system(size:21*scale,weight:.regular))
+            .imageScale(.medium)
+            .frame(width:24*scale,height:24*scale)
+            .frame(width:34*scale,height:34*scale)
             .contentShape(Rectangle())
     }
 }
@@ -12246,15 +12226,7 @@ struct PlayerView: View {
                 HStack(spacing:5){
                     transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
                     transportIcon("backward.end.fill","Previous",action:state.previous)
-                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){
-                        OMPTransportGlyph(name:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill")
-                            .stroke(style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
-                            .frame(width:24,height:24)
-                            .frame(width:48,height:48)
-                            .overlay(Circle().strokeBorder(lineWidth:1.8))
-                            .foregroundStyle(Color.primary)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause")).accessibilityLabel(I18n.text("Play / Pause"))
+                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
                     transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 }.frame(height:48).offset(y:navigationDrop)
