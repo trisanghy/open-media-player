@@ -130,7 +130,7 @@ The script verifies SHA-256 and may ask you to download the ZIP in a browser. La
 | macOS ARM64 | SwiftUI/AppKit, VLCKit/libVLC | Build targets macOS 13+; native validation required |
 | Windows x64 | WPF/.NET 8, LibVLCSharp/libVLC | Some gestures, video transforms, TV/AirPlay, slideshow and subtitles differ |
 
-[Platform feature and test matrix](open-media-player/PARITY.md). Intel Mac, Windows ARM64/32-bit are unverified. English/Vietnamese UI is enabled; multilingual READMEs do not imply complete UI translations.
+[Platform feature and test matrix](open-media-player/PARITY.md). Intel Mac, Windows ARM64/32-bit are unverified. The app offers eight selectable UI languages: English, Vietnamese, Simplified Chinese, Japanese, Korean, Russian, Spanish and French. English/Vietnamese catalogs are complete; the six additional languages are Beta with English fallback for untranslated text. Full UI translation validation on both platforms remains pending.
 
 ## Privacy, development and support
 
