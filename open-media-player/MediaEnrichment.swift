@@ -24,10 +24,12 @@ enum OMPLyricExport {
         guard !clean.isEmpty else{return ""}
         guard timed else{return clean+"\n\n"+credit+"\n"}
         let rows=EnrichmentTools.lrc(clean)
-        guard duration.isFinite,duration>1,let last=rows.last(where:{!$0.text.isEmpty}) else{return clean+"\n"+lrcCredit+"\n"}
+        guard duration.isFinite,duration>1,let last=rows.last(where:{!$0.text.isEmpty}) else{return clean+"\n"}
         let end=floor((duration-1)*100)/100
-        let creditAt=max(floor((duration-5)*100)/100,last.seconds+0.01)
-        guard end>creditAt else{return clean+"\n"+lrcCredit+"\n"}
+        let nominal=floor((duration-5)*100)/100
+        let finalRest=rows.first(where:{$0.text.isEmpty && $0.seconds>last.seconds})?.seconds
+        let creditAt=max(nominal,finalRest ?? nominal)
+        guard end>creditAt,creditAt>last.seconds else{return clean+"\n"}
         let kept=rows.filter{!$0.text.isEmpty || $0.seconds<creditAt}
         return lrc(kept+[TimedLyric(seconds:creditAt,text:credit),TimedLyric(seconds:end,text:"")],offset:0)+"\n"
     }

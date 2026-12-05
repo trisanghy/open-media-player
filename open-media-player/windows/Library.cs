@@ -74,9 +74,11 @@ static class Library {
   if(clean.Length==0)return "";
   if(!timed)return clean+"\n\n"+ExportCredit+"\n";
   var rows=Lrc(clean);var last=rows.LastOrDefault(l=>!string.IsNullOrEmpty(l.Text));
-  if(!double.IsFinite(duration)||duration<=1||last==null)return clean+"\n"+LrcCredit+"\n";
-  double end=Math.Floor((duration-1)*100)/100,creditAt=Math.Max(Math.Floor((duration-5)*100)/100,last.Seconds+.01);
-  if(end<=creditAt)return clean+"\n"+LrcCredit+"\n";
+  if(!double.IsFinite(duration)||duration<=1||last==null)return clean+"\n";
+  double end=Math.Floor((duration-1)*100)/100,nominal=Math.Floor((duration-5)*100)/100;
+  var finalRest=rows.FirstOrDefault(l=>l.Text.Length==0&&l.Seconds>last.Seconds);
+  double creditAt=Math.Max(nominal,finalRest?.Seconds??nominal);
+  if(end<=creditAt||creditAt<=last.Seconds)return clean+"\n";
   return ExportLyrics(rows.Where(l=>l.Text.Length>0||l.Seconds<creditAt).Concat(new[]{new Lyric(creditAt,ExportCredit),new Lyric(end,"")}),"",true)+"\n";
  }
  public static string ExportLyrics(IEnumerable<Lyric> lines,string plain,bool timed,double offset=0){
