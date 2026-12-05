@@ -2233,8 +2233,7 @@ sealed class MainWindow:Window {
   if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)+Encoding.UTF8.GetByteCount(plain)>480*1024){
    MessageBox.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
   }
-  string album="";
-  try{if(item.Uri.IsFile){using var tag=TagLib.File.Create(item.Uri.LocalPath);album=tag.Tag.Album??"";}}catch{}
+  string album=title;
   var confirm=new Window{Owner=owner,Title=label,Width=440,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=panel,Foreground=ink,ResizeMode=ResizeMode.NoResize};
   var body=new StackPanel{Margin=new Thickness(16)};confirm.Content=body;
   body.Children.Add(new TextBlock{Text=title+" — "+artist+" · "+Time((long)(duration*1000))+" · "+(synced.Length==0?"TXT":"LRC"),TextWrapping=TextWrapping.Wrap});

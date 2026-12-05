@@ -11323,6 +11323,7 @@ struct PlayerView: View {
         albumLabel.textColor = .secondaryLabelColor
         fields.addSubview(albumLabel)
         let album=NSTextField(frame:NSRect(x:0,y:hasContributorCredit ? 32:0,width:accessoryWidth,height:24))
+        album.stringValue=title
         album.placeholderString=vi ? "Tự tìm nếu để trống":"Auto-detect if empty"
         fields.addSubview(album)
         let creditOption=NSButton(checkboxWithTitle:vi ? "Giữ chữ ký đóng góp":"Keep contributor credit",target:nil,action:nil)
