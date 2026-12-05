@@ -4767,7 +4767,7 @@ final class OMPVideoHost: NSView {
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
         let size=sizingPlayer?.videoSize ?? .zero
-        let key="\(viewportTransform)|\(String(describing:sharedViewport))|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)"
+        let key="\(viewportTransform)|\(String(describing:sharedViewport))|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)|\(layer.bounds)|\(layer.anchorPoint)|\(isFlipped)"
         guard key != viewportKey else{return};viewportKey=key
         var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
         let w=Double(bounds.width),h=Double(bounds.height)
@@ -4776,9 +4776,18 @@ final class OMPVideoHost: NSView {
         let fit=value.degrees==0 ? 1:value.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:w,viewportHeight:h)
         let scale=CGFloat(value.zoom*fit)
         let angle=CGFloat(value.radians)*(isFlipped ? 1:-1)
-        let transform=CGAffineTransform(translationX:CGFloat(value.x),y:CGFloat(value.y)*(isFlipped ? 1:-1)).rotated(by:angle).scaledBy(x:scale,y:scale)
+        // Never transform the AppKit-managed host itself: restoreHost/layout
+        // continuously size its frame. Transform only the decoder's sublayers.
+        // Core Animation applies sublayerTransform around the parent's anchor;
+        // compensate explicitly because AppKit may use a noncentral anchor.
+        let linear=CGAffineTransform(rotationAngle:angle).scaledBy(x:scale,y:scale)
+        let pivot=CGPoint(x:layer.bounds.width*(0.5-layer.anchorPoint.x),y:layer.bounds.height*(0.5-layer.anchorPoint.y))
+        let moved=pivot.applying(linear)
+        let transform=CGAffineTransform(a:linear.a,b:linear.b,c:linear.c,d:linear.d,
+            tx:CGFloat(value.x)+pivot.x-moved.x,
+            ty:CGFloat(value.y)*(isFlipped ? 1:-1)+pivot.y-moved.y)
         CATransaction.begin();CATransaction.setDisableActions(true)
-        layer.setAffineTransform(transform)
+        layer.sublayerTransform=CATransform3DMakeAffineTransform(transform)
         CATransaction.commit()
     }
     func invalidateSizing(){lastSizing="";viewportKey="";needsLayout=true;applySizingIfNeeded()}
@@ -8594,7 +8603,8 @@ struct PlayerView: View {
     private final class RotationSession{
         var snap=OMPQuarterTurnSnap()
         var lastEvent=0.0
-        func reset(){snap.reset();lastEvent=0}
+        var ignoreScrollUntil=0.0
+        func reset(){snap.reset();lastEvent=0;ignoreScrollUntil=0}
     }
     @OMPState private var rotationSession=RotationSession()
     @AppStorage("media.trackpadGestures") private var trackpadGestures=true
@@ -8925,17 +8935,21 @@ struct PlayerView: View {
             zoomSession.raw=raw;next=raw
             if event.phase.contains(.ended){zoomSession.reset()}
         case .rotate:
-            if swipeSession.active || swipeHasOutgoing{cancelMediaSwipe()}
+            if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
             if event.phase.contains(.cancelled){rotationSession.reset();return true}
             let now=ProcessInfo.processInfo.systemUptime
             if event.phase.contains(.began) || (event.phase.isEmpty && now-rotationSession.lastEvent>0.35){rotationSession.reset()}
             rotationSession.lastEvent=now
             let step=rotationSession.snap.step(current:next.degrees,delta:-Double(event.rotation))
             if step.delta != 0{
-                next.rotateAround(step.delta,anchorX:Double(anchor.x),anchorY:Double(anchor.y),width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+                // Twist around the stable canvas center, not a moving mouse
+                // location. At fit zoom the media must stay exactly centered.
+                next.rotateAround(step.delta,anchorX:0,anchorY:0,width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+                if next.zoom<=1{next.x=0;next.y=0}
             }
             if step.snapped{NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)}
             if event.phase.contains(.ended){rotationSession.reset()}
+            rotationSession.ignoreScrollUntil=now+0.22
         case .smartMagnify:
             if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
             if next.zoom>1{next.zoom=1;next.x=0;next.y=0}
@@ -8944,6 +8958,9 @@ struct PlayerView: View {
                 next.magnify(1,anchorX:Double(point.x),anchorY:Double(point.y))
             }
         case .scrollWheel:
+            // Trackpad twist can emit incidental scroll events. They must not
+            // pan the image or trigger next/previous during the rotation.
+            if ProcessInfo.processInfo.systemUptime<rotationSession.ignoreScrollUntil{return true}
             if next.zoom<=1{return handleHorizontalMediaSwipe(event,width:size.width)}
             guard event.hasPreciseScrollingDeltas else{return false}
             if horizontalMediaSwipe{
