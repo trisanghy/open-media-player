@@ -1,104 +1,69 @@
 # Open Media Player
 
-**所有媒体，一个应用。广泛的编解码支持与无损音乐。**
+**音乐、视频、照片、IPTV — 一个原生桌面播放器。**
 
-macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC
+macOS Apple Silicon · Windows x64 · libVLC
 
-## 🌐 Languages / Ngôn ngữ
+[🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
+[![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg)](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
+基于 libVLC，统一管理本地媒体，提供同步歌词、音频频谱、手势浏览、设备内推荐以及外接电视播放器。0.10.0 为待验证发布版本。以 GitHub Releases 实际发布状态为准。详细功能主要对应 macOS；Windows 差异见平台对照。
 
-> 开发预览版，尚无 Stable 正式版。macOS 和 Windows 的功能及验证范围可能不同。
+[Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
-## 直观的一体化媒体库
+<!-- VERIFIED_SCREENSHOTS_BEGIN -->
+真实应用截图：最近归档的 Mac 0.9.393（53f6cd2），并非 0.10.0。
 
-在同一界面管理音乐、影片、照片、播放列表与 IPTV。扫描文件夹、浏览、搜索、排序、收藏，无需切换应用即可切换媒体并恢复播放。
+| 媒体库 | 视频 |
+|---|---|
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" width="480" alt="媒体库"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" width="480" alt="视频"> |
+| **设置** | **紧凑窗口** |
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" width="480" alt="设置"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" width="480" alt="紧凑窗口"> |
+<!-- VERIFIED_SCREENSHOTS_END -->
 
-Mac 和 Windows 均采用 VLC Media Player 的 libVLC 播放引擎，力求提供同等广泛的编解码兼容性，并扩展文件管理、同步歌词、封面和频谱体验。
+## 功能
 
-### 无损音乐与多格式音频
+### 1. 视频
 
-无损及高质量音频：FLAC、ALAC、WAV/PCM、AIFF/AIF、APE、WavPack (WV)、TTA。另识别 TAK、CAF、W64、AIFC、DSD (DSF/DFF)、TrueHD (THD)。常用音频：MP3、AAC、M4A、OGG、Opus、WMA、MKA、MIDI。
+播放本地和兼容网络视频；全屏、自动隐藏控制栏、倍速、进度恢复、Fit/Fill/Stretch、原始尺寸、PiP 与自动 PiP。鼠标焦点缩放、双指旋转与平移、放大后边缘滑动切换视频（Mac）。自动/手动字幕搜索、导入、字幕外观与时间偏移、AI SRT 提示词。
 
-视频：MP4、MKV、MOV、AVI、WebM、M4V、TS/M2TS、MPEG、WMV、FLV、VOB、3GP、OGV、ISO。图片：JPEG、PNG、HEIC/HEIF、GIF、TIFF、BMP、WebP。IPTV：M3U/M3U8、HLS。
+### 2. 音乐
 
-> 以上为媒体库识别的格式，并不保证所有变体均可解码。实际支持取决于 libVLC 版本、容器、系统与设备；尚无全面测试证明解码能力超过 VLC 或实现 bit-perfect 输出。
+无损与常见音频、顺序/随机/单曲或全部循环、封面和标签编辑、唱片式封面及模糊背景、多款频谱和环形效果。预加载相邻歌曲、快速切歌、同步歌词自动滚动、点击跳转、独立全屏字体与行距、LRCLIB 搜索及经确认分享、TXT/LRC/SRT 导入和 TXT/LRC 导出。AI 提示词和本地 FFT 分析 TXT 导出；不等同于语音识别。
 
-## 一键体验或安装
+### 3. 照片
 
-**macOS：试用最新源码**
+JPEG、PNG、HEIC 等；Finder 相邻文件发现、缩略图胶片条、快速键盘浏览、缩放旋转平移、放大后从边缘滑动切换照片。幻灯片、随机/循环、可调时间和过渡、双竖图并排、圆角背景、独立背景音乐、Mac 照片元数据编辑。
+
+### 4. IPTV / HLS
+
+M3U/M3U8、HTTP(S) 播放列表、HLS；导入前确认使用权限。管理来源、组和频道、排序、搜索、收藏、启停、刷新，控制栏显示当前频道。兼容投屏、PiP 和流恢复；不提供频道或订阅，不绕过 DRM。
+
+### 5. 媒体库
+
+自动扫描、拖放、持久索引及缩略图缓存、网格/列表、分类过滤、模糊搜索、混合媒体收藏集、历史、恢复滚动位置和播放进度。基于设备内 Bayesian 模型的“今天看什么？”推荐，可关闭及清除历史。
+
+### 6. 电视与系统
+
+外接屏自动显示 TV 快捷按钮；Mac AirPlay 音频/屏幕、独立扩展屏窗口、共享歌词与频谱、同步缩放旋转平移。LAN 接收器为独立模式。睡眠定时器、保持屏幕唤醒、主题、快捷键、可调控制栏、日志与版本更新。
+
+界面：英语、越南语目录完整；简体中文、西班牙语、日语、韩语、俄语、法语为 Beta，未翻译文本回退到英语。
+
+## 安装与更新
+
+**macOS · Terminal (Lab)**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
 ```
 
-**macOS：安装最新预览版**
-
-```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
-```
-
-脚本编译开发分支最新源码并验证应用签名。试用模式退出后清理临时应用；安装模式保留在 `~/Applications`。需要兼容的 Apple 开发工具，缺少时可请求安装；系统可能要求确认。 [macOS](open-media-player/LOCAL-BUILD.md).
-
-**Windows x64 · CMD / PowerShell — 安装或更新最新已测试 Lab 版本**
+**Windows x64 · CMD / PowerShell (Lab)**
 
 ```bat
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-脚本选择最新有效的 Windows 构建，验证 SHA-256，安装到用户目录并创建快捷方式。没有 GH_TOKEN/GITHUB_TOKEN 时，通过浏览器登录 GitHub、下载 ZIP 并输入路径。非 Stable 版本。
+Mac：需要 Apple Silicon 和兼容开发工具。Windows：经过测试的 Lab 工件可能需要登录下载。均不是 Stable；正式包在 Releases 公布。格式支持取决于 libVLC、系统及文件；在线查询仅在启用或主动请求时发送元数据。
 
-## 主要功能
-
-- **音乐** — 本地歌曲、封面、同步歌词、播放列表、随机播放、循环及历史。
-- **视频** — 本地文件、兼容网络流、字幕搜索与导入、全屏和画面比例。
-- **照片** — 浏览、幻灯片、缩放、平移和旋转；手势支持因系统而异。
-- **IPTV** — 管理获授权的 M3U/HLS 来源；不提供频道或订阅。
-- **媒体库** — 扫描文件夹、隐藏或显示来源、刷新、收藏、排序、多选及忽略重音符号的搜索。
-- **播放控制** — 定位、切换曲目、恢复播放、媒体键及受支持的睡眠定时。
-- **个性化** — 主题、字体、动效；应用当前启用英语和越南语。
-
-### 音乐与歌词
-
-点击同步歌词可定位播放，支持调整时间偏移、字体、字号、字重、行距和对齐。查找封面与不同歌词版本，导入 TXT/LRC/SRT，导出 TXT/LRC。可一起复制 AI 提示词、音频及现有歌词文件，粘贴取决于接收应用。Mac 全屏歌词位于频谱和控制栏上方，隐藏滚动条，当前行仅改变亮度。
-
-## 支持平台与限制
-
-Mac：Apple Silicon ARM64、SwiftUI/AppKit、VLCKit，源码构建、DMG 验证和源码版本选择。Windows：x64、WPF/.NET 8、LibVLCSharp，独立 ZIP、CI 版本选择及本地验证。Intel Mac、32 位与旧版 Windows 尚未验证。PiP、Cast、AirPlay、触控板和图片变换需实机确认；Windows 未实现原生 AirPlay 发送。 [Mac / Windows](open-media-player/PARITY.md).
-
-## 真实截图与测试
-
-| macOS — Library | macOS — Playback |
-|---|---|
-| <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="430" alt="macOS library"> | <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/playback-real.png" width="430" alt="macOS playback"> |
-
-下图为迁移前 Mac 0.9.211 的真实 CI 截图，不代表当前 HEAD。独立仓库首次 CI（4434986）通过语言检查、Mac 构建/DMG/GUI、Windows 播放及平台一致性检查；不代表后续提交或所有操作均已验证。
-
-[CI](https://github.com/trisanghy/open-media-player/actions/runs/47273434295) · [Windows screenshots](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) · [Mac screenshots](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812976962)
-
-## 下载与验证
-
-| OS | Preview |
-|---|---|
-| macOS ARM64 | [Source launcher](open-media-player/build-latest-mac.sh) · [Archive launcher](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP](open-media-player/install-latest-windows.ps1) |
-
-GitHub artifact 有有效期，可能需要登录。检查提交与可用校验和。归档 Mac 版本可能落后于 HEAD。不要关闭系统安全机制。 [Actions](https://github.com/trisanghy/open-media-player/actions).
-
-## 从源码构建
-
-```bash
-git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
-cd open-media-player
-bash open-media-player/build.sh
-```
-
-Mac 需要兼容 Swift/Clang 和 macOS SDK；Windows 需要 .NET 8 SDK 和 Windows 构建环境。 [CI](.github/workflows/open-media-player.yml).
-
-## 隐私、版权与支持
-
-媒体库与设置保存在设备上。在线封面、歌词及字幕搜索可能向外部服务传输关键词和媒体元数据。仅使用获授权内容，不公开私有 URL、令牌、账户或个人文件。报错时提供系统、架构、版本、SHA、重现步骤及脱敏日志。源码许可和第三方再分发义务仍待审查，不自动发布 Stable。
-
-[Issues](https://github.com/trisanghy/open-media-player/issues) · [Development](DEVELOPMENT.md) · [Third party](open-media-player/THIRD_PARTY.md) · [Migration](MIGRATION.md) · [Open Projects](https://trisanghy.github.io/)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
