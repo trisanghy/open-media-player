@@ -9934,6 +9934,7 @@ struct PlayerView: View {
         // in both columns. Divide remaining space into three equal gaps:
         // above, between, and below. Centering the stack supplies the outer two.
         let rowGap=max(0,(innerHeight-80)/3)
+        let navigationDrop=min(5,max(0,rowGap*0.5))
         let titleGap=4+min(4,max(0,height-106)*0.05)
         return HStack(spacing:12){
             HStack(spacing:9){
@@ -9948,7 +9949,7 @@ struct PlayerView: View {
                     Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
                     transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
-                }.frame(height:48)
+                }.frame(height:48).offset(y:navigationDrop)
                 Group{
                     if state.current?.kind == .photos{
                         HStack(spacing:5){
@@ -10025,7 +10026,7 @@ struct PlayerView: View {
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
-                }.frame(height:48)
+                }.frame(height:48).offset(y:navigationDrop)
                 HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}.frame(height:32)
             }.frame(width:state.current?.kind == .photos ? 267:(isVideo ? 288:174))
         }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
