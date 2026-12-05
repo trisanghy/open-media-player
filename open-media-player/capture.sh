@@ -98,6 +98,31 @@ PY
   capture dist/external-open-real.png
   kill -0 "$PID"
   cleanup; PID=""
+  # Capture the real music player from the same binary, with synthetic audio
+  # and lyrics (no personal media, no network or copyrighted song fixture).
+  python3 - <<'PY'
+import math, struct, wave
+from pathlib import Path
+root=Path("dist/library-fixture")
+with wave.open(str(root/"Piano.wav"),"wb") as f:
+    f.setparams((1,2,16000,0,"NONE","not compressed"))
+    f.writeframes(b"".join(struct.pack("<h",int(3000*math.sin(2*math.pi*440*i/16000))) for i in range(16000*24)))
+(root/"Piano.lrc").write_text("[00:00.00] Synthetic audio demonstration\n[00:05.00] Synchronized lyrics preview\n[00:10.00] Next line of the test fixture\n[00:16.00] End of the demonstration\n",encoding="utf-8")
+(root/"Piano.png").write_bytes((root/"Garden.png").read_bytes())
+PY
+  rm -f dist/music-external-open.json
+  CI=true OMP_EXTERNAL_OPEN_FIXTURE="$PWD/dist/library-fixture/Piano.wav" OMP_EXTERNAL_OPEN_REPORT="$PWD/dist/music-external-open.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/music-capture.log 2>&1 &
+  PID=$!
+  for n in $(seq 1 25); do
+    test ! -s dist/music-external-open.json || break
+    kill -0 "$PID" 2>/dev/null || { cat dist/music-capture.log; exit 1; }
+    sleep 1
+  done
+  python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["mainThread"] and r["currentPreserved"] and r["selected"]=="Piano.wav",r' dist/music-external-open.json
+  sleep 2
+  capture dist/music-real.png
+  kill -0 "$PID"
+  cleanup; PID=""
   CI=true OMP_CAPTURE_SETTINGS=1 OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/settings.log 2>&1 &
   PID=$!
   capture dist/settings-real.png
