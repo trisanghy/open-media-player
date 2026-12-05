@@ -5760,6 +5760,10 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var audioKey=""
     private var token=""
     private var lastControlTime = 0.0
+    private static let receiverPort:UInt16=51788
+    private static let pinKey="media.tvReceiver.pin.v1"
+    private static let tokenKey="media.tvReceiver.token.v1"
+    private static let enabledKey="media.tvReceiver.enabled.v1"
     private var failures=0
     private var failureWindow=Date()
     private var coverIdentity:ObjectIdentifier?
@@ -5809,24 +5813,44 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         }
         return best
     }
+    func restoreLAN(state:PlayerState){
+        guard ProcessInfo.processInfo.environment["CI"] != "true",UserDefaults.standard.bool(forKey:Self.enabledKey),listener==nil else{return}
+        startLAN(state:state)
+    }
+    func disconnectLAN(){
+        UserDefaults.standard.set(false,forKey:Self.enabledKey)
+        UserDefaults.standard.removeObject(forKey:Self.tokenKey)
+        stopLAN()
+    }
+    func renewLANCode(state:PlayerState){
+        UserDefaults.standard.removeObject(forKey:Self.pinKey)
+        UserDefaults.standard.removeObject(forKey:Self.tokenKey)
+        startLAN(state:state)
+    }
     func startLAN(state:PlayerState){
         stopLAN()
-        guard let ip=Self.localAddress(),let host=IPv4Address(ip) else{status="No private LAN IPv4 address found / Không tìm thấy IP mạng nội bộ";return}
+        guard let ip=Self.localAddress(),let host=IPv4Address(ip),let port=NWEndpoint.Port(rawValue:Self.receiverPort) else{status="No private LAN IPv4 address found / Không tìm thấy IP mạng nội bộ";return}
         self.state=state
-        code=String(format:"%06d",Int.random(in:0...999999))
-        token=UUID().uuidString+UUID().uuidString;failures=0;failureWindow=Date();lastControlTime=0
+        let defaults=UserDefaults.standard
+        let savedCode=defaults.string(forKey:Self.pinKey) ?? ""
+        code=savedCode.count==6 && savedCode.utf8.allSatisfy{(48...57).contains($0)} ? savedCode:String(format:"%06d",Int.random(in:0...999999))
+        defaults.set(code,forKey:Self.pinKey)
+        let savedToken=defaults.string(forKey:Self.tokenKey) ?? ""
+        token=savedToken.count==72 ? savedToken:UUID().uuidString+UUID().uuidString
+        defaults.set(token,forKey:Self.tokenKey)
+        failures=0;failureWindow=Date();lastControlTime=0
         do{
             let parameters=NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host:.ipv4(host),port:.any)
+            parameters.requiredLocalEndpoint = .hostPort(host:.ipv4(host),port:port)
             let server=try NWListener(using:parameters)
             listener=server;status="Starting TV Receiver / Đang mở kết nối"
             server.stateUpdateHandler={[weak self,weak server] event in
                 guard let self,let server,self.listener===server else{return}
                 switch event{
                 case .ready:
-                    if let port=server.port{self.address="http://\(ip):\(port.rawValue)";self.status="Open this address on TV / Mở địa chỉ này trên TV"}
+                    if let port=server.port{self.address="http://\(ip):\(port.rawValue)";self.status="Open this address on TV / Mở địa chỉ này trên TV";UserDefaults.standard.set(true,forKey:Self.enabledKey)}
                 case .failed(let error):
-                    self.stopLAN();self.status=error.localizedDescription
+                    self.stopLAN();self.status="TV Receiver port \(Self.receiverPort): "+error.localizedDescription
                 default:break
                 }
             }
@@ -5946,7 +5970,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             if Date().timeIntervalSince(failureWindow)>60{failures=0;failureWindow=Date()}
             guard failures<8 else{reply("Retry after one minute","429 Too Many Requests");return}
             guard !code.isEmpty,String(path.dropFirst(6))==code else{failures+=1;reply("Invalid code","403 Forbidden");return}
-            code="";reply(token);return
+            failures=0;reply(token);return
         }
         if (method=="GET" || method=="HEAD"),path.hasPrefix("/audio/"){
             guard !token.isEmpty,path.hasPrefix("/audio/"+token+"/"),let state,let source=audioSource(state),
@@ -6067,7 +6091,7 @@ input[type=range]:focus{box-shadow:0 0 0 4px rgba(196,203,225,.28)}#seek{flex:1}
 @media(prefers-reduced-motion:reduce){#lyrics,.line,#cover{transition:none}}
 </style></head><body><div id="bg"></div><div id="shade"></div>
 <section id="pair"><div class="pair-card"><div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="28" height="19" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 11l8 4-8 4z" fill="currentColor"/><path d="M11 28h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div><div class="eyebrow">TV Receiver</div><h1>Open Media Player</h1><p>Nhập mã 6 số hiển thị trên máy tính.</p><input id="pin" type="tel" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="000000" aria-label="Mã kết nối 6 số"><button id="join">Kết nối</button><div id="err" role="status"></div><div id="hint">Mạng nội bộ · Không cần tài khoản</div></div></section>
-<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><audio id="audio" preload="metadata"></audio></div><div id="transport"><div id="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Tua nhạc"><span id="remaining">-0:00</span></div><div id="actions"><div id="leftActions"><span id="msg" role="status"></span></div><div id="middleActions"><button type="button" id="prev" class="ctrl " aria-label="Bài trước" title="Bài trước"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m14-14L7 12l12 7z" fill="currentColor"/></svg></button><button type="button" id="play" class="ctrl primary" aria-label="Phát / Tạm dừng" title="Phát / Tạm dừng"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playGlyph" d="M8 5l12 7-12 7z"/></svg></button><button type="button" id="next" class="ctrl " aria-label="Bài tiếp" title="Bài tiếp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l12 7-12 7z" fill="currentColor"/></svg></button></div><div id="rightActions"><button id="listen">Âm thanh TV</button></div></div><span id="version">TV · R3</span></div></section>
+<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><audio id="audio" preload="metadata"></audio></div><div id="transport"><div id="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Tua nhạc"><span id="remaining">-0:00</span></div><div id="actions"><div id="leftActions"><span id="msg" role="status"></span></div><div id="middleActions"><button type="button" id="prev" class="ctrl " aria-label="Bài trước" title="Bài trước"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m14-14L7 12l12 7z" fill="currentColor"/></svg></button><button type="button" id="play" class="ctrl primary" aria-label="Phát / Tạm dừng" title="Phát / Tạm dừng"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playGlyph" d="M8 5l12 7-12 7z"/></svg></button><button type="button" id="next" class="ctrl " aria-label="Bài tiếp" title="Bài tiếp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l12 7-12 7z" fill="currentColor"/></svg></button></div><div id="rightActions"><button id="listen">Âm thanh TV</button></div></div><span id="version">TV · R4</span></div></section>
 <script>
 (function(){'use strict';
 var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,busy=false,pairing=false,listen=false,audioKey='',audio=$('audio'),coverKey='',pendingCover='',lyricKey='',nodes=[],active=-2,rows=[],clock=0,frameAt=0,targets=[],levels=[],visible=false,epoch=0,audioAttempt=false,audioBlocked=false;
@@ -6075,9 +6099,9 @@ var canvas=$('wave'),ctx=canvas.getContext('2d'),gradient=ctx.createLinearGradie
 gradient.addColorStop(0,'#8d99d8');gradient.addColorStop(.48,'#9bd7dd');gradient.addColorStop(1,'#a4cba9');
 for(var i=0;i<64;i++){targets.push(0);levels.push(0)}
 function req(path,method,done){var x=new XMLHttpRequest();x.open(method||'GET',path,true);x.timeout=4000;if(token)x.setRequestHeader('X-OMP-Token',token);x.onload=function(){done(x.status,x.responseText)};x.onerror=x.ontimeout=function(){done(0,'Network error')};x.send()}
-function pair(){if(pairing)return;var p=$('pin').value.replace(/\s/g,'');if(!/^\d{6}$/.test(p)){$('err').textContent='Nhập đủ 6 chữ số.';return}
+function pair(){ensureFullscreen();if(pairing)return;var p=$('pin').value.replace(/\s/g,'');if(!/^\d{6}$/.test(p)){$('err').textContent='Nhập đủ 6 chữ số.';return}
 pairing=true;$('join').disabled=true;$('join').textContent='Đang kết nối…';$('err').textContent='';
-req('/pair/'+p,'POST',function(status,value){pairing=false;$('join').disabled=false;$('join').textContent='Kết nối';if(status!==200){$('err').textContent=status===403?'Mã không đúng hoặc đã hết hiệu lực.':status===429?'Thử lại sau một phút.':'Không kết nối được. Thử lại.';return}token=value;try{sessionStorage.setItem("omp-tv-token",token)}catch(e){}epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()})}
+req('/pair/'+p,'POST',function(status,value){pairing=false;$('join').disabled=false;$('join').textContent='Kết nối';if(status!==200){$('err').textContent=status===403?'Mã không đúng hoặc đã hết hiệu lực.':status===429?'Thử lại sau một phút.':'Không kết nối được. Thử lại.';return}token=value;try{localStorage.setItem("omp-tv-token-v2",token)}catch(e){}epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()})}
 $('join').onclick=pair;$('pin').onkeydown=function(e){if(e.key==='Enter'||e.keyCode===13){e.preventDefault();pair()}};$('pin').oninput=function(){this.value=this.value.replace(/\D/g,'').slice(0,6)};
 function setBands(b){for(var j=0;j<64;j++)targets[j]=b&&isFinite(b[j])?Math.max(0,Math.min(1,b[j])):0}
 function buildLyrics(s){var list=s.lyrics||[],key=JSON.stringify([s.track||s.title,s.plain,list]);if(key===lyricKey)return;lyricKey=key;rows=list;active=-2;nodes=[];var box=$('lyrics');box.className='instant';box.textContent='';var frag=document.createDocumentFragment(),source=rows.length?rows.map(function(x){return x.text}):(s.plain?s.plain.split('\n').filter(function(x){return x.trim()}):['Chưa có lời đồng bộ']);source.forEach(function(text){var node=document.createElement('div');node.className=rows.length?'line':'line plain';node.textContent=text;frag.appendChild(node);nodes.push(node)});box.appendChild(frag);box.style.transform='translate3d(0,0,0)';setLine(-1,true)}
@@ -6100,7 +6124,7 @@ audio.onerror=function(){audioAttempt=false;audioBlocked=true;listenLabel('TV kh
 audio.onloadedmetadata=function(){if(listen&&snapshot){try{audio.currentTime=clock}catch(e){}syncAudio(snapshot,clock)}};
 function clearCover(){coverKey='';pendingCover='';$('cover').className='';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('note').style.display='flex'}
 function updateCover(key){if(!key){if(coverKey||pendingCover)clearCover();return}if(key===coverKey||key===pendingCover)return;pendingCover=key;var session=epoch;req('/cover','GET',function(c,b){if(session!==epoch||pendingCover!==key)return;if(c!==200||!b){pendingCover='';return}var src='data:image/jpeg;base64,'+b,im=new Image();im.onload=function(){if(session!==epoch||pendingCover!==key)return;pendingCover='';if(!snapshot||snapshot.cover!==key)return;coverKey=key;$('cover').src=src;$('cover').className='ready';$('note').style.display='none';$('bg').style.backgroundImage='url('+src+')'};im.onerror=function(){if(session===epoch&&pendingCover===key)pendingCover=''};im.src=src})}
-function resetPair(){try{sessionStorage.removeItem('omp-tv-token')}catch(e){}epoch++;visible=false;commandBusy=false;token='';snapshot=null;lyricKey='';active=-2;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
+function resetPair(){try{localStorage.removeItem('omp-tv-token-v2');sessionStorage.removeItem('omp-tv-token')}catch(e){}epoch++;visible=false;commandBusy=false;token='';snapshot=null;lyricKey='';active=-2;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
 function formatTime(t){t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+':'+('0'+t%60).slice(-2)}
 function command(name,value){if(commandBusy||!snapshot||!snapshot.music)return;commandBusy=true;var session=epoch;req('/control/'+name+(typeof value==='number'?'/'+value.toFixed(3):''),'POST',function(status){if(session!==epoch)return;commandBusy=false;if(status===401){resetPair();return}if(status!==200){$('msg').textContent='Không thực hiện được';holdSeekUntil=0;holdVolumeUntil=0}poll()})}
 function togglePlay(){if(snapshot)command(snapshot.playing?'pause':'play')}
@@ -6109,7 +6133,13 @@ $('seek').oninput=function(){seekEditing=true;$('elapsed').textContent=formatTim
 $('seek').onchange=function(){seekEditing=false;holdSeekUntil=performance.now()+950;command('seek',+this.value)};
 $('seek').onblur=function(){seekEditing=false};
 function seekBy(delta){if(snapshot&&snapshot.canSeek){var next=Math.min(snapshot.duration,Math.max(0,clock+delta));$('seek').value=next;holdSeekUntil=performance.now()+950;command('seek',next)}}
-function fullscreen(){var d=document,el=d.documentElement;if(d.fullscreenElement||d.webkitFullscreenElement){var exit=d.exitFullscreen||d.webkitExitFullscreen;if(exit)exit.call(d)}else{var go=el.requestFullscreen||el.webkitRequestFullscreen;if(go){try{var pr=go.call(el);if(pr&&pr.catch)pr.catch(function(){})}catch(e){}}}}
+var autoFullscreen=true,fullscreenPending=false;
+function isFullscreen(){return !!(document.fullscreenElement||document.webkitFullscreenElement||document.webkitIsFullScreen)}
+function ensureFullscreen(){if(!autoFullscreen||isFullscreen()||fullscreenPending)return;var el=document.documentElement,go=el.requestFullscreen||el.webkitRequestFullscreen||el.webkitRequestFullScreen;if(!go)return;
+try{var pr=go.call(el);if(pr&&pr.then){fullscreenPending=true;pr.then(function(){fullscreenPending=false},function(){fullscreenPending=false})}}catch(e){}}
+function fullscreen(){var d=document;if(isFullscreen()){autoFullscreen=false;var exit=d.exitFullscreen||d.webkitExitFullscreen||d.webkitCancelFullScreen;if(exit)exit.call(d)}else{autoFullscreen=true;ensureFullscreen()}}
+document.addEventListener('click',function(){ensureFullscreen()},true);
+document.addEventListener('keydown',function(e){if(e.keyCode===13||e.keyCode===32)ensureFullscreen()},true);
 function focusPlay(){if(visible&&!$('play').disabled&&document.activeElement===document.body)$('play').focus()}
 function keyAction(e){if(!visible)return;var k=e.keyCode,focused=document.activeElement,tag=(focused.tagName||'').toLowerCase();
 if(k===179||k===415||k===19||k===10252||k===413){e.preventDefault();if(!e.repeat){if(k===415)command('play');else if(k===19||k===413)command('pause');else togglePlay()}return}
@@ -6133,7 +6163,8 @@ ctx.clearRect(0,0,canvas.width,canvas.height);if(max<.002)return;var w=canvas.wi
 for(var k=0;k<64;k++){var edge=Math.sin(Math.PI*k/63);points.push([k*dx,h-6-levels[k]*(h-14)*(.45+.55*edge)])}
 ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(var j=1;j<points.length-1;j++){ctx.quadraticCurveTo(points[j][0],points[j][1],(points[j][0]+points[j+1][0])*.5,(points[j][1]+points[j+1][1])*.5)}ctx.lineTo(points[63][0],points[63][1]);ctx.strokeStyle=gradient;ctx.lineWidth=2.2;ctx.lineCap='round';ctx.stroke();ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();ctx.globalAlpha=.14;ctx.fillStyle=gradient;ctx.fill();ctx.globalAlpha=1}
 function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;if(snapshot){var s=snapshot;if(s.playing&&now-anchor<1200)clock+=dt*(s.speed||1);var t=listen&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setLine(activeLine(t+s.offset),false);if(!seekEditing&&now>holdSeekUntil&&now-lastProgressAt>80){lastProgressAt=now;$('seek').value=Math.min(s.duration||0,Math.max(0,t));$('elapsed').textContent=formatTime(t);$('remaining').textContent='-'+formatTime((s.duration||0)-t)}}draw(dt)}
-try{var saved=sessionStorage.getItem('omp-tv-token');if(saved){token=saved;epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()}}catch(e){}
+try{var saved=localStorage.getItem('omp-tv-token-v2');if(saved){token=saved;epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()}}catch(e){}
+ensureFullscreen();
 setInterval(poll,140);requestAnimationFrame(frame);
 })();
 </script></body></html>
@@ -7374,8 +7405,12 @@ struct PlayerView: View {
                         VStack(alignment:.leading,spacing:5){
                             Text(tvOutput.address.isEmpty ? tvOutput.status:tvOutput.address).font(.caption.monospaced()).textSelection(.enabled)
                             if !tvOutput.code.isEmpty{Text(tvOutput.code).font(.system(size:24,weight:.semibold,design:.monospaced)).textSelection(.enabled)}
-                            Text(uiLanguage=="vi" ? "Mở trình duyệt TV cùng Wi-Fi, nhập mã. Bật Play audio on TV để nghe trực tiếp (định dạng tùy TV), hoặc chọn đầu ra âm thanh riêng.":"Open the TV browser on the same Wi-Fi and enter the code. Enable Play audio on TV for supported formats, or choose audio output separately.").font(.caption).foregroundStyle(.secondary)
-                            Button(uiLanguage=="vi" ? "Ngắt / tạo mã mới":"Disconnect / new code"){tvOutput.stopLAN()}
+                            Text(uiLanguage=="vi" ? "Lưu địa chỉ trên TV. Mã giữ nguyên khi mở lại; đổi mã để thu hồi kết nối cũ. Chỉ dùng mạng Wi-Fi tin cậy.":"Bookmark this address on TV. The code is retained; change it to revoke old connections. Use a trusted Wi-Fi network only.").font(.caption).foregroundStyle(.secondary)
+                            HStack{
+                                Button(uiLanguage=="vi" ? "Ngắt kết nối":"Disconnect"){tvOutput.disconnectLAN()}
+                                Spacer()
+                                Button(uiLanguage=="vi" ? "Đổi mã":"New code"){tvOutput.renewLANCode(state:state)}
+                            }
                         }.frame(maxWidth:.infinity,alignment:.leading)
                     }
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty && !tvOutput.status.isEmpty{Text(tvOutput.status).font(.caption).foregroundStyle(.secondary)}
@@ -11566,6 +11601,7 @@ struct PlayerView: View {
     }
     private var playerWindowLifecycle: some View {
         playerLayout
+        .onAppear{tvOutput.restoreLAN(state:state)}
         .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
