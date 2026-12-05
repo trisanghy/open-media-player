@@ -7379,8 +7379,8 @@ struct PlayerView: View {
                 Divider().opacity(0.55)
                 Text("AirPlay").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
                 VStack(spacing:5){
-                    castRouteRow(I18n.text("AirPlay audio output"),icon:"airplay.audio"){openAirPlaySettings(audio:true)}
-                    castRouteRow(I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
+                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "AirPlay âm thanh (không có lời)":"AirPlay audio (no lyrics)") : I18n.text("AirPlay audio output"),icon:"airplay.audio"){openAirPlaySettings(audio:true)}
+                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "AirPlay màn hình (có lời)":"AirPlay display (with lyrics)") : I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
                     if state.current?.kind == .music{
                         castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa AirPlay":"Refresh AirPlay artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
                         castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh AirPlay: ":"AirPlay artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):(uiLanguage=="vi" ? "Bitmap":"Bitmap")),icon:"photo"){state.switchAirPlayArtworkMode();showCastPicker=false}
@@ -7395,8 +7395,11 @@ struct PlayerView: View {
                         castRouteRow(uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display",icon:"tv.slash"){tvOutput.closeDisplay()}
                     }else{
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
+                        if screens.isEmpty{
+                            Text(uiLanguage=="vi" ? "Muốn hiện lời qua AirPlay: chọn AirPlay màn hình ở trên, dùng TV làm màn hình mở rộng rồi chọn tên TV tại đây. Hoặc mở TV Receiver bằng trình duyệt trên TV.":"For AirPlay lyrics, select AirPlay display above, extend your desktop to the TV, then select its name here. Or open TV Receiver in the TV browser.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
                         ForEach(screens,id:\.self){screen in
-                            castRouteRow("TV – "+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
+                            castRouteRow((uiLanguage=="vi" ? "Hiện lời trên ":"Show lyrics on ")+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
                         }
                     }
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty{
