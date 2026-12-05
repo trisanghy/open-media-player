@@ -3443,6 +3443,9 @@ final class PlayerState: ObservableObject {
         if item.kind == .photos{pendingResume=nil}
         enrichmentTask?.cancel(); subtitleTask?.cancel()
         musicNeighborTask?.cancel()
+        if let previous=current,previous.kind == .music,previous.id != item.id,!loadingSongInfo{
+            cacheWarmMusic(WarmMusicInfo(title:trackTitle,artist:artist,album:warmMusicInfo[previous.id]?.album ?? "",cover:cover,timed:lyrics,plain:plainLyrics),id:previous.id)
+        }
         let warm=item.kind == .music ? warmMusicInfo[item.id]:nil
         let selection=item.kind == .music ? (selectedLyrics[item.id] ?? (warm==nil ? automaticLyrics[item.id]:nil)):nil
         loadingSongInfo=item.kind == .music
@@ -3911,6 +3914,11 @@ final class PlayerState: ObservableObject {
                 guard !Task.isCancelled else{return}
                 await self.prepareMusicNeighbor(item)
             }
+            // Finish both local neighbors before waiting on any network lookup.
+            for item in candidates{
+                guard !Task.isCancelled else{return}
+                await self.enrichMusicNeighbor(item)
+            }
         }
     }
     @MainActor private func prepareMusicNeighbor(_ item:MediaEntry) async{
@@ -3955,10 +3963,17 @@ final class PlayerState: ObservableObject {
         guard !Task.isCancelled,current?.id != id else{return}
         if let art{OMPMediaThumbnail.rememberSongArtwork(art,id:id)}
         cacheWarmMusic(WarmMusicInfo(title:title,artist:artist,album:album,cover:art,timed:timed,plain:plain),id:id)
+    }
+    @MainActor private func enrichMusicNeighbor(_ item:MediaEntry) async{
         // Network lookups respect the existing online-metadata setting and do not delay playback.
-        guard onlineMetadata else{return}
+        let id=item.id
+        guard onlineMetadata,!Task.isCancelled,current?.id != id,let cached=warmMusicInfo[id] else{return}
+        let title=cached.title,artist=cached.artist,album=cached.album
+        guard cached.cover==nil || (cached.timed.isEmpty && cached.plain.isEmpty) else{return}
+        let asset=AVURLAsset(url:item.url)
         let duration=(try? await asset.load(.duration))?.seconds ?? 0
-        if timed.isEmpty,plain.isEmpty,let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
+        guard !Task.isCancelled,current?.id != id else{return}
+        if cached.timed.isEmpty,cached.plain.isEmpty,let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
            !Task.isCancelled,onlineMetadata,current?.id != id,selectedLyrics[id]==nil,let result=OMPManualLyric(row:row){
             let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
             let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
@@ -3973,7 +3988,7 @@ final class PlayerState: ObservableObject {
             }
         }
         guard !Task.isCancelled,onlineMetadata,current?.id != id else{return}
-        if art==nil,let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
+        if warmMusicInfo[id]?.cover==nil,let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
            !Task.isCancelled,onlineMetadata,current?.id != id,OMPSongArt.load(id)==nil{
             rememberArtwork(image,item)
             if var info=warmMusicInfo[id]{info.cover=image;cacheWarmMusic(info,id:id)}
@@ -6036,7 +6051,7 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var presentationKey:String{
-        (state.current?.id ?? "") + "|" + (!state.lyrics.isEmpty ? "timed":!state.plainLyrics.isEmpty ? "plain":state.loadingSongInfo ? "loading":"empty")
+        (state.current?.id ?? "") + "|" + (!state.lyrics.isEmpty ? "timed":!state.plainLyrics.isEmpty ? "plain":"unavailable")
     }
     var body:some View{
         ZStack{
