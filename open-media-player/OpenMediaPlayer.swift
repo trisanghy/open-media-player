@@ -8515,6 +8515,7 @@ struct PlayerView: View {
         var tracker=OMPHorizontalSwipe()
         var active=false
         var blockedByPan=false
+        var photoEdgePaging=false
         var direction=0
         var target:MediaEntry?
         var origin:String?
@@ -8569,7 +8570,7 @@ struct PlayerView: View {
     }
     private func cancelMediaSwipe(){
         let session=swipeSession
-        session.token=UUID();session.active=false;session.settling=false;session.target=nil;session.committedLiveVideo=false
+        session.token=UUID();session.active=false;session.settling=false;session.target=nil;session.committedLiveVideo=false;session.photoEdgePaging=false
         clearSwipeVisuals();state.resumeSlideshowAfterSwipe()
     }
     // Commit once the horizontal gesture crosses its threshold, even before
@@ -8730,7 +8731,7 @@ struct PlayerView: View {
             }.frame(width:size.width,height:size.height).clipped()
         }
     }
-    private func handleHorizontalMediaSwipe(_ event:NSEvent,width:CGFloat,pan:Bool=false)->Bool{
+    private func handleHorizontalMediaSwipe(_ event:NSEvent,width:CGFloat,pan:Bool=false,edgeDX:Double?=nil)->Bool{
         guard event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
         let session=swipeSession
         if !event.momentumPhase.isEmpty{return session.suppressMomentum}
@@ -8742,9 +8743,9 @@ struct PlayerView: View {
             session.committedLiveVideo=false
         }
         if session.settling{return true}
-        if event.phase.contains(.began) || (!session.active && (event.phase.contains(.mayBegin) || event.phase.contains(.changed))){
+        if (event.phase.contains(.began) && (edgeDX==nil || !session.active)) || (!session.active && (event.phase.contains(.mayBegin) || event.phase.contains(.changed))){
             if session.pendingMusic != nil{completePendingMusicSwipe()}
-            session.tracker.reset();session.active=true;session.blockedByPan=pan
+            session.tracker.reset();session.active=true;session.blockedByPan=pan && edgeDX==nil;session.photoEdgePaging=false
             session.direction=0;session.target=nil;session.origin=state.current?.id;session.suppressMomentum=false
             clearSwipeVisuals()
         }
@@ -8756,13 +8757,17 @@ struct PlayerView: View {
                 let direction=session.tracker.releaseDirection(width:Double(releaseWidth))
                 finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
             }else{session.active=false}
+            session.photoEdgePaging=false
             return consumed
         }
-        if pan{session.blockedByPan=true;return false}
+        if let _=edgeDX{session.blockedByPan=false;session.photoEdgePaging=true}
+        else if pan{session.blockedByPan=true;return false}
         guard horizontalMediaSwipe,session.active,!session.blockedByPan,
               event.phase.contains(.changed) || event.phase.contains(.began) else{return false}
         let sign=event.isDirectionInvertedFromDevice ? 1.0:-1.0
-        session.tracker.drag(dx:Double(event.scrollingDeltaX)*sign,dy:Double(event.scrollingDeltaY)*sign)
+        // Edge paging already receives physical content-space displacement.
+        // Do not apply the wheel direction convention to a clamped pan residual.
+        session.tracker.drag(dx:edgeDX ?? Double(event.scrollingDeltaX)*sign,dy:edgeDX == nil ? Double(event.scrollingDeltaY)*sign:0)
         guard session.tracker.consumesHorizontal else{return false}
         if !session.suppressMomentum{
             state.pauseSlideshowForSwipe();session.suppressMomentum=true
@@ -8858,8 +8863,11 @@ struct PlayerView: View {
             else{next.magnify(1,anchorX:Double(anchor.x),anchorY:Double(anchor.y))}
         case .scrollWheel:
             if next.zoom<=1{return handleHorizontalMediaSwipe(event,width:size.width)}
-            if handleHorizontalMediaSwipe(event,width:size.width,pan:true){return true}
             guard event.hasPreciseScrollingDeltas else{return false}
+            if photo && horizontalMediaSwipe{
+                return handleZoomedPhotoScroll(event,size:size,fitted:fitted,viewport:next)
+            }
+            if handleHorizontalMediaSwipe(event,width:size.width,pan:true){return true}
             next.pan(Double(event.scrollingDeltaX),Double(event.scrollingDeltaY))
         default:return false
         }
@@ -8867,6 +8875,65 @@ struct PlayerView: View {
         if next != mediaViewport{
             var transaction=Transaction();transaction.disablesAnimations=true
             withTransaction(transaction){state.setMediaViewport(next,reference:size)}
+        }
+        return true
+    }
+    // Photos-style handoff: the zoomed image owns the drag until it reaches
+    // its horizontal limit. Only the unconsumed distance moves the page.
+    private func handleZoomedPhotoScroll(_ event:NSEvent,size:CGSize,fitted:(Double,Double),viewport:OMPViewportTransform)->Bool{
+        let session=swipeSession
+        if session.settling{return true}
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled){
+            _=handleHorizontalMediaSwipe(event,width:size.width,pan:true)
+            return true
+        }
+        if !event.momentumPhase.isEmpty{
+            if session.suppressMomentum || session.photoEdgePaging{return true}
+            // Momentum may pan within this image but must never start another page.
+            var next=viewport
+            next.pan(Double(event.scrollingDeltaX),Double(event.scrollingDeltaY))
+            next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+            if next != viewport{
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){state.setMediaViewport(next,reference:size)}
+            }
+            return true
+        }
+        let dx=Double(event.scrollingDeltaX),dy=Double(event.scrollingDeltaY)
+        let starting=event.phase.contains(.began) || !session.active
+        if starting{_ = handleHorizontalMediaSwipe(event,width:size.width,pan:true)}
+        guard event.phase.contains(.changed) || event.phase.contains(.began) else{return true}
+        if session.photoEdgePaging{
+            // Reversing a drag first closes the adjacent page. Once back at
+            // zero, any remaining movement belongs to the zoomed image again.
+            let x=session.tracker.x
+            if x != 0,dx*x<0,abs(dx)>=abs(x){
+                let remainder=dx+x
+                session.tracker.reset();session.photoEdgePaging=false;session.blockedByPan=true
+                session.direction=0;session.target=nil;session.suppressMomentum=false
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0}
+                var next=viewport
+                next.pan(remainder,dy)
+                next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+                withTransaction(tx){state.setMediaViewport(next,reference:size)}
+                state.resumeSlideshowAfterSwipe()
+                return true
+            }
+            _=handleHorizontalMediaSwipe(event,width:size.width,edgeDX:dx)
+            return true
+        }
+        var next=viewport
+        next.pan(dx,dy)
+        next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        if next != viewport{
+            var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            withTransaction(tx){state.setMediaViewport(next,reference:size)}
+        }
+        let residual=dx-(next.x-viewport.x)
+        // Ignore vertical drags and tiny rounding residuals.
+        if abs(dx)>abs(dy)*1.25,abs(residual)>0.5,residual*dx>0{
+            _=handleHorizontalMediaSwipe(event,width:size.width,edgeDX:residual)
         }
         return true
     }
