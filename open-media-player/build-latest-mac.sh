@@ -112,13 +112,16 @@ if [[ "$mode" == list ]]; then
   count="$(/usr/bin/git rev-list --first-parent --full-history --count "$anchor..HEAD" -- "${paths[@]}")"
   count=$((count+223))
   tip="$(/usr/bin/git rev-parse HEAD)"
-  # Machine-readable records; number exactly matches version.sh.
-  /usr/bin/git log -1 --format="OMP_VERSION%x090.9.$count%x09%H%x09%cs%x09%s" "$tip"
+  # Read the explicit version marker at each revision; old history retains 0.9.x.
+  emit_version() {
+    local hash="$1" legacy="$2" selected
+    selected="$({ /usr/bin/git show "$hash:open-media-player/version.sh" 2>/dev/null || true; } | sed -n 's/^release_version=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+    /usr/bin/git log -1 --format="OMP_VERSION%x09${selected:-0.9.$legacy}%x09%H%x09%cs%x09%s" "$hash"
+  }
+  emit_version "$tip" "$count"
   i="$count"
   while IFS= read -r hash; do
-    if [[ "$hash" != "$tip" || "$i" != "$count" ]]; then
-      /usr/bin/git log -1 --format="OMP_VERSION%x090.9.$i%x09%H%x09%cs%x09%s" "$hash"
-    fi
+    if [[ "$hash" != "$tip" ]]; then emit_version "$hash" "$i"; fi
     i=$((i-1))
   done < <(/usr/bin/git rev-list --first-parent --full-history --max-count=40 "$anchor..HEAD" -- "${paths[@]}")
   exit 0
