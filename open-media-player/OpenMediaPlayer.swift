@@ -4519,24 +4519,64 @@ private struct OMPAlbumArtwork:View{
     let panel:Color
     var record=false
     var spectrum:AnyView?=nil
+    var songID:String?=nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    @OMPState private var baseArt:NSImage?
+    @OMPState private var nextArt:NSImage?
+    @OMPState private var nextOpacity:Double=0
+    @OMPState private var transitioning=false
+    @OMPState private var initialized=false
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    private var artworkKey:String{
+        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)
+    }
+    private func artworkLayer(_ image:NSImage?)->some View{
+        ZStack{
+            // A complete opaque layer, even for transparent artwork.
+            panel
+            if let image{
+                Image(nsImage:image).resizable().scaledToFill().frame(width:size,height:size).clipped()
+            }else{
+                LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
+                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+            }
+        }.frame(width:size,height:size).clipped()
+    }
     private var sleeve:some View{
         ZStack{
-            RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
-            if let cover{
-                Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
-                    .id(ObjectIdentifier(cover)).transition(reduceMotion ? .identity:.opacity)
-            }else{
-                ZStack{
-                    Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                    Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
-                }.transition(reduceMotion ? .identity:.opacity)
+            artworkLayer(initialized ? baseArt:cover)
+            if transitioning{
+                artworkLayer(nextArt).opacity(nextOpacity)
             }
-        }.animation(reduceMotion ? nil:.easeInOut(duration:0.34),value:cover.map{ObjectIdentifier($0)})
-            .frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
+        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
             .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
+            .task(id:artworkKey){
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                if !initialized || reduceMotion{
+                    withTransaction(tx){baseArt=cover;nextArt=nil;nextOpacity=0;transitioning=false;initialized=true}
+                    return
+                }
+                if cover==nil{
+                    // A cache miss is not a missing cover. Allow pending local decode
+                    // or metadata to finish before showing the fallback.
+                    try? await Task.sleep(nanoseconds:450_000_000)
+                    guard !Task.isCancelled else{return}
+                }
+                if transitioning{
+                    withTransaction(tx){baseArt=nextArt;nextArt=nil;nextOpacity=0;transitioning=false}
+                }
+                if baseArt === cover{return}
+                withTransaction(tx){nextArt=cover;nextOpacity=0;transitioning=true}
+                // Give SwiftUI one display interval to mount the new opaque layer.
+                try? await Task.sleep(nanoseconds:16_000_000)
+                guard !Task.isCancelled else{return}
+                withAnimation(.easeInOut(duration:0.22)){nextOpacity=1}
+                try? await Task.sleep(nanoseconds:240_000_000)
+                guard !Task.isCancelled else{return}
+                withTransaction(tx){baseArt=cover;nextArt=nil;nextOpacity=0;transitioning=false}
+            }
     }
     var body:some View{
         if record{
@@ -6053,22 +6093,28 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     @ViewBuilder var artwork:()->Artwork
     @ViewBuilder var actions:()->Actions
+    @OMPState private var metadataOpacity:Double=1
     var body:some View{
         let title=state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle
         let artist=state.artist.isEmpty ? " ":state.artist
         let reduceMotion=systemReduceMotion || !effectsEnabled
         VStack(spacing:compact ? 6:12){
             artwork()
-            ZStack{
-                Text(title).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
-                    .id(title).transition(reduceMotion ? .identity:.opacity)
-            }.animation(reduceMotion ? nil:.easeInOut(duration:0.30),value:title)
-            ZStack{
-                Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    .id(artist).transition(reduceMotion ? .identity:.opacity)
-            }.animation(reduceMotion ? nil:.easeInOut(duration:0.30),value:artist)
+            // Stable text identity: never mount outgoing and incoming labels together.
+            Text(title).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                .opacity(metadataOpacity).animation(nil,value:title)
+            Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                .opacity(metadataOpacity).animation(nil,value:artist)
             actions()
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .task(id:(state.current?.id ?? "")+"|"+String(reduceMotion)){
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){metadataOpacity=reduceMotion ? 1:0.76}
+                guard !reduceMotion else{return}
+                try? await Task.sleep(nanoseconds:16_000_000)
+                guard !Task.isCancelled else{return}
+                withAnimation(.easeOut(duration:0.16)){metadataOpacity=1}
+            }
     }
 }
 private struct OMPMusicLyricsContent<EmptyContent:View>:View{
@@ -6085,11 +6131,20 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     private var presentationKey:String{
         (state.current?.id ?? "") + "|" + (!state.lyrics.isEmpty ? "timed":!state.plainLyrics.isEmpty ? "plain":"unavailable")
     }
+    @OMPState private var lyricOpacity:Double=1
     var body:some View{
-        ZStack{
-            lyricContent.id(presentationKey).transition(reduceMotion ? .identity:.opacity)
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .animation(reduceMotion ? nil:.easeInOut(duration:0.34),value:presentationKey)
+        lyricContent
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .animation(nil,value:presentationKey)
+            .opacity(lyricOpacity)
+            .task(id:presentationKey+"|"+String(reduceMotion)){
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){lyricOpacity=reduceMotion ? 1:0.68}
+                guard !reduceMotion else{return}
+                try? await Task.sleep(nanoseconds:16_000_000)
+                guard !Task.isCancelled else{return}
+                withAnimation(.easeOut(duration:0.20)){lyricOpacity=1}
+            }
     }
     private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
@@ -6186,7 +6241,7 @@ private struct OMPTVPresentation:View{
                     OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
                     OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(state:state,compact:m.compact){
-                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil)
+                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil,songID:state.current?.id)
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -6932,7 +6987,7 @@ private struct OMPCoverBackdrop:View{
                 if let incoming{retained=incoming}
                 incoming=cover;incomingOpacity=0
             }
-            await Task.yield()
+            try? await Task.sleep(nanoseconds:16_000_000)
             guard !Task.isCancelled else{return}
             withAnimation(.easeInOut(duration:0.48)){incomingOpacity=1}
             try? await Task.sleep(nanoseconds:500_000_000)
@@ -11139,8 +11194,7 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:state.cover.map{ObjectIdentifier($0)})
     }
     private func musicArtwork(_ size:CGFloat)->some View {
-        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil)
-            .animation(swipeSession.active || swipeHasOutgoing || swipeSession.pendingMusic != nil || reduceMotion ? nil:.easeInOut(duration:0.16),value:state.cover.map{ObjectIdentifier($0)})
+        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil,songID:state.current?.id)
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
