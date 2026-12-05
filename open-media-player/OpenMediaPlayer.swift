@@ -6646,10 +6646,10 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var connectObserver:NSObjectProtocol?
     private var connectTimeout:DispatchWorkItem?
     @Published private(set) var waitingForDisplay=false
-    private static func displayID(_ screen:NSScreen)->CGDirectDisplayID?{
+    fileprivate static func displayID(_ screen:NSScreen)->CGDirectDisplayID?{
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
-    private static func mirrorPeers()->Set<CGDirectDisplayID>{
+    fileprivate static func mirrorPeers()->Set<CGDirectDisplayID>{
         var count:UInt32=0
         guard CGGetOnlineDisplayList(0,nil,&count) == .success,count>0 else{return []}
         var ids=[CGDirectDisplayID](repeating:0,count:Int(count))
@@ -8262,7 +8262,71 @@ struct PlayerView: View {
         if !fullscreenControls{fullscreenControls=true}
     }
     @StateObject private var tvOutput=OMPTVOutput()
+    @OMPState private var externalDisplayIDs:[CGDirectDisplayID]=[]
+    @OMPState private var mirroredExternalDisplay=false
     @OMPState private var showCastPicker=false
+    private var connectedTVScreens:[NSScreen]{
+        externalDisplayIDs.compactMap{id in NSScreen.screens.first{OMPTVOutput.displayID($0)==id}}
+    }
+    private var hasTVShortcut:Bool{
+        state.current != nil && (tvOutput.windowOpen || !externalDisplayIDs.isEmpty || mirroredExternalDisplay)
+    }
+    private func refreshExternalDisplays(){
+        let host=playerHostWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let hostID=host.flatMap{OMPTVOutput.displayID($0)}
+        let peers=OMPTVOutput.mirrorPeers()
+        let ids=NSScreen.screens.compactMap{OMPTVOutput.displayID($0)}.filter{$0 != hostID && !peers.contains($0)}
+        let mirrored=hostID.map{peers.contains($0) && peers.count>1} ?? false
+        if externalDisplayIDs != ids{externalDisplayIDs=ids}
+        if mirroredExternalDisplay != mirrored{mirroredExternalDisplay=mirrored}
+    }
+    private func playOnConnectedTV(_ screen:NSScreen){
+        guard state.current != nil,let id=OMPTVOutput.displayID(screen),
+              let connected=NSScreen.screens.first(where:{OMPTVOutput.displayID($0)==id}),
+              id != (playerHostWindow?.screen ?? NSScreen.main).flatMap({OMPTVOutput.displayID($0)}) else{refreshExternalDisplays();return}
+        if pipActive{pipController.close()}
+        showCastPicker=false
+        tvOutput.openDisplay(state:state,screen:connected)
+    }
+    private func playOnMirroredDisplay(){
+        guard state.current != nil else{return}
+        if pipActive{pipController.close()}
+        showCastPicker=false
+        if !expandedPlayer{expandedPlayer=true}
+        if !contentFullscreen{
+            if isVideo{toggleVideoFullscreen()}
+            else if state.current?.kind == .photos{enterPhotoFullscreen()}
+            else if state.current?.kind == .music{toggleMusicFullscreen()}
+        }
+    }
+    @ViewBuilder private var tvShortcutButton:some View{
+        if hasTVShortcut{
+            let screens=connectedTVScreens
+            let label=uiLanguage=="vi" ? "Phát trên TV":"Play on TV"
+            if tvOutput.windowOpen{
+                transportIcon("tv.fill",uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display"){
+                    tvOutput.closeDisplay()
+                }.foregroundStyle(accent)
+            }else if screens.count>1 || (screens.count==1 && mirroredExternalDisplay){
+                Menu{
+                    ForEach(screens,id:\.self){screen in
+                        Button{playOnConnectedTV(screen)}label:{Label(screen.localizedName,systemImage:"tv")}
+                    }
+                    if mirroredExternalDisplay{
+                        Button{playOnMirroredDisplay()}label:{Label(uiLanguage=="vi" ? "Toàn màn hình phản chiếu":"Fullscreen on mirrored display",systemImage:"rectangle.on.rectangle")}
+                    }
+                }label:{transportSymbol("tv")}
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help(label).accessibilityLabel(label)
+            }else{
+                transportIcon("tv",screens.first.map{(uiLanguage=="vi" ? "Phát trên ":"Play on ")+$0.localizedName} ?? (uiLanguage=="vi" ? "Toàn màn hình phản chiếu":"Fullscreen on mirrored display")){
+                    refreshExternalDisplays()
+                    if let screen=connectedTVScreens.first{playOnConnectedTV(screen)}
+                    else if mirroredExternalDisplay{playOnMirroredDisplay()}
+                }.foregroundStyle(Color.primary)
+            }
+        }
+    }
     @StateObject private var airPlayDiscovery=OMPAirPlayDiscovery()
     @OMPState private var showDisplayOutputs=false
     @OMPState private var showAirPlayDetails=false
@@ -8542,6 +8606,7 @@ struct PlayerView: View {
                 transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
                 Slider(value:$state.volume,in:0...1).frame(width:90).tint(accent)
                 castButton(fullscreen:true)
+                tvShortcutButton
                 sleepTimerButton(location:1)
                 videoSizingMenu(fullscreen:true)
                 if state.current?.kind == .video{subtitleCCMenu(fullscreen:true)}
@@ -9643,6 +9708,7 @@ struct PlayerView: View {
             if !mediaViewport.isDefault{transportIcon("arrow.counterclockwise","Reset view",action:resetMediaViewport)}
             photoMusicMenu
             castButton(photos:true)
+            tvShortcutButton
             sleepTimerButton(location:2)
             Slider(value:$state.volume,in:0...1).frame(width:85).tint(accent)
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
@@ -9844,7 +9910,8 @@ struct PlayerView: View {
     // Preserve the existing automatic layout at 100%; cap enlargement only
     // when the available area cannot accommodate the controls.
     private func transportScale(_ size:CGSize,fullscreen:Bool)->CGFloat{
-        OMPMusicLayoutMetrics.transportScale(size,fullscreen:fullscreen,buttonPreference:fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale,baseHeight:transportBaseHeight(fullscreen))
+        let scale=OMPMusicLayoutMetrics.transportScale(size,fullscreen:fullscreen,buttonPreference:fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale,baseHeight:transportBaseHeight(fullscreen))
+        return hasTVShortcut ? min(scale,max(0.1,size.width/826)):scale
     }
     // Video and photo fullscreen toolbars have independent native layout,
     // so scale their symbols and click targets rather than the entire overlay.
@@ -12157,7 +12224,7 @@ struct PlayerView: View {
                         videoSizingMenu()
                         transportIcon(pipActive ? "pip.exit":"pip.enter","Picture in picture",action:togglePiP).foregroundStyle(pipActive ? accent:Color.primary)
                     }
-                    if state.current != nil{castButton()}
+                    if state.current != nil{castButton();tvShortcutButton}
                     sleepTimerButton()
                     transportIcon("ellipsis.circle","Options"){showTransportOptions.toggle()}
                         .popover(isPresented:$showTransportOptions,arrowEdge:.bottom){
@@ -12205,7 +12272,7 @@ struct PlayerView: View {
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }.frame(height:48).offset(y:navigationDrop)
                 HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}.frame(height:32)
-            }.frame(width:state.current?.kind == .photos ? 267:(isVideo ? 288:174))
+            }.frame(width:(state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))
         }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
             .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
@@ -12837,6 +12904,7 @@ struct PlayerView: View {
         .background(OMPPhotoWindowReader{window in
             if playerHostWindow !== window{
                 playerHostWindow=window;OMPMainWindowReopen.shared.attach(window);nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
+                refreshExternalDisplays()
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window);updateSpectrumRefreshRate()
             }
@@ -12844,7 +12912,7 @@ struct PlayerView: View {
     }
     private var playerWindowLifecycle: some View {
         playerLayout
-        .onAppear{tvOutput.restoreLAN(state:state)}
+        .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
         .onReceive(NotificationCenter.default.publisher(for:OMPMainWindowReopen.recover)){note in
             guard let window=note.object as? NSWindow,window === playerHostWindow else{return}
             if musicFullscreen{leaveMusicFullscreen()}
@@ -12859,17 +12927,17 @@ struct PlayerView: View {
             if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
             refreshNotchInset()
         }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset()}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
         }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
         .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in
-            refreshLoginItem()
+            refreshLoginItem();refreshExternalDisplays()
             DispatchQueue.main.async{
                 if pipActive,let main=playerHostWindow,main.isVisible,!main.isMiniaturized,
                    main.isKeyWindow || NSApp.keyWindow === main{pipController.close()}
