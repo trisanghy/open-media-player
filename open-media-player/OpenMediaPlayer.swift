@@ -7175,12 +7175,8 @@ struct PlayerView: View {
                         castRouteRow(uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display",icon:"tv.slash"){tvOutput.closeDisplay()}
                     }else{
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
-                        if screens.isEmpty{
-                            castRouteRow(uiLanguage=="vi" ? "AirPlay – mở rộng màn hình":"AirPlay – extend display",icon:"display.2"){openAirPlaySettings(audio:false)}
-                        }else{
-                            ForEach(screens,id:\.self){screen in
-                                castRouteRow("TV – "+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
-                            }
+                        ForEach(screens,id:\.self){screen in
+                            castRouteRow("TV – "+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
                         }
                     }
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty{
