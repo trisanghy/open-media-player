@@ -2392,21 +2392,25 @@ final class PlayerState: ObservableObject {
     }
     private func transitionTrack(_ item:MediaEntry){
         guard effectsEnabled,current?.kind == .music,item.kind == .music,volume>0,player.isPlaying || trackPhase != 0 else{load(item);return}
-        cancelSeekFade();pendingTrack=item
+        cancelSeekFade()
+        if item.id==current?.id,pendingTrack != nil{cancelTrackTransition();return}
+        pendingTrack=item
+        // Repeated presses update the destination, never extend the original deadline.
+        if trackPhase==1{return}
         trackFromGain=trackGain;trackPhase=1;trackStarted=ProcessInfo.processInfo.systemUptime
-        if trackTimer==nil{let timer=Timer(timeInterval:0.02,repeats:true){[weak self] _ in self?.tickTrackTransition()};trackTimer=timer;RunLoop.main.add(timer,forMode:.common)}
+        if trackTimer==nil{let timer=Timer(timeInterval:0.01,repeats:true){[weak self] _ in self?.tickTrackTransition()};trackTimer=timer;RunLoop.main.add(timer,forMode:.common)}
     }
     private func tickTrackTransition(){
         let now=ProcessInfo.processInfo.systemUptime
         let t=now-trackStarted
         switch trackPhase{
         case 1:
-            let p=min(1,t/0.22);trackGain=trackFromGain*(1-p*p*(3-2*p));applyVolume()
+            let p=min(1,t/0.05);trackGain=trackFromGain*(1-p*p*(3-2*p));applyVolume()
             if p>=1,let item=pendingTrack{pendingTrack=nil;trackPhase=2;trackStarted=now;loadNow(item);applyVolume()}
         case 2:
             if player.isPlaying {trackPhase=3;trackStarted=now}else if t>4{cancelTrackTransition()}
         case 3:
-            let p=min(1,t/0.32);trackGain=p*p*(3-2*p);applyVolume();if p>=1{cancelTrackTransition()}
+            let p=min(1,t/0.10);trackGain=p*p*(3-2*p);applyVolume();if p>=1{cancelTrackTransition()}
         default:cancelTrackTransition()
         }
     }
@@ -2547,6 +2551,8 @@ final class PlayerState: ObservableObject {
     private var warmMusicInfo:[String:WarmMusicInfo]=[:]
     private var warmMusicOrder:[String]=[]
     private var musicNeighborTask:Task<Void,Never>?
+    private var preparedMusicMedia:[String:VLCMedia]=[:]
+    private var preparedMusicURLs:[String:URL]=[:]
     private func cacheWarmMusic(_ info:WarmMusicInfo,id:String){
         warmMusicInfo[id]=info
         warmMusicOrder.removeAll{$0==id};warmMusicOrder.append(id)
@@ -2883,6 +2889,8 @@ final class PlayerState: ObservableObject {
     }
     private func handlePlaybackEnd(){
         guard !endHandled,let item=current,item.kind != .photos else{return}
+        // A user-requested destination wins over an EOF arriving during its fade.
+        if let target=pendingTrack{cancelTrackTransition();loadNow(target);return}
         endHandled=true
         endObserver.invalidate();endEventGeneration=UUID()
         NSLog("OMP EOF: %@ repeat=%d queue=%d",item.name,repeatMode.rawValue,navigationList(item).count)
@@ -2925,7 +2933,8 @@ final class PlayerState: ObservableObject {
     }
     func enqueue(_ added: [MediaEntry]) {
         var seen=Set(items.map(\.id))
-        items.append(contentsOf:added.filter{ $0.kind != .playlists && ($0.kind != .streams || sourceAccepted($0)) && seen.insert($0.id).inserted })
+        let fresh=added.filter{ $0.kind != .playlists && ($0.kind != .streams || sourceAccepted($0)) && seen.insert($0.id).inserted }
+        if !fresh.isEmpty{items.append(contentsOf:fresh)}
     }
     func chooseFolders() {
         let panel=NSOpenPanel(); panel.canChooseFiles=false; panel.canChooseDirectories=true; panel.allowsMultipleSelection=true
@@ -3472,16 +3481,6 @@ final class PlayerState: ObservableObject {
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
         current = item
-        if item.kind != .photos{
-            if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
-            noteHabit(item)
-            history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
-            if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
-                savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
-                savedHistory=Array(savedHistory.prefix(200))
-                if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
-            }
-        }
         elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if item.kind == .photos {
             playing=false;player.media=nil
@@ -3507,10 +3506,24 @@ final class PlayerState: ObservableObject {
                 self.startVideoIfReady()
             }
         }
+        if item.kind != .photos{
+            if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+            noteHabit(item)
+            history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
+            if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
+                savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
+                savedHistory=Array(savedHistory.prefix(200))
+                if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+            }
+        }
         if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
         if item.kind == .music{scheduleMusicNeighborWarmup()}
     }
     private func makeMedia(_ item: MediaEntry) -> VLCMedia {
+        if item.kind == .music,preparedMusicURLs[item.id]==item.url,let prepared=preparedMusicMedia.removeValue(forKey:item.id){
+            preparedMusicURLs.removeValue(forKey:item.id)
+            return prepared
+        }
         let media = VLCMedia(url:item.url)
         if item.kind != .music {
             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
@@ -3896,10 +3909,10 @@ final class PlayerState: ObservableObject {
         }
         let list=navigationList(current)
         if let index=list.firstIndex(where:{$0.id==current.id}){
-            for step in [1,-1]{
+            for step in [1,-1,2,-2]{
                 let target=index+step
                 if list.indices.contains(target){candidates.append(list[target])}
-                else if repeatMode == .all,list.count>1{if let item=step>0 ? list.first:list.last{candidates.append(item)}}
+                else if repeatMode == .all,list.count>1{candidates.append(list[(target % list.count + list.count) % list.count])}
             }
         }
         var seen=Set<String>()
@@ -3910,6 +3923,25 @@ final class PlayerState: ObservableObject {
         musicNeighborTask=Task { @MainActor [weak self] in
             guard let self else{return}
             let candidates=self.musicSwipeWarmupCandidates()
+            let ids=Set(candidates.map(\.id))
+            self.preparedMusicMedia=self.preparedMusicMedia.filter{ids.contains($0.key)}
+            self.preparedMusicURLs=self.preparedMusicURLs.filter{ids.contains($0.key)}
+            for item in candidates{
+                if self.preparedMusicURLs[item.id] != item.url{
+                    self.preparedMusicMedia[item.id]=VLCMedia(url:item.url)
+                    self.preparedMusicURLs[item.id]=item.url
+                }
+            }
+            // Warm file headers off the UI thread; no second audio decoder or playback.
+            for item in candidates{
+                guard !Task.isCancelled else{return}
+                let url=item.url
+                await Task.detached(priority:.utility){
+                    guard let handle=try? FileHandle(forReadingFrom:url) else{return}
+                    defer{try? handle.close()}
+                    _=try? handle.read(upToCount:256*1024)
+                }.value
+            }
             for item in candidates{
                 guard !Task.isCancelled else{return}
                 await self.prepareMusicNeighbor(item)
@@ -4051,7 +4083,7 @@ final class PlayerState: ObservableObject {
     }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
-        guard let current else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
+        guard let current=(automatic ? self.current:pendingTrack ?? self.current) else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
         let list=navigationList(current)
         if automatic && repeatMode == .one{restartFromBeginning(current);return}
         if shuffle {
@@ -4067,7 +4099,7 @@ final class PlayerState: ObservableObject {
     }
     func previous() {
         if slideshowRunning{stepSlideshow(-1);return}
-        guard let current else{return}
+        guard let current=pendingTrack ?? self.current else{return}
         let list=navigationList(current)
         if shuffle,let prior=playedBack.popLast(){playedForward.append(current);transitionTrack(prior);return}
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
@@ -7636,7 +7668,7 @@ private enum OMPKeyAction:String,CaseIterable,Identifiable{
     var vi:String{switch self{
         case .toggle:return "Phát / Tạm dừng";case .stop:return "Dừng phát";case .back:return "Tệp trước / giữ ← để tua lùi 5 giây";case .forward:return "Tệp tiếp / giữ → để tua tới 5 giây";case .previous:return "Bài / tệp trước";case .next:return "Bài / tệp tiếp";case .fullscreen:return "Bật / thoát toàn màn hình";case .volumeUp:return "Tăng âm lượng";case .volumeDown:return "Giảm âm lượng";case .mute:return "Tắt / bật tiếng";case .lyrics:return "Ẩn / hiện lời nhạc";case .spectrum:return "Bật / tắt Spectrum"
     }}
-    var repeats:Bool{self == .back || self == .forward || self == .volumeUp || self == .volumeDown}
+    var repeats:Bool{self == .back || self == .forward || self == .volumeUp || self == .volumeDown || self == .next || self == .previous}
 }
 private struct OMPKeyBinding:Codable,Equatable{
     let code:UInt16
@@ -10068,10 +10100,13 @@ struct PlayerView: View {
         if event.type == .keyUp{
             guard let press=arrowPlayback.release(event.keyCode) else{return false}
             if press.photo{state.setPhotoKeyHeld(false);state.notePhotoInteraction();return true}
-            guard !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{return true}
+            guard !browsing,!viewportModalOpen,let item=state.current else{return true}
             if !press.repeated{
-                if ProcessInfo.processInfo.systemUptime-press.started>=0.35{seekFromArrow(press.direction)}
-                else if press.direction<0{state.previous()}else{state.next()}
+                if ProcessInfo.processInfo.systemUptime-press.started>=0.35{
+                    if item.id==press.mediaID{seekFromArrow(press.direction)}
+                }else if item.id==press.mediaID || item.kind == .music{
+                    if press.direction<0{state.previous()}else{state.next()}
+                }
             }
             return true
         }
