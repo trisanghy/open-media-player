@@ -5182,6 +5182,8 @@ private enum OMPLyricsCommunity {
         }
     }
     static func recordURL(_ id:Int)->URL {URL(string:"https://lrclib.net/api/get/\(id)")!}
+    // Use the public, human-readable page for every verified share receipt.
+    static func shareURL(_ id:Int)->URL {URL(string:"https://lrclib.net/tracks/\(id)")!}
     static func direct(_ id:Int) async throws -> Existing? {
         let (bytes,http)=try await send(request(recordURL(id)))
         NSLog("LRCLIB GET id=%d HTTP %d",id,http.statusCode)
@@ -5250,14 +5252,14 @@ private enum OMPLyricsCommunity {
                 var ids=[Int]()
                 if knownID>0{ids.append(knownID)}
                 if knownID>0,let row=try await direct(knownID),matches(row,original){
-                    return Receipt(published:true,url:recordURL(knownID),verifiedID:true)
+                    return Receipt(published:true,url:shareURL(knownID),verifiedID:true)
                 }
                 ids.append(contentsOf:try await candidateIDs(original))
                 for id in Set(ids).sorted() where id != knownID {
                     try await Task.sleep(nanoseconds:350_000_000)
                     if let row=try await direct(id),matches(row,original){
                         defaults.set(id,forKey:key)
-                        return Receipt(published:true,url:recordURL(id),verifiedID:true)
+                        return Receipt(published:true,url:shareURL(id),verifiedID:true)
                     }
                 }
             }catch{NSLog("LRCLIB accepted; verification deferred: %@",error.localizedDescription)}
@@ -5270,7 +5272,7 @@ private enum OMPLyricsCommunity {
         }
         // Read current contents by ID before making any decision about uploading.
         if let matched=records.first(where:{matches($0,original)}){
-            return Receipt(published:false,url:recordURL(matched.id),verifiedID:true)
+            return Receipt(published:false,url:shareURL(matched.id),verifiedID:true)
         }
         let existing:Existing?
         if records.isEmpty{existing=nil}
@@ -5288,7 +5290,7 @@ private enum OMPLyricsCommunity {
             let hasSynced = !songLines(row.syncedLyrics ?? "").isEmpty
             let hasPlain = !cleanPlain(row.plainLyrics ?? "").isEmpty
             if hasSynced || (original.syncedLyrics.isEmpty && hasPlain){
-                return Receipt(published:false,url:recordURL(row.id),verifiedID:true)
+                return Receipt(published:false,url:shareURL(row.id),verifiedID:true)
             }
         }
         let payload=Payload(trackName:existing?.trackName ?? original.trackName,
@@ -5352,7 +5354,7 @@ private enum OMPLyricsCommunity {
             do {
                 try await Task.sleep(nanoseconds:350_000_000)
                 if let row=try await direct(id),matches(row,payload){
-                    return Receipt(published:true,url:recordURL(id),verifiedID:true)
+                    return Receipt(published:true,url:shareURL(id),verifiedID:true)
                 }
             }catch{NSLog("LRCLIB accepted; read-back deferred: %@",error.localizedDescription)}
         }
@@ -9173,19 +9175,27 @@ struct PlayerView: View {
         }
         let confirm=NSAlert()
         confirm.messageText=vi ? "Chia sẻ lời lên LRCLIB?":"Share lyrics to LRCLIB?"
-        confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Chỉ xác nhận nếu bạn có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai. Nhập album chính xác (có thể để trống nếu không có).":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and song metadata will be public. Enter the correct album (blank if none).")
-        let album=NSTextField(frame:NSRect(x:0,y:0,width:260,height:24))
-        album.placeholderString=vi ? "Album (nếu có)":"Album (if any)"
-        let creditOption=NSButton(checkboxWithTitle:vi ? "Giữ chữ ký đóng góp (nếu bạn thực sự đồng bộ lời)":"Keep contributor credit (only for your own timing work)",target:nil,action:nil)
+        confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Lời sẽ được công khai. Chỉ chia sẻ khi có quyền và đã kiểm tra đồng bộ. Chỉ giữ chữ ký cho phần lời bạn thực sự đồng bộ.":"Lyrics will be public. Share only with permission and after checking timing. Keep credit only for your own timing work.")
+        // NSAlert sizes its accessory from the initial frame, not a stack's
+        // eventual intrinsic size. A bounded explicit container prevents overlap.
+        let accessoryWidth:CGFloat=260
+        let fields=NSView(frame:NSRect(x:0,y:0,width:accessoryWidth,height:hasContributorCredit ? 82:50))
+        let albumLabel=NSTextField(labelWithString:vi ? "Album (không bắt buộc)":"Album (optional)")
+        albumLabel.frame=NSRect(x:0,y:fields.bounds.height-20,width:accessoryWidth,height:18)
+        albumLabel.font=NSFont.systemFont(ofSize:NSFont.smallSystemFontSize)
+        albumLabel.textColor = .secondaryLabelColor
+        fields.addSubview(albumLabel)
+        let album=NSTextField(frame:NSRect(x:0,y:hasContributorCredit ? 32:0,width:accessoryWidth,height:24))
+        album.placeholderString=vi ? "Tự tìm nếu để trống":"Auto-detect if empty"
+        fields.addSubview(album)
+        let creditOption=NSButton(checkboxWithTitle:vi ? "Giữ chữ ký đóng góp":"Keep contributor credit",target:nil,action:nil)
         creditOption.state=hasContributorCredit ? .on:.off
         creditOption.isEnabled=hasContributorCredit
         if hasContributorCredit{
-            let fields=NSStackView(views:[album,creditOption])
-            fields.orientation = .vertical
-            fields.alignment = .leading
-            fields.spacing=8
-            confirm.accessoryView=fields
-        }else{confirm.accessoryView=album}
+            creditOption.frame=NSRect(x:0,y:0,width:accessoryWidth,height:22)
+            fields.addSubview(creditOption)
+        }
+        confirm.accessoryView=fields
         confirm.addButton(withTitle:vi ? "Xác nhận chia sẻ":"Confirm sharing")
         confirm.addButton(withTitle:I18n.text("Cancel"))
         guard confirm.runModal() == .alertFirstButtonReturn else{return}
@@ -9199,7 +9209,7 @@ struct PlayerView: View {
                     let picker=NSAlert()
                     picker.messageText=vi ? "Chọn bản thu trên LRCLIB":"Choose the LRCLIB recording"
                     picker.informativeText=vi ? "Có nhiều album hoặc bản thu cùng tên và thời lượng gần nhau. Chọn đúng bản của bạn; không cần nhập ID hoặc tên album.":"Multiple albums or recordings have similar metadata. Choose your recording; no ID or album typing is required."
-                    let choices=NSPopUpButton(frame:NSRect(x:0,y:0,width:420,height:28),pullsDown:false)
+                    let choices=NSPopUpButton(frame:NSRect(x:0,y:0,width:280,height:28),pullsDown:false)
                     choices.addItem(withTitle:vi ? "Chọn album / bản thu…":"Select an album / recording…")
                     for row in records{
                         let album=row.albumName?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
@@ -9229,15 +9239,18 @@ struct PlayerView: View {
                 }
                 alert.messageText=receipt.published ? (vi ? "Đã chia sẻ lên LRCLIB":"Shared to LRCLIB"):(vi ? "LRCLIB đã có lời cho bản thu này":"Lyrics already exist for this recording")
                 alert.informativeText=(receipt.verifiedID ? (vi ? "Liên kết bản ghi LRCLIB:":"LRCLIB record link:"):(vi ? "Đã đăng; ID chưa xác minh. Dùng liên kết tra cứu:":"Published; ID not yet verified. Use lookup link:"))
-                let link=NSTextField(frame:NSRect(x:0,y:0,width:340,height:24))
+                let accessory=NSView(frame:NSRect(x:0,y:0,width:280,height:52))
+                let link=NSTextField(frame:NSRect(x:0,y:28,width:280,height:24))
                 link.stringValue=receipt.url.absoluteString;link.isEditable=false;link.isSelectable=true
+                link.font=NSFont.monospacedSystemFont(ofSize:11,weight:.regular)
+                link.lineBreakMode = .byTruncatingMiddle
                 let homepage=NSTextField(labelWithString:OMPLyricExport.credit)
+                homepage.frame=NSRect(x:0,y:0,width:280,height:18)
                 homepage.font=NSFont.systemFont(ofSize:11)
                 homepage.isSelectable=true
                 homepage.lineBreakMode = .byTruncatingMiddle
-                let accessory=NSStackView(views:[link,homepage])
-                accessory.orientation = .vertical;accessory.alignment = .leading;accessory.spacing=8
-                accessory.frame=NSRect(x:0,y:0,width:350,height:50)
+                accessory.addSubview(link)
+                accessory.addSubview(homepage)
                 alert.accessoryView=accessory
                 let shareText=title+" — "+artist+"\n"+receipt.url.absoluteString+"\n\n"+OMPLyricExport.credit
                 alert.addButton(withTitle:vi ? "Mở liên kết":"Open link")
