@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v12 — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v13 — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -152,37 +152,87 @@ test -x "$app/Contents/MacOS/OpenMediaPlayer"
 test "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$app/Contents/Info.plist")" = "$sha"
 /usr/bin/codesign --verify --deep --strict "$app"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
-if [[ "$mode" == try ]]; then
-  # Only replace running preview copies after the new executable and signature
-  # have been verified. Other applications and unrelated VLC instances are safe.
-  cat > "$work/replace-running.swift" <<'SWIFT'
+# Verify the actual OS process state instead of relying on a retained
+# NSRunningApplication.isTerminated value (which can lag during self-update).
+cat > "$work/quit-player.swift" <<'SWIFT'
 import AppKit
 import Foundation
-let newBundle = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath().standardizedFileURL.path
+import Darwin
+
+let excluded = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 let identifier = "org.openprojects.mediaplayer.preview"
-let apps = NSWorkspace.shared.runningApplications.filter { app in
-    app.bundleIdentifier == identifier &&
-    app.executableURL?.lastPathComponent == "OpenMediaPlayer" &&
-    app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path != newBundle
+func live(_ pid: pid_t) -> Bool {
+    if Darwin.kill(pid, 0) != 0 {
+        return errno != ESRCH
+    }
+    // A zombie has already exited and cannot use the old application bundle.
+    // ps reports kernel state even if Launch Services has not caught up.
+    let ps = Process()
+    let output = Pipe()
+    ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+    ps.arguments = ["-p", String(pid), "-o", "state="]
+    ps.standardOutput = output
+    ps.standardError = FileHandle.nullDevice
+    do {
+        try ps.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        if ps.terminationStatus == 0,
+           let state = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           state.first == "Z" { return false }
+    } catch {}
+    // The process may have exited while ps was running.
+    if Darwin.kill(pid, 0) != 0 && errno == ESRCH { return false }
+    return true
 }
-for app in apps { _ = app.terminate() }
-let gracefulDeadline = Date().addingTimeInterval(2)
-while apps.contains(where: { !$0.isTerminated }) && Date() < gracefulDeadline {
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+func matchingApps() -> [NSRunningApplication] {
+    NSWorkspace.shared.runningApplications.filter {
+        $0.bundleIdentifier == identifier &&
+        $0.executableURL?.lastPathComponent == "OpenMediaPlayer" &&
+        (excluded.isEmpty || $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path != excluded)
+    }
 }
-for app in apps where !app.isTerminated { _ = app.forceTerminate() }
-let forceDeadline = Date().addingTimeInterval(5)
-while apps.contains(where: { !$0.isTerminated }) && Date() < forceDeadline {
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+var tracked: [pid_t: NSRunningApplication] = [:]
+var gracefulRequested = Set<pid_t>()
+var forceRequested = Set<pid_t>()
+func refresh() -> [pid_t] {
+    for app in matchingApps() where live(app.processIdentifier) {
+        tracked[app.processIdentifier] = app
+    }
+    for pid in Array(tracked.keys) where !live(pid) {
+        tracked.removeValue(forKey: pid)
+    }
+    return tracked.keys.sorted()
 }
-if apps.contains(where: { !$0.isTerminated }) {
-    fputs("Cannot close the previous preview. New build was not launched.\n", stderr)
+func waitForExit(seconds: TimeInterval, force: Bool) -> [pid_t] {
+    let deadline = Date().addingTimeInterval(seconds)
+    repeat {
+        let remaining = refresh()
+        if remaining.isEmpty { return [] }
+        for pid in remaining {
+            guard let app = tracked[pid] else { continue }
+            if force {
+                if forceRequested.insert(pid).inserted { _ = app.forceTerminate() }
+            } else if gracefulRequested.insert(pid).inserted {
+                _ = app.terminate()
+            }
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    } while Date() < deadline
+    return refresh()
+}
+let initial = refresh()
+var remaining = waitForExit(seconds: 8, force: false)
+if !remaining.isEmpty { remaining = waitForExit(seconds: 8, force: true) }
+if !remaining.isEmpty {
+    fputs("Existing Open Media Player process still alive (PID: " + remaining.map { String($0) }.joined(separator: ", ") + "); installation left unchanged.\n", stderr)
     exit(1)
 }
-print("Previous preview copies closed: \(apps.count)")
+print("Previous Open Media Player instances closed: \(initial.count); no live matching process remains.")
 SWIFT
+if [[ "$mode" == try ]]; then
   echo "New build verified. Closing previous Open Media Player preview copies..."
-  /usr/bin/xcrun swift "$work/replace-running.swift" "$app"
+  /usr/bin/xcrun swift "$work/quit-player.swift" "$app"
   echo "Launching local source build $version ($sha). Quit with Command-Q to clean all temporary build files."
   /usr/bin/open -n -W "$app"
   echo "Application exited; removing temporary source and app."
@@ -207,36 +257,11 @@ else
   trap install_cleanup EXIT
   /usr/bin/ditto "$app" "$staged"
   /usr/bin/codesign --verify --deep --strict "$staged"
-  # Close only verified Open Media Player preview instances, after staging.
-  cat > "$work/quit-installed.swift" <<'SWIFT'
-import AppKit
-import Foundation
-let identifier = "org.openprojects.mediaplayer.preview"
-let apps = NSWorkspace.shared.runningApplications.filter {
-    $0.bundleIdentifier == identifier &&
-    $0.executableURL?.lastPathComponent == "OpenMediaPlayer"
-}
-for app in apps { _ = app.terminate() }
-let deadline = Date().addingTimeInterval(3)
-while apps.contains(where: { !$0.isTerminated }) && Date() < deadline {
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-}
-for app in apps where !app.isTerminated { _ = app.forceTerminate() }
-let forceDeadline = Date().addingTimeInterval(5)
-while apps.contains(where: { !$0.isTerminated }) && Date() < forceDeadline {
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-}
-if apps.contains(where: { !$0.isTerminated }) {
-    fputs("Existing Open Media Player process could not be stopped; installation left unchanged.\n", stderr)
-    exit(1)
-}
-print("Previous Open Media Player instances closed: \(apps.count)")
-SWIFT
   if [[ -e "$dest" || -L "$dest" ]]; then
     [[ ! -L "$dest" && -d "$dest" ]] || { echo "Unexpected destination; refusing to replace $dest" >&2; exit 1; }
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$dest/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] || { echo "Different app at destination; not replaced." >&2; exit 1; }
   fi
-  /usr/bin/xcrun swift "$work/quit-installed.swift" "$dest"
+  /usr/bin/xcrun swift "$work/quit-player.swift"
   if [[ -e "$dest" ]]; then mv "$dest" "$backup"; fi
   mv "$staged" "$dest"
   if ! /usr/bin/codesign --verify --deep --strict "$dest" || ! /usr/bin/open -n "$dest"; then
