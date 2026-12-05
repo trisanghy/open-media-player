@@ -10600,33 +10600,70 @@ struct PlayerView: View {
         }catch{NSAlert(error:error).runModal()}
     }
     private func shareCommunityLyrics(imported:Bool,source:String?=nil){
-        guard !sharingLyrics,let item=editingSong,item.id==state.current?.id,state.duration.isFinite,state.duration>0,state.duration<86400 else{return}
+        guard !sharingLyrics,let item=editingSong,item.id==state.current?.id else{return}
         let vi=uiLanguage=="vi"
+        func invalid(_ message:String){
+            let alert=NSAlert();alert.messageText=vi ? "Chưa thể chia sẻ lời":"Cannot share lyrics yet"
+            alert.informativeText=message;alert.runModal()
+        }
+        guard state.duration.isFinite,(1...3600).contains(state.duration) else{
+            invalid(vi ? "Chưa xác định được thời lượng bài hát hợp lệ (1–3600 giây). Hãy mở bài hát và thử lại.":"Track duration must be known and between 1 and 3600 seconds. Open the track and retry.");return
+        }
         let title=manualTitle.trimmingCharacters(in:.whitespacesAndNewlines)
         let artist=manualArtist.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !title.isEmpty else{invalid(vi ? "Hãy nhập tên bài hát.":"Enter the song title.");return}
+        guard !artist.isEmpty else{invalid(vi ? "Hãy nhập tên ca sĩ.":"Enter the artist name.");return}
         let parsed=imported ? importedLyricResult(source ?? importedLyricText):nil
+        if imported && parsed==nil{invalid(vi ? "Tệp lời không hợp lệ. Hãy chọn LRC, SRT hoặc TXT có nội dung.":"Invalid lyrics file. Choose a nonempty LRC, SRT or TXT file.");return}
         let sourceRows=imported ? EnrichmentTools.lrc(parsed?.synced ?? ""):state.lyrics
-        let rows=sourceRows.filter{!OMPLyricExport.isCredit($0.text)}
-        let offset=imported ? 0:state.lyricOffset
+        let unsignedRows=sourceRows.filter{!OMPLyricExport.isCredit($0.text)}
+        let sungRows=unsignedRows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+        let fallback=imported ? parsed?.plain ?? "":state.plainLyrics
+        let plain=OMPLyricsCommunity.cleanPlain(OMPLyricExport.plain(sungRows,fallback))
+        guard !plain.isEmpty else{
+            invalid(vi ? "Bài hát chưa có lời thực tế để chia sẻ. Hãy tìm lời, lưu kết quả hoặc nhập tệp lời trước.":"No actual lyrics to share. Find and save lyrics or import a lyrics file first.");return
+        }
+        let duration=state.duration
+        func validTime(_ row:TimedLyric,_ offset:Double)->Bool{
+            row.seconds.isFinite && offset.isFinite && row.seconds-offset>=0 && row.seconds-offset<=duration+0.5
+        }
+        var offset=imported ? 0:state.lyricOffset
+        var plainOnly=sungRows.isEmpty
+        if !plainOnly,!sungRows.allSatisfy({validTime($0,offset)}){
+            let bad=sungRows.filter{!validTime($0,offset)}
+            let originalValid=sungRows.allSatisfy{validTime($0,0)}
+            let alert=NSAlert()
+            alert.messageText=vi ? "Thời gian lời nằm ngoài bài hát":"Lyric timestamps outside track"
+            let firstBad=bad.first.map{String(format:"%.2f s",$0.seconds-offset)} ?? "?"
+            alert.informativeText=(vi ? "Có \(bad.count) dòng vượt giới hạn sau khi áp dụng độ lệch lời (mốc đầu tiên: \(firstBad), thời lượng: \(time(duration))). Bạn có thể chia sẻ TXT hoặc kiểm tra lại đồng bộ.":"\(bad.count) lines are out of range after applying the lyric offset (first: \(firstBad), duration: \(time(duration))). Share plain lyrics or review timing.")
+            if originalValid{alert.addButton(withTitle:vi ? "Dùng timestamp gốc":"Use original timestamps")}
+            alert.addButton(withTitle:vi ? "Chỉ chia sẻ TXT":"Share plain lyrics")
+            alert.addButton(withTitle:I18n.text("Cancel"))
+            let response=alert.runModal()
+            if originalValid && response == .alertFirstButtonReturn{offset=0}
+            else if response == (originalValid ? .alertSecondButtonReturn:.alertFirstButtonReturn){plainOnly=true}
+            else{return}
+        }
+        // Ignore only out-of-range empty cues. Never discard a sung line silently.
+        let rows:[TimedLyric]=plainOnly ? []:unsignedRows.filter{validTime($0,offset)}
         let synced=OMPLyricExport.lrc(rows,offset:offset)
         // Retain only an explicitly supplied contributor credit, after the final sung line.
         // Never add a signature to somebody else's downloaded lyrics automatically.
         let lastSung=rows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.map{$0.seconds}.max()
         let explicitCredit=sourceRows.filter{$0.text.trimmingCharacters(in:.whitespacesAndNewlines)==OMPLyricExport.credit}
         let creditedRows:[TimedLyric]
-        if explicitCredit.count==1,let credit=explicitCredit.first,let lastSung,
-           credit.seconds.isFinite,credit.seconds>lastSung,credit.seconds-offset>=0,credit.seconds-offset<state.duration {
-            creditedRows=sourceRows.filter{!OMPLyricExport.isCredit($0.text) || $0.seconds==credit.seconds && $0.text.trimmingCharacters(in:.whitespacesAndNewlines)==OMPLyricExport.credit}
+        if !plainOnly,explicitCredit.count==1,let credit=explicitCredit.first,let lastSung,
+           credit.seconds.isFinite,credit.seconds>lastSung,credit.seconds-offset>=0,credit.seconds-offset<duration {
+            creditedRows=(rows+[credit]).sorted{$0.seconds<$1.seconds}
         }else{creditedRows=rows}
         let signedSynced=OMPLyricExport.lrc(creditedRows,offset:offset)
         let hasContributorCredit=signedSynced != synced
-        let plain=OMPLyricExport.withoutCredit(OMPLyricExport.plain(rows,rows.isEmpty ? (imported ? parsed?.plain ?? "":state.plainLyrics):"")).trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !title.isEmpty,!artist.isEmpty,!plain.isEmpty,plain.utf8.count+max(synced.utf8.count,signedSynced.utf8.count)<=480*1024,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}) else{
-            let alert=NSAlert();alert.messageText=vi ? "Cần lời hợp lệ, tên bài và ca sĩ":"Valid lyrics, title and artist required";alert.runModal();return
+        guard plain.utf8.count+max(synced.utf8.count,signedSynced.utf8.count)<=480*1024 else{
+            invalid(vi ? "Dữ liệu lời vượt quá 480 KB. Hãy kiểm tra và rút gọn tệp.":"Lyrics exceed 480 KB. Check and reduce the file size.");return
         }
         let confirm=NSAlert()
         confirm.messageText=vi ? "Chia sẻ lời lên LRCLIB?":"Share lyrics to LRCLIB?"
-        confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Lời sẽ được công khai. Chỉ chia sẻ khi có quyền và đã kiểm tra đồng bộ. Chỉ giữ chữ ký cho phần lời bạn thực sự đồng bộ.":"Lyrics will be public. Share only with permission and after checking timing. Keep credit only for your own timing work.")
+        confirm.informativeText=title+" — "+artist+" · "+time(duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Lời sẽ được công khai. Chỉ chia sẻ khi có quyền và đã kiểm tra đồng bộ. Chỉ giữ chữ ký cho phần lời bạn thực sự đồng bộ.":"Lyrics will be public. Share only with permission and after checking timing. Keep credit only for your own timing work.")
         // NSAlert sizes its accessory from the initial frame, not a stack's
         // eventual intrinsic size. A bounded explicit container prevents overlap.
         let accessoryWidth:CGFloat=260
@@ -10650,7 +10687,7 @@ struct PlayerView: View {
         confirm.addButton(withTitle:vi ? "Xác nhận chia sẻ":"Confirm sharing")
         confirm.addButton(withTitle:I18n.text("Cancel"))
         guard confirm.runModal() == .alertFirstButtonReturn else{return}
-        let payload=OMPLyricsCommunity.Payload(trackName:title,artistName:artist,albumName:album.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),duration:state.duration,plainLyrics:plain,syncedLyrics:creditOption.state == .on ? signedSynced:synced)
+        let payload=OMPLyricsCommunity.Payload(trackName:title,artistName:artist,albumName:album.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),duration:duration,plainLyrics:plain,syncedLyrics:creditOption.state == .on ? signedSynced:synced)
         sharingLyrics=true
         Task { @MainActor in
             defer{sharingLyrics=false}
@@ -10772,7 +10809,7 @@ struct PlayerView: View {
     }
     private func openSongEditor(_ item:MediaEntry){
         guard item.kind == .music else{return}
-        manualLyricTask?.cancel();lyricResults=[];lyricSelectedID=nil;lyricSearching=false;lyricSearchMessage="";editingSong=item;manualTitle=state.songDisplay(item);manualArtist=state.songArtist(item);coverTask?.cancel();coverBusy=false;coverResults=[];coverMessage="";coverQuery=manualTitle+" "+manualArtist;lyricQuery=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines);editorCover=state.current?.id==item.id ? state.cover:nil;editorTab="lyrics";importedLyricText="";importedLyricMessage="";copiedLyricPrompt=false;showEditMetadata=true
+        manualLyricTask?.cancel();lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false;lyricSearching=false;lyricSearchMessage="";editingSong=item;manualTitle=state.songDisplay(item);manualArtist=state.songArtist(item);coverTask?.cancel();coverBusy=false;coverResults=[];coverMessage="";coverQuery=manualTitle+" "+manualArtist;lyricQuery=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines);editorCover=state.current?.id==item.id ? state.cover:nil;editorTab="lyrics";importedLyricText="";importedLyricMessage="";copiedLyricPrompt=false;showEditMetadata=true
     }
     @ViewBuilder private func songMenu(_ item:MediaEntry,play:(()->Void)?=nil)->some View{
         Button(I18n.text("Play")){if let play{play()}else{openMediaSelection(item)}}
