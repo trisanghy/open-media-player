@@ -4006,7 +4006,9 @@ final class PlayerSystemControls: NSObject {
     // background thread. Never return a lazy NSImage or a mutable view image.
     private static func receiverArtwork(_ image:NSImage,stats:OMPArtworkRequestStats)->MPMediaItemArtwork?{
         var rect=CGRect(origin:.zero,size:image.size)
-        guard let source=image.cgImage(forProposedRect:&rect,context:nil,hints:nil),source.width>0,source.height>0 else{return nil}
+        let direct=image.cgImage(forProposedRect:&rect,context:nil,hints:nil)
+        let fallback=image.tiffRepresentation.flatMap{NSBitmapImageRep(data:$0)?.cgImage}
+        guard let source=direct ?? fallback,source.width>0,source.height>0 else{return nil}
         let size=512
         guard let context=CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:size*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil}
         context.setFillColor(CGColor(gray:0.08,alpha:1));context.fill(CGRect(x:0,y:0,width:size,height:size))
@@ -4017,21 +4019,25 @@ final class PlayerSystemControls: NSObject {
         guard let raster=context.makeImage() else{return nil}
         // Encode an opaque, standard sRGB JPEG; do not rely on NSImage's
         // lazy representations or a logical size that differs from pixels.
-        let jpeg=NSMutableData()
-        guard let destination=CGImageDestinationCreateWithData(jpeg as CFMutableData,"public.jpeg" as CFString,1,nil) else{return nil}
-        CGImageDestinationAddImage(destination,raster,[kCGImageDestinationLossyCompressionQuality:0.92] as CFDictionary)
-        guard CGImageDestinationFinalize(destination),let source=CGImageSourceCreateWithData(jpeg as CFData,nil),let normalized=CGImageSourceCreateImageAtIndex(source,0,nil) else{return nil}
+        var normalized=raster
+        if let jpeg=CFDataCreateMutable(nil,0),let destination=CGImageDestinationCreateWithData(jpeg,"public.jpeg" as CFString,1,nil){
+            CGImageDestinationAddImage(destination,raster,[kCGImageDestinationLossyCompressionQuality:0.92] as CFDictionary)
+            if CGImageDestinationFinalize(destination),let source=CGImageSourceCreateWithData(jpeg,nil),let decoded=CGImageSourceCreateImageAtIndex(source,0,nil){normalized=decoded}
+        }
+        let stableImage=normalized
         return MPMediaItemArtwork(boundsSize:CGSize(width:size,height:size)){requested in
             stats.record(requested)
-            let width=requested.width.isFinite && requested.width>0 ? Int(min(1024,max(1,requested.width.rounded()))):size
-            let height=requested.height.isFinite && requested.height>0 ? Int(min(1024,max(1,requested.height.rounded()))):size
-            guard let resized=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return NSImage(cgImage:normalized,size:NSSize(width:size,height:size))}
+            let width=requested.width.isFinite && requested.width>=16 ? Int(min(1024,max(16,requested.width.rounded()))):size
+            let height=requested.height.isFinite && requested.height>=16 ? Int(min(1024,max(16,requested.height.rounded()))):size
+            guard let resized=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return NSImage(cgImage:stableImage,size:NSSize(width:size,height:size))}
             resized.setFillColor(CGColor(gray:0.08,alpha:1));resized.fill(CGRect(x:0,y:0,width:width,height:height))
             let side=CGFloat(min(width,height))
             resized.interpolationQuality = .high
-            resized.draw(normalized,in:CGRect(x:(CGFloat(width)-side)/2,y:(CGFloat(height)-side)/2,width:side,height:side))
-            guard let pixels=resized.makeImage() else{return NSImage(cgImage:normalized,size:NSSize(width:size,height:size))}
-            return NSImage(cgImage:pixels,size:NSSize(width:width,height:height))
+            resized.draw(stableImage,in:CGRect(x:(CGFloat(width)-side)/2,y:(CGFloat(height)-side)/2,width:side,height:side))
+            guard let pixels=resized.makeImage() else{return NSImage(cgImage:stableImage,size:NSSize(width:size,height:size))}
+            let bitmap=NSBitmapImageRep(cgImage:pixels)
+            let result=NSImage(size:NSSize(width:width,height:height));result.addRepresentation(bitmap)
+            return result
         }
     }
     func refreshNowPlaying(_ state:PlayerState){
@@ -4058,8 +4064,10 @@ final class PlayerSystemControls: NSObject {
         let time=max(0,Double(state.player.time.intValue)/1000)
         let length=photos ? max(0,Double(state.player.media?.length.intValue ?? 0)/1000):state.duration
         let revision=state.artworkRevision(item.id)
-        let image=photos ? OMPSongArt.load(item.id):state.cover
-        let identity=photos ? nil:image.map{ObjectIdentifier($0)}
+        // Use the current cover first, then the matching cached cover if enrichment is still loading.
+        let liveImage=photos ? nil:state.cover
+        let image=liveImage ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)
+        let identity=liveImage.map{ObjectIdentifier($0)}
         let trackChanged=publishedArtworkTrack != item.id
         let artworkChanged=trackChanged || publishedArtworkIdentity != identity || publishedArtworkRevision != revision || (publishedArtwork==nil && image != nil)
         if artworkChanged{
@@ -4083,7 +4091,7 @@ final class PlayerSystemControls: NSObject {
         var data:[String:Any]=[:]
         data[MPMediaItemPropertyTitle]=title
         data[MPMediaItemPropertyArtist]=artist
-        data[MPMediaItemPropertyPlaybackDuration]=length
+        if length.isFinite,length>0{data[MPMediaItemPropertyPlaybackDuration]=length}
         data[MPNowPlayingInfoPropertyElapsedPlaybackTime]=time
         data[MPNowPlayingInfoPropertyPlaybackRate]=rate
         data[MPNowPlayingInfoPropertyDefaultPlaybackRate]=Double(state.speed)
