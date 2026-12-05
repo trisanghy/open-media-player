@@ -4714,6 +4714,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         var fullscreenFallback=false
         var handle:((NSEvent,CGSize,CGPoint)->Bool)?
         var monitor:Any?
+        var trackingGesture=false
         func detach(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
         deinit{detach()}
     }
@@ -4728,11 +4729,18 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             let normal=event.window === window && window.isKeyWindow
             let fallback=c.fullscreenFallback && NSApp.isActive && (event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))))
             guard normal || fallback else{return event}
-            let location=event.window == nil ? window.convertPoint(fromScreen:NSEvent.mouseLocation):event.locationInWindow
+            // Pinch events can carry the location from gesture recognition.
+            // Use the actual mouse position for the untransformed canvas.
+            let location=window.convertPoint(fromScreen:NSEvent.mouseLocation)
             let p=view.convert(location,from:nil)
-            guard view.bounds.contains(p) else{return event}
+            let ending=event.phase.contains(.ended) || event.phase.contains(.cancelled)
+            let continuing=c.trackingGesture && !event.phase.contains(.began)
+            guard view.bounds.contains(p) || continuing else{if ending{c.trackingGesture=false};return event}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            return c.handle?(event,view.bounds.size,anchor)==true ? nil:event
+            let handled=c.handle?(event,view.bounds.size,anchor)==true
+            if ending{c.trackingGesture=false}
+            else if handled && !event.phase.isEmpty{c.trackingGesture=true}
+            return handled ? nil:event
         }
         return view
     }
@@ -8576,6 +8584,13 @@ struct PlayerView: View {
         get{state.sharedMediaViewport.transform}
         nonmutating set{state.setMediaViewport(newValue)}
     }
+    private final class ZoomAnchorSession{
+        var raw:OMPViewportTransform?
+        var anchor=CGPoint.zero
+        var lastEvent=0.0
+        func reset(){raw=nil;anchor = .zero;lastEvent=0}
+    }
+    @OMPState private var zoomAnchorSession=ZoomAnchorSession()
     private final class RotationSession{
         var snap=OMPQuarterTurnSnap()
         var lastEvent=0.0
@@ -8601,7 +8616,7 @@ struct PlayerView: View {
     private func finishLiveVideoSwipe(_ item:MediaEntry,direction:Int){
         let session=swipeSession
         guard !session.committedLiveVideo,let old=state.current,old.id==session.origin,old.id != item.id else{return}
-        let snapshot=captureOutgoingMedia(old)
+        let snapshot=videoDragSnapshot ?? captureOutgoingMedia(old)
         let token=UUID();session.token=token
         session.active=false;session.settling=false;session.committedLiveVideo=true
         session.suppressMomentum=true;session.target=nil
@@ -8733,8 +8748,9 @@ struct PlayerView: View {
     private func photoSwipeSnapshotPage(_ snapshot:PhotoSwipeSnapshot)->some View{
         GeometryReader{geo in
             let size=geo.size
-            let dimensions=snapshot.companion == nil ? snapshot.photo.size:size
-            let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+            let w=max(1,Double(size.width-2*snapshot.inset)),h=max(1,Double(size.height-2*snapshot.inset))
+            let dimensions=snapshot.photo.size
+            let fitted=snapshot.companion != nil ? (w,h):OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
             let scale=CGFloat(snapshot.viewport.zoom*snapshot.viewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
             ZStack{
                 snapshot.background
@@ -8776,7 +8792,7 @@ struct PlayerView: View {
             let consumed=session.tracker.consumesHorizontal
             if consumed{
                 session.suppressMomentum=true
-                let releaseWidth=state.current?.kind == .music ? min(width,320):width
+                let releaseWidth=state.current?.kind == .music || session.photoEdgePaging ? min(width,420):width
                 let direction=session.tracker.releaseDirection(width:Double(releaseWidth))
                 finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
             }else{session.active=false}
@@ -8801,7 +8817,13 @@ struct PlayerView: View {
             swipePreview=isVideo ? nil:session.target;swipePreviewDirection=direction
         }
         if isVideo,let target=session.target,[MediaKind.video,.streams].contains(target.kind){
-            if session.tracker.releaseDirection(width:Double(min(width,320)))==direction{
+            if edgeDX != nil,!reduceMotion{
+                if videoDragSnapshot==nil,let item=state.current{videoDragSnapshot=captureOutgoingMedia(item)}
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){swipeFraction=CGFloat(session.tracker.progress(width:Double(width),hasNeighbor:true))}
+            }
+            // Edge paging commits on release so a user can reverse the drag.
+            if edgeDX==nil && session.tracker.releaseDirection(width:Double(min(width,320)))==direction{
                 if !reduceMotion{swipeFraction=CGFloat(session.tracker.progress(width:Double(width),hasNeighbor:true))}
                 finishLiveVideoSwipe(target,direction:direction)
             }
@@ -8857,17 +8879,51 @@ struct PlayerView: View {
     private var viewportModalOpen:Bool{
         showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
     }
-    private func resetMediaViewport(){rotationSession.reset();mediaViewport=OMPViewportTransform()}
+    private func resetMediaViewport(){rotationSession.reset();zoomAnchorSession.reset();mediaViewport=OMPViewportTransform()}
+    // The pointer must refer to a real point of the transformed media, not
+    // the surrounding letterbox. Convert into media-local axes, clamp there,
+    // and convert back to the stable viewport coordinate space.
+    private func mediaZoomAnchor(_ pointer:CGPoint,viewport:OMPViewportTransform,fitted:(Double,Double),size:CGSize)->CGPoint{
+        let angle=viewport.radians
+        let cs=cos(angle),sn=sin(angle)
+        let scale=viewport.zoom*viewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        let dx=Double(pointer.x)-viewport.x,dy=Double(pointer.y)-viewport.y
+        let localX=dx*cs+dy*sn,localY = -dx*sn+dy*cs
+        let halfW=max(0,fitted.0*scale/2),halfH=max(0,fitted.1*scale/2)
+        let px=min(halfW,max(-halfW,localX)),py=min(halfH,max(-halfH,localY))
+        return CGPoint(x:viewport.x+px*cs-py*sn,y:viewport.y+px*sn+py*cs)
+    }
+    private func photoFittedSize(_ size:CGSize)->(Double,Double){
+        let inset:Double=state.slideshowRunning || !photoFullscreen ? 12:0
+        let w=max(1,Double(size.width)-2*inset),h=max(1,Double(size.height)-2*inset)
+        if state.slideshowRunning && state.slideshowCompanion != nil{return(w,h)}
+        let dimensions=state.photo?.size ?? size
+        return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
+    }
     private func handleViewportGesture(_ event:NSEvent,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,(!state.casting || photo) else{return false}
         guard !(videoFullscreen && fullscreenHover),!(photoFullscreen && photoControlsHover) else{return false}
-        let dimensions=photo ? (state.slideshowRunning && state.slideshowCompanion != nil ? size:state.photo?.size ?? size):state.player.videoSize
-        let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:photo ? "fit":videoSizing)
+        let dimensions=state.player.videoSize
+        let fitted=photo ? photoFittedSize(size):OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
         var next=mediaViewport
+        let zoomSession=zoomAnchorSession
+        if event.type != .magnify{zoomSession.reset()}
         switch event.type{
         case .magnify:
-            if swipeSession.active{cancelMediaSwipe()}
-            next.magnify(Double(event.magnification),anchorX:Double(anchor.x),anchorY:Double(anchor.y))
+            if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
+            if event.phase.contains(.cancelled){zoomSession.reset();return true}
+            let now=ProcessInfo.processInfo.systemUptime
+            if zoomSession.raw==nil || event.phase.contains(.began) || now-zoomSession.lastEvent>0.4{
+                zoomSession.raw=next
+                zoomSession.anchor=mediaZoomAnchor(anchor,viewport:next,fitted:fitted,size:size)
+            }
+            zoomSession.lastEvent=now
+            // Keep the unbounded focal-point transform across successive
+            // increments. Per-event edge clamping must not erase its anchor.
+            var raw=zoomSession.raw ?? next
+            raw.magnify(Double(event.magnification),anchorX:Double(zoomSession.anchor.x),anchorY:Double(zoomSession.anchor.y))
+            zoomSession.raw=raw;next=raw
+            if event.phase.contains(.ended){zoomSession.reset()}
         case .rotate:
             if swipeSession.active || swipeHasOutgoing{cancelMediaSwipe()}
             if event.phase.contains(.cancelled){rotationSession.reset();return true}
@@ -8881,14 +8937,17 @@ struct PlayerView: View {
             if step.snapped{NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)}
             if event.phase.contains(.ended){rotationSession.reset()}
         case .smartMagnify:
-            if swipeSession.active{cancelMediaSwipe()}
+            if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
             if next.zoom>1{next.zoom=1;next.x=0;next.y=0}
-            else{next.magnify(1,anchorX:Double(anchor.x),anchorY:Double(anchor.y))}
+            else{
+                let point=mediaZoomAnchor(anchor,viewport:next,fitted:fitted,size:size)
+                next.magnify(1,anchorX:Double(point.x),anchorY:Double(point.y))
+            }
         case .scrollWheel:
             if next.zoom<=1{return handleHorizontalMediaSwipe(event,width:size.width)}
             guard event.hasPreciseScrollingDeltas else{return false}
-            if photo && horizontalMediaSwipe{
-                return handleZoomedPhotoScroll(event,size:size,fitted:fitted,viewport:next)
+            if horizontalMediaSwipe{
+                return handleZoomedMediaScroll(event,size:size,fitted:fitted,viewport:next)
             }
             if handleHorizontalMediaSwipe(event,width:size.width,pan:true){return true}
             next.pan(Double(event.scrollingDeltaX),Double(event.scrollingDeltaY))
@@ -8903,9 +8962,13 @@ struct PlayerView: View {
     }
     // Photos-style handoff: the zoomed image owns the drag until it reaches
     // its horizontal limit. Only the unconsumed distance moves the page.
-    private func handleZoomedPhotoScroll(_ event:NSEvent,size:CGSize,fitted:(Double,Double),viewport:OMPViewportTransform)->Bool{
+    private func handleZoomedMediaScroll(_ event:NSEvent,size:CGSize,fitted:(Double,Double),viewport:OMPViewportTransform)->Bool{
         let session=swipeSession
         if session.settling{return true}
+        if session.committedLiveVideo{
+            _=handleHorizontalMediaSwipe(event,width:size.width,pan:true)
+            return true
+        }
         if event.phase.contains(.ended) || event.phase.contains(.cancelled){
             _=handleHorizontalMediaSwipe(event,width:size.width,pan:true)
             return true
@@ -8935,7 +8998,7 @@ struct PlayerView: View {
                 session.tracker.reset();session.photoEdgePaging=false;session.blockedByPan=true
                 session.direction=0;session.target=nil;session.suppressMomentum=false
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0}
+                withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0;videoDragSnapshot=nil}
                 var next=viewport
                 next.pan(remainder,dy)
                 next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
@@ -8961,8 +9024,7 @@ struct PlayerView: View {
         return true
     }
     private func photoViewportScale(_ size:CGSize)->CGFloat{
-        let dimensions=state.slideshowRunning && state.slideshowCompanion != nil ? size:state.photo?.size ?? size
-        let fitted=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        let fitted=photoFittedSize(size)
         return CGFloat(mediaViewport.zoom*mediaViewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
     }
     private var videoSwipeSurface:some View{
