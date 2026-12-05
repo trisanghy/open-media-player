@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 base=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 ref="${1:-HEAD}"
+# Explicit release series, read from the selected source revision (historical previews keep 0.9.x).
+release_version=0.10.0
+selected_version="$(git show "$ref:open-media-player/version.sh" 2>/dev/null | sed -n 's/^release_version=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | head -n 1)"
+if [[ -n "$selected_version" ]]; then printf '%s\n' "$selected_version"; exit 0; fi
 # Older desktop launchers used --depth 1. Fetch commit/tree history only;
 # do not checkout another revision or fetch any archived app/DMG blobs.
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
