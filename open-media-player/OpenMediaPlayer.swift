@@ -2642,6 +2642,7 @@ final class PlayerState: ObservableObject {
     @Published fileprivate var videoHostOnTV=false
     fileprivate var videoHostAway:Bool{videoHostInPiP || videoHostOnTV}
     fileprivate weak var tvVideoContainer:OMPVideoContainer?
+    fileprivate weak var tvPresentationWindow:NSWindow?
     private var videoSurfaceGeneration=UUID()
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
@@ -5897,18 +5898,11 @@ private struct OMPTVNativeVideo:NSViewRepresentable{
         state.videoHost=host;state.nativeDrawable=host.native
         let container=OMPVideoContainer(host:host,attach:false)
         context.coordinator.state=state
-        // SwiftUI is currently constructing a view: publish ownership afterwards.
-        DispatchQueue.main.async{[weak container,weak state] in
-            guard let state,let container,container.window != nil else{return}
-            state.tvVideoContainer=container;state.videoHostOnTV=true
-            container.restoreHost()
-            state.reconnectVideoSurface(container.host,afterWindowMove:true)
-        }
         return container
     }
     func updateNSView(_ container:OMPVideoContainer,context:Context){
         DispatchQueue.main.async{[weak container,weak state] in
-            guard let state,let container,container.window != nil,!state.videoHostInPiP,
+            guard let state,let container,let window=container.window,window === state.tvPresentationWindow,!state.videoHostInPiP,!state.casting,
                   state.current?.kind == .video || state.current?.kind == .streams else{return}
             let changed=state.tvVideoContainer !== container || container.host.superview !== container
             if state.tvVideoContainer !== container{state.tvVideoContainer=container}
@@ -5923,8 +5917,8 @@ private struct OMPTVNativeVideo:NSViewRepresentable{
     }
     static func dismantleNSView(_ container:OMPVideoContainer,coordinator:Coordinator){
         guard let state=coordinator.state else{return}
-        DispatchQueue.main.async{[weak state,weak container] in
-            guard let state,let container,state.tvVideoContainer === container else{return}
+        DispatchQueue.main.async{[weak state] in
+            guard let state,state.tvVideoContainer === container else{return}
             state.tvVideoContainer=nil;state.videoHostOnTV=false
             if let main=state.mainVideoContainer{
                 main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)
@@ -6164,7 +6158,7 @@ private struct OMPAirPlayGuideView:View{
             illustration
             Text(t("Hình minh họa · Vị trí có thể khác theo macOS.","Illustration · Layout may vary by macOS version.")).font(.caption2).foregroundStyle(.secondary)
             Text(audio ? t("1. Trong Âm thanh → Đầu ra, chọn tên TV hoặc loa AirPlay.","1. In Sound → Output, choose your TV or AirPlay speaker."):t("1. Trong Màn hình, bấm + (Thêm màn hình) và chọn TV.","1. In Displays, click + (Add Display) and select your TV.")).fixedSize(horizontal:false,vertical:true)
-            Text(audio ? t("2. Nhập mã trên TV nếu được yêu cầu. Âm thanh sẽ phát trên thiết bị đã chọn.","2. Enter the TV code if prompted. Audio plays on the selected device."):t("2. Chọn Màn hình mở rộng hoặc Phản chiếu. Khi kết nối trong lúc nghe nhạc, ứng dụng sẽ tự mở giao diện toàn màn hình phù hợp.","2. Choose Extended Display or Mirroring. When connecting during music playback, the app opens the corresponding fullscreen mode.")).fixedSize(horizontal:false,vertical:true)
+            Text(audio ? t("2. Nhập mã trên TV nếu được yêu cầu. Âm thanh sẽ phát trên thiết bị đã chọn.","2. Enter the TV code if prompted. Audio plays on the selected device."):t("2. Chọn Màn hình mở rộng hoặc Phản chiếu. Khi kết nối trong lúc phát media, ứng dụng sẽ tự mở giao diện toàn màn hình phù hợp.","2. Choose Extended Display or Mirroring. When connecting during media playback, the app opens the corresponding fullscreen mode.")).fixedSize(horizontal:false,vertical:true)
             HStack{
                 Text(t("Chỉ hiện ở lần đầu.","Shown on first use.")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -6254,6 +6248,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         w.level=NSWindow.Level(rawValue:max(NSWindow.Level.mainMenu.rawValue,NSWindow.Level.statusBar.rawValue)+1)
         w.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
         w.hasShadow=false;w.isMovable=false;w.hidesOnDeactivate=false;w.ignoresMouseEvents=true
+        state.tvPresentationWindow=w
         w.contentView=NSHostingView(rootView:OMPTVPresentation(state:state,output:self).ignoresSafeArea())
         w.setFrame(screen.frame,display:true);w.orderFrontRegardless()
         window=w;windowOpen=true
@@ -6270,6 +6265,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         if let screenObserver{NotificationCenter.default.removeObserver(screenObserver)}
         screenObserver=nil
         let old=window;window=nil;windowOpen=false
+        displayState?.tvPresentationWindow=nil
         if let state=displayState,state.videoHostOnTV{
             state.tvVideoContainer=nil;state.videoHostOnTV=false
             if let main=state.mainVideoContainer{main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)}
@@ -9083,7 +9079,13 @@ struct PlayerView: View {
     // Transfer the original window snapshot rather than restoring and re-entering
     // fullscreen. This keeps the same physical screen and original exit frame.
     private func preserveFullscreenForCurrentMedia(){
-        guard contentFullscreen else{return}
+        if !contentFullscreen{
+            guard nativeWindowFullscreen,state.current != nil else{return}
+            if isVideo{toggleVideoFullscreen()}
+            else if state.current?.kind == .photos{enterPhotoFullscreen()}
+            else if state.current?.kind == .music{toggleMusicFullscreen()}
+            return
+        }
         let kind=state.current?.kind
         if (musicFullscreen && kind == .music) || (photoFullscreen && kind == .photos) || (videoFullscreen && isVideo){return}
         guard kind != nil else{
@@ -9134,8 +9136,8 @@ struct PlayerView: View {
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         fullscreenToggleTime=Date()
         if musicFullscreen{leaveMusicFullscreen();return}
-        if videoFullscreen{leaveVideoFullscreen();return}
-        if photoFullscreen{leavePhotoFullscreen();return}
+        if videoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsVideoFullscreen;leaveVideoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
+        if photoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsPhotoWindowFullscreen;leavePhotoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
         if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return}
         if !browsing{
             if isVideo{toggleVideoFullscreen();return}
@@ -12280,7 +12282,7 @@ struct PlayerView: View {
                 rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
             }
         }
-        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();if nativeWindowFullscreen && !contentFullscreen{if isVideo{toggleVideoFullscreen()}else if state.current?.kind == .photos{enterPhotoFullscreen()}else if state.current?.kind == .music{toggleMusicFullscreen()}}}
+        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }
     }
