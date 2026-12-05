@@ -219,7 +219,7 @@ sealed class MainWindow:Window {
  readonly DispatcherTimer ticker=new(){Interval=TimeSpan.FromMilliseconds(250)};
  public MainWindow(string[] args){
   I18n.Set(prefs.UiLanguage);sortMedia=prefs.LibrarySort;sortDescending=prefs.LibrarySortDescending;shuffle=prefs.Shuffle;gridMedia=prefs.GridMedia;lyricsShown=prefs.LyricsShown;lyricsExpanded=prefs.LyricsExpanded;volume.Value=Math.Clamp(prefs.Volume,0,100);status.Text=I18n.T("Ready to play");
-  Topmost=prefs.AlwaysOnTop;Title=I18n.T("Open Media Player · Windows Preview");Icon=LoadWindowIcon();Width=1060;Height=680;MinWidth=900;MinHeight=600;FontFamily=new FontFamily("Segoe UI");FontSize=13;Background=surface;Foreground=ink;ApplyTheme();history.AddRange(prefs.History);queue.AddRange(prefs.StreamSources.SelectMany(x=>x.Entries).DistinctBy(x=>x.Location));WindowStartupLocation=WindowStartupLocation.CenterScreen;AllowDrop=true;
+  Topmost=prefs.AlwaysOnTop;Title="Open Media Player";Icon=LoadWindowIcon();Width=1060;Height=680;MinWidth=900;MinHeight=600;FontFamily=new FontFamily("Segoe UI");FontSize=13;Background=surface;Foreground=ink;ApplyTheme();history.AddRange(prefs.History);queue.AddRange(prefs.StreamSources.SelectMany(x=>x.Entries).DistinctBy(x=>x.Location));WindowStartupLocation=WindowStartupLocation.CenterScreen;AllowDrop=true;
   // Bind the native video HWND only for video playback; audio never owns it.
   player=new MediaPlayer(engine);player.Volume=(int)volume.Value;
   player.EndReached+=(_,_)=>{long generation=Interlocked.Read(ref playbackGeneration);Dispatcher.BeginInvoke(new Action(()=>{if(generation==Interlocked.Read(ref playbackGeneration)&&!closing&&!userPausedPlayback&&player.State==VLCState.Ended)HandlePlaybackEnd();}));};
@@ -228,8 +228,7 @@ sealed class MainWindow:Window {
   var brand=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,16,0),VerticalAlignment=VerticalAlignment.Center};
   brand.Children.Add(new Border{Width=34,Height=34,CornerRadius=new CornerRadius(10),Background=new LinearGradientBrush(Color.FromRgb(65,205,235),accent.Color,45),Child=Glyph("play",Brushes.White,19)});
   var brandLabels=new StackPanel{Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Center};brandLabels.Children.Add(new TextBlock{Text="Open Media Player",FontSize=15,FontWeight=FontWeights.SemiBold,Foreground=ink});
-  var build=System.Reflection.Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion??"?";
-  var versionParts=build.Split('+');brandLabels.Children.Add(new TextBlock{Text=I18n.T("LIBVLC PREVIEW")+" · "+versionParts[0]+(versionParts.Length>1?" · "+versionParts[1][..Math.Min(8,versionParts[1].Length)]:""),FontSize=9,FontWeight=FontWeights.SemiBold,Foreground=mutedInk});brand.Children.Add(brandLabels);DockPanel.SetDock(brand,Dock.Left);top.Children.Add(brand);
+  brand.Children.Add(brandLabels);DockPanel.SetDock(brand,Dock.Left);top.Children.Add(brand);
   var topActions=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,12,0)};DockPanel.SetDock(topActions,Dock.Right);top.Children.Add(topActions);
   var open=B("Open media",OpenFiles);open.Content=IconLabel("plus","Open media");open.MinHeight=30;open.Padding=new Thickness(10,4,10,4);topActions.Children.Add(open);
   topActions.Children.Add(IconButton("settings","Settings",Settings));topActions.Children.Add(IconButton("sidebar","Toggle library",()=>sideCol.Width=sideCol.Width.Value==0?new GridLength(218):new GridLength(0)));

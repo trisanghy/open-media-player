@@ -10453,11 +10453,6 @@ struct PlayerView: View {
         .onAppear{subtitleQuery="";copiedSubtitlePrompt=false;if state.onlineMetadata && state.subtitleChoices.isEmpty && state.localSubtitles.isEmpty{state.searchSubtitles()}}
     }
 
-    private var buildLabel: String {
-        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
-        let sha = Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? "unknown"
-        return [I18n.text("LIBVLC PREVIEW"),version,String(sha.prefix(8))].joined(separator:"  ·  ")
-    }
     @OMPState private var showRecommendationsPanel=false
     @OMPState private var recommendationKind:MediaKind?=nil
     @OMPState private var recommendationRows:[MediaEntry]=[]
@@ -10531,7 +10526,7 @@ struct PlayerView: View {
         HStack(spacing:8) {
             ZStack { RoundedRectangle(cornerRadius:10).fill(LinearGradient(colors:[.cyan,accent],startPoint:.topLeading,endPoint:.bottomTrailing)); Image(systemName:"play.fill").foregroundStyle(.white) }.frame(width:34,height:34)
             if !compact {
-                VStack(alignment:.leading,spacing:3){Text("Open Media Player").font(.system(size:15,weight:.semibold)).lineLimit(1);Text(buildLabel).font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary).lineLimit(1)}
+                Text("Open Media Player").font(.system(size:15,weight:.semibold)).lineLimit(1)
             }
             HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);OMPMouseSearchField(text:$query,placeholder:I18n.text("Search library"),submit:{playSelected()}).frame(height:20)}
                 .padding(8).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).frame(minWidth:110,maxWidth:420)
@@ -10957,7 +10952,7 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     @NSApplicationDelegateAdaptor(OMPFileOpenDelegate.self) private var fileOpenDelegate
     @StateObject private var player = PlayerState()
     var body: some Scene {
-        Window(I18n.text("Open Media Player · Preview"),id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
+        Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
             if ProcessInfo.processInfo.environment["CI"] == "true",let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
             }

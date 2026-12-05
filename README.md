@@ -6,7 +6,7 @@
 
 [**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
 
-[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Development preview](https://img.shields.io/badge/status-Preview-blue)](https://github.com/trisanghy/open-media-player/actions) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
+[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Stable release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
 
 <p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Bản thử nghiệm</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Báo lỗi</a> · <a href="https://trisanghy.github.io/">Các dự án khác</a></p>
 
@@ -91,7 +91,7 @@ Mở video, chọn phụ đề, điều khiển phát ngay trên khung trình ph
 | Bộ phát | VLCKit / libVLC | LibVLCSharp / libVLC |
 | Bản thử nghiệm | Build từ nguồn; CI kiểm tra DMG và lưu gói app | ZIP độc lập |
 | Cập nhật trong app | Chọn phiên bản mã nguồn và thay thế sau kiểm tra | Chọn artifact CI, kiểm tra ZIP cục bộ và mở bản riêng |
-| Trạng thái | Preview | Preview |
+| Tải bản chính thức | [GitHub Releases](https://github.com/trisanghy/open-media-player/releases) | [GitHub Releases](https://github.com/trisanghy/open-media-player/releases) |
 
 Mac Intel, Windows 32-bit và Windows đời cũ chưa được xác minh. Khả năng phát codec, luồng mạng, phụ đề và thiết bị Cast tùy thuộc nội dung và môi trường. [Đối chiếu tính năng Mac/Windows](open-media-player/PARITY.md).
 
