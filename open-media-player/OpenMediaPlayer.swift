@@ -1163,7 +1163,7 @@ private final class OMPPhotoWindowSnapshot{
     let behavior:NSWindow.CollectionBehavior
     let titleVisibility:NSWindow.TitleVisibility
     let titlebarTransparent:Bool
-    let titlebarSeparator:NSWindow.TitlebarSeparatorStyle
+    let restoreTitlebarSeparator:(NSWindow)->Void
     let movable:Bool
     let shadow:Bool
     let backgroundColor:NSColor
@@ -1171,7 +1171,10 @@ private final class OMPPhotoWindowSnapshot{
     let presentation:NSApplication.PresentationOptions
     init(_ window:NSWindow){
         self.window=window;frame=window.frame;style=window.styleMask;level=window.level;behavior=window.collectionBehavior
-        titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;titlebarSeparator=window.titlebarSeparatorStyle;movable=window.isMovable
+        titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;movable=window.isMovable
+        // Infer the SDK's separator enum from the property rather than naming a nonexistent nested type.
+        let separator=window.titlebarSeparatorStyle
+        restoreTitlebarSeparator={target in target.titlebarSeparatorStyle=separator}
         shadow=window.hasShadow;backgroundColor=window.backgroundColor ?? .windowBackgroundColor
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
@@ -1204,7 +1207,7 @@ private final class OMPPhotoWindowSnapshot{
         NSApp.presentationOptions=presentation
         guard let window else{return}
         window.level=level;window.collectionBehavior=behavior;window.styleMask=style
-        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;window.titlebarSeparatorStyle=titlebarSeparator;window.isMovable=movable
+        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;restoreTitlebarSeparator(window);window.isMovable=movable
         window.hasShadow=shadow;window.backgroundColor=backgroundColor
         for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
         window.setFrame(frame,display:true,animate:false)
