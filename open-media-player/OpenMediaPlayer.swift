@@ -1256,7 +1256,36 @@ private final class OMPConsentToggle:NSObject{
     weak var accept:NSButton?
     @objc func changed(_ sender:NSButton){accept?.isEnabled=sender.state == .on}
 }
+// One shared viewport for the Mac canvas and the independent TV window.
+fileprivate struct OMPSharedMediaViewport:Equatable{
+    var transform=OMPViewportTransform()
+    var referenceSize=CGSize.zero
+    func mapped(to target:CGSize,mediaSize:CGSize,mode:String="fit")->OMPViewportTransform{
+        var value=transform
+        let tw=Double(target.width),th=Double(target.height)
+        let rw=Double(referenceSize.width),rh=Double(referenceSize.height)
+        guard tw>0,th>0 else{return value}
+        let mw=Double(mediaSize.width),mh=Double(mediaSize.height)
+        let fit=OMPViewportTransform.fittedSize(width:mw,height:mh,viewportWidth:tw,viewportHeight:th,mode:mode)
+        if rw>0,rh>0{
+            let source=OMPViewportTransform.fittedSize(width:mw,height:mh,viewportWidth:rw,viewportHeight:rh,mode:mode)
+            let sourceRotation=value.rotationFit(width:source.0,height:source.1,viewportWidth:rw,viewportHeight:rh)
+            let targetRotation=value.rotationFit(width:fit.0,height:fit.1,viewportWidth:tw,viewportHeight:th)
+            let sourceWidth=source.0*sourceRotation
+            let targetWidth=fit.0*targetRotation
+            let ratio=sourceWidth>0 ? targetWidth/sourceWidth:min(tw/rw,th/rh)
+            if ratio.isFinite,ratio>0{value.x *= ratio;value.y *= ratio}
+        }
+        value.constrain(width:fit.0,height:fit.1,viewportWidth:tw,viewportHeight:th)
+        return value
+    }
+}
 final class PlayerState: ObservableObject {
+    @Published fileprivate var sharedMediaViewport=OMPSharedMediaViewport()
+    fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
+        let next=OMPSharedMediaViewport(transform:transform,referenceSize:transform.isDefault ? .zero:(reference ?? sharedMediaViewport.referenceSize))
+        if next != sharedMediaViewport{sharedMediaViewport=next}
+    }
     private let displayAssertion = OMPDisplayAssertion()
     // A timer must run even when the display is allowed to sleep. Never prevent explicit sleep.
     private let sleepTimerAssertion = OMPDisplayAssertion(type:kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,name:"Open Media Player sleep timer" as CFString)
@@ -2564,7 +2593,9 @@ final class PlayerState: ObservableObject {
     var activeLyric: Int? { EnrichmentTools.activeLine(lyrics,elapsed+lyricOffset) }
     private var scanGeneration = UUID()
     private var remoteTask: Task<Void,Never>?
-    @Published var current: MediaEntry?
+    @Published var current: MediaEntry?{
+        didSet{if oldValue?.id != current?.id{setMediaViewport(OMPViewportTransform())}}
+    }
     @Published var playing = false
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
@@ -4693,17 +4724,22 @@ final class OMPVideoHost: NSView {
     weak var sizingPlayer:VLCMediaPlayer?
     private var lastSizing=""
     private var viewportTransform=OMPViewportTransform()
+    private var sharedViewport:OMPSharedMediaViewport?
     private var viewportKey=""
     func setViewportTransform(_ value:OMPViewportTransform){
-        if viewportTransform != value{viewportTransform=value;viewportKey=""}
+        if viewportTransform != value || sharedViewport != nil{viewportTransform=value;sharedViewport=nil;viewportKey=""}
+        applyViewportTransform()
+    }
+    fileprivate func setSharedViewport(_ value:OMPSharedMediaViewport){
+        if sharedViewport != value{sharedViewport=value;viewportKey=""}
         applyViewportTransform()
     }
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
         let size=sizingPlayer?.videoSize ?? .zero
-        let key="\(viewportTransform)|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)"
+        let key="\(viewportTransform)|\(String(describing:sharedViewport))|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)"
         guard key != viewportKey else{return};viewportKey=key
-        var value=viewportTransform
+        var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
         let w=Double(bounds.width),h=Double(bounds.height)
         let fitted=OMPViewportTransform.fittedSize(width:Double(size.width),height:Double(size.height),viewportWidth:w,viewportHeight:h,mode:sizingMode)
         value.constrain(width:fitted.0,height:fitted.1,viewportWidth:w,viewportHeight:h)
@@ -6190,7 +6226,7 @@ private struct OMPTVNativeVideo:NSViewRepresentable{
             let host=container.host
             host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput
             host.native.isHidden=state.useFrameOutput;host.frames.isHidden = !state.useFrameOutput
-            host.setViewportTransform(OMPViewportTransform());host.applySizingIfNeeded()
+            host.setSharedViewport(state.sharedMediaViewport);host.applySizingIfNeeded()
             state.reconnectVideoSurface(host,afterWindowMove:changed)
         }
     }
@@ -6200,7 +6236,7 @@ private struct OMPTVNativeVideo:NSViewRepresentable{
             guard let state,state.tvVideoContainer === container else{return}
             state.tvVideoContainer=nil;state.videoHostOnTV=false
             if let main=state.mainVideoContainer{
-                main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)
+                main.restoreHost();main.host.setViewportTransform(state.sharedMediaViewport.transform);state.reconnectVideoSurface(main.host,afterWindowMove:true)
             }else{container.host.removeFromSuperview()}
         }
     }
@@ -6267,12 +6303,23 @@ private struct OMPTVPresentation:View{
                     }
                 }else if state.current?.kind == .photos{
                     if let photo=state.photo{
-                        if state.slideshowRunning,let companion=state.slideshowCompanion{
-                            HStack(spacing:8){
-                                Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.trailing)
-                                Image(nsImage:companion).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
-                            }
-                        }else{Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                        let paired=state.slideshowRunning && state.slideshowCompanion != nil
+                        let dimensions=paired ? geo.size:photo.size
+                        let viewport=state.sharedMediaViewport.mapped(to:geo.size,mediaSize:dimensions)
+                        let fit=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(geo.size.width),viewportHeight:Double(geo.size.height))
+                        let scale=CGFloat(viewport.zoom*viewport.rotationFit(width:fit.0,height:fit.1,viewportWidth:Double(geo.size.width),viewportHeight:Double(geo.size.height)))
+                        ZStack{
+                            if paired,let companion=state.slideshowCompanion{
+                                HStack(spacing:8){
+                                    Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.trailing)
+                                    Image(nsImage:companion).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+                                }
+                            }else{Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                        }.frame(width:geo.size.width,height:geo.size.height)
+                            .scaleEffect(scale).rotationEffect(.degrees(viewport.degrees))
+                            .offset(x:CGFloat(viewport.x),y:CGFloat(viewport.y))
+                            .frame(width:geo.size.width,height:geo.size.height).clipped()
+                            .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
                     }
                 }else if state.current?.kind == .video || state.current?.kind == .streams{
                     if !state.casting{OMPTVNativeVideo(state:state,sizingMode:videoSizing).frame(maxWidth:.infinity,maxHeight:.infinity)}
@@ -6545,7 +6592,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         displayState?.tvPresentationWindow=nil
         if let state=displayState,state.videoHostOnTV{
             state.tvVideoContainer=nil;state.videoHostOnTV=false
-            if let main=state.mainVideoContainer{main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)}
+            if let main=state.mainVideoContainer{main.restoreHost();main.host.setViewportTransform(state.sharedMediaViewport.transform);state.reconnectVideoSurface(main.host,afterWindowMove:true)}
             else{state.videoHost?.removeFromSuperview()}
         }
         displayState=nil
@@ -8501,7 +8548,10 @@ struct PlayerView: View {
     @OMPState private var swipeOutgoingPhoto:PhotoSwipeSnapshot?
     @OMPState private var swipePreview:MediaEntry?
     @OMPState private var swipePreviewDirection=0
-    @OMPState private var mediaViewport=OMPViewportTransform()
+    private var mediaViewport:OMPViewportTransform{
+        get{state.sharedMediaViewport.transform}
+        nonmutating set{state.setMediaViewport(newValue)}
+    }
     private final class RotationSession{
         var snap=OMPQuarterTurnSnap()
         var lastEvent=0.0
@@ -8816,7 +8866,7 @@ struct PlayerView: View {
         next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
         if next != mediaViewport{
             var transaction=Transaction();transaction.disablesAnimations=true
-            withTransaction(transaction){mediaViewport=next}
+            withTransaction(transaction){state.setMediaViewport(next,reference:size)}
         }
         return true
     }
