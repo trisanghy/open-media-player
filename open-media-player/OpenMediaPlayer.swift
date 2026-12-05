@@ -5149,16 +5149,137 @@ private enum OMPLyricsCommunity {
         if http.statusCode==429 || http.statusCode==503 {throw issue("LRCLIB is busy. Retry later.")}
         return (data,http)
     }
-    static func publish(_ payload:Payload) async throws -> Receipt {
+    // The server normalizes accented metadata and identifies tracks by album and duration.
+    static func folded(_ value:String?) -> String {
+        (value ?? "").folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+            .replacingOccurrences(of:"đ",with:"d").replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression)
+            .trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    static func songLines(_ text:String) -> [TimedLyric] {
+        EnrichmentTools.lrc(text).filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !OMPLyricExport.isCredit($0.text)}
+    }
+    static func cleanPlain(_ text:String) -> String {
+        OMPLyricExport.withoutCredit(text).components(separatedBy:.newlines)
+            .map{$0.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping}
+            .filter{!$0.isEmpty}.joined(separator:"\n")
+    }
+    static func metadataMatches(_ row:Existing,_ payload:Payload) -> Bool {
+        row.id>0 && folded(row.trackName)==folded(payload.trackName) && folded(row.artistName)==folded(payload.artistName) &&
+            (payload.albumName.isEmpty || folded(row.albumName)==folded(payload.albumName)) &&
+            abs((row.duration ?? -100)-payload.duration)<=2
+    }
+    static func matches(_ row:Existing,_ payload:Payload) -> Bool {
+        guard metadataMatches(row,payload) else{return false}
+        if payload.syncedLyrics.isEmpty {
+            return cleanPlain(row.plainLyrics ?? "")==cleanPlain(payload.plainLyrics) && !cleanPlain(payload.plainLyrics).isEmpty
+        }
+        let actual=songLines(row.syncedLyrics ?? ""), expected=songLines(payload.syncedLyrics)
+        guard !expected.isEmpty,actual.count==expected.count else{return false}
+        return zip(actual,expected).allSatisfy{pair in
+            abs(pair.0.seconds-pair.1.seconds)<0.005 &&
+            pair.0.text.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping ==
+            pair.1.text.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        }
+    }
+    static func recordURL(_ id:Int)->URL {URL(string:"https://lrclib.net/api/get/\(id)")!}
+    static func direct(_ id:Int) async throws -> Existing? {
+        let (bytes,http)=try await send(request(recordURL(id)))
+        NSLog("LRCLIB GET id=%d HTTP %d",id,http.statusCode)
+        if http.statusCode==404{return nil}
+        guard http.statusCode==200 else{throw issue("LRCLIB record: HTTP \(http.statusCode)")}
+        let row=try JSONDecoder().decode(Existing.self,from:bytes)
+        return row.id==id ? row:nil
+    }
+    static func searchURL(_ payload:Payload)->URL {
+        var query=URLComponents(string:"https://lrclib.net/api/search")!
+        query.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName)]
+        return query.url!
+    }
+    static func candidateIDs(_ payload:Payload) async throws -> [Int] {
         var lookup=URLComponents(string:"https://lrclib.net/api/get")!
-        lookup.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName),.init(name:"album_name",value:payload.albumName),.init(name:"duration",value:String(Int(payload.duration.rounded())))]
-        let (existing,status)=try await send(request(lookup.url!))
-        if status.statusCode==200 {
-            let row=try JSONDecoder().decode(Existing.self,from:existing)
-            let hasSynced = !(row.syncedLyrics ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-            let hasPlain = !(row.plainLyrics ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-            if hasSynced || (payload.syncedLyrics.isEmpty && hasPlain){return Receipt(published:false,url:URL(string:"https://lrclib.net/api/get/\(row.id)")!,verifiedID:true)}
-        }else if status.statusCode != 404{throw issue("LRCLIB lookup: HTTP \(status.statusCode)")}
+        lookup.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName),
+                           .init(name:"duration",value:String(Int(payload.duration.rounded())))]
+        if !payload.albumName.isEmpty{lookup.queryItems?.append(.init(name:"album_name",value:payload.albumName))}
+        var candidates=[Existing]()
+        let (bytes,http)=try await send(request(lookup.url!))
+        NSLog("LRCLIB metadata HTTP %d",http.statusCode)
+        if http.statusCode==200{candidates.append(try JSONDecoder().decode(Existing.self,from:bytes))}
+        else if http.statusCode != 404{throw issue("LRCLIB lookup: HTTP \(http.statusCode)")}
+        try await Task.sleep(nanoseconds:350_000_000)
+        let (results,searchStatus)=try await send(request(searchURL(payload)))
+        NSLog("LRCLIB search HTTP %d",searchStatus.statusCode)
+        guard searchStatus.statusCode==200 else{throw issue("LRCLIB search: HTTP \(searchStatus.statusCode)")}
+        candidates.append(contentsOf:try JSONDecoder().decode([Existing].self,from:results))
+        var seen=Set<Int>()
+        return candidates.filter{metadataMatches($0,payload) && seen.insert($0.id).inserted}.map{$0.id}
+    }
+    static func pendingKey(_ payload:Payload)->String {
+        let content=payload.syncedLyrics.isEmpty ? cleanPlain(payload.plainLyrics):songLines(payload.syncedLyrics).map{"\($0.seconds)|\($0.text)"}.joined(separator:"\n")
+        let parts=[folded(payload.trackName),folded(payload.artistName),folded(payload.albumName),String(Int(payload.duration.rounded())),content]
+        let data=(try? JSONEncoder().encode(parts)) ?? Data()
+        return "omp.lrclib.accepted."+SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+    }
+    static func publish(_ original:Payload) async throws -> Receipt {
+        guard original.duration.isFinite,(1...3600).contains(original.duration) else{throw issue("LRCLIB duration must be between 1 and 3600 seconds.")}
+        let defaults=UserDefaults.standard
+        let key=pendingKey(original)
+        let accepted=defaults.object(forKey:key) != nil
+        let knownID=defaults.integer(forKey:key)
+        // An accepted upload must never become another POST just because search is stale.
+        if accepted {
+            do {
+                var ids=[Int]()
+                if knownID>0{ids.append(knownID)}
+                if knownID>0,let row=try await direct(knownID),matches(row,original){
+                    return Receipt(published:true,url:recordURL(knownID),verifiedID:true)
+                }
+                ids.append(contentsOf:try await candidateIDs(original))
+                for id in Set(ids).sorted() where id != knownID {
+                    try await Task.sleep(nanoseconds:350_000_000)
+                    if let row=try await direct(id),matches(row,original){
+                        defaults.set(id,forKey:key)
+                        return Receipt(published:true,url:recordURL(id),verifiedID:true)
+                    }
+                }
+            }catch{NSLog("LRCLIB accepted; verification deferred: %@",error.localizedDescription)}
+            return Receipt(published:true,url:searchURL(original),verifiedID:false)
+        }
+        var records=[Existing]()
+        for id in try await candidateIDs(original) {
+            try await Task.sleep(nanoseconds:350_000_000)
+            if let row=try await direct(id),metadataMatches(row,original){records.append(row)}
+        }
+        // Read current contents by ID before making any decision about uploading.
+        if let matched=records.first(where:{matches($0,original)}){
+            return Receipt(published:false,url:recordURL(matched.id),verifiedID:true)
+        }
+        let albums=Set(records.map{folded($0.albumName)})
+        if original.albumName.isEmpty,albums.count>1{
+            throw issue("Multiple LRCLIB albums match this recording. Enter the correct album explicitly before sharing.")
+        }
+        if records.count>1{
+            throw issue("Multiple LRCLIB records match this recording. Verify the album and duration before sharing.")
+        }
+        let existing=records.first
+        if let row=existing {
+            let hasSynced = !songLines(row.syncedLyrics ?? "").isEmpty
+            let hasPlain = !cleanPlain(row.plainLyrics ?? "").isEmpty
+            if hasSynced || (original.syncedLyrics.isEmpty && hasPlain){
+                return Receipt(published:false,url:recordURL(row.id),verifiedID:true)
+            }
+        }
+        let payload=Payload(trackName:existing?.trackName ?? original.trackName,
+                            artistName:existing?.artistName ?? original.artistName,
+                            albumName:existing?.albumName ?? original.albumName,
+                            duration:existing?.duration ?? original.duration,
+                            plainLyrics:original.plainLyrics,syncedLyrics:original.syncedLyrics)
+        let canonicalKey=pendingKey(payload)
+        if defaults.object(forKey:canonicalKey) != nil{
+            defaults.set(defaults.integer(forKey:canonicalKey),forKey:key)
+            return try await publish(original)
+        }
+        NSLog("LRCLIB publish target id=%d, album=%@, duration=%.3f",existing?.id ?? 0,payload.albumName,payload.duration)
+        try await Task.sleep(nanoseconds:350_000_000)
         let (data,challengeStatus)=try await send(request(URL(string:"https://lrclib.net/api/request-challenge")!,method:"POST"))
         guard challengeStatus.statusCode==200 else{throw issue("LRCLIB challenge: HTTP \(challengeStatus.statusCode)")}
         let challenge=try JSONDecoder().decode(Challenge.self,from:data)
@@ -5191,41 +5312,21 @@ private enum OMPLyricsCommunity {
         upload.httpBody=try JSONEncoder().encode(payload)
         let (_,result)=try await send(upload)
         guard result.statusCode==201 else{throw issue("LRCLIB publish: HTTP \(result.statusCode)")}
-        // POST 201 acknowledges the upload, not the availability of a public record.
-        var search=URLComponents(string:"https://lrclib.net/api/search")!
-        search.queryItems=[.init(name:"track_name",value:payload.trackName),.init(name:"artist_name",value:payload.artistName)]
-        func normalized(_ text:String)->String {
-            text.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
-        }
-        func same(_ a:String?,_ b:String)->Bool {
-            guard let a else{return false}
-            return normalized(a).compare(normalized(b),options:[.caseInsensitive]) == .orderedSame
-        }
-        func matches(_ row:Existing)->Bool {
-            let actual=payload.syncedLyrics.isEmpty ? row.plainLyrics:row.syncedLyrics
-            let expected=payload.syncedLyrics.isEmpty ? payload.plainLyrics:payload.syncedLyrics
-            return row.id>0 && same(row.trackName,payload.trackName) && same(row.artistName,payload.artistName) &&
-                (payload.albumName.isEmpty || same(row.albumName,payload.albumName)) &&
-                abs((row.duration ?? -100)-payload.duration)<=2 &&
-                actual.map{normalized($0)==normalized(expected)} == true
-        }
-        for delay in [0,2,5,10]{
-            try Task.checkCancellation()
-            if delay>0{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000_000)}
-            var candidates=[Existing]()
-            if let (data,http)=try? await send(request(lookup.url!)),http.statusCode==200,
-               let row=try? JSONDecoder().decode(Existing.self,from:data){candidates.append(row)}
-            if !candidates.contains(where:matches),let (data,http)=try? await send(request(search.url!)),http.statusCode==200,
-               let rows=try? JSONDecoder().decode([Existing].self,from:data){candidates.append(contentsOf:rows)}
-            for row in candidates.filter(matches){
-                let link=URL(string:"https://lrclib.net/api/get/\(row.id)")!
-                if let (data,http)=try? await send(request(link)),http.statusCode==200,
-                   let verified=try? JSONDecoder().decode(Existing.self,from:data),verified.id==row.id,matches(verified){
-                    return Receipt(published:true,url:link,verifiedID:true)
+        // The server commits before returning an empty HTTP 201 response.
+        // Keep the acknowledgement even if verification is delayed or interrupted.
+        defaults.set(existing?.id ?? 0,forKey:key)
+        defaults.set(existing?.id ?? 0,forKey:canonicalKey)
+        NSLog("LRCLIB HTTP 201 accepted; target id=%d",existing?.id ?? 0)
+        if let id=existing?.id {
+            do {
+                try await Task.sleep(nanoseconds:350_000_000)
+                if let row=try await direct(id),matches(row,payload){
+                    return Receipt(published:true,url:recordURL(id),verifiedID:true)
                 }
-            }
+            }catch{NSLog("LRCLIB accepted; read-back deferred: %@",error.localizedDescription)}
         }
-        return Receipt(published:true,url:search.url!,verifiedID:false)
+        // New tracks may be invisible until the index refreshes. Do not poll a cached miss.
+        return Receipt(published:true,url:searchURL(payload),verifiedID:false)
     }
 }
 
@@ -9045,7 +9146,7 @@ struct PlayerView: View {
                 let receipt=try await OMPLyricsCommunity.publish(payload)
                 if !receipt.verifiedID {
                     alert.messageText=vi ? "LRCLIB đã tiếp nhận — chưa xác minh":"LRCLIB accepted — not verified"
-                    alert.informativeText=vi ? "Máy chủ trả HTTP 201 nhưng chưa tìm thấy bản ghi công khai khớp. Chưa có liên kết chia sẻ hợp lệ. Không đăng lại chỉ vì tra cứu chưa thấy.":"The server returned HTTP 201, but no matching public record is visible yet. No verified share link is available. Do not republish merely because lookup is pending."
+                    alert.informativeText=vi ? "Máy chủ đã lưu lời (HTTP 201). Chưa xác minh được bản ghi công khai. LRCLIB có thể cần thời gian cập nhật chỉ mục hoặc cache. Bạn có thể chọn chia sẻ lại sau để chỉ kiểm tra trạng thái, ứng dụng sẽ không gửi lại cùng dữ liệu đã được tiếp nhận.":"The server saved the lyrics (HTTP 201). The public record is not verified yet. Choose Share again later to check status; the app will not upload the same accepted data again."
                     alert.addButton(withTitle:vi ? "Tìm trên LRCLIB":"Search LRCLIB")
                     alert.addButton(withTitle:vi ? "Đóng":"Close")
                     if alert.runModal() == .alertFirstButtonReturn{NSWorkspace.shared.open(receipt.url)}
