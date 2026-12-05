@@ -5947,8 +5947,6 @@ private struct OMPTVPresentation:View{
     @AppStorage("media.spectrum.style") private var spectrumStyle=1
     @AppStorage("media.view.showLyrics.v1") private var showLyrics=true
     @AppStorage("media.view.expandedLyrics.v1") private var expandedLyrics=false
-    @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
-    @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
     @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
     @AppStorage("media.fullscreenLyricLineSpacing") private var fullscreenLyricLineSpacing = -1.0
     @AppStorage("media.lyricBold") private var lyricBold=false
@@ -5959,7 +5957,7 @@ private struct OMPTVPresentation:View{
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var typography:OMPLyricTypography{
-        OMPLyricTypography(size:min(100,max(12,fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:lyricFontSize)),spacing:min(50,max(0,fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+        OMPLyricTypography(size:min(100,max(12,fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:16)),spacing:min(50,max(0,fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:9)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
     }
     var body:some View{
         GeometryReader{geo in
@@ -9475,20 +9473,30 @@ struct PlayerView: View {
     @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
     @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
     @AppStorage("media.fullscreenLyricLineSpacing") private var fullscreenLyricLineSpacing = -1.0
-    // Legacy values remain the windowed settings; seed both modes before editing.
+    // Windowed and fullscreen/TV dimensions are independent preferences.
+    // Never copy one mode's values into the other, even during first use.
     private func seedFullscreenLyricTypography(){
-        if fullscreenLyricFontSize<12{fullscreenLyricFontSize=lyricFontSize}
-        if fullscreenLyricLineSpacing<0{fullscreenLyricLineSpacing=lyricLineSpacing}
+        if fullscreenLyricFontSize<12{fullscreenLyricFontSize=16}
+        if fullscreenLyricLineSpacing<0{fullscreenLyricLineSpacing=9}
     }
-    private var activeLyricFontSize:Double{min(100,max(12,musicFullscreen && fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:lyricFontSize))}
-    private var activeLyricLineSpacing:Double{min(50,max(0,musicFullscreen && fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing))}
-    private func setActiveLyricFontSize(_ value:Double){
-        seedFullscreenLyricTypography()
-        if musicFullscreen{fullscreenLyricFontSize=min(100,max(12,value))}else{lyricFontSize=min(100,max(12,value));if tvOutput.windowOpen{fullscreenLyricFontSize=lyricFontSize}}
+    private func lyricSize(fullscreen:Bool)->Double{
+        min(100,max(12,fullscreen ? (fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:16):lyricFontSize))
     }
-    private func setActiveLyricLineSpacing(_ value:Double){
-        seedFullscreenLyricTypography()
-        if musicFullscreen{fullscreenLyricLineSpacing=min(50,max(0,value))}else{lyricLineSpacing=min(50,max(0,value));if tvOutput.windowOpen{fullscreenLyricLineSpacing=lyricLineSpacing}}
+    private func lyricSpacing(fullscreen:Bool)->Double{
+        min(50,max(0,fullscreen ? (fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:9):lyricLineSpacing))
+    }
+    private var activeLyricFontSize:Double{lyricSize(fullscreen:musicFullscreen)}
+    private var activeLyricLineSpacing:Double{lyricSpacing(fullscreen:musicFullscreen)}
+    @OMPState private var editFullscreenLyricSize=false
+    private var editingLyricFontSize:Double{lyricSize(fullscreen:editFullscreenLyricSize)}
+    private var editingLyricSpacing:Double{lyricSpacing(fullscreen:editFullscreenLyricSize)}
+    private func setEditingLyricFontSize(_ value:Double){
+        if editFullscreenLyricSize{fullscreenLyricFontSize=min(100,max(12,value))}
+        else{lyricFontSize=min(100,max(12,value))}
+    }
+    private func setEditingLyricSpacing(_ value:Double){
+        if editFullscreenLyricSize{fullscreenLyricLineSpacing=min(50,max(0,value))}
+        else{lyricLineSpacing=min(50,max(0,value))}
     }
     @AppStorage("media.lyricBold") private var lyricBold=false
     @AppStorage("media.lyricCentered") private var lyricCentered=false
@@ -9499,29 +9507,35 @@ struct PlayerView: View {
     }
     private var lyricTypographyPanel:some View{lyricTypographyControls(standalone:true)}
     private func lyricTypographyControls(standalone:Bool)->some View{
-        VStack(alignment:.leading,spacing:13){
+        let preview=OMPLyricTypography(size:editingLyricFontSize,spacing:editingLyricSpacing,bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+        return VStack(alignment:.leading,spacing:13){
             Text(I18n.text("Lyrics typography")).font(.headline)
+            Picker(uiLanguage=="vi" ? "Màn hình áp dụng":"Apply to",selection:$editFullscreenLyricSize){
+                Text(uiLanguage=="vi" ? "Cửa sổ":"Window").tag(false)
+                Text(uiLanguage=="vi" ? "Toàn màn hình / TV":"Fullscreen / TV").tag(true)
+            }.pickerStyle(.segmented)
             Picker(I18n.text("Font style"),selection:$lyricFontFamily){
                 Text(I18n.text("System font")).tag("system")
                 Text(I18n.text("Serif font")).tag("serif")
                 Text(I18n.text("Rounded font")).tag("rounded")
                 Text(I18n.text("Monospaced font")).tag("mono")
             }
-            HStack{Text(I18n.text("Font size"));Slider(value:Binding(get:{activeLyricFontSize},set:{setActiveLyricFontSize($0)}),in:12...100,step:1);Text(String(Int(activeLyricFontSize))).monospacedDigit().frame(width:30)}
-            HStack{Text(I18n.text("Line spacing"));Slider(value:Binding(get:{activeLyricLineSpacing},set:{setActiveLyricLineSpacing($0)}),in:0...50,step:1);Text(String(Int(activeLyricLineSpacing))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Font size"));Slider(value:Binding(get:{editingLyricFontSize},set:{setEditingLyricFontSize($0)}),in:12...100,step:1);Text(String(Int(editingLyricFontSize))).monospacedDigit().frame(width:30)}
+            HStack{Text(I18n.text("Line spacing"));Slider(value:Binding(get:{editingLyricSpacing},set:{setEditingLyricSpacing($0)}),in:0...50,step:1);Text(String(Int(editingLyricSpacing))).monospacedDigit().frame(width:30)}
             Toggle(I18n.text("Bold lyrics"),isOn:$lyricBold)
             Toggle(I18n.text("Center lyrics"),isOn:$lyricCentered)
             ScrollView(.vertical){
                 Text(I18n.text("Lyrics preview")+"\n"+I18n.text("Lyrics preview"))
-                    .font(lyricTypography.font).lineSpacing(CGFloat(lyricTypography.spacing))
-                    .multilineTextAlignment(lyricTypography.textAlignment)
+                    .font(preview.font).lineSpacing(CGFloat(preview.spacing))
+                    .multilineTextAlignment(preview.textAlignment)
                     .fixedSize(horizontal:false,vertical:true)
-                    .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
+                    .frame(maxWidth:.infinity,alignment:preview.alignment)
                     .padding(10)
             }.frame(height:150) // Stable sheet geometry during continuous slider edits.
                 .background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
-            HStack{Button(I18n.text("Reset typography")){setActiveLyricFontSize(16);setActiveLyricLineSpacing(9);lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
+            HStack{Button(I18n.text("Reset typography")){setEditingLyricFontSize(16);setEditingLyricSpacing(9)};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
+            .onAppear{editFullscreenLyricSize=musicFullscreen}
     }
     @AppStorage("media.view.expandedLyrics.v1") private var expandedLyrics = false
     @OMPState private var showEditMetadata = false
