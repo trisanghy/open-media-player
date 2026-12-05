@@ -249,7 +249,8 @@ enum EnrichmentTools {
     }
     static func artworkScore(titles:Set<String>,artist:String,title:String,performer:String)->Double?{
         let ts=titleSimilarity(Array(titles),title),ars=artistSimilarity(artist,performer)
-        guard (ts>=0.82 && ars>=0.65) || (ts>=0.93 && ars>=0.55) else{return nil}
+        // Prefer a missing cover over artwork belonging to a different performer.
+        guard ts>=0.93,ars>=0.92 else{return nil}
         return ts*70+ars*30
     }
     static func artworkMatches(titles:Set<String>,artist:String,title:String,performer:String)->Bool {
