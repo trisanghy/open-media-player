@@ -2618,6 +2618,7 @@ final class PlayerState: ObservableObject {
     // Keep the latest requested IPTV channel separate from the active decoder.
     private var streamSwitchTarget:MediaEntry?
     private var streamSwitchTimer:Timer?
+    private var lastStreamOpenAt = -Double.infinity
     private var streamOpeningDeadline:Date?
     private var streamStartupTimedOut=false
     private var streamStartupRetries=0
@@ -3483,7 +3484,9 @@ final class PlayerState: ObservableObject {
         playbackGeneration=UUID();resetEndDetection()
         status="Opening media…"
         debugEvent("IPTV queued latest channel")
-        let timer=Timer(timeInterval:0.18,repeats:false){[weak self] _ in
+        // Even taps spaced just beyond the debounce must not churn VLC.
+        let delay=max(0.18,0.65-(ProcessInfo.processInfo.systemUptime-lastStreamOpenAt))
+        let timer=Timer(timeInterval:delay,repeats:false){[weak self] _ in
             guard let self,let target=self.streamSwitchTarget else{return}
             self.cancelStreamSwitch()
             self.loadNow(target)
@@ -3573,6 +3576,7 @@ final class PlayerState: ObservableObject {
         // A live stream may leave native vout, demux or queued callbacks behind.
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
         let liveStreamSession = !casting && (item.kind == .streams || current?.kind == .streams)
+        if item.kind == .streams && !casting{lastStreamOpenAt=ProcessInfo.processInfo.systemUptime}
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
