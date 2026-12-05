@@ -18,6 +18,8 @@ import Foundation
     let finalLrc=OMPLyricExport.credited("[00:01.50]Test",timed:true,duration:10)
     precondition(finalLrc=="[00:01.50]Test\n[00:05.00]Shared via Open Media Player by trisanghy\n[00:09.00]\n")
     precondition(OMPLyricExport.credited(finalLrc,timed:true,duration:10)==finalLrc)
+    let shortOutro=OMPLyricExport.credited("[00:06.00]Final words\n[00:07.50]",timed:true,duration:10)
+    precondition(OMPLyricExport.credited(shortOutro,timed:true,duration:10)==shortOutro)
     precondition(OMPLyricExport.withoutCredit(finalLrc)=="[00:01.50]Test\n[00:09.00]")
     let imported=EnrichmentTools.lrc(OMPLyricExport.localImportText(finalLrc))
     precondition(imported.count==3 && imported[1].text==OMPLyricExport.credit && imported[2].text.isEmpty && imported[2].seconds==9)

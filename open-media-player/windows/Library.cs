@@ -76,8 +76,11 @@ static class Library {
   var rows=Lrc(clean);var last=rows.LastOrDefault(l=>!string.IsNullOrEmpty(l.Text));
   if(!double.IsFinite(duration)||duration<=1||last==null)return clean+"\n";
   double end=Math.Floor((duration-1)*100)/100,nominal=Math.Floor((duration-5)*100)/100;
-  var finalRest=rows.FirstOrDefault(l=>l.Text.Length==0&&l.Seconds>last.Seconds);
-  double creditAt=Math.Max(nominal,finalRest?.Seconds??nominal);
+  // The final blank in a previously exported LRC clears our credit, not the vocals.
+  var prior=Lrc(text);var priorCredit=prior.LastOrDefault(l=>IsExportCredit(l.Text));
+  bool generatedTail=priorCredit!=null&&prior.LastOrDefault() is Lyric tail&&tail.Text.Length==0&&Math.Abs(tail.Seconds-end)<.005;
+  var finalRest=rows.FirstOrDefault(l=>l.Text.Length==0&&l.Seconds>last.Seconds&&!(generatedTail&&Math.Abs(l.Seconds-end)<.005));
+  double creditAt=Math.Max(Math.Max(nominal,finalRest?.Seconds??nominal),generatedTail?priorCredit!.Seconds:nominal);
   if(end<=creditAt||creditAt<=last.Seconds)return clean+"\n";
   return ExportLyrics(rows.Where(l=>l.Text.Length>0||l.Seconds<creditAt).Concat(new[]{new Lyric(creditAt,ExportCredit),new Lyric(end,"")}),"",true)+"\n";
  }

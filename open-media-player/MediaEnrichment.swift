@@ -27,8 +27,14 @@ enum OMPLyricExport {
         guard duration.isFinite,duration>1,let last=rows.last(where:{!$0.text.isEmpty}) else{return clean+"\n"}
         let end=floor((duration-1)*100)/100
         let nominal=floor((duration-5)*100)/100
-        let finalRest=rows.first(where:{$0.text.isEmpty && $0.seconds>last.seconds})?.seconds
-        let creditAt=max(nominal,finalRest ?? nominal)
+        // An exported trailing blank clears our own credit, not the sung phrase.
+        // Reuse the existing valid credit anchor when re-exporting the same track.
+        let prior=EnrichmentTools.lrc(text)
+        let priorCredit=prior.last(where:{isCredit($0.text)})?.seconds
+        let generatedTail=priorCredit != nil && prior.last.map{ $0.text.isEmpty && abs($0.seconds-end)<0.005 } == true
+        let finalRest=rows.first(where:{$0.text.isEmpty && $0.seconds>last.seconds && !(generatedTail && abs($0.seconds-end)<0.005)})?.seconds
+        let priorAnchor=generatedTail ? priorCredit:nil
+        let creditAt=max(nominal,finalRest ?? nominal,priorAnchor ?? nominal)
         guard end>creditAt,creditAt>last.seconds else{return clean+"\n"}
         let kept=rows.filter{!$0.text.isEmpty || $0.seconds<creditAt}
         return lrc(kept+[TimedLyric(seconds:creditAt,text:credit),TimedLyric(seconds:end,text:"")],offset:0)+"\n"

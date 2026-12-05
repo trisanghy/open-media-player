@@ -196,7 +196,7 @@ jobs:
         run: |
           dotnet --version
           if (!(dotnet --version).StartsWith('8.0.')) { throw 'Expected .NET SDK 8.0' }
-          dotnet publish open-media-player/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
+          dotnet publish open-media-player/windows/OpenMediaPlayer.Windows.csproj -c Release -r win-x64 --self-contained true "-p:RuntimeIdentifiers=win-x64" "-p:Version=$env:OMP_VERSION" "-p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" "-p:IncludeSourceRevisionInInformationalVersion=false" -o "$env:RUNNER_TEMP/omp-win"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
       - name: Run Windows library regression tests
