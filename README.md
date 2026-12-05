@@ -133,7 +133,7 @@ Script xác minh SHA-256 artifact; có thể yêu cầu tải ZIP qua trình duy
 | macOS ARM64 | SwiftUI, AppKit, VLCKit/libVLC | macOS 13+ theo cấu hình build; cần thử trên hệ điều hành thực |
 | Windows x64 | WPF, .NET 8, LibVLCSharp/libVLC | Một số cử chỉ trackpad, video transform, AirPlay/TV, phụ đề và slideshow khác Mac |
 
-[Đối chiếu tính năng và kiểm thử](open-media-player/PARITY.md). Mac Intel, Windows ARM64/32-bit chưa xác minh. Giao diện hiện có tiếng Việt và tiếng Anh; các README ngôn ngữ khác không đồng nghĩa toàn bộ UI đã được dịch.
+[Đối chiếu tính năng và kiểm thử](open-media-player/PARITY.md). Mac Intel, Windows ARM64/32-bit chưa xác minh. Ứng dụng có bộ chọn 8 ngôn ngữ: tiếng Việt, tiếng Anh, tiếng Trung giản thể, Nhật, Hàn, Nga, Tây Ban Nha và Pháp. Catalog Anh/Việt đầy đủ; sáu ngôn ngữ bổ sung đang ở Beta và dùng tiếng Anh cho phần chưa dịch. Bản dịch UI chưa được xác minh toàn bộ trên hai nền tảng.
 
 ## Quyền riêng tư, đóng góp và kiểm thử
 
