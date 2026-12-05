@@ -5587,6 +5587,9 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private weak var state:PlayerState?
     private var listener:NWListener?
     private var connections:[UUID:NWConnection]=[:]
+    private var audioRequests=Set<UUID>()
+    private var audioTrackID=""
+    private var audioKey=""
     private var token=""
     private var failures=0
     private var failureWindow=Date()
@@ -5663,7 +5666,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
                 let id=UUID();self.connections[id]=connection
                 connection.start(queue:.main)
                 self.receive(connection,id:id,buffer:Data())
-                DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in self?.finish(id)}
+                DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in if let self,!self.audioRequests.contains(id){self.finish(id)}}
             }
             server.start(queue:.main)
             spectrumTask=Task{@MainActor [weak self,weak state] in
@@ -5683,10 +5686,10 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         spectrumTask?.cancel();spectrumTask=nil
         listener?.cancel();listener=nil
         for connection in connections.values{connection.cancel()}
-        connections.removeAll();address="";code="";token="";status="";state=nil
+        connections.removeAll();audioRequests.removeAll();audioTrackID="";audioKey="";address="";code="";token="";status="";state=nil
         coverIdentity=nil;coverData="";levels=Array(repeating:0,count:64)
     }
-    private func finish(_ id:UUID){connections.removeValue(forKey:id)?.cancel()}
+    private func finish(_ id:UUID){audioRequests.remove(id);connections.removeValue(forKey:id)?.cancel()}
     private func receive(_ connection:NWConnection,id:UUID,buffer:Data){
         connection.receive(minimumIncompleteLength:1,maximumLength:4096){[weak self] data,_,complete,error in
             guard let self,self.connections[id] != nil else{return}
@@ -5702,6 +5705,64 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         response.append(body)
         connection.send(content:response,completion:.contentProcessed{[weak self] _ in self?.finish(id)})
     }
+
+    // Only the current, explicitly paired local song is eligible. No directory,
+    // arbitrary path, remote URL, or library-list endpoint is exposed.
+    private func audioSource(_ state:PlayerState)->(URL,String,String)?{
+        guard let item=state.current,item.kind == .music,item.url.isFileURL else{
+            audioTrackID="";audioKey="";return nil
+        }
+        let types=["mp3":"audio/mpeg","m4a":"audio/mp4","aac":"audio/aac","wav":"audio/wav","ogg":"audio/ogg","oga":"audio/ogg","opus":"audio/ogg","flac":"audio/flac"]
+        guard let type=types[item.url.pathExtension.lowercased()] else{audioTrackID="";audioKey="";return nil}
+        if audioTrackID != item.id{
+            audioTrackID=item.id;audioKey=UUID().uuidString
+            for id in Array(audioRequests){finish(id)}
+        }
+        return (item.url,type,audioKey)
+    }
+    private func serveAudio(_ url:URL,mime:String,key:String,method:String,requestLines:[String],connection:NWConnection,id:UUID){
+        guard let f=try? FileHandle(forReadingFrom:url) else{send(Data(),type:"text/plain",status:"404 Not Found",connection:connection,id:id);return}
+        guard let total=try? f.seekToEnd(),total>0 else{try? f.close();send(Data(),type:"text/plain",status:"404 Not Found",connection:connection,id:id);return}
+        var start:UInt64=0,end=total-1,partial=false
+        let range=requestLines.first{$0.lowercased().hasPrefix("range:")}.map{String($0.dropFirst(6)).trimmingCharacters(in:.whitespaces)}
+        if let range{
+            let raw=String(range.dropFirst(6)).split(separator:"-",omittingEmptySubsequences:false)
+            var valid=range.hasPrefix("bytes=") && raw.count==2 && !range.contains(",")
+            if valid{
+                if raw[0].isEmpty,let suffix=UInt64(raw[1]),suffix>0{start=total-min(suffix,total)}
+                else if let first=UInt64(raw[0]),first<total{
+                    start=first
+                    if !raw[1].isEmpty{if let last=UInt64(raw[1]),last>=first{end=min(last,total-1)}else{valid=false}}
+                }else{valid=false}
+            }
+            guard valid,start<=end else{
+                try? f.close()
+                let h="HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(total)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content:Data(h.utf8),completion:.contentProcessed{[weak self] _ in self?.finish(id)});return
+            }
+            partial=true
+        }
+        do{try f.seek(toOffset:start)}catch{try? f.close();finish(id);return}
+        audioRequests.insert(id)
+        let length=end-start+1
+        let h="HTTP/1.1 \(partial ? "206 Partial Content":"200 OK")\r\nContent-Type: \(mime)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\n"+(partial ? "Content-Range: bytes \(start)-\(end)/\(total)\r\n":"")+"Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        connection.send(content:Data(h.utf8),completion:.contentProcessed{[weak self] error in
+            guard let self,error==nil,method != "HEAD" else{try? f.close();self?.finish(id);return}
+            self.sendAudioChunk(f,remaining:length,key:key,connection:connection,id:id)
+        })
+    }
+    private func sendAudioChunk(_ file:FileHandle,remaining:UInt64,key:String,connection:NWConnection,id:UUID){
+        guard connections[id] != nil,audioKey==key,remaining>0,let state,
+              state.current?.id==audioTrackID,state.current?.kind == .music else{try? file.close();finish(id);return}
+        do{
+            guard let chunk=try file.read(upToCount:Int(min(remaining,65536))),!chunk.isEmpty else{try? file.close();finish(id);return}
+            connection.send(content:chunk,completion:.contentProcessed{[weak self] error in
+                guard let self,error==nil else{try? file.close();self?.finish(id);return}
+                self.sendAudioChunk(file,remaining:remaining-UInt64(chunk.count),key:key,connection:connection,id:id)
+            })
+        }catch{try? file.close();finish(id)}
+    }
+
     private func handle(_ request:String,connection:NWConnection,id:UUID){
         let lines=request.components(separatedBy:"\r\n")
         let first=lines.first?.split(separator:" ") ?? []
@@ -5717,6 +5778,12 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             guard failures<8 else{reply("Retry after one minute","429 Too Many Requests");return}
             guard !code.isEmpty,String(path.dropFirst(6))==code else{failures+=1;reply("Invalid code","403 Forbidden");return}
             code="";reply(token);return
+        }
+        if (method=="GET" || method=="HEAD"),path.hasPrefix("/audio/"){
+            guard !token.isEmpty,let state,let source=audioSource(state),
+                  path=="/audio/"+token+"/"+source.2 else{reply("Pair first or select a supported song","403 Forbidden");return}
+            guard audioRequests.count<4 else{reply("Too many audio connections","429 Too Many Requests");return}
+            serveAudio(source.0,mime:source.1,key:source.2,method:method,requestLines:lines,connection:connection,id:id);return
         }
         guard method=="GET",!token.isEmpty,supplied==token else{reply("Pair first","401 Unauthorized");return}
         guard let state else{reply("Stopped","503 Service Unavailable");return}
@@ -5738,6 +5805,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         guard path=="/state" else{reply("Not found","404 Not Found");return}
         let music=state.current?.kind == .music
         let rows=music ? Array(state.lyrics.prefix(2000)):[]
+        let source=audioSource(state)
         let safe:(Double)->Double={$0.isFinite ? $0:0}
         let obj:[String:Any]=[
             "music":music,"title":music ? (state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle):"",
@@ -5746,20 +5814,24 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             "lyrics":rows.map{["t":safe($0.seconds),"text":$0.text] as [String:Any]},
             "plain":music ? String(state.plainLyrics.prefix(30000)):"",
             "cover":music ? state.cover.map{String(ObjectIdentifier($0).hashValue)} ?? "":"",
-            "bands":music ? levels:[]
+            "bands":music ? levels:[],"audio":source?.2 ?? ""
         ]
         guard let data=try? JSONSerialization.data(withJSONObject:obj) else{reply("State unavailable","503 Service Unavailable");return}
         send(data,type:"application/json; charset=utf-8",connection:connection,id:id)
     }
     private static let page = #"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Media Player TV</title><style>
-*{box-sizing:border-box}body{margin:0;background:#13151b;color:#fff;font:24px Arial,sans-serif;overflow:hidden}#bg{position:fixed;inset:-8%;background-position:center;background-size:cover;filter:blur(70px);opacity:.26}#pair,#main{position:relative;z-index:1}#pair{margin:22vh auto;width:70%;text-align:center}input,button{font-size:28px;padding:14px;border-radius:8px;margin:6px}#main{display:none;height:100vh;padding:6vh 6vw}#art{float:left;width:34%;text-align:center;padding-top:5vh}#cover{width:100%;max-height:55vh;object-fit:contain;border-radius:12px}h1{font-size:3vw;margin:20px 0 8px}#artist{opacity:.65;font-size:2vw}#right{margin-left:40%;height:85vh}#lyrics{height:67vh;display:flex;flex-direction:column;justify-content:center;overflow:hidden}#lyrics div{font-size:2.6vw;line-height:1.3;padding:1vh 0;opacity:.35;transition:opacity .2s}#lyrics div.on{opacity:1}#wave{width:100%;height:10vh}#bar{height:4px;background:#ffffff30}#progress{height:100%;width:0;background:#fff}#msg{font-size:18px;opacity:.65}
-</style></head><body><div id="bg"></div><section id="pair"><h1>Open Media Player TV</h1><p>Enter the six-digit code shown on your computer.</p><input id="pin" type="tel" maxlength="6" placeholder="000000"><button id="join">Connect</button><p id="err"></p></section><section id="main"><div id="art"><img id="cover" alt=""><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyrics"></div><canvas id="wave" width="900" height="100"></canvas><div id="bar"><div id="progress"></div></div><p id="msg"></p></div></section><script>
-(function(){'use strict';var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,last=-999,lastKey='',coverKey='',busy=false;
+*{box-sizing:border-box}body{margin:0;background:#13151b;color:#fff;font:24px Arial,sans-serif;overflow:hidden}#bg{position:fixed;inset:-8%;background-position:center;background-size:cover;filter:blur(70px);opacity:.26}#pair,#main{position:relative;z-index:1}#pair{margin:22vh auto;width:70%;text-align:center}input,button{font-size:28px;padding:14px;border-radius:8px;margin:6px}#main{display:none;height:100vh;padding:6vh 6vw}#art{float:left;width:34%;text-align:center;padding-top:5vh}#cover{width:100%;max-height:55vh;object-fit:contain;border-radius:12px}h1{font-size:3vw;margin:20px 0 8px}#artist{opacity:.65;font-size:2vw}#right{margin-left:40%;height:85vh}#lyrics{height:67vh;display:flex;flex-direction:column;justify-content:center;overflow:hidden}#lyrics div{font-size:2.6vw;line-height:1.3;padding:1vh 0;opacity:.35;transition:opacity .2s}#lyrics div.on{opacity:1}#wave{width:100%;height:10vh}#bar{height:4px;background:#ffffff30}#progress{height:100%;width:0;background:#fff}#msg{font-size:18px;opacity:.65}#listen{font-size:16px;padding:7px 12px;background:#3339;color:#fff;border:1px solid #777}
+</style></head><body><div id="bg"></div><section id="pair"><h1>Open Media Player TV</h1><p>Enter the six-digit code shown on your computer.</p><input id="pin" type="tel" maxlength="6" placeholder="000000"><button id="join">Connect</button><p id="err"></p></section><section id="main"><div id="art"><img id="cover" alt=""><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyrics"></div><canvas id="wave" width="900" height="100"></canvas><div id="bar"><div id="progress"></div></div><p id="msg"></p><button id="listen">Play audio on TV</button><audio id="audio" preload="metadata"></audio></div></section><script>
+(function(){'use strict';var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,last=-999,lastKey='',coverKey='',busy=false,listen=false,audioKey='',lyricsKey='',audio=$('audio');
 function req(path,method,done){var x=new XMLHttpRequest();x.open(method||'GET',path,true);x.timeout=4000;if(token)x.setRequestHeader('X-OMP-Token',token);x.onload=function(){done(x.status,x.responseText)};x.onerror=x.ontimeout=function(){done(0,'Network error')};x.send();}
 $('join').onclick=function(){var p=$('pin').value;if(!/^\d{6}$/.test(p))return;req('/pair/'+p,'POST',function(status,value){if(status!==200){$('err').textContent=value;return}token=value;$('pair').style.display='none';$('main').style.display='block';poll()})};
-function poll(){if(busy||!token)return;busy=true;req('/state','GET',function(status,value){busy=false;if(status===401){token='';snapshot=null;lastKey='';coverKey='';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('pair').style.display='block';$('main').style.display='none';$('err').textContent='Pair again';return}if(status!==200){snapshot=null;$('msg').textContent='Connection lost – reconnecting';return}try{var s=JSON.parse(value);snapshot=s;anchor=performance.now();$('title').textContent=s.music?s.title:'Open Media Player';$('artist').textContent=s.artist;$('msg').textContent=s.music?(s.playing?'':'Paused'):'Waiting for music';if(s.cover!==coverKey){coverKey=s.cover;$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';if(coverKey){var expected=coverKey;req('/cover','GET',function(c,b){if(c===200&&expected===coverKey){var src='data:image/jpeg;base64,'+b;$('cover').src=src;$('bg').style.backgroundImage='url('+src+')'}})}}}catch(e){snapshot=null}})}
-function frame(){requestAnimationFrame(frame);if(!snapshot)return;var s=snapshot,t=s.elapsed+(s.playing?Math.min(.8,(performance.now()-anchor)/1000)*s.speed:0),n=-1,rows=s.lyrics;for(var i=0;i<rows.length&&rows[i].t<=t+s.offset;i++)n=i;var key=JSON.stringify([s.title,s.artist,s.plain,rows]);if(key!==lastKey||last!==n){lastKey=key;last=n;var box=$('lyrics');box.textContent='';if(!rows.length){var d=document.createElement('div');d.textContent=s.plain?s.plain.split('\n').slice(0,7).join(' '):'No synchronized lyrics';d.className='on';box.appendChild(d)}else{for(var j=Math.max(0,n-2);j<Math.min(rows.length,Math.max(0,n)+4);j++){var l=document.createElement('div');l.className=j===n?'on':'';l.textContent=rows[j].text;box.appendChild(l)}}}$('progress').style.width=(s.duration?Math.min(100,Math.max(0,t/s.duration*100)):0)+'%';var c=$('wave'),ctx=c.getContext('2d'),b=s.bands||[];ctx.clearRect(0,0,c.width,c.height);if(!s.playing)return;ctx.beginPath();ctx.strokeStyle='#91cced';ctx.lineWidth=3;for(var k=0;k<b.length;k++){var x=k*c.width/Math.max(1,b.length-1),y=c.height-10-b[k]*(c.height-15);if(k)ctx.lineTo(x,y);else ctx.moveTo(x,y)}ctx.stroke()}
+function syncAudio(s,t){if(!listen)return;if(!s.audio){audio.pause();if(audioKey){audio.removeAttribute('src');audio.load();audioKey=''}$('listen').textContent='Audio format not supported';return}if(audioKey!==s.audio){audioKey=s.audio;audio.src='/audio/'+token+'/'+audioKey;audio.load()}if(audio.readyState>=1){if(Math.abs(audio.currentTime-t)>0.8){try{audio.currentTime=Math.max(0,t)}catch(e){}}try{audio.playbackRate=s.speed||1}catch(e){}}if(s.playing&&audio.paused){var p=audio.play();if(p&&p.catch)p.catch(function(){$('listen').textContent='Tap to enable TV audio'})}else if(!s.playing&&!audio.paused)audio.pause()}
+$('listen').onclick=function(){listen=!listen;if(listen){$('listen').textContent='Mute computer to avoid duplicate audio';if(snapshot)syncAudio(snapshot,snapshot.elapsed)}else{audio.pause();$('listen').textContent='Play audio on TV'}};
+audio.onerror=function(){$('listen').textContent='TV cannot decode this audio format'};
+audio.onloadedmetadata=function(){if(listen&&snapshot){try{audio.currentTime=snapshot.elapsed}catch(e){}syncAudio(snapshot,snapshot.elapsed)}};
+function poll(){if(busy||!token)return;busy=true;req('/state','GET',function(status,value){busy=false;if(status===401){token='';snapshot=null;lastKey='';coverKey='';audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;$('listen').textContent='Play audio on TV';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('pair').style.display='block';$('main').style.display='none';$('err').textContent='Pair again';return}if(status!==200){snapshot=null;audio.pause();$('msg').textContent='Connection lost – reconnecting';return}try{var s=JSON.parse(value);snapshot=s;anchor=performance.now();lyricsKey=JSON.stringify([s.title,s.artist,s.plain,s.lyrics]);syncAudio(s,s.elapsed);$('title').textContent=s.music?s.title:'Open Media Player';$('artist').textContent=s.artist;$('msg').textContent=s.music?(s.playing?'':'Paused'):'Waiting for music';if(s.cover!==coverKey){coverKey=s.cover;$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';if(coverKey){var expected=coverKey;req('/cover','GET',function(c,b){if(c===200&&expected===coverKey){var src='data:image/jpeg;base64,'+b;$('cover').src=src;$('bg').style.backgroundImage='url('+src+')'}})}}}catch(e){snapshot=null}})}
+function frame(){requestAnimationFrame(frame);if(!snapshot)return;var s=snapshot,t=s.elapsed+(s.playing?Math.min(.8,(performance.now()-anchor)/1000)*s.speed:0),n=-1,rows=s.lyrics;for(var i=0;i<rows.length&&rows[i].t<=t+s.offset;i++)n=i;if(listen&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused)t=audio.currentTime;var key=lyricsKey;if(key!==lastKey||last!==n){lastKey=key;last=n;var box=$('lyrics');box.textContent='';if(!rows.length){var d=document.createElement('div');d.textContent=s.plain?s.plain.split('\n').slice(0,7).join(' '):'No synchronized lyrics';d.className='on';box.appendChild(d)}else{for(var j=Math.max(0,n-2);j<Math.min(rows.length,Math.max(0,n)+4);j++){var l=document.createElement('div');l.className=j===n?'on':'';l.textContent=rows[j].text;box.appendChild(l)}}}$('progress').style.width=(s.duration?Math.min(100,Math.max(0,t/s.duration*100)):0)+'%';var c=$('wave'),ctx=c.getContext('2d'),b=s.bands||[];ctx.clearRect(0,0,c.width,c.height);if(!s.playing)return;ctx.beginPath();ctx.strokeStyle='#91cced';ctx.lineWidth=3;for(var k=0;k<b.length;k++){var x=k*c.width/Math.max(1,b.length-1),y=c.height-10-b[k]*(c.height-15);if(k)ctx.lineTo(x,y);else ctx.moveTo(x,y)}ctx.stroke()}
 setInterval(poll,400);frame();})();
 </script></body></html>
 """#
@@ -6998,7 +7070,7 @@ struct PlayerView: View {
                         VStack(alignment:.leading,spacing:5){
                             Text(tvOutput.address.isEmpty ? tvOutput.status:tvOutput.address).font(.caption.monospaced()).textSelection(.enabled)
                             if !tvOutput.code.isEmpty{Text(tvOutput.code).font(.system(size:24,weight:.semibold,design:.monospaced)).textSelection(.enabled)}
-                            Text(uiLanguage=="vi" ? "Mở trình duyệt TV cùng Wi-Fi, nhập mã. Chỉ truyền hình lời và spectrum; chọn đầu ra âm thanh riêng.":"Open the TV browser on the same Wi-Fi and enter the code. Lyrics and spectrum only; choose audio output separately.").font(.caption).foregroundStyle(.secondary)
+                            Text(uiLanguage=="vi" ? "Mở trình duyệt TV cùng Wi-Fi, nhập mã. Bật Play audio on TV để nghe trực tiếp (định dạng tùy TV), hoặc chọn đầu ra âm thanh riêng.":"Open the TV browser on the same Wi-Fi and enter the code. Enable Play audio on TV for supported formats, or choose audio output separately.").font(.caption).foregroundStyle(.secondary)
                             Button(uiLanguage=="vi" ? "Ngắt / tạo mã mới":"Disconnect / new code"){tvOutput.stopLAN()}
                         }.frame(maxWidth:.infinity,alignment:.leading)
                     }
