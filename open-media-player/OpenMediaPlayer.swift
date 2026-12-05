@@ -11,6 +11,8 @@ import ImageIO
 import ServiceManagement
 import QuartzCore
 import IOKit.pwr_mgt
+import Network
+import Darwin
 
 // Explicitly name SwiftUI's existing property-wrapper type instead of invoking
 // the newer @State macro (its plugin is missing in some standalone CLT SDKs).
@@ -5533,6 +5535,236 @@ private final class OMPFileFacts {
     var dates:[String:Date]=[:]
 }
 
+
+/* Dedicated TV presentation. No remote transport commands or library access. */
+private struct OMPTVPresentation:View{
+    @ObservedObject var state:PlayerState
+    @ObservedObject var output:OMPTVOutput
+    @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
+    @AppStorage("media.spectrum.style") private var spectrumStyle=1
+    var body:some View{
+        GeometryReader{geo in
+            let size=max(22.0,min(58.0,Double(geo.size.width)/34))
+            ZStack{
+                OMPCoverBackdrop(cover:state.current?.kind == .music ? state.cover:nil,songID:state.current?.id,reduceMotion:false)
+                if state.current?.kind == .music{
+                    HStack(spacing:geo.size.width*0.05){
+                        VStack(spacing:16){
+                            if let cover=state.cover{
+                                Image(nsImage:cover).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:18))
+                            }else{
+                                Image(systemName:"music.note").resizable().scaledToFit().padding(70).foregroundStyle(.white.opacity(0.55))
+                            }
+                            Text(state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle).font(.system(size:CGFloat(size*0.85),weight:.semibold)).multilineTextAlignment(.center)
+                            Text(state.artist).font(.system(size:CGFloat(size*0.58))).foregroundStyle(.secondary)
+                        }.frame(width:geo.size.width*0.32)
+                        VStack(spacing:16){
+                            if !state.lyrics.isEmpty{
+                                OMPTimedLyricsView(typography:OMPLyricTypography(size:size,spacing:size*0.32),songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,hideScroller:true,accent:.white,seek:{_ in}).equatable()
+                            }else{
+                                ScrollView(showsIndicators:false){Text(state.plainLyrics.isEmpty ? I18n.text("No lyrics available"):state.plainLyrics).font(.system(size:CGFloat(size))).frame(maxWidth:.infinity,alignment:.leading)}
+                            }
+                            if spectrumEnabled{
+                                OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:false,refreshRate:60).frame(height:geo.size.height*0.13)
+                            }
+                            ProgressView(value:min(max(0,state.elapsed),max(1,state.duration)),total:max(1,state.duration)).tint(.white)
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }.padding(geo.size.width*0.055)
+                }else{
+                    Text("Open Media Player").font(.system(size:36,weight:.semibold))
+                }
+            }.foregroundStyle(.white).preferredColorScheme(.dark)
+        }
+    }
+}
+private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
+    @Published private(set) var windowOpen=false
+    @Published private(set) var address=""
+    @Published private(set) var code=""
+    @Published private(set) var status=""
+    @Published var offset:Double=0
+    private var window:NSWindow?
+    private weak var state:PlayerState?
+    private var listener:NWListener?
+    private var connections:[UUID:NWConnection]=[:]
+    private var token=""
+    private var failures=0
+    private var failureWindow=Date()
+    private var coverIdentity:ObjectIdentifier?
+    private var coverData=""
+    private var screenObserver:NSObjectProtocol?
+    private var spectrumTask:Task<Void,Never>?
+    private var levels=[Double](repeating:0,count:64)
+    func openDisplay(state:PlayerState,screen:NSScreen){
+        closeDisplay()
+        let w=NSWindow(contentRect:screen.frame,styleMask:[.borderless],backing:.buffered,defer:false,screen:screen)
+        w.isReleasedWhenClosed=false;w.delegate=self;w.backgroundColor = .black
+        w.level = .floating;w.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
+        w.contentView=NSHostingView(rootView:OMPTVPresentation(state:state,output:self))
+        w.setFrame(screen.frame,display:true);w.orderFrontRegardless()
+        window=w;windowOpen=true
+        screenObserver=NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self,weak w] _ in
+            guard let self,let w else{return}
+            let key=NSDeviceDescriptionKey("NSScreenNumber")
+            guard let id=screen.deviceDescription[key] as? NSNumber,
+                  let current=NSScreen.screens.first(where:{($0.deviceDescription[key] as? NSNumber)==id}) else{self.closeDisplay();return}
+            w.setFrame(current.frame,display:true)
+        }
+    }
+    func closeDisplay(){
+        if let screenObserver{NotificationCenter.default.removeObserver(screenObserver)}
+        screenObserver=nil
+        let old=window;window=nil;windowOpen=false
+        old?.delegate=nil;old?.contentView=nil;old?.close()
+    }
+    func windowWillClose(_ notification:Notification){closeDisplay()}
+    private static func localAddress()->String?{
+        var list:UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list)==0,let first=list else{return nil}
+        defer{freeifaddrs(list)}
+        var best:String?
+        for ptr in sequence(first: first,next:{$0.pointee.ifa_next}){
+            let item=ptr.pointee
+            guard let addr=item.ifa_addr,addr.pointee.sa_family==UInt8(AF_INET),
+                  item.ifa_flags & UInt32(IFF_UP) != 0,item.ifa_flags & UInt32(IFF_LOOPBACK)==0 else{continue}
+            var host=[CChar](repeating:0,count:Int(NI_MAXHOST))
+            guard getnameinfo(addr,socklen_t(addr.pointee.sa_len),&host,socklen_t(host.count),nil,0,NI_NUMERICHOST)==0 else{continue}
+            let ip=String(cString:host),parts=ip.split(separator:".").compactMap{Int($0)}
+            guard parts.count==4,(parts[0]==10 || (parts[0]==172 && (16...31).contains(parts[1])) || (parts[0]==192 && parts[1]==168)) else{continue}
+            let name=String(cString:item.ifa_name)
+            if name=="en0"{return ip}
+            if name.hasPrefix("en"){best=ip}
+        }
+        return best
+    }
+    func startLAN(state:PlayerState){
+        stopLAN()
+        guard let ip=Self.localAddress(),let host=IPv4Address(ip) else{status="No private LAN IPv4 address found / Không tìm thấy IP mạng nội bộ";return}
+        self.state=state
+        code=String(format:"%06d",Int.random(in:0...999999))
+        token=UUID().uuidString+UUID().uuidString;failures=0;failureWindow=Date()
+        do{
+            let parameters=NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host:.ipv4(host),port:.any)
+            let server=try NWListener(using:parameters)
+            listener=server;status="Starting TV Receiver / Đang mở kết nối"
+            server.stateUpdateHandler={[weak self,weak server] event in
+                guard let self,let server,self.listener===server else{return}
+                switch event{
+                case .ready:
+                    if let port=server.port{self.address="http://\(ip):\(port.rawValue)";self.status="Open this address on TV / Mở địa chỉ này trên TV"}
+                case .failed(let error):
+                    self.stopLAN();self.status=error.localizedDescription
+                default:break
+                }
+            }
+            server.newConnectionHandler={[weak self,weak server] connection in
+                guard let self,let server,self.listener===server,self.connections.count<12 else{connection.cancel();return}
+                let id=UUID();self.connections[id]=connection
+                connection.start(queue:.main)
+                self.receive(connection,id:id,buffer:Data())
+                DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in self?.finish(id)}
+            }
+            server.start(queue:.main)
+            spectrumTask=Task{@MainActor [weak self,weak state] in
+                let reader=OMPSpectrumReader()
+                while !Task.isCancelled{
+                    guard let self,let state else{return}
+                    if state.playing,state.current?.kind == .music,let url=state.current?.url{
+                        let values=await reader.bands(url:url,time:max(0,state.elapsed))
+                        if !Task.isCancelled{self.levels=values.map{$0.isFinite ? min(1,max(0,$0)):0}}
+                    }else{self.levels=Array(repeating:0,count:64)}
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                }
+            }
+        }catch{stopLAN();status=error.localizedDescription}
+    }
+    func stopLAN(){
+        spectrumTask?.cancel();spectrumTask=nil
+        listener?.cancel();listener=nil
+        for connection in connections.values{connection.cancel()}
+        connections.removeAll();address="";code="";token="";status="";state=nil
+        coverIdentity=nil;coverData="";levels=Array(repeating:0,count:64)
+    }
+    private func finish(_ id:UUID){connections.removeValue(forKey:id)?.cancel()}
+    private func receive(_ connection:NWConnection,id:UUID,buffer:Data){
+        connection.receive(minimumIncompleteLength:1,maximumLength:4096){[weak self] data,_,complete,error in
+            guard let self,self.connections[id] != nil else{return}
+            var bytes=buffer;if let data{bytes.append(data)}
+            guard bytes.count<=8192,error==nil else{self.finish(id);return}
+            if let request=String(data:bytes,encoding:.utf8),request.contains("\r\n\r\n"){
+                self.handle(request,connection:connection,id:id)
+            }else if complete{self.finish(id)}else{self.receive(connection,id:id,buffer:bytes)}
+        }
+    }
+    private func send(_ body:Data,type:String,status:String="200 OK",connection:NWConnection,id:UUID){
+        var response=Data("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n".utf8)
+        response.append(body)
+        connection.send(content:response,completion:.contentProcessed{[weak self] _ in self?.finish(id)})
+    }
+    private func handle(_ request:String,connection:NWConnection,id:UUID){
+        let lines=request.components(separatedBy:"\r\n")
+        let first=lines.first?.split(separator:" ") ?? []
+        guard first.count==3 else{finish(id);return}
+        let method=String(first[0]),path=String(first[1])
+        let supplied=lines.first{ $0.lowercased().hasPrefix("x-omp-token:") }?.dropFirst(12).trimmingCharacters(in:.whitespaces) ?? ""
+        func reply(_ body:String,_ status:String="200 OK",_ type:String="text/plain; charset=utf-8"){
+            send(Data(body.utf8),type:type,status:status,connection:connection,id:id)
+        }
+        if method=="GET",path=="/"{reply(Self.page,"200 OK","text/html; charset=utf-8");return}
+        if method=="POST",path.hasPrefix("/pair/"){
+            if Date().timeIntervalSince(failureWindow)>60{failures=0;failureWindow=Date()}
+            guard failures<8 else{reply("Retry after one minute","429 Too Many Requests");return}
+            guard !code.isEmpty,String(path.dropFirst(6))==code else{failures+=1;reply("Invalid code","403 Forbidden");return}
+            code="";reply(token);return
+        }
+        guard method=="GET",!token.isEmpty,supplied==token else{reply("Pair first","401 Unauthorized");return}
+        guard let state else{reply("Stopped","503 Service Unavailable");return}
+        if path=="/cover"{
+            guard state.current?.kind == .music,let image=state.cover else{reply("No cover","404 Not Found");return}
+            let identity=ObjectIdentifier(image)
+            if coverIdentity != identity{
+                coverIdentity=identity
+                let thumb=NSImage(size:NSSize(width:320,height:320))
+                thumb.lockFocus()
+                let scale=min(320/max(1,image.size.width),320/max(1,image.size.height))
+                let w=image.size.width*scale,h=image.size.height*scale
+                image.draw(in:NSRect(x:(320-w)/2,y:(320-h)/2,width:w,height:h),from:.zero,operation:.sourceOver,fraction:1)
+                thumb.unlockFocus()
+                coverData=(thumb.tiffRepresentation.flatMap{NSBitmapImageRep(data:$0)}?.representation(using:.jpeg,properties:[.compressionFactor:0.75]))?.base64EncodedString() ?? ""
+            }
+            reply(coverData);return
+        }
+        guard path=="/state" else{reply("Not found","404 Not Found");return}
+        let music=state.current?.kind == .music
+        let rows=music ? Array(state.lyrics.prefix(2000)):[]
+        let safe:(Double)->Double={$0.isFinite ? $0:0}
+        let obj:[String:Any]=[
+            "music":music,"title":music ? (state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle):"",
+            "artist":music ? state.artist:"","elapsed":safe(state.elapsed),"duration":safe(state.duration),
+            "playing":music && state.playing,"speed":safe(Double(state.speed)),"offset":safe(state.lyricOffset+offset),
+            "lyrics":rows.map{["t":safe($0.seconds),"text":$0.text] as [String:Any]},
+            "plain":music ? String(state.plainLyrics.prefix(30000)):"",
+            "cover":music ? state.cover.map{String(ObjectIdentifier($0).hashValue)} ?? "":"",
+            "bands":music ? levels:[]
+        ]
+        guard let data=try? JSONSerialization.data(withJSONObject:obj) else{reply("State unavailable","503 Service Unavailable");return}
+        send(data,type:"application/json; charset=utf-8",connection:connection,id:id)
+    }
+    private static let page = #"""
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Media Player TV</title><style>
+*{box-sizing:border-box}body{margin:0;background:#13151b;color:#fff;font:24px Arial,sans-serif;overflow:hidden}#bg{position:fixed;inset:-8%;background-position:center;background-size:cover;filter:blur(70px);opacity:.26}#pair,#main{position:relative;z-index:1}#pair{margin:22vh auto;width:70%;text-align:center}input,button{font-size:28px;padding:14px;border-radius:8px;margin:6px}#main{display:none;height:100vh;padding:6vh 6vw}#art{float:left;width:34%;text-align:center;padding-top:5vh}#cover{width:100%;max-height:55vh;object-fit:contain;border-radius:12px}h1{font-size:3vw;margin:20px 0 8px}#artist{opacity:.65;font-size:2vw}#right{margin-left:40%;height:85vh}#lyrics{height:67vh;display:flex;flex-direction:column;justify-content:center;overflow:hidden}#lyrics div{font-size:2.6vw;line-height:1.3;padding:1vh 0;opacity:.35;transition:opacity .2s}#lyrics div.on{opacity:1}#wave{width:100%;height:10vh}#bar{height:4px;background:#ffffff30}#progress{height:100%;width:0;background:#fff}#msg{font-size:18px;opacity:.65}
+</style></head><body><div id="bg"></div><section id="pair"><h1>Open Media Player TV</h1><p>Enter the six-digit code shown on your computer.</p><input id="pin" type="tel" maxlength="6" placeholder="000000"><button id="join">Connect</button><p id="err"></p></section><section id="main"><div id="art"><img id="cover" alt=""><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyrics"></div><canvas id="wave" width="900" height="100"></canvas><div id="bar"><div id="progress"></div></div><p id="msg"></p></div></section><script>
+(function(){'use strict';var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,last=-999,lastKey='',coverKey='',busy=false;
+function req(path,method,done){var x=new XMLHttpRequest();x.open(method||'GET',path,true);x.timeout=4000;if(token)x.setRequestHeader('X-OMP-Token',token);x.onload=function(){done(x.status,x.responseText)};x.onerror=x.ontimeout=function(){done(0,'Network error')};x.send();}
+$('join').onclick=function(){var p=$('pin').value;if(!/^\d{6}$/.test(p))return;req('/pair/'+p,'POST',function(status,value){if(status!==200){$('err').textContent=value;return}token=value;$('pair').style.display='none';$('main').style.display='block';poll()})};
+function poll(){if(busy||!token)return;busy=true;req('/state','GET',function(status,value){busy=false;if(status===401){token='';snapshot=null;lastKey='';coverKey='';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('pair').style.display='block';$('main').style.display='none';$('err').textContent='Pair again';return}if(status!==200){snapshot=null;$('msg').textContent='Connection lost – reconnecting';return}try{var s=JSON.parse(value);snapshot=s;anchor=performance.now();$('title').textContent=s.music?s.title:'Open Media Player';$('artist').textContent=s.artist;$('msg').textContent=s.music?(s.playing?'':'Paused'):'Waiting for music';if(s.cover!==coverKey){coverKey=s.cover;$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';if(coverKey){var expected=coverKey;req('/cover','GET',function(c,b){if(c===200&&expected===coverKey){var src='data:image/jpeg;base64,'+b;$('cover').src=src;$('bg').style.backgroundImage='url('+src+')'}})}}}catch(e){snapshot=null}})}
+function frame(){requestAnimationFrame(frame);if(!snapshot)return;var s=snapshot,t=s.elapsed+(s.playing?Math.min(.8,(performance.now()-anchor)/1000)*s.speed:0),n=-1,rows=s.lyrics;for(var i=0;i<rows.length&&rows[i].t<=t+s.offset;i++)n=i;var key=JSON.stringify([s.title,s.artist,s.plain,rows]);if(key!==lastKey||last!==n){lastKey=key;last=n;var box=$('lyrics');box.textContent='';if(!rows.length){var d=document.createElement('div');d.textContent=s.plain?s.plain.split('\n').slice(0,7).join(' '):'No synchronized lyrics';d.className='on';box.appendChild(d)}else{for(var j=Math.max(0,n-2);j<Math.min(rows.length,Math.max(0,n)+4);j++){var l=document.createElement('div');l.className=j===n?'on':'';l.textContent=rows[j].text;box.appendChild(l)}}}$('progress').style.width=(s.duration?Math.min(100,Math.max(0,t/s.duration*100)):0)+'%';var c=$('wave'),ctx=c.getContext('2d'),b=s.bands||[];ctx.clearRect(0,0,c.width,c.height);if(!s.playing)return;ctx.beginPath();ctx.strokeStyle='#91cced';ctx.lineWidth=3;for(var k=0;k<b.length;k++){var x=k*c.width/Math.max(1,b.length-1),y=c.height-10-b[k]*(c.height-15);if(k)ctx.lineTo(x,y);else ctx.moveTo(x,y)}ctx.stroke()}
+setInterval(poll,400);frame();})();
+</script></body></html>
+"""#
+}
+
 private struct OMPCoverBackdrop:View{
     let cover:NSImage?
     let songID:String?
@@ -6654,6 +6886,7 @@ struct PlayerView: View {
         fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         if !fullscreenControls{fullscreenControls=true}
     }
+    @StateObject private var tvOutput=OMPTVOutput()
     @OMPState private var showCastPicker=false
     private func openAirPlaySettings(audio:Bool){
         showCastPicker=false
@@ -6744,6 +6977,43 @@ struct PlayerView: View {
                     castRouteRow(I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
                 }
                 Text(I18n.text("Choose AirPlay in macOS Sound or Displays. System routing, not direct media Cast.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                if state.current?.kind == .music || tvOutput.windowOpen || !tvOutput.code.isEmpty || !tvOutput.address.isEmpty{
+                    Divider()
+                    Text(uiLanguage=="vi" ? "Lời bài hát trên TV":"Lyrics on TV").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
+                    if tvOutput.windowOpen{
+                        castRouteRow(uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display",icon:"tv.slash"){tvOutput.closeDisplay()}
+                    }else{
+                        let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
+                        if screens.isEmpty{
+                            castRouteRow(uiLanguage=="vi" ? "AirPlay – mở rộng màn hình":"AirPlay – extend display",icon:"display.2"){openAirPlaySettings(audio:false)}
+                        }else{
+                            ForEach(screens,id:\.self){screen in
+                                castRouteRow("TV – "+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
+                            }
+                        }
+                    }
+                    if tvOutput.address.isEmpty && tvOutput.code.isEmpty{
+                        castRouteRow(uiLanguage=="vi" ? "TV Receiver qua LAN":"TV Receiver over LAN",icon:"wifi"){tvOutput.startLAN(state:state)}
+                    }else{
+                        VStack(alignment:.leading,spacing:5){
+                            Text(tvOutput.address.isEmpty ? tvOutput.status:tvOutput.address).font(.caption.monospaced()).textSelection(.enabled)
+                            if !tvOutput.code.isEmpty{Text(tvOutput.code).font(.system(size:24,weight:.semibold,design:.monospaced)).textSelection(.enabled)}
+                            Text(uiLanguage=="vi" ? "Mở trình duyệt TV cùng Wi-Fi, nhập mã. Chỉ truyền hình lời và spectrum; chọn đầu ra âm thanh riêng.":"Open the TV browser on the same Wi-Fi and enter the code. Lyrics and spectrum only; choose audio output separately.").font(.caption).foregroundStyle(.secondary)
+                            Button(uiLanguage=="vi" ? "Ngắt / tạo mã mới":"Disconnect / new code"){tvOutput.stopLAN()}
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    if tvOutput.address.isEmpty && tvOutput.code.isEmpty && !tvOutput.status.isEmpty{Text(tvOutput.status).font(.caption).foregroundStyle(.secondary)}
+                    if tvOutput.windowOpen || !tvOutput.address.isEmpty{
+                        HStack{
+                            Text(uiLanguage=="vi" ? "Lệch lời TV":"TV lyric offset").font(.caption)
+                            Button("−"){tvOutput.offset=max(-10,tvOutput.offset-0.25)}
+                            Text(String(format:"%+.2fs",tvOutput.offset)).monospacedDigit().font(.caption)
+                            Button("+"){tvOutput.offset=min(10,tvOutput.offset+0.25)}
+                            Button("0"){tvOutput.offset=0}
+                        }
+                    }
+                }
+
             }.padding(14).frame(width:320).background(dark).tint(accent)
                 .preferredColorScheme(theme == "Light Minimal" ? .light:.dark)
         }
@@ -10956,6 +11226,7 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 state.saveProgress()
+                tvOutput.closeDisplay();tvOutput.stopLAN()
                 pipController.close()
                 if videoFullscreenFallback{leaveVideoFullscreen()}
                 if musicFullscreen{leaveMusicFullscreen()}
