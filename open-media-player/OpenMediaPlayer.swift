@@ -12891,8 +12891,8 @@ struct PlayerView: View {
         window.titlebarAppearsTransparent=true
         window.titlebarSeparatorStyle = .none
     }
-    private var playerLayout: some View {
-        GeometryReader { viewport in
+    private var playerLayout: AnyView {
+        let canvas = AnyView(GeometryReader { viewport in
             let width=viewport.size.width
             // Photos and video are edge-to-edge. The notch inset is for
             // interactive headers/music UI, not the media canvas.
@@ -12919,6 +12919,8 @@ struct PlayerView: View {
                 
             }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
         }
+        )
+        let decorated = AnyView(canvas
         .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
         .ignoresSafeArea(.container,edges:contentFullscreen ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
@@ -12943,6 +12945,8 @@ struct PlayerView: View {
             let encoded=frames.mapValues{r in [Double(r.minX),Double(r.minY),Double(r.width),Double(r.height)]}
             if let bytes=try? JSONSerialization.data(withJSONObject:encoded,options:.prettyPrinted){try? bytes.write(to:URL(fileURLWithPath:path),options:.atomic)}
         }
+        )
+        return AnyView(decorated
         .overlay{
             if showSavedFilePicker{
                 ZStack{
@@ -12972,10 +12976,11 @@ struct PlayerView: View {
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window);updateSpectrumRefreshRate()
             }
-        }.allowsHitTesting(false))
+        }.allowsHitTesting(false)))
     }
-    private var playerWindowLifecycle: some View {
-        playerLayout
+    private var playerWindowLifecycle: AnyView {
+        let initial = AnyView(playerLayout)
+        let attached = AnyView(initial
         .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
         .onReceive(NotificationCenter.default.publisher(for:OMPMainWindowReopen.recover)){note in
             guard let window=note.object as? NSWindow,window === playerHostWindow else{return}
@@ -12991,6 +12996,8 @@ struct PlayerView: View {
             if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
             refreshNotchInset()
         }
+        )
+        let displayEvents = AnyView(attached
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
@@ -13000,6 +13007,8 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
         .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
+        )
+        let activationEvents = AnyView(displayEvents
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in
             refreshLoginItem();refreshExternalDisplays()
             DispatchQueue.main.async{
@@ -13019,6 +13028,8 @@ struct PlayerView: View {
                 maybeAutoPiP()
             }
         }
+        )
+        let closingEvents = AnyView(activationEvents
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 OMPMainWindowReopen.shared.detach(window)
@@ -13037,6 +13048,8 @@ struct PlayerView: View {
                 applyAlwaysOnTop(window)
             }
         }
+        )
+        return AnyView(closingEvents
         .frame(minWidth:820,minHeight:540)
         .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
@@ -13044,10 +13057,10 @@ struct PlayerView: View {
             if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
                 _ = navigateEscape()
             }
-        }
+        })
     }
-    private var playerContentLifecycle: some View {
-        playerWindowLifecycle
+    private var playerContentLifecycle: AnyView {
+        let searchEvents = AnyView(playerWindowLifecycle
         .onChange(of:query){value in
             if let restored=restoredReturnQuery{
                 restoredReturnQuery=nil
@@ -13072,11 +13085,15 @@ struct PlayerView: View {
                 container.restoreHost();state.reconnectVideoSurface(host,afterWindowMove:true)
             }
         }
+        )
+        let mediaEvents = AnyView(searchEvents
         .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.visibleKey=""}}
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
          .onChange(of:state.current?.id){id in updatePhotoFilmstrip();arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};preserveFullscreenForCurrentMedia();if id != nil && !browsing{expandedPlayer=true}}
+        )
+        return AnyView(mediaEvents
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
@@ -13095,7 +13112,7 @@ struct PlayerView: View {
         }
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()}
         .task { await restoreStartupContent() }
-        .task { await smokeVideoSurfaceRoundTrip() }
+        .task { await smokeVideoSurfaceRoundTrip() })
     }
     @MainActor private func smokeVideoSurfaceRoundTrip() async {
         guard ProcessInfo.processInfo.environment["CI"]=="true",
