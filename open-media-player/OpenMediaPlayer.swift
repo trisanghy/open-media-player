@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import AVFoundation
 import MediaPlayer
 import CoreAudio
+import ApplicationServices
 import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
@@ -5776,6 +5777,92 @@ private struct OMPTVPresentation:View{
         }
     }
 }
+
+// Public CoreAudio APIs select the actual system output used by libVLC.
+// The Control Center accessibility bridge only opens the user's requested
+// system chooser; it never picks a device or changes other settings.
+private enum OMPSystemRoutePicker{
+    struct Output:Identifiable{
+        let id:AudioDeviceID
+        let name:String
+        let transport:UInt32
+    }
+    static func current()->AudioDeviceID{
+        var device:AudioDeviceID=0,size=UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultOutputDevice,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        _=AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&device)
+        return device
+    }
+    static func outputs()->[Output]{
+        var address=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDevices,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        var size:UInt32=0
+        let system=AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system,&address,0,nil,&size)==noErr,size>0 else{return []}
+        var devices=[AudioDeviceID](repeating:0,count:Int(size)/MemoryLayout<AudioDeviceID>.size)
+        let result=devices.withUnsafeMutableBytes{bytes in AudioObjectGetPropertyData(system,&address,0,nil,&size,bytes.baseAddress!)}
+        guard result==noErr else{return []}
+        return devices.compactMap{device in
+            var stream=AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyStreams,mScope:kAudioObjectPropertyScopeOutput,mElement:kAudioObjectPropertyElementMain)
+            var bytes:UInt32=0
+            guard AudioObjectGetPropertyDataSize(device,&stream,0,nil,&bytes)==noErr,bytes>0 else{return nil}
+            var property=AudioObjectPropertyAddress(mSelector:kAudioObjectPropertyName,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+            var name:CFString?=nil
+            var nameSize=UInt32(MemoryLayout<CFString?>.size)
+            guard AudioObjectGetPropertyData(device,&property,0,nil,&nameSize,&name)==noErr,let name else{return nil}
+            property.mSelector=kAudioDevicePropertyTransportType
+            var transport:UInt32=0;var transportSize=UInt32(MemoryLayout<UInt32>.size)
+            _=AudioObjectGetPropertyData(device,&property,0,nil,&transportSize,&transport)
+            return Output(id:device,name:name as String,transport:transport)
+        }.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
+    }
+    static func select(_ id:AudioDeviceID)->OSStatus{
+        var device=id
+        var address=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultOutputDevice,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,UInt32(MemoryLayout<AudioDeviceID>.size),&device)
+    }
+    private static func attribute(_ item:AXUIElement,_ key:String)->CFTypeRef?{
+        var value:CFTypeRef?
+        guard AXUIElementCopyAttributeValue(item,key as CFString,&value) == .success else{return nil}
+        return value
+    }
+    private static func children(_ item:AXUIElement,_ key:String="AXChildren")->[AXUIElement]{
+        attribute(item,key) as? [AXUIElement] ?? []
+    }
+    private static func identifier(_ item:AXUIElement)->String{attribute(item,"AXIdentifier") as? String ?? ""}
+    private static func element(_ root:AXUIElement,ids:Set<String>,depth:Int=5)->AXUIElement?{
+        if ids.contains(identifier(root)){return root}
+        guard depth>0 else{return nil}
+        for child in children(root).prefix(60){if let found=element(child,ids:ids,depth:depth-1){return found}}
+        return nil
+    }
+    private static func press(_ element:AXUIElement)->Bool{
+        AXUIElementPerformAction(element,kAXPressAction as CFString) == .success
+    }
+    static func openChooser(audio:Bool,completion:@escaping(Bool)->Void){
+        guard AXIsProcessTrusted() else{completion(false);return}
+        guard let process=NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.controlcenter").first else{completion(false);return}
+        let pid=process.processIdentifier
+        DispatchQueue.global(qos:.userInitiated).async{
+            let app=AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app,0.25)
+            let extras=children(app,"AXExtrasMenuBar")
+            let pinned:Set<String>=audio ? ["com.apple.menuextra.sound","com.apple.menuextra.volume"]:["com.apple.menuextra.screen-mirroring","com.apple.menuextra.screenMirroring"]
+            let modules:Set<String>=audio ? ["controlcenter-sound","controlcenter-sound-module"]:["controlcenter-screen-mirroring","controlcenter-screenMirroring"]
+            func finish(_ ok:Bool){DispatchQueue.main.async{completion(ok)}}
+            for root in extras{if let item=element(root,ids:pinned),press(item){finish(true);return}}
+            guard let root=extras.first(where:{element($0,ids:["com.apple.menuextra.controlcenter"]) != nil}),
+                  let button=element(root,ids:["com.apple.menuextra.controlcenter"]),press(button) else{finish(false);return}
+            for _ in 0..<8{
+                Thread.sleep(forTimeInterval:0.15)
+                for window in children(app,"AXWindows"){
+                    if let item=element(window,ids:modules),press(item){finish(true);return}
+                }
+            }
+            finish(false)
+        }
+    }
+}
+
 private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     @Published private(set) var windowOpen=false
     @Published private(set) var address=""
@@ -5800,6 +5887,48 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var coverIdentity:ObjectIdentifier?
     private var coverData=""
     private var screenObserver:NSObjectProtocol?
+    private var connectObserver:NSObjectProtocol?
+    private var connectTimeout:DispatchWorkItem?
+    @Published private(set) var waitingForDisplay=false
+    private static func displayID(_ screen:NSScreen)->CGDirectDisplayID?{
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+    private static func mirrorPeers()->Set<CGDirectDisplayID>{
+        var count:UInt32=0
+        guard CGGetOnlineDisplayList(0,nil,&count) == .success,count>0 else{return []}
+        var ids=[CGDirectDisplayID](repeating:0,count:Int(count))
+        guard CGGetOnlineDisplayList(count,&ids,&count) == .success else{return []}
+        return Set(ids.prefix(Int(count)).filter{CGDisplayIsInMirrorSet($0) != 0})
+    }
+    func cancelDisplayWait(){
+        if let connectObserver{NotificationCenter.default.removeObserver(connectObserver)}
+        connectObserver=nil;connectTimeout?.cancel();connectTimeout=nil;waitingForDisplay=false
+    }
+    func awaitDisplay(state:PlayerState,host:NSWindow?,mirror:@escaping()->Void){
+        cancelDisplayWait()
+        let before=Set(NSScreen.screens.compactMap{Self.displayID($0)})
+        let mirrors=Self.mirrorPeers()
+        waitingForDisplay=true
+        connectObserver=NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self,weak state,weak host] _ in
+            guard let self,let state,self.waitingForDisplay else{return}
+            let hostID=(host?.screen ?? NSScreen.main).flatMap{Self.displayID($0)}
+            let peers=Self.mirrorPeers()
+            if !peers.isEmpty,peers != mirrors,let hostID,peers.contains(hostID){
+                self.cancelDisplayWait()
+                if state.current?.kind == .music{mirror()}
+                return
+            }
+            let added=NSScreen.screens.filter{screen in
+                guard let id=Self.displayID(screen) else{return false}
+                return !before.contains(id) && id != hostID && !peers.contains(id)
+            }
+            if added.count==1,let screen=added.first,state.current?.kind == .music{
+                self.cancelDisplayWait();self.openDisplay(state:state,screen:screen)
+            }
+        }
+        let timeout=DispatchWorkItem{[weak self] in self?.cancelDisplayWait()}
+        connectTimeout=timeout;DispatchQueue.main.asyncAfter(deadline:.now()+90,execute:timeout)
+    }
     private var spectrumTask:Task<Void,Never>?
     private var levels=[Double](repeating:0,count:64)
     func openDisplay(state:PlayerState,screen:NSScreen){
@@ -5819,6 +5948,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         }
     }
     func closeDisplay(){
+        cancelDisplayWait()
         if let screenObserver{NotificationCenter.default.removeObserver(screenObserver)}
         screenObserver=nil
         let old=window;window=nil;windowOpen=false
@@ -7325,6 +7455,32 @@ struct PlayerView: View {
     }
     @StateObject private var tvOutput=OMPTVOutput()
     @OMPState private var showCastPicker=false
+    @OMPState private var showAudioOutputs=false
+    @OMPState private var audioOutputs:[OMPSystemRoutePicker.Output]=[]
+    @OMPState private var selectedAudioOutput:AudioDeviceID=0
+    @OMPState private var routePickerMessage=""
+    private func refreshAudioOutputs(){
+        audioOutputs=OMPSystemRoutePicker.outputs();selectedAudioOutput=OMPSystemRoutePicker.current()
+    }
+    private func openSystemRouteChooser(audio:Bool){
+        if !audio,state.current?.kind == .music{
+            tvOutput.awaitDisplay(state:state,host:playerHostWindow,mirror:{
+                showCastPicker=false
+                if !musicFullscreen{toggleMusicFullscreen()}
+            })
+        }
+        if !AXIsProcessTrusted(){
+            routePickerMessage=uiLanguage=="vi" ? "Cấp quyền Trợ năng để mở danh sách thiết bị hệ thống; sau đó bấm lại.":"Allow Accessibility to open the system chooser, then try again."
+            return
+        }
+        showCastPicker=false
+        OMPSystemRoutePicker.openChooser(audio:audio){ok in
+            if !ok{
+                // Safe fallback: the user can choose a route in the system pane.
+                openAirPlaySettings(audio:audio)
+            }
+        }
+    }
     private func openAirPlaySettings(audio:Bool){
         showCastPicker=false
         let pane=audio ? "com.apple.Sound-Settings.extension":"com.apple.Displays-Settings.extension"
@@ -7350,7 +7506,7 @@ struct PlayerView: View {
     private func castButton(fullscreen:Bool=false,photos:Bool=false)->some View{
         transportIcon("airplay.video","Cast / AirPlay"){
             wakeFullscreen();wakePhotoControls();wakeMusicControls();showCastPicker.toggle()
-            if showCastPicker{state.scanCastDevices()}
+            if showCastPicker{state.scanCastDevices();refreshAudioOutputs();routePickerMessage=""}
         }.foregroundStyle(state.casting ? accent:Color.primary)
         .popover(isPresented:Binding(get:{showCastPicker && videoFullscreen==fullscreen && photoFullscreen==photos},set:{if !$0 && videoFullscreen==fullscreen && photoFullscreen==photos{showCastPicker=false}}),arrowEdge:.bottom){
             VStack(alignment:.leading,spacing:12){
@@ -7410,15 +7566,39 @@ struct PlayerView: View {
                 Divider().opacity(0.55)
                 Text("AirPlay").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
                 VStack(spacing:5){
-                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "AirPlay âm thanh (không có lời)":"AirPlay audio (no lyrics)") : I18n.text("AirPlay audio output"),icon:"airplay.audio"){openAirPlaySettings(audio:true)}
-                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "AirPlay màn hình (có lời)":"AirPlay display (with lyrics)") : I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
+                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "Đầu ra âm thanh (không có lời)":"Audio output (no lyrics)") : I18n.text("AirPlay audio output"),icon:"airplay.audio"){
+                        showAudioOutputs.toggle();refreshAudioOutputs()
+                    }
+                    if showAudioOutputs{
+                        ScrollView{
+                            VStack(spacing:4){
+                                ForEach(audioOutputs){device in
+                                    castRouteRow(device.name,icon:device.transport==kAudioDeviceTransportTypeAirPlay ? "airplay.audio":"speaker.wave.2",selected:selectedAudioOutput==device.id){
+                                        let result=OMPSystemRoutePicker.select(device.id);refreshAudioOutputs()
+                                        routePickerMessage=result==noErr ? "":(uiLanguage=="vi" ? "Không đổi được thiết bị. Hãy chọn trong danh sách hệ thống.":"Could not switch output. Use the system chooser.")
+                                    }
+                                }
+                                castRouteRow(uiLanguage=="vi" ? "Tìm thêm thiết bị AirPlay":"More AirPlay devices",icon:"airplay.audio"){openSystemRouteChooser(audio:true)}
+                            }
+                        }.frame(maxHeight:180)
+                    }
+                    castRouteRow(state.current?.kind == .music ? (uiLanguage=="vi" ? "AirPlay màn hình (có lời)":"AirPlay display (with lyrics)") : I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openSystemRouteChooser(audio:false)}
+                    if !routePickerMessage.isEmpty{
+                        Text(routePickerMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Button(uiLanguage=="vi" ? "Cấp quyền Trợ năng":"Allow Accessibility"){
+                            let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
+                            _=AXIsProcessTrustedWithOptions(options)
+                        }.font(.caption)
+                        Button(uiLanguage=="vi" ? "Mở cài đặt hệ thống":"Open system settings"){openAirPlaySettings(audio:showAudioOutputs)}.font(.caption)
+                    }
+                    if tvOutput.waitingForDisplay{Text(uiLanguage=="vi" ? "Đang chờ kết nối màn hình TV…":"Waiting for TV display…").font(.caption);Button(uiLanguage=="vi" ? "Hủy":"Cancel"){tvOutput.cancelDisplayWait()}.font(.caption)}
                     if state.current?.kind == .music{
                         castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa AirPlay":"Refresh AirPlay artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
                         castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh AirPlay: ":"AirPlay artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):(uiLanguage=="vi" ? "Bitmap":"Bitmap")),icon:"photo"){state.switchAirPlayArtworkMode();showCastPicker=false}
                         castRouteRow(uiLanguage=="vi" ? "Sao chép chẩn đoán AirPlay":"Copy AirPlay diagnostics",icon:"doc.on.doc"){state.copyAirPlayDiagnostics()}
                     }
                 }
-                Text(I18n.text("Choose AirPlay in macOS Sound or Displays. System routing, not direct media Cast.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(uiLanguage=="vi" ? "Màn hình mở rộng: tự hiện lời trên TV. Phản chiếu: tự mở toàn màn hình trên Mac và TV.":"Extended display: auto-open lyrics on TV. Mirroring: auto-open fullscreen on Mac and TV.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 if state.current?.kind == .music || tvOutput.windowOpen || !tvOutput.code.isEmpty || !tvOutput.address.isEmpty{
                     Divider()
                     Text(uiLanguage=="vi" ? "Lời bài hát trên TV":"Lyrics on TV").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
