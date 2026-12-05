@@ -8227,13 +8227,13 @@ struct PlayerView: View {
                     transportPopoverRow("Subtitle appearance"){showTransportCC=false;showSubtitles=true}
                     Divider()
                     if state.current?.kind == .video{
-                        Text(uiLanguage == "vi" ? "Đồng bộ phụ đề":"Subtitle timing")
+                        Text(I18n.text("Subtitle timing"))
                         HStack{
                             Button("− 0.5s"){state.adjustSubtitleTiming(-0.5)}
                             Spacer()
                             Button("+ 0.5s"){state.adjustSubtitleTiming(0.5)}
                         }
-                        HStack{Text(String(format:"%+.1f s",state.subtitleOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(uiLanguage == "vi" ? "Đặt lại":"Reset"){state.adjustSubtitleTiming(0,reset:true)}}
+                        HStack{Text(String(format:"%+.1f s",state.subtitleOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(I18n.text("Reset")){state.adjustSubtitleTiming(0,reset:true)}}
                     }
                     Divider()
                     transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
@@ -8330,9 +8330,9 @@ struct PlayerView: View {
     @ViewBuilder private var tvShortcutButton:some View{
         if hasTVShortcut{
             let screens=connectedTVScreens
-            let label=uiLanguage=="vi" ? "Phát trên TV":"Play on TV"
+            let label=I18n.text("Play on TV")
             if tvOutput.windowOpen{
-                transportIcon("tv.fill",uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display"){
+                transportIcon("tv.fill",I18n.text("Close TV display")){
                     tvOutput.closeDisplay()
                 }.foregroundStyle(accent)
             }else if screens.count>1 || (screens.count==1 && mirroredExternalDisplay){
@@ -8417,7 +8417,7 @@ struct PlayerView: View {
         Button{openSystemRouteChooser(audio:audio)}label:{
             HStack(spacing:8){
                 Image(systemName:"gearshape")
-                Text(uiLanguage=="vi" ? "Chọn trên macOS":"Choose on macOS")
+                Text(I18n.text("Choose on macOS"))
                 Spacer()
                 Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold))
             }.font(.system(size:12,weight:.semibold)).padding(.horizontal,10).frame(maxWidth:.infinity).frame(height:34)
@@ -8510,7 +8510,7 @@ struct PlayerView: View {
                         .buttonStyle(.plain).disabled(airPlayDiscovery.scanning).help(uiLanguage=="vi" ? "Tìm thiết bị AirPlay":"Find AirPlay devices")
                 }
                 VStack(spacing:5){
-                    castRouteRow(uiLanguage=="vi" ? "Đầu ra âm thanh":"Audio output",icon:"airplay.audio"){
+                    castRouteRow(I18n.text("Audio output"),icon:"airplay.audio"){
                         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){showAudioOutputs.toggle();showDisplayOutputs=false};refreshAudioOutputs()
                     }
                     if showAudioOutputs{
@@ -8534,7 +8534,7 @@ struct PlayerView: View {
                         airPlaySettingsButton(audio:true)
                         }.clipped().transition(reduceMotion ? .identity:.opacity.combined(with:.offset(y:-5)))
                     }
-                    castRouteRow(uiLanguage=="vi" ? "AirPlay màn hình":"AirPlay display",icon:"airplay.video"){
+                    castRouteRow(I18n.text("AirPlay display"),icon:"airplay.video"){
                         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){showDisplayOutputs.toggle();showAudioOutputs=false}
                         if showDisplayOutputs && airPlayDiscovery.names.isEmpty && !airPlayDiscovery.scanning{airPlayDiscovery.scan()}
                     }
@@ -8576,9 +8576,9 @@ struct PlayerView: View {
                 }
                 if state.current != nil || tvOutput.windowOpen || !tvOutput.code.isEmpty || !tvOutput.address.isEmpty{
                     Divider()
-                    Text(uiLanguage=="vi" ? "Trình phát trên TV":"Player on TV").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
+                    Text(I18n.text("Player on TV")).font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
                     if tvOutput.windowOpen{
-                        castRouteRow(uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display",icon:"tv.slash"){tvOutput.closeDisplay()}
+                        castRouteRow(I18n.text("Close TV display"),icon:"tv.slash"){tvOutput.closeDisplay()}
                     }else{
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
                         ForEach(screens,id:\.self){screen in
@@ -8586,7 +8586,7 @@ struct PlayerView: View {
                         }
                     }
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty{
-                        castRouteRow(uiLanguage=="vi" ? "TV Receiver qua LAN":"TV Receiver over LAN",icon:"wifi"){tvOutput.startLAN(state:state)}
+                        castRouteRow(I18n.text("TV Receiver over LAN"),icon:"wifi"){tvOutput.startLAN(state:state)}
                     }else{
                         VStack(alignment:.leading,spacing:5){
                             Text(tvOutput.address.isEmpty ? tvOutput.status:tvOutput.address).font(.caption.monospaced()).textSelection(.enabled)
@@ -11426,7 +11426,7 @@ struct PlayerView: View {
                             .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                     Button(uiLanguage=="vi" ? "Chọn tệp LRC / TXT / SRT":"Choose LRC / TXT / SRT file",action:chooseCommunityLyricsFile)
-                }label:{Label(uiLanguage=="vi" ? "Chia sẻ lời":"Share lyrics",systemImage:"icloud.and.arrow.up")}
+                }label:{Label(I18n.text("Share lyrics"),systemImage:"icloud.and.arrow.up")}
                     .help("LRCLIB").disabled(sharingLyrics)
                 if sharingLyrics{ProgressView().controlSize(.small)}
             }
@@ -12290,14 +12290,14 @@ struct PlayerView: View {
                                 Divider()
                                 if state.current?.kind == .music{
                                     Toggle(I18n.text("Lyrics"),isOn:$showLyrics)
-                                    Toggle(uiLanguage == "vi" ? "Mở rộng lời nhạc":"Expand lyrics",isOn:$expandedLyrics)
+                                    Toggle(I18n.text("Expand lyrics"),isOn:$expandedLyrics)
                                     HStack{
-                                        Text(uiLanguage == "vi" ? "Đồng bộ lời":"Lyrics timing")
+                                        Text(I18n.text("Lyrics timing"))
                                         Spacer()
                                         Button("− 0.5s"){state.adjustLyricTiming(-0.5)}
                                         Button("+ 0.5s"){state.adjustLyricTiming(0.5)}
                                     }
-                                    HStack{Text(String(format:"%+.1f s",state.lyricOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(uiLanguage == "vi" ? "Đặt lại":"Reset"){state.adjustLyricTiming(0,reset:true)}}
+                                    HStack{Text(String(format:"%+.1f s",state.lyricOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(I18n.text("Reset")){state.adjustLyricTiming(0,reset:true)}}
                                     Divider()
                                 }
                                 if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
@@ -12654,7 +12654,7 @@ struct PlayerView: View {
                     settingsNav("general","General","slider.horizontal.3")
                     settingsNav("appearance","Appearance","paintpalette")
                     settingsNav("playback","Playback","play.circle")
-                    settingsNav("shortcuts",uiLanguage=="vi" ? "Phím tắt":"Keyboard shortcuts","keyboard")
+                    settingsNav("shortcuts",I18n.text("Keyboard shortcuts"),"keyboard")
                     settingsNav("slideshow","Slideshow","photo.on.rectangle.angled")
                     settingsNav("metadata","Artwork & lyrics","music.note")
                     settingsNav("subtitles","Subtitles","captions.bubble")
