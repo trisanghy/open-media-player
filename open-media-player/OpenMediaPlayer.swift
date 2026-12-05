@@ -1448,6 +1448,7 @@ final class PlayerState: ObservableObject {
         return device.flags & (item.kind == .music ? 1:2) != 0
     }
     func connectCast(_ device:CastDevice){
+        guard streamSwitchTarget==nil else{return}
         guard let item=current,item.kind != .playlists else{return}
         guard canCast(to:device) else{castStatus="Unsupported media type on device";return}
         if castDeviceID==device.id{return}
@@ -1940,7 +1941,10 @@ final class PlayerState: ObservableObject {
         if !registered{NSLog("OMP: native EOF observer unavailable; using state and clock fallback")}
     }
     private func consumeNativeEnd(){
-        guard !userPausedPlayback,!pendingVideo,!startupPausePending else{return}
+        guard streamSwitchTarget==nil,!userPausedPlayback,!pendingVideo,!startupPausePending else{return}
+        // Live stream EOF often means a network interruption, not a request
+        // to advance the playlist. Let Play reconnect to the selected channel.
+        if current?.kind == .streams,!casting{return}
         if current?.kind == .photos{
             guard photoMusic != nil,!photoMusicEndHandled else{return}
             NSLog("OMP: background music native EOF")
@@ -2611,6 +2615,12 @@ final class PlayerState: ObservableObject {
     private var smokeSeekBefore:Double?
     private var smokeTicks = 0
     private var playbackGeneration = UUID()
+    // Keep the latest requested IPTV channel separate from the active decoder.
+    private var streamSwitchTarget:MediaEntry?
+    private var streamSwitchTimer:Timer?
+    private var streamOpeningDeadline:Date?
+    private var streamStartupTimedOut=false
+    private var streamStartupRetries=0
     private var pendingVideo = false
     private var videoPendingSince:Date?
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
@@ -2709,7 +2719,7 @@ final class PlayerState: ObservableObject {
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
     func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false){
-        guard !casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
+        guard streamSwitchTarget==nil,!casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
         let moved=afterWindowMove || connectedVideoWindow !== window || connectedVideoParent !== parent
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
@@ -2781,8 +2791,9 @@ final class PlayerState: ObservableObject {
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
     }
-    deinit { photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
+        guard streamSwitchTarget==nil else{return}
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
         guard current != nil else{return}
@@ -2857,6 +2868,21 @@ final class PlayerState: ObservableObject {
         }
         if playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
         let state = player.state
+        if let item=current,item.kind == .streams,!casting,!userPausedPlayback,!pendingVideo{
+            if state == .playing && videoOutputReady{
+                streamOpeningDeadline=nil;streamStartupTimedOut=false
+            }else if let deadline=streamOpeningDeadline,Date()>=deadline{
+                streamOpeningDeadline=nil
+                if streamStartupRetries<1,videoSurfaceVisible{
+                    debugEvent("IPTV startup timeout; retry with fresh session")
+                    loadNow(item,restartFromBeginning:true)
+                    streamStartupRetries=1
+                    return
+                }
+                streamStartupTimedOut=true;playing=false
+                debugEvent("IPTV startup timeout; manual retry available")
+            }
+        }
         if state == .playing || state == .paused{applySubtitleTiming()}
         if ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil, !smokeRecorded {
             smokeTicks += 1
@@ -2872,6 +2898,12 @@ final class PlayerState: ObservableObject {
         case .ended: if status != "Finished"{status="Finished"}
         case .stopped: if status != "Stopped"{status="Stopped"}
         default: break
+        }
+        if current?.kind == .streams,!casting{
+            if streamStartupTimedOut{
+                playing=false;status="libVLC could not play this media"
+            }
+            return
         }
         // VLC may reset its clock or move directly from playing to stopped.
         // Keep the last real playback position and consume EOF only once.
@@ -3440,12 +3472,38 @@ final class PlayerState: ObservableObject {
             if playFirst{setPlaybackList([item],for:item);load(item)}
         }
     }
-    func load(_ item: MediaEntry) {cancelTrackTransition();loadNow(item)}
+    private func cancelStreamSwitch(){
+        streamSwitchTimer?.invalidate();streamSwitchTimer=nil;streamSwitchTarget=nil
+    }
+    private func queueStreamSwitch(_ item:MediaEntry){
+        streamSwitchTimer?.invalidate()
+        streamSwitchTarget=item
+        // Suppress callbacks and EOF from the outgoing channel while key repeat
+        // or multiple clicks select a destination. Never open intermediates.
+        playbackGeneration=UUID();resetEndDetection()
+        status="Opening media…"
+        debugEvent("IPTV queued latest channel")
+        let timer=Timer(timeInterval:0.18,repeats:false){[weak self] _ in
+            guard let self,let target=self.streamSwitchTarget else{return}
+            self.cancelStreamSwitch()
+            self.loadNow(target)
+        }
+        streamSwitchTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    func load(_ item: MediaEntry) {
+        cancelTrackTransition()
+        if item.kind == .streams,!casting,sourceVisibility.allows(item),sourceAccepted(item){
+            queueStreamSwitch(item);return
+        }
+        cancelStreamSwitch();loadNow(item)
+    }
     private func restartFromBeginning(_ item:MediaEntry){
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
     private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
+        cancelStreamSwitch()
+        streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
         cancelKeyboardPhotos()
         musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
@@ -3512,7 +3570,10 @@ final class PlayerState: ObservableObject {
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         let leavingFrameSession = !casting && useFrameOutput
-        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession)
+        // A live stream may leave native vout, demux or queued callbacks behind.
+        // Do not reuse the player for an IPTV switch (or when leaving IPTV).
+        let liveStreamSession = !casting && (item.kind == .streams || current?.kind == .streams)
+        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
         lastSaved=Date.distantPast
@@ -3520,6 +3581,7 @@ final class PlayerState: ObservableObject {
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         photo=nil
         current = item
+        if item.kind == .streams{playing=false}
         elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if item.kind == .photos {
             playing=false;player.media=nil
@@ -3575,12 +3637,13 @@ final class PlayerState: ObservableObject {
         pendingVideo = false;videoPendingSince=nil
         videoStartedAt=Date()
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
+        if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
         armEndDetection();applyVolume();player.play()
         applyVolume()
         player.rate = speed
     }
     func startVideoIfReady() {
-        guard pendingVideo,current != nil,!userPausedPlayback else{return}
+        guard streamSwitchTarget==nil,pendingVideo,current != nil,!userPausedPlayback else{return}
         // Software callbacks do not require a native drawable to start decoding.
         // Allow a short grace period for SwiftUI to attach the visible surface.
         if !videoSurfaceVisible{
@@ -3842,10 +3905,29 @@ final class PlayerState: ObservableObject {
         }
     }
     func toggle() {
+        // A repeated Play press during channel selection must not restart the
+        // outgoing player. The queued destination will start automatically.
+        guard streamSwitchTarget==nil else{return}
         debugEvent("play/pause "+debugVideoState())
         guard current != nil else { openFiles(); return }
         guard current?.kind != .photos else { if slideshowRunning{stopSlideshow()};return }
         cancelTrackTransition()
+        if let item=current,item.kind == .streams,!casting{
+            if pendingVideo{userPausedPlayback=false;startVideoIfReady();return}
+            let state=player.state
+            if streamStartupTimedOut || state == .error || state == .ended || state == .stopped{
+                queueStreamSwitch(item);return
+            }
+            if state == .opening || state == .buffering{return}
+            if state == .playing && player.isPlaying{
+                userPausedPlayback=true;player.pause();return
+            }
+            if state == .paused,userPausedPlayback{
+                userPausedPlayback=false;player.play();return
+            }
+            // Unknown or stale VLC state: reconnect instead of replaying it.
+            queueStreamSwitch(item);return
+        }
         if startupPausePending{
             let wasPausing=startupPauseIssued
             startupPausePending=false;startupPauseIssued=false;userPausedPlayback=false;applyVolume()
@@ -4079,7 +4161,7 @@ final class PlayerState: ObservableObject {
             }
         }
         let liveVideoSwitch = (current.kind == .video || current.kind == .streams) && (item.kind == .video || item.kind == .streams)
-        if liveVideoSwitch{
+        if liveVideoSwitch && current.kind != .streams && item.kind != .streams{
             // Silence the outgoing decoder before replacing its media.
             userPausedPlayback=true
             if player.isPlaying{player.pause()}
@@ -4123,7 +4205,7 @@ final class PlayerState: ObservableObject {
     }
     func next(){if slideshowRunning{stepSlideshow(1)}else{next(automatic:false)}}
     private func next(automatic:Bool) {
-        guard let current=(automatic ? self.current:pendingTrack ?? self.current) else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
+        guard let current=(automatic ? self.current:streamSwitchTarget ?? pendingTrack ?? self.current) else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
         let list=navigationList(current)
         if automatic && repeatMode == .one{restartFromBeginning(current);return}
         if shuffle {
@@ -4139,13 +4221,13 @@ final class PlayerState: ObservableObject {
     }
     func previous() {
         if slideshowRunning{stepSlideshow(-1);return}
-        guard let current=pendingTrack ?? self.current else{return}
+        guard let current=streamSwitchTarget ?? pendingTrack ?? self.current else{return}
         let list=navigationList(current)
         if shuffle,let prior=playedBack.popLast(){playedForward.append(current);transitionTrack(prior);return}
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
