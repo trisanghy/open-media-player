@@ -3279,6 +3279,8 @@ final class PlayerState: ObservableObject {
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.update(self)}
     }
     func refreshAirPlayArtwork(){systemControls.refreshNowPlaying(self)}
+    func switchAirPlayArtworkMode(){systemControls.switchAirPlayArtworkMode(self)}
+    var airPlayArtworkMode:String{systemControls.airPlayArtworkMode}
     func copyAirPlayDiagnostics(){NSPasteboard.general.clearContents();NSPasteboard.general.setString(systemControls.airPlayReport(self),forType:.string)}
     func select(_ item: MediaEntry,context:[MediaEntry]? = nil,mixed:Bool=false) {
         if !externalFolderEntries.contains(where:{$0.id==item.id}){clearExternalFolder()}
@@ -3909,6 +3911,10 @@ final class PlayerSystemControls: NSObject {
     private var artworkRequests=OMPArtworkRequestStats()
     private var metadataPublishes=0
     private var lastArtworkSourceSize=""
+    private var useOriginalAirPlayArtwork=UserDefaults.standard.object(forKey:"media.airplay.originalArtwork.v1") as? Bool ?? true
+    private var resettingNowPlaying=false
+    private var metadataResetGeneration=UUID()
+    var airPlayArtworkMode:String{useOriginalAirPlayArtwork ? "Original NSImage":"Normalized bitmap"}
     private final class OMPArtworkRequestStats{
         private let lock=NSLock()
         private var count=0
@@ -3957,6 +3963,7 @@ final class PlayerSystemControls: NSObject {
             "Playback engine=libVLC playing=\(state.playing) state=\(state.player.state)",
             "Cover available=\(state.cover != nil) sourcePixels=\(lastArtworkSourceSize) normalizedArtwork=\(publishedArtwork != nil)",
             "Now Playing readback: title=\(keys[MPMediaItemPropertyTitle] != nil) artist=\(keys[MPMediaItemPropertyArtist] != nil) artwork=\(keys[MPMediaItemPropertyArtwork] != nil) playbackState=\(info.playbackState.rawValue)",
+            "Artwork delivery mode=\(airPlayArtworkMode)",
             "Metadata publications=\(metadataPublishes) "+artworkRequests.report(),
             "No receiver acknowledgement is available through this API."
         ].joined(separator:"\n")
@@ -4040,12 +4047,26 @@ final class PlayerSystemControls: NSObject {
             return result
         }
     }
+    func switchAirPlayArtworkMode(_ state:PlayerState){
+        useOriginalAirPlayArtwork.toggle()
+        UserDefaults.standard.set(useOriginalAirPlayArtwork,forKey:"media.airplay.originalArtwork.v1")
+        refreshNowPlaying(state)
+    }
     func refreshNowPlaying(_ state:PlayerState){
         nowPlayingKey="";publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
         publishedArtwork=nil;artworkRequests=OMPArtworkRequestStats()
-        scheduleRouteRefresh(state)
+        // Invalidate the old artwork identity on an explicit refresh without touching VLC or audio routing.
+        routeGeneration=UUID();let generation=UUID();metadataResetGeneration=generation
+        resettingNowPlaying=true
+        MPNowPlayingInfoCenter.default().nowPlayingInfo=nil
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.35){[weak self,weak state] in
+            guard let self,self.metadataResetGeneration==generation else{return}
+            self.resettingNowPlaying=false
+            if let state{self.scheduleRouteRefresh(state)}
+        }
     }
     private func updateNowPlaying(_ state:PlayerState,force:Bool=false){
+        guard !resettingNowPlaying else{return}
         let photos=state.current?.kind == .photos
         let item=photos ? state.photoMusic:state.current
         let center=MPRemoteCommandCenter.shared()
@@ -4075,7 +4096,11 @@ final class PlayerSystemControls: NSObject {
             if let image{
                 var bounds=CGRect(origin:.zero,size:image.size)
                 if let pixels=image.cgImage(forProposedRect:&bounds,context:nil,hints:nil){lastArtworkSourceSize="\(pixels.width)x\(pixels.height)"}
-                if let artwork=Self.receiverArtwork(image,stats:artworkRequests){publishedArtwork=artwork}
+                if useOriginalAirPlayArtwork,image.size.width>0,image.size.height>0{
+                    // Restore the pre-TV-receiver artwork callback. Keep the original pixel representation.
+                    let stats=artworkRequests
+                    publishedArtwork=MPMediaItemArtwork(boundsSize:image.size){requested in stats.record(requested);return image}
+                }else if let artwork=Self.receiverArtwork(image,stats:artworkRequests){publishedArtwork=artwork}
             }else if trackChanged{lastArtworkSourceSize=""}
             publishedArtworkTrack=item.id;publishedArtworkIdentity=identity;publishedArtworkRevision=revision
         }
@@ -4086,9 +4111,9 @@ final class PlayerSystemControls: NSObject {
         // Now Playing extrapolates elapsed time itself. Re-publish for a
         // real seek, rate/metadata change or a new route, not every second.
         guard force || changed || artworkChanged || rate != lastNowPlayingRate || abs(time-expected)>2.0 else{return}
-        // Publish the full snapshot every time. The receiver must not depend on
-        // the system preserving artwork from an earlier nowPlayingInfo read.
-        var data:[String:Any]=[:]
+        // Preserve the original incremental Now Playing behavior in compatibility mode.
+        // Force a complete snapshot for an explicit refresh, route change, or new artwork.
+        var data:[String:Any] = useOriginalAirPlayArtwork && !changed && !force && !artworkChanged ? (info.nowPlayingInfo ?? [:]):[:]
         data[MPMediaItemPropertyTitle]=title
         data[MPMediaItemPropertyArtist]=artist
         if length.isFinite,length>0{data[MPMediaItemPropertyPlaybackDuration]=length}
@@ -7328,6 +7353,7 @@ struct PlayerView: View {
                     castRouteRow(I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
                     if state.current?.kind == .music{
                         castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa AirPlay":"Refresh AirPlay artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
+                        castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh AirPlay: ":"AirPlay artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):(uiLanguage=="vi" ? "Bitmap":"Bitmap")),icon:"photo"){state.switchAirPlayArtworkMode();showCastPicker=false}
                         castRouteRow(uiLanguage=="vi" ? "Sao chép chẩn đoán AirPlay":"Copy AirPlay diagnostics",icon:"doc.on.doc"){state.copyAirPlayDiagnostics()}
                     }
                 }
