@@ -94,7 +94,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>Request a normal Mac shutdown only when you explicitly schedule it in the sleep timer.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Find and play media on Cast devices on your local network.</string>
-<key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>
+<key>NSBonjourServices</key><array><string>_googlecast._tcp</string><string>_airplay._tcp</string></array>
 <key>CFBundleDocumentTypes</key><array>
 <dict><key>CFBundleTypeName</key><string>Video files (group)</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string></array></dict>
 <dict><key>CFBundleTypeName</key><string>Video files</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>mp4</string><string>mkv</string><string>mov</string><string>avi</string><string>webm</string><string>m4v</string><string>ts</string><string>mpeg</string><string>mpg</string><string>wmv</string><string>flv</string><string>vob</string><string>m2ts</string><string>3gp</string><string>ogv</string></array></dict>
