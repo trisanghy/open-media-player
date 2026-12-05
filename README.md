@@ -1,134 +1,144 @@
 <h1 align="center">Open Media Player</h1>
-<p align="center"><strong>Tất cả media, một ứng dụng. Phát đa codec, tận hưởng nhạc lossless.</strong></p>
-<p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / WPF · libVLC</p>
+<p align="center"><strong>Nghe theo cách của bạn. Xem mọi thứ trong một ứng dụng.</strong></p>
+<p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-## 🌐 Languages / Ngôn ngữ
+[**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[**🇻🇳 Tiếng Việt**](README.md) · [**🇬🇧 English**](README.en.md) · [**🇨🇳 简体中文**](README.zh-CN.md) · [**🇯🇵 日本語**](README.ja.md) · [**🇰🇷 한국어**](README.ko.md) · [**🇷🇺 Русский**](README.ru.md) · [**🇪🇸 Español**](README.es.md) · [**🇫🇷 Français**](README.fr.md)
+[![Version target](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-[![Preview CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Stable release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest) [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)](https://github.com/trisanghy/open-media-player)
+[**Tải bản phát hành**](https://github.com/trisanghy/open-media-player/releases) · [Kiểm tra build](https://github.com/trisanghy/open-media-player/actions) · [Nhật ký thay đổi](CHANGELOG.md) · [Báo lỗi](https://github.com/trisanghy/open-media-player/issues) · [Các dự án khác](https://trisanghy.github.io/)
 
-<p align="center"><a href="https://github.com/trisanghy/open-media-player/actions">Bản thử nghiệm</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/trisanghy/open-media-player/issues">Báo lỗi</a> · <a href="https://trisanghy.github.io/">Các dự án khác</a></p>
+Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trình chiếu và IPTV/HLS với một thư viện media thống nhất. Dựa trên libVLC, ứng dụng hướng đến khả năng tương thích codec rộng của VLC, đồng thời tập trung vào trải nghiệm quản lý nội dung, lời nhạc đồng bộ, hiệu ứng trực quan, điều khiển bằng cử chỉ và trình phát màn hình ngoài. Không cần mở bốn ứng dụng khác nhau để thưởng thức thư viện của mình.
 
-> **Đang phát triển — chưa có Stable.** Mac và Windows có thể khác nhau về tính năng và kết quả kiểm thử.
+**0.10.0** là phiên bản mục tiêu đang được kiểm thử. Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
 
-## Một thư viện trực quan, một trình phát mạnh mẽ
+## Ảnh chụp ứng dụng thực tế
 
-**Không chỉ là trình phát.** Quản lý nhạc, phim, ảnh, playlist và IPTV trong cùng một giao diện. Quét thư mục, duyệt tệp, tìm kiếm thông minh, sắp xếp, yêu thích và chuyển nội dung liền mạch mà không phải đổi ứng dụng. Mở tệp từ hệ điều hành hoặc từ thư viện; tiếp tục phiên phát trước đó.
+<!-- VERIFIED_SCREENSHOTS_BEGIN -->
+Bộ ảnh Mac đã lưu gần nhất khi soạn README: **0.9.393**, mã nguồn `53f6cd2`. Đây là ảnh chụp cửa sổ ứng dụng thật từ quá trình kiểm thử, không phải ảnh thiết kế hoặc ảnh của 0.10.0.
 
-**Sức mạnh giải mã của VLC, trải nghiệm thư viện được mở rộng.** Cả Mac và Windows đều sử dụng libVLC — nền tảng giải mã của VLC Media Player — để hướng tới khả năng tương thích đa codec rộng tương đương VLC. Open Media Player tập trung vượt lên ở trải nghiệm quản lý tệp, lời đồng bộ, ảnh bìa, Spectrum và các tiện ích tích hợp, thay vì chỉ phát từng tệp.
+| Thư viện media | Trình phát video |
+|---|---|
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" alt="Thư viện media macOS, ảnh chụp thật" width="480"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" alt="Video macOS, ảnh chụp thật" width="480"> |
+| **Cài đặt** | **Cửa sổ nhỏ** |
+| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" alt="Cài đặt macOS, ảnh chụp thật" width="480"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" alt="Cửa sổ nhỏ macOS, ảnh chụp thật" width="480"> |
 
-### Nhạc lossless và audio đa định dạng
+[Ảnh, log và kết quả CI mới nhất](https://github.com/trisanghy/open-media-player/actions) · [Ảnh của các bản phát hành](https://github.com/trisanghy/open-media-player/releases). Ảnh 0.10.0 sẽ chỉ được gắn nhãn đúng phiên bản khi có kết quả chụp thành công.
+<!-- VERIFIED_SCREENSHOTS_END -->
 
-**Lossless / âm thanh chất lượng cao:** FLAC, ALAC, WAV/PCM, AIFF/AIF, APE, WavPack (WV), TTA. Thư viện còn nhận diện TAK, CAF, W64, AIFC, DSD (DSF/DFF), TrueHD (THD). **Nhạc phổ biến:** MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI.
+## 1. Video — từ xem nhanh đến rạp phim tại nhà
 
-**Video:** MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO. **Ảnh:** JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP. **IPTV:** M3U/M3U8, HLS.
+- Phát video cục bộ và luồng mạng tương thích qua libVLC; điều chỉnh tốc độ, âm lượng, tua, lặp, chuyển tệp.
+- Toàn màn hình thực sự, thanh điều khiển nổi tự ẩn khi không thao tác; tránh vùng tai thỏ trên Mac khi cần.
+- Fit, Fill, Stretch và kích thước gốc 100%; zoom, xoay tự do/xoay 90°, pan và đặt lại góc nhìn.
+- Zoom theo tiêu điểm chuột, pinch bằng trackpad; vuốt ngang chuyển video, kể cả khi đã zoom và kéo tới mép khung hình (Mac).
+- PiP cửa sổ nhỏ độc lập, quay lại trình phát chính, tùy chọn PiP tự động; luôn nổi trên cửa sổ khác.
+- Tìm phụ đề tự động hoặc thủ công theo ngôn ngữ, chọn bản phù hợp; nhập phụ đề từ tệp, hỗ trợ tạo prompt AI cho SRT.
+- Tùy chỉnh kiểu chữ, kích thước, màu, độ đậm, nền và độ lệch thời gian phụ đề.
+- Tiếp tục phim chưa xem hết, nhớ vị trí phát, ghim video phát khi khởi động.
+- Cast tới thiết bị tương thích; phát video ra màn hình ngoài qua cửa sổ TV native trên Mac.
 
-> Đây là danh sách định dạng thư viện nhận diện, không phải cam kết giải mã mọi biến thể. Codec thực tế phụ thuộc bản libVLC, container, hệ điều hành và thiết bị; chưa có benchmark toàn bộ codec chứng minh khả năng giải mã vượt VLC hoặc đầu ra bit-perfect.
+## 2. Âm nhạc — lossless, lời đồng bộ và không gian thưởng thức riêng
 
-## Mở hoặc cài đặt bằng một lệnh
+### Trình phát và chất lượng âm thanh
+- Hỗ trợ thư viện nhạc lossless và nhiều định dạng audio; giải mã bằng libVLC. Phát tuần tự, ngẫu nhiên theo nhóm media, lặp một bài hoặc cả danh sách.
+- Tìm và lưu ảnh bìa, metadata từ tag nhạc, tệp đi kèm và nguồn trực tuyến được bật; sửa tên bài, ca sĩ và ảnh bìa, tùy chọn nhúng metadata vào tệp hỗ trợ.
+- Giao diện đĩa than và ảnh bìa, nền blur lấy màu từ cover, chế độ toàn màn hình tập trung vào âm nhạc, thu gọn hoặc mở rộng khung lời và danh sách.
+- Spectrum phản ứng theo âm thanh với nhiều preset: cột, sóng, hiệu ứng phát sáng, kiểu tròn quanh đĩa than; có thể đổi kiểu hoặc tắt. Tối ưu tần số cập nhật theo màn hình Mac.
+- Tải trước bài lân cận, cache ảnh bìa, metadata và lời, giảm độ trễ chuyển bài; chuyển tiếp ảnh và nền, vuốt ngang, hỗ trợ nhấn Next/Previous liên tục.
+- Điều khiển nhạc qua phím media, menu bar/điều khiển hệ thống ở nơi hỗ trợ, Now Playing và ảnh bìa AirPlay khi thiết bị nhận hỗ trợ.
 
-**macOS · Terminal — trải nghiệm mã nguồn mới nhất**
+### Lời bài hát và công cụ dành cho người yêu nhạc
+- Tìm lời qua LRCLIB, hỗ trợ bản có timestamp hoặc lời thường; dò tên có/không dấu, các phiên bản và ca sĩ khác nhau.
+- Tự cuộn đồng bộ theo thời gian phát, làm nổi bật câu đang hát, chạm/bấm câu để tua đến đoạn đó; chỉnh độ lệch timestamp và lưu lựa chọn.
+- Tùy chỉnh font, kích cỡ, độ đậm, khoảng cách dòng, căn giữa; thông số riêng cho cửa sổ và toàn màn hình. Làm mờ lời xung quanh, không đổi cỡ chữ gây nhảy dòng.
+- Nhập TXT/LRC/SRT; xuất TXT hoặc LRC UTF-8, sửa lời và thời gian. Có thể dùng bản thu khác với lời thường nếu timestamp không tương thích.
+- Tạo prompt AI kèm dữ liệu bài, lời hiện có và tệp nhạc khi người dùng yêu cầu; xuất TXT AI Free với dữ liệu phân tích tín hiệu tại máy (FFT, năng lượng, nhịp/onset). Không tự gửi audio lên AI hoặc khẳng định phân tích tín hiệu nhận dạng được từ.
+- Chia sẻ lời tự nhập lên LRCLIB sau xác nhận, kiểm tra tên/ca sĩ/thời lượng, tránh ghi đè nhầm bản thu, kiểm tra timestamp và trạng thái xác minh bản ghi; chữ ký đóng góp tùy chọn. Chỉ chia sẻ nội dung có quyền.
+
+## 3. Hình ảnh — thư viện, cử chỉ và slideshow
+
+- Duyệt JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP và các định dạng được hệ điều hành hỗ trợ.
+- Mở ảnh từ Finder, quét ảnh lân cận cùng thư mục, xem toàn màn hình, thanh filmstrip thu nhỏ hiện khi chuyển ảnh (Mac).
+- Pinch-to-zoom bám con trỏ, pan, xoay tự do và bắt góc 90°, đặt lại góc nhìn; giữ phím trái/phải để lướt ảnh nhanh.
+- Vuốt hai ngón giống Photos trên iPhone: kéo tới mép khi đang zoom rồi vuốt tiếp sang ảnh trước/sau; kéo ngược để hủy, không bắt buộc thu nhỏ.
+- Slideshow theo thứ tự hoặc ngẫu nhiên, lặp, thời gian mỗi ảnh và thời lượng hiệu ứng tùy chỉnh, hiệu ứng chuyển cảnh, tự chạy khi mở ứng dụng nếu bật.
+- Ghép hai ảnh dọc cạnh nhau để tận dụng màn hình ngang, điều chỉnh bo góc và màu nền.
+- Phát nhạc nền độc lập khi duyệt ảnh hoặc slideshow; chọn nhiều bài từ thư viện, tạm dừng, chuyển bài và tua nhạc mà không làm mất ảnh đang xem.
+- Sửa thông tin hiển thị ảnh, tùy chọn metadata nâng cao trên Mac; xem trình chiếu trên màn hình ngoài và đồng bộ zoom/xoay/pan.
+
+## 4. IPTV / HLS — quản lý nguồn và kênh của bạn
+
+- Nhập tệp M3U/M3U8, playlist từ URL HTTP(S), HLS hoặc luồng tương thích; phân biệt playlist media và manifest HLS.
+- Xác nhận quyền sử dụng trước khi nhập nguồn hoặc phát URL chưa được chấp thuận.
+- Quản lý nhiều nguồn, thư mục/nhóm kênh, đổi tên, làm mới, ẩn/hiện nguồn, nhóm và từng kênh; dữ liệu được lưu giữa các phiên.
+- Tìm kiếm, sắp xếp, đánh dấu kênh yêu thích; danh sách/lưới, quản lý thứ tự và trạng thái mở nhóm.
+- Tên kênh thực tế trên thanh phát thay vì tên nguồn; chuyển kênh theo danh sách, phát toàn màn hình và PiP ở nơi hỗ trợ.
+- Cơ chế xử lý mở luồng, trạng thái chờ và phục hồi khi quá thời gian; khả năng phát tùy codec, URL và dịch vụ cung cấp.
+- Cast hoặc trình phát trên TV native cho kênh tương thích. Ứng dụng không cung cấp kênh, tài khoản thuê bao, vượt DRM hoặc quyền truy cập trái phép.
+
+## 5. Một thư viện dành cho mọi nội dung
+
+- Quét thư mục do bạn chọn, thêm tệp/URL, kéo thả, tự quét lại; bộ chỉ mục lưu trên thiết bị và cache thumbnail giúp giảm tải khi cuộn.
+- Hiển thị dạng danh sách hoặc lưới, điều chỉnh mật độ; lọc theo nhạc, video, ảnh, thư mục, yêu thích, lịch sử, danh sách phát.
+- Tìm nhanh không dấu, tên gần đúng và từ khóa; sắp xếp theo tên, ngày, kích thước hoặc đề xuất; giữ vị trí cuộn và trạng thái thư viện khi quay lại.
+- Bộ sưu tập trộn nhiều loại media, chọn nhiều tệp có sẵn, quản lý danh sách và xuất M3U khi phù hợp.
+- Nhớ tệp phát gần nhất, vị trí xem, lịch sử và sở thích; mở file bằng ứng dụng mặc định sau khi người dùng đồng ý.
+- **“Xem gì hôm nay?”**: gợi ý theo thói quen bằng mô hình Bayesian cục bộ, đổi nhóm nội dung hoặc làm mới đề xuất. Dữ liệu thói quen dùng cho mô hình này ở trên thiết bị, có thể xóa lịch sử và tắt nút đề xuất.
+
+## 6. Trình phát TV, kết nối và tiện ích hệ thống
+
+- Chromecast/DLNA hoặc VLC renderer tương thích tùy thiết bị và backend; AirPlay âm thanh, màn hình qua tính năng macOS.
+- Nút phát TV tự xuất hiện khi macOS phát hiện màn hình ngoài có dây hoặc không dây; một chạm khi chỉ có một màn, lựa chọn khi có nhiều màn.
+- Cửa sổ TV độc lập ở chế độ mở rộng, dùng bố cục nghe nhạc chung, cover, lời, spectrum và thanh thời gian; điều chỉnh lệch lời TV.
+- Đồng bộ zoom, xoay, pan trên Mac và màn hình TV native. Phản chiếu màn hình dùng fullscreen; TV Receiver qua LAN là chế độ riêng, có địa chỉ/mã kết nối và không hỗ trợ đầy đủ mọi thao tác native.
+- Hẹn giờ dừng phát, tắt màn hình hoặc tắt máy (tùy quyền hệ thống); tùy chọn giữ màn hình sáng.
+- Phím tắt cấu hình được, phím media, ẩn con trỏ và thanh điều khiển khi toàn màn hình, hỗ trợ Reduce Motion; bật/tắt hiệu ứng.
+- Theme, tùy chỉnh tỷ lệ nút và chiều cao thanh điều khiển riêng cho cửa sổ và fullscreen, menu ngữ cảnh, chẩn đoán/debug có thể bật/tắt.
+- Cập nhật và chọn phiên bản từ mã nguồn/artifact đã kiểm tra; xem log và phiên bản hiện tại.
+
+## Định dạng media
+
+| Nhóm | Định dạng tiêu biểu được thư viện nhận diện |
+|---|---|
+| Lossless | FLAC, ALAC, WAV/PCM, AIFF, APE, WavPack, TTA; nhận diện thêm TAK, CAF, W64, AIFC, DSD DSF/DFF, TrueHD |
+| Audio | MP3, AAC, M4A, OGG, Opus, WMA, MKA, MIDI |
+| Video | MP4, MKV, MOV, AVI, WebM, M4V, TS/M2TS, MPEG, WMV, FLV, VOB, 3GP, OGV, ISO |
+| Ảnh | JPEG, PNG, HEIC/HEIF, GIF, TIFF, BMP, WebP |
+| Mạng | M3U, M3U8, HLS, URL luồng tương thích |
+
+Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã mọi biến thể. Phụ thuộc libVLC, container, hệ điều hành, thiết bị và nguồn phát. Không khẳng định codec vượt VLC, đầu ra bit-perfect hoặc phát được nội dung bảo vệ DRM.
+
+## Tải xuống, cài đặt và cập nhật
+
+- **Bản Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases), khi đã công bố; kiểm tra SHA256SUMS.txt. Mac ARM64 DMG và Windows x64 ZIP độc lập. App Mac ký ad-hoc, chưa notarize; không tắt Gatekeeper toàn hệ thống.
+- **Mac — cài bản mã nguồn Lab mới nhất** (Terminal, Apple Silicon):
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" try'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
 ```
 
-**macOS · Terminal — cài bản thử nghiệm mới nhất vào máy**
+Đổi `install latest` thành `try latest` để mở bản tạm, hoặc chọn phiên bản từ trình cập nhật. Cần Command Line Tools/SDK Apple tương thích; trình cài đặt giữ ứng dụng tại `~/Applications`. [Hướng dẫn build](open-media-player/LOCAL-BUILD.md).
 
-```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install'
-```
-
-Script lấy HEAD mới nhất của nhánh phát triển, build, kiểm tra chữ ký ứng dụng và mở trình phát. Chế độ thử tự dọn ứng dụng tạm khi thoát; chế độ cài đặt giữ app trong `~/Applications`. Cần bộ công cụ phát triển tương thích của Apple; script hỗ trợ yêu cầu cài khi thiếu. Có thể cần xác nhận quyền hệ thống. [Hướng dẫn chi tiết](open-media-player/LOCAL-BUILD.md).
-
-**Windows x64 · CMD / PowerShell — cài hoặc cập nhật bản Lab mới nhất đã qua kiểm thử Windows**
+**Windows x64 — cài artifact Lab đã kiểm tra** (CMD/PowerShell):
 
 ```bat
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
 ```
 
-Script chọn artifact Windows mới nhất còn hạn, kiểm tra SHA-256, cài vào thư mục người dùng, tạo shortcut và mở ứng dụng. Nếu không có GH_TOKEN/GITHUB_TOKEN, đăng nhập GitHub trong trình duyệt, tải ZIP và nhập đường dẫn. Không cần cài công cụ phụ; đây không phải Stable.
+Script xác minh SHA-256 artifact; có thể yêu cầu tải ZIP qua trình duyệt và nhập đường dẫn. Đây là bản Lab, không phải bản Stable.
 
-## Một nơi dành cho thư viện media của bạn
-
-Thay vì mở nhiều phần mềm để nghe nhạc, xem phim và duyệt ảnh, bạn có thể quản lý các nội dung này trong Open Media Player, chuyển nhanh giữa các chế độ phát và tiếp tục phiên đang xem. Ứng dụng cũng hỗ trợ nguồn IPTV mà bạn có quyền truy cập. Giao diện Mac sử dụng SwiftUI/AppKit, Windows sử dụng WPF; cả hai dựa trên libVLC.
-
-<p align="center"><img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="880" alt="Ảnh chụp thật thư viện Open Media Player trên Mac"></p>
-
-*Ảnh CI Mac lưu từ bản 0.9.211 trước khi tách repo; không phải ảnh của HEAD hiện tại.*
-
-## Tính năng nổi bật
-
-| Nhóm tính năng | Trải nghiệm |
-|---|---|
-| Nghe nhạc | Nhạc cục bộ, ảnh bìa, lời đồng bộ, playlist, phát ngẫu nhiên, lặp một bài hoặc toàn bộ và lịch sử phát. |
-| Xem video | Tệp cục bộ, nguồn mạng tương thích, tìm/nhập phụ đề, điều khiển toàn màn hình và tùy chỉnh tỷ lệ hình ảnh. |
-| Xem ảnh | Duyệt ảnh, trình chiếu, phóng to, di chuyển và xoay ảnh; thao tác cử chỉ tùy hệ điều hành. |
-| IPTV | Nhập và quản lý M3U/HLS hợp pháp, tách nguồn IPTV khỏi bộ sưu tập cục bộ. Ứng dụng không cung cấp kênh hoặc tài khoản thuê bao. |
-| Thư viện | Quét thư mục, ẩn/hiện nguồn, quét lại, yêu thích, sắp xếp, chọn nhiều tệp và tìm kiếm không dấu. |
-| Điều khiển phát | Tua, chuyển bài, tùy chọn khôi phục phiên, phím multimedia và hẹn giờ ở nơi hỗ trợ. |
-| Cá nhân hóa | Giao diện, kiểu chữ, hiệu ứng và ngôn ngữ; tiếng Anh và tiếng Việt đã bật, các bản dịch nháp khác chưa bật. |
-
-### Nghe nhạc theo cách bạn thích
-
-- Lời tự cuộn theo bài đang phát; bấm vào câu để tua tới đoạn tương ứng, chỉnh độ lệch thời gian khi cần.
-- Tùy chỉnh font, cỡ chữ, độ đậm, căn lề và khoảng cách dòng. Trên Mac, câu đang hát chỉ thay đổi độ sáng, không làm chữ nhảy dòng.
-- Tìm lời theo nhiều phiên bản, tìm ảnh bìa, nhập TXT/LRC/SRT và xuất TXT/LRC.
-- Sao chép chung prompt AI, nhạc gốc và tệp lời hiện có ở nơi hỗ trợ. Khả năng dán phụ thuộc ứng dụng nhận clipboard.
-- Spectrum phản ứng với âm thanh, nhiều kiểu hiển thị; trên Mac toàn màn hình, lời nằm phía trên Spectrum và thanh điều khiển, thanh cuộn được ẩn.
-
-### Xem phim, duyệt ảnh và IPTV
-
-Mở video, chọn phụ đề, điều khiển phát ngay trên khung trình phát hoặc tổ chức các nguồn M3U/HLS hợp pháp. Toàn màn hình, PiP, Cast, AirPlay, cử chỉ trackpad và thao tác ảnh phụ thuộc nền tảng, cần kiểm thử thêm trên thiết bị thật. Windows chưa có cơ chế gửi AirPlay native.
-
-## Nền tảng hỗ trợ
-
-| | macOS | Windows |
+| Nền tảng | Giao diện & engine | Lưu ý |
 |---|---|---|
-| Kiến trúc | Apple Silicon (ARM64) | x64 |
-| Giao diện | SwiftUI / AppKit | WPF / .NET 8 |
-| Bộ phát | VLCKit / libVLC | LibVLCSharp / libVLC |
-| Bản thử nghiệm | Build từ nguồn; CI kiểm tra DMG và lưu gói app | ZIP độc lập |
-| Cập nhật trong app | Chọn phiên bản mã nguồn và thay thế sau kiểm tra | Chọn artifact CI, kiểm tra ZIP cục bộ và mở bản riêng |
-| Tải bản chính thức | [GitHub Releases](https://github.com/trisanghy/open-media-player/releases) | [GitHub Releases](https://github.com/trisanghy/open-media-player/releases) |
+| macOS ARM64 | SwiftUI, AppKit, VLCKit/libVLC | macOS 13+ theo cấu hình build; cần thử trên hệ điều hành thực |
+| Windows x64 | WPF, .NET 8, LibVLCSharp/libVLC | Một số cử chỉ trackpad, video transform, AirPlay/TV, phụ đề và slideshow khác Mac |
 
-Mac Intel, Windows 32-bit và Windows đời cũ chưa được xác minh. Khả năng phát codec, luồng mạng, phụ đề và thiết bị Cast tùy thuộc nội dung và môi trường. [Đối chiếu tính năng Mac/Windows](open-media-player/PARITY.md).
+[Đối chiếu tính năng và kiểm thử](open-media-player/PARITY.md). Mac Intel, Windows ARM64/32-bit chưa xác minh. Giao diện hiện có tiếng Việt và tiếng Anh; các README ngôn ngữ khác không đồng nghĩa toàn bộ UI đã được dịch.
 
-## Ảnh giao diện và kiểm thử
+## Quyền riêng tư, đóng góp và kiểm thử
 
-| Thư viện — Mac | Trình phát — Mac |
-|---|---|
-| <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/home-real.png" width="430" alt="Ảnh thư viện Mac"> | <img src="open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/playback-real.png" width="430" alt="Ảnh phát video Mac"> |
+Thư viện, gợi ý cục bộ và thiết lập lưu trên máy. Nếu bật/tự yêu cầu tra cứu online, dịch vụ ảnh bìa, lời, phụ đề có thể nhận metadata/từ khóa; việc chia sẻ LRCLIB cần xác nhận. TV LAN chỉ dùng mạng tin cậy. Không đăng URL riêng, token hoặc dữ liệu cá nhân trong issue. Tôn trọng quyền tác giả, điều khoản nhà cung cấp và giấy phép bên thứ ba.
 
-[Ảnh cài đặt](open-media-player/previews/600694044d78b82b4c11fe02099860dedadc7b75/settings-real.png) · [Ảnh thật và log Windows](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) · [Ảnh và log Mac](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812976962)
+[Changelog](CHANGELOG.md) · [Quy trình phát triển](DEVELOPMENT.md) · [Thư viện bên thứ ba](open-media-player/THIRD_PARTY.md) · [Kiểm thử CI](https://github.com/trisanghy/open-media-player/actions) · [Góp ý](https://github.com/trisanghy/open-media-player/issues).
 
-Hai ảnh hiển thị là ảnh lịch sử Mac 0.9.211. Các artifact liên kết lấy từ lần CI đầu tiên của repo độc lập, mã nguồn `4434986`, đã đạt kiểm tra đa ngôn ngữ, build/DMG/GUI Mac, smoke playback Windows và parity gate. [Xem kết quả](https://github.com/trisanghy/open-media-player/actions/runs/47273434295). Không dùng kết quả này để khẳng định mọi commit mới hoặc toàn bộ chức năng đã đạt.
-
-## Tải xuống và xác minh
-
-| Hệ điều hành | Bản thử nghiệm |
-|---|---|
-| Mac ARM64 | [Build từ nguồn](open-media-player/build-latest-mac.sh) · [Mở bản preview lưu trữ](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP đã qua CI](open-media-player/install-latest-windows.ps1) · [Bằng chứng kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
-| Tiến độ mới nhất | [GitHub Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
-
-Artifact có thời hạn lưu và có thể yêu cầu đăng nhập. Kiểm tra commit, checksum nếu có và nguồn tải trước khi mở. Bản Mac đã lưu có thể cũ hơn HEAD. Không tắt cơ chế bảo mật toàn hệ thống để chạy ứng dụng chưa xác minh.
-
-## Build từ mã nguồn
-
-```bash
-git clone -b experiment/open-media-player-lab https://github.com/trisanghy/open-media-player.git
-cd open-media-player
-bash open-media-player/build.sh
-```
-
-Mac cần Swift/Clang và SDK macOS tương thích. Windows cần .NET 8 SDK và môi trường build Windows; xem [workflow](.github/workflows/open-media-player.yml). [Hướng dẫn build Mac](open-media-player/LOCAL-BUILD.md) · [Kiểm tra bản dịch](open-media-player/localization/check.py).
-
-## Quyền riêng tư, bản quyền và hỗ trợ
-
-Thư viện cục bộ và tùy chọn được quản lý trên thiết bị. Khi bật hoặc yêu cầu tìm ảnh bìa, lời hay phụ đề trực tuyến, dịch vụ bên ngoài có thể nhận từ khóa và metadata. Chỉ sử dụng media và nguồn phát mà bạn có quyền truy cập. Không gửi URL riêng, tài khoản, token hay tệp media cá nhân vào issue công khai.
-
-Khi báo lỗi, ghi hệ điều hành, kiến trúc, phiên bản app, commit, các bước tái hiện và ảnh hoặc log đã loại thông tin riêng. [Báo lỗi](https://github.com/trisanghy/open-media-player/issues) · [Quy trình phát triển](DEVELOPMENT.md) · [Thư viện bên thứ ba](open-media-player/THIRD_PARTY.md) · [Nguồn gốc dự án](MIGRATION.md).
-
-Giấy phép mã nguồn và điều kiện phân phối thư viện vẫn cần rà soát. Không tự động phát hành Stable.
+Mã nguồn công khai; điều kiện giấy phép dự án và phân phối thành phần bên thứ ba cần được xác minh trước khi phát hành gói chính thức. Kiểm tra build Mac/Windows, playback, UI, bản dịch và checksum trước khi quảng bá Stable. Không đồng nhất kiểm thử tự động với kiểm thử mọi thiết bị.
