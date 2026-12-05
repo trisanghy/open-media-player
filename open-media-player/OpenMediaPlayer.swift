@@ -1178,7 +1178,7 @@ private final class OMPPhotoWindowSnapshot{
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
     }
-    func fillScreen(borderless:Bool=false){
+    func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
         if borderless{
@@ -1189,7 +1189,7 @@ private final class OMPPhotoWindowSnapshot{
             window.titlebarSeparatorStyle = .none
             window.hasShadow=false;window.backgroundColor = .black
             window.level = .normal
-            NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
+            NSApp.presentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
         }else{
             window.styleMask.insert(.fullSizeContentView)
             NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
@@ -6016,8 +6016,12 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         closeDisplay()
         let w=NSWindow(contentRect:screen.frame,styleMask:[.borderless],backing:.buffered,defer:false,screen:screen)
         w.isReleasedWhenClosed=false;w.delegate=self;w.backgroundColor = .black
-        w.level = .floating;w.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
-        w.contentView=NSHostingView(rootView:OMPTVPresentation(state:state,output:self))
+        // The external display has its own macOS menu bar. Cover it without
+        // hiding the menu or Dock on the Mac's primary display.
+        w.level=NSWindow.Level(rawValue:max(NSWindow.Level.mainMenu.rawValue,NSWindow.Level.statusBar.rawValue)+1)
+        w.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
+        w.hasShadow=false;w.isMovable=false;w.hidesOnDeactivate=false;w.ignoresMouseEvents=true
+        w.contentView=NSHostingView(rootView:OMPTVPresentation(state:state,output:self).ignoresSafeArea())
         w.setFrame(screen.frame,display:true);w.orderFrontRegardless()
         window=w;windowOpen=true
         screenObserver=NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self,weak w] _ in
@@ -7565,7 +7569,11 @@ struct PlayerView: View {
         if !audio,state.current?.kind == .music{
             tvOutput.awaitDisplay(state:state,host:playerHostWindow,mirror:{
                 showCastPicker=false
+                // Displays Settings is normally still frontmost after pairing.
+                // Activate the player so its fullscreen presentation takes effect.
+                NSApp.activate(ignoringOtherApps:true)
                 if !musicFullscreen{toggleMusicFullscreen()}
+                else if musicFullscreenFallback{musicFullscreenSnapshot?.fillScreen(borderless:true,hideSystemChrome:true)}
             })
         }
         let pane=audio ? "com.apple.Sound-Settings.extension":"com.apple.Displays-Settings.extension"
@@ -8871,11 +8879,11 @@ struct PlayerView: View {
         guard musicFullscreenFallback else{refreshNotchInset();return}
         let request=UUID();musicFullscreenRequest=request
         let snapshot=OMPPhotoWindowSnapshot(window);musicFullscreenSnapshot=snapshot
-        snapshot.fillScreen(borderless:true)
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
         refreshNotchInset()
         DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
             guard musicFullscreen,musicFullscreenRequest==request,musicFullscreenWindow === window else{return}
-            if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true)}
+            if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true,hideSystemChrome:true)}
             refreshNotchInset()
             musicControlsIdle.mouse=NSEvent.mouseLocation
             hideMusicCursorIfNeeded()
