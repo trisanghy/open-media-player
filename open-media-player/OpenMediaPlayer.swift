@@ -4343,16 +4343,23 @@ private struct OMPAlbumArtwork:View{
     let panel:Color
     var record=false
     var spectrum:AnyView?=nil
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var sleeve:some View{
         ZStack{
             RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
             if let cover{
                 Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
+                    .id(ObjectIdentifier(cover)).transition(reduceMotion ? .identity:.opacity)
             }else{
-                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+                ZStack{
+                    Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
+                    Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+                }.transition(reduceMotion ? .identity:.opacity)
             }
-        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
+        }.animation(reduceMotion ? nil:.easeInOut(duration:0.34),value:cover.map{ObjectIdentifier($0)})
+            .frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
             .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
     }
     var body:some View{
@@ -5843,6 +5850,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                 if !m.showCard && m.smallSpectrum{
                     OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
                         .frame(width:max(100,m.size.width*0.32),height:m.compact ? 38:64)
+                         .transition(reduceMotion ? .identity:.opacity)
                 }
                 if m.showCard{
                     VStack(spacing:8){
@@ -5854,23 +5862,35 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                     }.frame(width:m.lyricWidth).frame(maxHeight:.infinity).clipped()
                         .padding(.bottom,m.lyricBottomClearance)
                         .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
+                         .transition(reduceMotion ? .identity:.opacity)
                 }
             }.padding(m.compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
+                .animation(reduceMotion ? nil:.easeInOut(duration:0.28),value:m.showCard)
+                .animation(reduceMotion ? nil:.easeInOut(duration:0.28),value:m.expandedLyrics)
         }.frame(width:m.size.width,height:m.size.height)
     }
 }
 private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     @ObservedObject var state:PlayerState
     let compact:Bool
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     @ViewBuilder var artwork:()->Artwork
     @ViewBuilder var actions:()->Actions
     var body:some View{
+        let title=state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle
+        let artist=state.artist.isEmpty ? " ":state.artist
+        let reduceMotion=systemReduceMotion || !effectsEnabled
         VStack(spacing:compact ? 6:12){
             artwork()
-            Text(state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle)
-                .font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
-                .animation(nil,value:state.trackTitle.isEmpty ? state.current?.name ?? "" : state.trackTitle)
-            Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            ZStack{
+                Text(title).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    .id(title).transition(reduceMotion ? .identity:.opacity)
+            }.animation(reduceMotion ? nil:.easeInOut(duration:0.30),value:title)
+            ZStack{
+                Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    .id(artist).transition(reduceMotion ? .identity:.opacity)
+            }.animation(reduceMotion ? nil:.easeInOut(duration:0.30),value:artist)
             actions()
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
@@ -5883,7 +5903,19 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     let fullscreen:Bool
     let accent:Color
     @ViewBuilder var empty:()->EmptyContent
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    private var presentationKey:String{
+        (state.current?.id ?? "") + "|" + (!state.lyrics.isEmpty ? "timed":!state.plainLyrics.isEmpty ? "plain":state.loadingSongInfo ? "loading":"empty")
+    }
     var body:some View{
+        ZStack{
+            lyricContent.id(presentationKey).transition(reduceMotion ? .identity:.opacity)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.34),value:presentationKey)
+    }
+    private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
             if !state.lyrics.isEmpty{
                 OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
@@ -7971,9 +8003,10 @@ struct PlayerView: View {
                 }
                 VStack(spacing:5){
                     castRouteRow(uiLanguage=="vi" ? "Đầu ra âm thanh":"Audio output",icon:"airplay.audio"){
-                        showAudioOutputs.toggle();showDisplayOutputs=false;refreshAudioOutputs()
+                        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){showAudioOutputs.toggle();showDisplayOutputs=false};refreshAudioOutputs()
                     }
                     if showAudioOutputs{
+                        VStack(spacing:5){
                         let extra=airPlayDiscovery.names.filter{name in !audioOutputs.contains{device in device.name.caseInsensitiveCompare(name) == .orderedSame}}
                         let count=audioOutputs.count+extra.count
                         if count>0{
@@ -7991,12 +8024,14 @@ struct PlayerView: View {
                             }.frame(height:CGFloat(min(count,3)*44-4))
                         }
                         airPlaySettingsButton(audio:true)
+                        }.clipped().transition(reduceMotion ? .identity:.opacity.combined(with:.offset(y:-5)))
                     }
                     castRouteRow(uiLanguage=="vi" ? "AirPlay màn hình":"AirPlay display",icon:"airplay.video"){
-                        showDisplayOutputs.toggle();showAudioOutputs=false
+                        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){showDisplayOutputs.toggle();showAudioOutputs=false}
                         if showDisplayOutputs && airPlayDiscovery.names.isEmpty && !airPlayDiscovery.scanning{airPlayDiscovery.scan()}
                     }
                     if showDisplayOutputs{
+                        VStack(spacing:5){
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
                         if !airPlayDiscovery.names.isEmpty{
                             ScrollView{
@@ -8017,16 +8052,17 @@ struct PlayerView: View {
                         if tvOutput.waitingForDisplay{
                             HStack{Text(uiLanguage=="vi" ? "Chờ kết nối TV…":"Waiting for TV…").font(.caption);Spacer();Button(uiLanguage=="vi" ? "Hủy":"Cancel"){tvOutput.cancelDisplayWait()}.font(.caption)}
                         }
+                        }.clipped().transition(reduceMotion ? .identity:.opacity.combined(with:.offset(y:-5)))
                     }
                     if state.current?.kind == .music{
-                        DisclosureGroup(uiLanguage=="vi" ? "Tùy chọn AirPlay":"AirPlay options",isExpanded:$showAirPlayDetails){
+                        DisclosureGroup(uiLanguage=="vi" ? "Tùy chọn AirPlay":"AirPlay options",isExpanded:$showAirPlayDetails.animation(reduceMotion ? nil:.easeInOut(duration:0.24))){
                             VStack(spacing:4){
                                 castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa":"Refresh artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
                                 castRouteRow((uiLanguage=="vi" ? "Kiểu ảnh: ":"Artwork: ")+(state.airPlayArtworkMode=="Original NSImage" ? (uiLanguage=="vi" ? "Gốc":"Original"):"Bitmap"),icon:"photo"){state.switchAirPlayArtworkMode()}
                                 castRouteRow(uiLanguage=="vi" ? "Sao chép chẩn đoán":"Copy diagnostics",icon:"doc.on.doc"){state.copyAirPlayDiagnostics()}
                                 Button(uiLanguage=="vi" ? "Hướng dẫn kết nối âm thanh":"Audio connection guide"){openSystemRouteChooser(audio:true,showGuide:true)}.font(.caption)
                                 Button(uiLanguage=="vi" ? "Hướng dẫn kết nối màn hình":"Display connection guide"){openSystemRouteChooser(audio:false,showGuide:true)}.font(.caption)
-                            }.padding(.top,5)
+                            }.padding(.top,5).transition(reduceMotion ? .identity:.opacity)
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                 }
