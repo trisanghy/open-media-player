@@ -16,13 +16,13 @@ enum I18n {
         return catalog.enabled.contains(saved) ? saved:"en"
     }
     static func text(_ key:String,_ args:String...)->String {
-        var value=catalog.strings[language]?[key] ?? key
+        var value=catalog.strings[language]?[key] ?? catalog.strings["en"]?[key] ?? key
         for (i,arg) in args.enumerated(){value=value.replacingOccurrences(of:"{\(i)}",with:arg)}
         return value
     }
     static func message(_ source:String)->String {
         if let direct=catalog.strings[language]?[source]{return direct}
-        let dict=catalog.strings[language] ?? [:]
+        let dict=(catalog.strings["en"] ?? [:]).merging(catalog.strings[language] ?? [:]){_,translated in translated}
         for key in dict.keys.sorted(by:{$0.count>$1.count}) {
             if key.hasSuffix(" "),source.hasPrefix(key){return (dict[key] ?? key)+source.dropFirst(key.count)}
             if key.contains("{0}") {
