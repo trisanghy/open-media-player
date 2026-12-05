@@ -1,5 +1,17 @@
 # Changelog / Nhật ký thay đổi
 
+## 0.10.0 — 2026-12-05 — release candidate / ứng viên phát hành
+
+- Video: pointer-focused zoom, rotation/pan and reversible edge paging; fullscreen/PiP, subtitle tools and TV output.
+- Music: adjacent-track artwork/metadata/lyrics prewarming, rapid Next/Previous, continuous cover/background handoff, timed lyrics typography, LRCLIB contribution validation, local AI Free analysis export.
+- Photos: Finder sibling discovery, transient filmstrip, fast arrow navigation, zoomed edge paging, slideshow background music and paired portrait presentation.
+- IPTV/HLS: source/group/channel controls, actual channel title in transport, stream switching and recovery.
+- Native TV: automatic external-display shortcut beside Cast; shared zoom/rotation/pan and music presentation; LAN receiver is a separate mode.
+- Library: persisted index/cache, local Bayesian recommendations, mixed collections, restoration and search.
+- UI: consistent outline utility icons, original filled media buttons, adjustable transport sizing, and Swift 6.4 lifecycle type-inference fixes.
+- Unified version 0.10.0 on Mac and Windows; rewritten Vietnamese/English feature documentation. Latest archived screenshots are labelled by their actual source/version, not relabelled as 0.10.0.
+- Release is not certified until both native builds, playback/UI/localization gates and distribution-license review pass. Do not infer a published tag from this entry.
+
 ## 2026-12-04 — AI lyrics recognition fallback (Lab)
 
 - Updated Vietnamese and English AI lyrics prompts on macOS and Windows to prioritize listening to the attached recording, reusing existing ASR models, self-provisioning compatible models when the AI runtime permits, vocal separation, and forced alignment before spectrum-only estimates.
