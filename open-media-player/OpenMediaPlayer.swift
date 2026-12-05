@@ -7678,12 +7678,12 @@ struct PlayerView: View {
     @AppStorage("media.transport.fullscreenHeightScale.v1") private var fullscreenTransportHeightScale=1.0
     private func transportHeightPreference(_ fullscreen:Bool)->CGFloat{
         let v=fullscreen ? fullscreenTransportHeightScale:windowTransportHeightScale
-        return CGFloat(min(1.8,max(0.9,v.isFinite ? v:1)))
+        return CGFloat(min(2.0,max(0.9,v.isFinite ? v:1)))
     }
     private func transportBaseHeight(_ fullscreen:Bool)->CGFloat{max(98,106*transportHeightPreference(fullscreen))}
     private func transportPreference(_ fullscreen:Bool)->CGFloat{
         let value=fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale
-        return CGFloat(min(3.0,max(0.7,value.isFinite ? value:1)))
+        return CGFloat(min(2.0,max(0.7,value.isFinite ? value:1)))
     }
     // SwiftUI dimensions are logical points (already adjusted for display DPI).
     // Preserve the existing automatic layout at 100%; cap enlargement only
@@ -7692,8 +7692,10 @@ struct PlayerView: View {
         let preferred=min(size.width/1280,size.height/800)
         let automatic=max(0.78,min(fullscreen ? 1.65:1.30,preferred))
         let requested=automatic*transportPreference(fullscreen)
-        let ceiling=max(automatic,min(size.width/790,size.height/310))
-        return min(requested,ceiling)
+        let widthLimit=max(0.1,size.width/790)
+        let heightBudget=max(1,min(size.height*0.42,size.height-(fullscreen ? 200:250)))
+        let heightLimit=heightBudget/(transportBaseHeight(fullscreen)+(fullscreen ? 16:0))
+        return max(0.1,min(requested,min(widthLimit,heightLimit)))
     }
     // Video and photo fullscreen toolbars have independent native layout,
     // so scale their symbols and click targets rather than the entire overlay.
@@ -9347,7 +9349,6 @@ struct PlayerView: View {
     }
     private func playingPanel(video:Bool)->some View {
         GeometryReader{geo in
-            let compact=geo.size.height<310
             let showCard=showLyrics && !video
             // Windowed presets remain compact under lyrics. Fullscreen linear
             // presets are an independent background layer, not a layout row.
@@ -9358,15 +9359,18 @@ struct PlayerView: View {
             let heightRatio:CGFloat=dramatic ? 0.29:0.16
             let visualHeight:CGFloat=geo.size.height*heightRatio
             let controlScale=transportScale(geo.size,fullscreen:musicFullscreen)
-            let reserve:CGFloat=wide ? min((transportBaseHeight(true)+16)*controlScale,geo.size.height*0.38):0
-            let spectrumBottom:CGFloat=musicControlsVisible ? reserve:0
-            // Extend the lyrics into the upper, translucent part of the spectrum.
-            // Reserve only the visible wave band, not the entire oversized canvas.
+            // Match the overlay's actual height, including its bottom padding.
+            // Keep the artwork/actions above it even while the toolbar animates.
+            let musicInset:CGFloat=musicFullscreen && !video ? (transportBaseHeight(true)+16)*controlScale+8:0
+            let spectrumBottom:CGFloat=wide && musicControlsVisible ? musicInset:0
             let lyricWaveBand:CGFloat=wide ? geo.size.height*0.18:0
-            let spectrumEnvelope:CGFloat=wide ? lyricWaveBand+spectrumBottom+8:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? (wide ? spectrumEnvelope:(musicControlsVisible ? (transportBaseHeight(true)+28)*controlScale:16)):0
-            let usableHeight=max(100,geo.size.height-(musicFullscreen ? (transportBaseHeight(true)-11)*controlScale:0))
-            let artSize=max(70,min(musicFullscreen ? 620:320,min(usableHeight*(compact ? 0.37:0.56),geo.size.width*(showCard ? 0.34:0.52))))
+            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? max(musicInset,lyricWaveBand+spectrumBottom):0
+            let usableHeight=max(1,geo.size.height-musicInset)
+            let compact=usableHeight<310
+            let artworkColumnWidth=max(1,geo.size.width-(showCard ? max(220,geo.size.width*(expandedLyrics ? 0.60:0.46))+16:0)-36)
+            let actionScale=max(0.3,min(controlScale,min(artworkColumnWidth/200,usableHeight/160)))
+            let textAndActions:CGFloat=(compact ? 68:100)+40*actionScale+(compact ? 18:36)
+            let artSize=max(24,min(musicFullscreen ? 620:320,min(max(24,usableHeight-textAndActions-(compact ? 16:36)),min(usableHeight*(compact ? 0.37:0.56),artworkColumnWidth*0.86))))
             ZStack(alignment:.bottom){
             if wide{
                 OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate)
@@ -9388,8 +9392,8 @@ struct PlayerView: View {
                     Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     if video {HStack{Button(I18n.text("Subtitles")){showSubtitles=true};Button(I18n.text("Import subtitles"),action:pickSubtitleFile)}}else{
                         trackActions
-                            .scaleEffect(controlScale)
-                            .frame(height:40*controlScale)
+                            .scaleEffect(actionScale)
+                            .frame(height:40*actionScale)
                             .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
                             .allowsHitTesting(!musicFullscreen || musicControlsVisible)
                             .accessibilityHidden(musicFullscreen && !musicControlsVisible)
@@ -9406,6 +9410,7 @@ struct PlayerView: View {
                             .allowsHitTesting(showingTrackList)
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+                    .padding(.bottom,musicInset)
                     .animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
                 if !showCard && smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(width:max(100,geo.size.width*0.32),height:compact ? 38:64)}
                 if showCard {
@@ -9934,7 +9939,7 @@ struct PlayerView: View {
         // in both columns. Divide remaining space into three equal gaps:
         // above, between, and below. Centering the stack supplies the outer two.
         let rowGap=max(0,(innerHeight-80)/3)
-        let navigationDrop=min(5,max(0,rowGap*0.5))
+        let navigationDrop=min(10,max(0,rowGap*0.82))
         let titleGap=4+min(4,max(0,height-106)*0.05)
         return HStack(spacing:12){
             HStack(spacing:9){
@@ -10113,14 +10118,15 @@ struct PlayerView: View {
             control().frame(maxWidth:205,alignment:.trailing)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
     }
-    private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double>=0.7...3.0)->some View{
-        VStack(alignment:.leading,spacing:7){
+    private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double> = 0.7...2.0)->some View{
+        let bounded=Binding<Double>(get:{let v=value.wrappedValue;return min(range.upperBound,max(range.lowerBound,v.isFinite ? v:1))},set:{value.wrappedValue=min(range.upperBound,max(range.lowerBound,$0))})
+        return VStack(alignment:.leading,spacing:7){
             HStack{
                 Text(I18n.text(label)).font(.system(size:13,weight:.medium))
                 Spacer()
-                Text(String(Int(value.wrappedValue*100))+"%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(String(Int((bounded.wrappedValue*100).rounded()))+"%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Slider(value:value,in:range,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
+            Slider(value:bounded,in:range,step:0.05).tint(accent).accessibilityLabel(I18n.text(label))
         }
     }
     private var transportSizeSettings:some View{
@@ -10132,10 +10138,10 @@ struct PlayerView: View {
                     .buttonStyle(.borderless)
             }
             transportSizeSetting("Windowed player buttons",value:$windowTransportButtonScale)
-            transportSizeSetting("Windowed control bar height",value:$windowTransportHeightScale,range:0.9...1.8)
+            transportSizeSetting("Windowed control bar height",value:$windowTransportHeightScale,range:0.9...2.0)
             Divider()
             transportSizeSetting("Fullscreen player buttons",value:$fullscreenTransportButtonScale)
-            transportSizeSetting("Fullscreen control bar height",value:$fullscreenTransportHeightScale,range:0.9...1.8)
+            transportSizeSetting("Fullscreen control bar height",value:$fullscreenTransportHeightScale,range:0.9...2.0)
             Text(I18n.text("Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
@@ -10593,7 +10599,7 @@ struct PlayerView: View {
             let safeTop=avoidNotch ? min(notchTop,viewport.size.height):0
             let height=max(0,viewport.size.height-safeTop)
             let headerHeight:CGFloat=contentFullscreen ? 0:56
-            let controlScale=transportScale(viewport.size,fullscreen:false)
+            let controlScale=transportScale(CGSize(width:width,height:height),fullscreen:false)
             let transportHeight:CGFloat=contentFullscreen ? 0:transportBaseHeight(false)*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
             VStack(spacing:0) {
