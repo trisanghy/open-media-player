@@ -5,6 +5,7 @@ import VLCKit
 import UniformTypeIdentifiers
 import AVFoundation
 import MediaPlayer
+import CoreAudio
 import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
@@ -3278,6 +3279,7 @@ final class PlayerState: ObservableObject {
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.update(self)}
     }
     func refreshAirPlayArtwork(){systemControls.refreshNowPlaying(self)}
+    func copyAirPlayDiagnostics(){NSPasteboard.general.clearContents();NSPasteboard.general.setString(systemControls.airPlayReport(self),forType:.string)}
     func select(_ item: MediaEntry,context:[MediaEntry]? = nil,mixed:Bool=false) {
         if !externalFolderEntries.contains(where:{$0.id==item.id}){clearExternalFolder()}
         if item.kind == .playlists && item.url.isFileURL { add([item.url]); return }
@@ -3899,6 +3901,66 @@ final class PlayerSystemControls: NSObject {
     private var publishedArtworkTrack=""
     private var publishedArtworkIdentity:ObjectIdentifier?
     private var publishedArtworkRevision = -1
+    private var lastNowPlayingUptime=0.0
+    private var lastRouteCheck = -10.0
+    private var outputDevice:AudioDeviceID=0
+    private var outputTransport:UInt32=0
+    private var routeGeneration=UUID()
+    private var artworkRequests=OMPArtworkRequestStats()
+    private var metadataPublishes=0
+    private var lastArtworkSourceSize=""
+    private final class OMPArtworkRequestStats{
+        private let lock=NSLock()
+        private var count=0
+        private var size=""
+        func record(_ requested:CGSize){lock.lock();count+=1;size="\(Int(min(10000,max(0,requested.width.isFinite ? requested.width:0))))x\(Int(min(10000,max(0,requested.height.isFinite ? requested.height:0))))";lock.unlock()}
+        func report()->String{lock.lock();defer{lock.unlock()};return "requests=\(count) lastRequested=\(size)"}
+    }
+    private static func outputRoute()->(AudioDeviceID,UInt32){
+        var device:AudioDeviceID=0
+        var size=UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address=AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultOutputDevice,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&device)==noErr,device != 0 else{return (0,0)}
+        var transport:UInt32=0;size=UInt32(MemoryLayout<UInt32>.size)
+        address.mSelector=kAudioDevicePropertyTransportType
+        _=AudioObjectGetPropertyData(device,&address,0,nil,&size,&transport)
+        return (device,transport)
+    }
+    private func checkOutputRoute(_ state:PlayerState){
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-lastRouteCheck>=0.8 else{return}
+        lastRouteCheck=now
+        let route=Self.outputRoute()
+        guard route.0 != outputDevice || route.1 != outputTransport else{return}
+        outputDevice=route.0;outputTransport=route.1
+        state.debugEvent("Audio output changed device=\(route.0) transport=\(route.1)")
+        scheduleRouteRefresh(state)
+    }
+    private func scheduleRouteRefresh(_ state:PlayerState){
+        let generation=UUID();routeGeneration=generation
+        updateNowPlaying(state,force:true)
+        for delay in [0.8,2.5,5.0]{
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self,weak state] in
+                guard let self,let state,self.routeGeneration==generation else{return}
+                self.updateNowPlaying(state,force:true)
+            }
+        }
+    }
+    func airPlayReport(_ state:PlayerState)->String{
+        let route=Self.outputRoute(),info=MPNowPlayingInfoCenter.default()
+        let keys=info.nowPlayingInfo ?? [:]
+        return [
+            "Open Media Player – AirPlay metadata diagnostics",
+            "Source: \(Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") ?? "?")",
+            "OS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Default audio device=\(route.0) transport=\(route.1) AirPlay=\(route.1==kAudioDeviceTransportTypeAirPlay)",
+            "Playback engine=libVLC playing=\(state.playing) state=\(state.player.state)",
+            "Cover available=\(state.cover != nil) sourcePixels=\(lastArtworkSourceSize) normalizedArtwork=\(publishedArtwork != nil)",
+            "Now Playing readback: title=\(keys[MPMediaItemPropertyTitle] != nil) artist=\(keys[MPMediaItemPropertyArtist] != nil) artwork=\(keys[MPMediaItemPropertyArtwork] != nil) playbackState=\(info.playbackState.rawValue)",
+            "Metadata publications=\(metadataPublishes) "+artworkRequests.report(),
+            "No receiver acknowledgement is available through this API."
+        ].joined(separator:"\n")
+    }
     func bind(_ state:PlayerState){self.state=state;bindMediaCommands()}
 
     // macOS Touch Bar / Control Center / media keys use the same public
@@ -3942,7 +4004,7 @@ final class PlayerSystemControls: NSObject {
     }
     // AirPlay receivers may request a raster at a different size and on a
     // background thread. Never return a lazy NSImage or a mutable view image.
-    private static func receiverArtwork(_ image:NSImage)->MPMediaItemArtwork?{
+    private static func receiverArtwork(_ image:NSImage,stats:OMPArtworkRequestStats)->MPMediaItemArtwork?{
         var rect=CGRect(origin:.zero,size:image.size)
         guard let source=image.cgImage(forProposedRect:&rect,context:nil,hints:nil),source.width>0,source.height>0 else{return nil}
         let size=512
@@ -3953,15 +4015,29 @@ final class PlayerSystemControls: NSObject {
         let w=CGFloat(source.width)*scale,h=CGFloat(source.height)*scale
         context.draw(source,in:CGRect(x:(CGFloat(size)-w)/2,y:(CGFloat(size)-h)/2,width:w,height:h))
         guard let raster=context.makeImage() else{return nil}
+        // Encode an opaque, standard sRGB JPEG; do not rely on NSImage's
+        // lazy representations or a logical size that differs from pixels.
+        let jpeg=NSMutableData()
+        guard let destination=CGImageDestinationCreateWithData(jpeg,"public.jpeg" as CFString,1,nil) else{return nil}
+        CGImageDestinationAddImage(destination,raster,[kCGImageDestinationLossyCompressionQuality:0.92] as CFDictionary)
+        guard CGImageDestinationFinalize(destination),let source=CGImageSourceCreateWithData(jpeg as CFData,nil),let normalized=CGImageSourceCreateImageAtIndex(source,0,nil) else{return nil}
         return MPMediaItemArtwork(boundsSize:CGSize(width:size,height:size)){requested in
-            let width=requested.width.isFinite ? max(1,min(1024,requested.width)):512
-            let height=requested.height.isFinite ? max(1,min(1024,requested.height)):512
-            return NSImage(cgImage:raster,size:NSSize(width:width,height:height))
+            stats.record(requested)
+            let width=requested.width.isFinite && requested.width>0 ? Int(min(1024,max(1,requested.width.rounded()))):size
+            let height=requested.height.isFinite && requested.height>0 ? Int(min(1024,max(1,requested.height.rounded()))):size
+            guard let resized=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return NSImage(cgImage:normalized,size:NSSize(width:size,height:size))}
+            resized.setFillColor(CGColor(gray:0.08,alpha:1));resized.fill(CGRect(x:0,y:0,width:width,height:height))
+            let side=CGFloat(min(width,height))
+            resized.interpolationQuality = .high
+            resized.draw(normalized,in:CGRect(x:(CGFloat(width)-side)/2,y:(CGFloat(height)-side)/2,width:side,height:side))
+            guard let pixels=resized.makeImage() else{return NSImage(cgImage:normalized,size:NSSize(width:size,height:size))}
+            return NSImage(cgImage:pixels,size:NSSize(width:width,height:height))
         }
     }
     func refreshNowPlaying(_ state:PlayerState){
         nowPlayingKey="";publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
-        updateNowPlaying(state,force:true)
+        publishedArtwork=nil;artworkRequests=OMPArtworkRequestStats()
+        scheduleRouteRefresh(state)
     }
     private func updateNowPlaying(_ state:PlayerState,force:Bool=false){
         let photos=state.current?.kind == .photos
@@ -3988,12 +4064,20 @@ final class PlayerSystemControls: NSObject {
         let artworkChanged=trackChanged || publishedArtworkIdentity != identity || publishedArtworkRevision != revision || (publishedArtwork==nil && image != nil)
         if artworkChanged{
             if trackChanged{publishedArtwork=nil}
-            if let image,let artwork=Self.receiverArtwork(image){publishedArtwork=artwork}
+            if let image{
+                var bounds=CGRect(origin:.zero,size:image.size)
+                if let pixels=image.cgImage(forProposedRect:&bounds,context:nil,hints:nil){lastArtworkSourceSize="\(pixels.width)x\(pixels.height)"}
+                if let artwork=Self.receiverArtwork(image,stats:artworkRequests){publishedArtwork=artwork}
+            }else if trackChanged{lastArtworkSourceSize=""}
             publishedArtworkTrack=item.id;publishedArtworkIdentity=identity;publishedArtworkRevision=revision
         }
         let key="\(item.id)|\(title)|\(artist)|\(revision)|\(length)"
         let changed=key != nowPlayingKey
-        guard force || changed || artworkChanged || rate != lastNowPlayingRate || abs(time-lastNowPlayingTime)>0.85 else{return}
+        let uptime=ProcessInfo.processInfo.systemUptime
+        let expected=lastNowPlayingTime+max(0,uptime-lastNowPlayingUptime)*max(0,lastNowPlayingRate)
+        // Now Playing extrapolates elapsed time itself. Re-publish for a
+        // real seek, rate/metadata change or a new route, not every second.
+        guard force || changed || artworkChanged || rate != lastNowPlayingRate || abs(time-expected)>2.0 else{return}
         // Publish the full snapshot every time. The receiver must not depend on
         // the system preserving artwork from an earlier nowPlayingInfo read.
         var data:[String:Any]=[:]
@@ -4007,7 +4091,9 @@ final class PlayerSystemControls: NSObject {
         if let artwork=publishedArtwork{data[MPMediaItemPropertyArtwork]=artwork}
         info.nowPlayingInfo=data
         info.playbackState=rate>0 ? .playing:.paused
-        nowPlayingKey=key;lastNowPlayingTime=time;lastNowPlayingRate=rate
+        metadataPublishes+=1
+        if force || changed || artworkChanged{state.debugEvent("AirPlay metadata publish artwork=\(publishedArtwork != nil) route=\(outputTransport)")}
+        nowPlayingKey=key;lastNowPlayingTime=time;lastNowPlayingRate=rate;lastNowPlayingUptime=uptime
     }
 
     private var animated:Bool{state?.effectsEnabled != false && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
@@ -4099,6 +4185,7 @@ final class PlayerSystemControls: NSObject {
         else{fade([center],to:0,duration:0.14,completion:restore)}
     }
     func update(_ state:PlayerState){
+        checkOutputRoute(state)
         updateNowPlaying(state)
         let photoMode=state.current?.kind == .photos
         let active=state.current != nil && (!photoMode || state.photoMusic != nil)
@@ -7165,6 +7252,7 @@ struct PlayerView: View {
                     castRouteRow(I18n.text("AirPlay screen mirroring"),icon:"airplay.video"){openAirPlaySettings(audio:false)}
                     if state.current?.kind == .music{
                         castRouteRow(uiLanguage=="vi" ? "Làm mới ảnh bìa AirPlay":"Refresh AirPlay artwork",icon:"arrow.clockwise"){state.refreshAirPlayArtwork()}
+                        castRouteRow(uiLanguage=="vi" ? "Sao chép chẩn đoán AirPlay":"Copy AirPlay diagnostics",icon:"doc.on.doc"){state.copyAirPlayDiagnostics()}
                     }
                 }
                 Text(I18n.text("Choose AirPlay in macOS Sound or Displays. System routing, not direct media Cast.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
