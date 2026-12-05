@@ -9,7 +9,7 @@
 - Native TV: automatic external-display shortcut beside Cast; shared zoom/rotation/pan and music presentation; LAN receiver is a separate mode.
 - Library: persisted index/cache, local Bayesian recommendations, mixed collections, restoration and search.
 - UI: consistent outline utility icons, original filled media buttons, adjustable transport sizing, and Swift 6.4 lifecycle type-inference fixes.
-- Unified version 0.10.0 on Mac and Windows; rewritten Vietnamese/English feature documentation. Latest archived screenshots are labelled by their actual source/version, not relabelled as 0.10.0.
+- Unified version 0.10.0 on Mac and Windows; rewritten eight localized READMEs (Vietnamese/English detailed guides, six translated feature summaries). Added six selectable Beta UI translations: Simplified Chinese, Japanese, Korean, Russian, Spanish and French, with English fallback; full English/Vietnamese catalog validation retained. Latest archived screenshots are labelled by their actual source/version, not relabelled as 0.10.0.
 - Release is not certified until both native builds, playback/UI/localization gates and distribution-license review pass. Do not infer a published tag from this entry.
 
 ## 2026-12-04 — AI lyrics recognition fallback (Lab)
