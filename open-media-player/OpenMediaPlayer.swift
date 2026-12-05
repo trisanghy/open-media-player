@@ -2639,6 +2639,9 @@ final class PlayerState: ObservableObject {
     var videoHost:OMPVideoHost?
     weak var mainVideoContainer:OMPVideoContainer?
     var videoHostInPiP=false
+    @Published fileprivate var videoHostOnTV=false
+    fileprivate var videoHostAway:Bool{videoHostInPiP || videoHostOnTV}
+    fileprivate weak var tvVideoContainer:OMPVideoContainer?
     private var videoSurfaceGeneration=UUID()
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
@@ -3759,7 +3762,7 @@ final class PlayerState: ObservableObject {
                 return
             }
             if pendingVideo{
-                if let host=videoHost,let container=mainVideoContainer,!videoHostInPiP{
+                if let host=videoHost,let container=mainVideoContainer,!videoHostAway{
                     container.restoreHost();reconnectVideoSurface(host)
                 }
                 if pendingVideo,let since=videoPendingSince,Date().timeIntervalSince(since)>2{recoverLocalVideo(item)}
@@ -4566,7 +4569,7 @@ struct NativeVideo: NSViewRepresentable {
     func makeNSView(context:Context)->OMPVideoContainer {
         let host=state.videoHost ?? OMPVideoHost(frames:state.frameOutput)
         state.videoHost=host
-        let container=OMPVideoContainer(host:host,attach:!state.videoHostInPiP)
+        let container=OMPVideoContainer(host:host,attach:!state.videoHostAway)
         state.mainVideoContainer=container
         state.nativeDrawable=host.native
         let coordinator=context.coordinator
@@ -4586,16 +4589,16 @@ struct NativeVideo: NSViewRepresentable {
     }
     func updateNSView(_ container:OMPVideoContainer,context:Context) {
         context.coordinator.provider=menuProvider
-        guard state.mainVideoContainer === container else{return}
+        guard state.mainVideoContainer === container,!state.videoHostOnTV else{return}
         let host=container.host
-        if !state.videoHostInPiP{container.restoreHost()}
+        if !state.videoHostAway{container.restoreHost()}
         host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput;host.applySizingIfNeeded()
         host.native.isHidden=state.useFrameOutput
         host.frames.isHidden = !state.useFrameOutput
-        if !state.videoHostInPiP{host.setViewportTransform(viewport)}
+        if !state.videoHostAway{host.setViewportTransform(viewport)}
         DispatchQueue.main.async{[weak host,weak container] in
-            guard let host,let container,state.videoHost === host,state.mainVideoContainer === container else{return}
-            if !state.videoHostInPiP{container.restoreHost()}
+            guard let host,let container,state.videoHost === host,state.mainVideoContainer === container,!state.videoHostOnTV else{return}
+            if !state.videoHostAway{container.restoreHost()}
             state.reconnectVideoSurface(host)
         }
     }
@@ -4655,7 +4658,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private weak var controls:NSView?
     var active:Bool{panel != nil}
     func open(state:PlayerState,window:NSWindow?,onClose:@escaping()->Void)->Bool{
-        guard panel==nil,!closing,!state.videoHostInPiP,let host=state.videoHost,let parent=host.superview,
+        guard panel==nil,!closing,!state.videoHostAway,let host=state.videoHost,let parent=host.superview,
               let main=host.window,!(main is NSPanel),window==nil || window === main,
               let screen=main.screen ?? NSScreen.main else{return false}
         self.parent=parent;self.host=host;self.onClose=onClose
@@ -4726,7 +4729,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         owner?.debugEvent("PiP close returnToMain="+String(returnToMain))
         owner?.videoHostInPiP=false
         callback?()
-        if let video{
+        if let video,owner?.videoHostOnTV != true{
             if let container=owner?.mainVideoContainer{container.restoreHost()}
             else if let originalParent{
                 video.removeFromSuperview();video.translatesAutoresizingMaskIntoConstraints=true
@@ -4741,7 +4744,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         DispatchQueue.main.async{[weak self,weak owner,weak video,weak originalMain] in
             guard let self else{return}
             defer{self.closing=false}
-            guard let owner,!owner.videoHostInPiP else{return}
+            guard let owner,!owner.videoHostAway else{return}
             if let video,owner.videoHost === video{
                 owner.mainVideoContainer?.restoreHost()
                 owner.reconnectVideoSurface(video,afterWindowMove:true)
@@ -5880,6 +5883,56 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
         }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 }
+// The TV uses the existing VLC drawable. Never create a second decoder or
+// attach the same NSView to both windows at once.
+private struct OMPTVNativeVideo:NSViewRepresentable{
+    @ObservedObject var state:PlayerState
+    let sizingMode:String
+    final class Coordinator{
+        weak var state:PlayerState?
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPVideoContainer{
+        let host=state.videoHost ?? OMPVideoHost(frames:state.frameOutput)
+        state.videoHost=host;state.nativeDrawable=host.native
+        let container=OMPVideoContainer(host:host,attach:false)
+        context.coordinator.state=state
+        // SwiftUI is currently constructing a view: publish ownership afterwards.
+        DispatchQueue.main.async{[weak container,weak state] in
+            guard let state,let container,container.window != nil else{return}
+            state.tvVideoContainer=container;state.videoHostOnTV=true
+            container.restoreHost()
+            state.reconnectVideoSurface(container.host,afterWindowMove:true)
+        }
+        return container
+    }
+    func updateNSView(_ container:OMPVideoContainer,context:Context){
+        DispatchQueue.main.async{[weak container,weak state] in
+            guard let state,let container,container.window != nil,!state.videoHostInPiP,
+                  state.current?.kind == .video || state.current?.kind == .streams else{return}
+            let changed=state.tvVideoContainer !== container || container.host.superview !== container
+            if state.tvVideoContainer !== container{state.tvVideoContainer=container}
+            if !state.videoHostOnTV{state.videoHostOnTV=true}
+            if changed{container.restoreHost()}
+            let host=container.host
+            host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput
+            host.native.isHidden=state.useFrameOutput;host.frames.isHidden = !state.useFrameOutput
+            host.setViewportTransform(OMPViewportTransform());host.applySizingIfNeeded()
+            state.reconnectVideoSurface(host,afterWindowMove:changed)
+        }
+    }
+    static func dismantleNSView(_ container:OMPVideoContainer,coordinator:Coordinator){
+        guard let state=coordinator.state else{return}
+        DispatchQueue.main.async{[weak state,weak container] in
+            guard let state,let container,state.tvVideoContainer === container else{return}
+            state.tvVideoContainer=nil;state.videoHostOnTV=false
+            if let main=state.mainVideoContainer{
+                main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)
+            }else{container.host.removeFromSuperview()}
+        }
+    }
+}
+
 /* Passive TV presentation. Same fullscreen content as Mac, with only a timeline. */
 private struct OMPTVPresentation:View{
     @ObservedObject var state:PlayerState
@@ -5900,6 +5953,7 @@ private struct OMPTVPresentation:View{
     @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
     @AppStorage("media.transport.fullscreenButtonScale.v1") private var buttonScale=1.0
     @AppStorage("media.transport.fullscreenHeightScale.v1") private var heightScale=1.0
+    @AppStorage("media.videoSizing") private var videoSizing="fit"
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var typography:OMPLyricTypography{
         OMPLyricTypography(size:min(100,max(12,fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:lyricFontSize)),spacing:min(50,max(0,fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
@@ -5911,8 +5965,9 @@ private struct OMPTVPresentation:View{
             let scale=OMPMusicLayoutMetrics.transportScale(geo.size,fullscreen:true,buttonPreference:buttonScale,baseHeight:base)
             let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:true,showCard:showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:spectrumEnabled,spectrumStyle:spectrumStyle,controlsVisible:false,controlScale:scale,transportBase:base)
             ZStack{
-                OMPCoverBackdrop(cover:state.current?.kind == .music ? state.cover:nil,songID:state.current?.id,reduceMotion:reduceMotion)
+                Color.black
                 if state.current?.kind == .music{
+                    OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
                     OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(state:state,compact:m.compact){
                             OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil)
@@ -5939,6 +5994,17 @@ private struct OMPTVPresentation:View{
                         }.frame(height:4).padding(.horizontal,18).padding(.bottom,12)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
+                }else if state.current?.kind == .photos{
+                    if let photo=state.photo{
+                        if state.slideshowRunning,let companion=state.slideshowCompanion{
+                            HStack(spacing:8){
+                                Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.trailing)
+                                Image(nsImage:companion).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+                            }
+                        }else{Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                    }
+                }else if state.current?.kind == .video || state.current?.kind == .streams{
+                    if !state.casting{OMPTVNativeVideo(state:state,sizingMode:videoSizing).frame(maxWidth:.infinity,maxHeight:.infinity)}
                 }else{Text("Open Media Player").font(.system(size:36,weight:.semibold))}
             }.preferredColorScheme(.dark)
         }
@@ -6161,24 +6227,26 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             let peers=Self.mirrorPeers()
             if !peers.isEmpty,peers != mirrors,let hostID,peers.contains(hostID){
                 self.cancelDisplayWait()
-                if state.current?.kind == .music{mirror()}
+                if state.current != nil{mirror()}
                 return
             }
             let added=NSScreen.screens.filter{screen in
                 guard let id=Self.displayID(screen) else{return false}
                 return !before.contains(id) && id != hostID && !peers.contains(id)
             }
-            if added.count==1,let screen=added.first,state.current?.kind == .music{
+            if added.count==1,let screen=added.first,state.current != nil{
                 self.cancelDisplayWait();self.openDisplay(state:state,screen:screen)
             }
         }
         let timeout=DispatchWorkItem{[weak self] in self?.cancelDisplayWait()}
         connectTimeout=timeout;DispatchQueue.main.asyncAfter(deadline:.now()+90,execute:timeout)
     }
+    private weak var displayState:PlayerState?
     private var spectrumTask:Task<Void,Never>?
     private var levels=[Double](repeating:0,count:64)
     func openDisplay(state:PlayerState,screen:NSScreen){
         closeDisplay()
+        displayState=state
         let w=NSWindow(contentRect:screen.frame,styleMask:[.borderless],backing:.buffered,defer:false,screen:screen)
         w.isReleasedWhenClosed=false;w.delegate=self;w.backgroundColor = .black
         // The external display has its own macOS menu bar. Cover it without
@@ -6202,6 +6270,12 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         if let screenObserver{NotificationCenter.default.removeObserver(screenObserver)}
         screenObserver=nil
         let old=window;window=nil;windowOpen=false
+        if let state=displayState,state.videoHostOnTV{
+            state.tvVideoContainer=nil;state.videoHostOnTV=false
+            if let main=state.mainVideoContainer{main.restoreHost();state.reconnectVideoSurface(main.host,afterWindowMove:true)}
+            else{state.videoHost?.removeFromSuperview()}
+        }
+        displayState=nil
         old?.delegate=nil;old?.contentView=nil;old?.close()
     }
     func windowWillClose(_ notification:Notification){closeDisplay()}
@@ -7731,14 +7805,18 @@ struct PlayerView: View {
     }
     private func openAirPlaySettings(audio:Bool){
         showCastPicker=false
-        if !audio,state.current?.kind == .music{
+        if !audio,state.current != nil{
+            if pipActive{pipController.close()}
             tvOutput.awaitDisplay(state:state,host:playerHostWindow,mirror:{
                 showCastPicker=false
                 // Displays Settings is normally still frontmost after pairing.
                 // Activate the player so its fullscreen presentation takes effect.
                 NSApp.activate(ignoringOtherApps:true)
-                if !musicFullscreen{toggleMusicFullscreen()}
-                else if musicFullscreenFallback{musicFullscreenSnapshot?.fillScreen(borderless:true,hideSystemChrome:true)}
+                if !contentFullscreen{
+                    if isVideo{toggleVideoFullscreen()}
+                    else if state.current?.kind == .photos{enterPhotoFullscreen()}
+                    else if state.current?.kind == .music{toggleMusicFullscreen()}
+                }else if musicFullscreenFallback{musicFullscreenSnapshot?.fillScreen(borderless:true,hideSystemChrome:true)}
             })
         }
         let pane=audio ? "com.apple.Sound-Settings.extension":"com.apple.Displays-Settings.extension"
@@ -7890,7 +7968,7 @@ struct PlayerView: View {
                                     ForEach(airPlayDiscovery.names,id:\.self){name in
                                         let connected=screens.first{screen in screen.localizedName.caseInsensitiveCompare(name) == .orderedSame}
                                         castRouteRow(name,icon:"tv",selected:connected != nil){
-                                            if let connected,state.current?.kind == .music{tvOutput.openDisplay(state:state,screen:connected);showCastPicker=false}
+                                            if let connected,state.current != nil{if pipActive{pipController.close()};tvOutput.openDisplay(state:state,screen:connected);showCastPicker=false}
                                             else{openSystemRouteChooser(audio:false)}
                                         }.frame(height:40)
                                     }
@@ -7916,15 +7994,15 @@ struct PlayerView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if state.current?.kind == .music || tvOutput.windowOpen || !tvOutput.code.isEmpty || !tvOutput.address.isEmpty{
+                if state.current != nil || tvOutput.windowOpen || !tvOutput.code.isEmpty || !tvOutput.address.isEmpty{
                     Divider()
-                    Text(uiLanguage=="vi" ? "Lời bài hát trên TV":"Lyrics on TV").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
+                    Text(uiLanguage=="vi" ? "Trình phát trên TV":"Player on TV").font(.system(size:12,weight:.semibold)).foregroundStyle(.secondary)
                     if tvOutput.windowOpen{
                         castRouteRow(uiLanguage=="vi" ? "Tắt màn hình TV":"Close TV display",icon:"tv.slash"){tvOutput.closeDisplay()}
                     }else{
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
                         ForEach(screens,id:\.self){screen in
-                            castRouteRow((uiLanguage=="vi" ? "Hiện lời trên ":"Show lyrics on ")+screen.localizedName,icon:"tv"){tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
+                            castRouteRow((uiLanguage=="vi" ? "Phát trên ":"Play on ")+screen.localizedName,icon:"tv"){if pipActive{pipController.close()};tvOutput.openDisplay(state:state,screen:screen);showCastPicker=false}
                         }
                     }
                     if tvOutput.address.isEmpty && tvOutput.code.isEmpty{
@@ -7997,7 +8075,7 @@ struct PlayerView: View {
     @OMPState private var pipAutomatic=false
     @OMPState private var pipClosedAt=Date.distantPast
     private func enterPiP(automatic:Bool=false){
-        guard isVideo,!state.casting,!pipActive,!pipController.active,!state.videoHostInPiP,!contentFullscreen,state.videoHost?.window != nil else{return}
+        guard isVideo,!state.casting,!pipActive,!pipController.active,!state.videoHostAway,!contentFullscreen,state.videoHost?.window != nil else{return}
         cancelMediaSwipe()
         state.videoHost?.setViewportTransform(OMPViewportTransform())
         let started=pipController.open(state:state,window:playerHostWindow,onClose:{
@@ -8044,7 +8122,7 @@ struct PlayerView: View {
         let request=UUID();videoFullscreenRequest=request
         let snapshot=OMPPhotoWindowSnapshot(window);videoFullscreenSnapshot=snapshot
         videoFullscreenFallback=true
-        snapshot.fillScreen(borderless:true)
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
         refreshNotchInset()
         NSCursor.setHiddenUntilMouseMoves(true)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
@@ -8052,7 +8130,7 @@ struct PlayerView: View {
             if let screen=window.screen,
                abs(window.frame.width-screen.frame.width)>1 || abs(window.frame.height-screen.frame.height)>1 ||
                abs(window.frame.minX-screen.frame.minX)>1 || abs(window.frame.minY-screen.frame.minY)>1{
-                snapshot.fillScreen(borderless:true)
+                snapshot.fillScreen(borderless:true,hideSystemChrome:true)
             }
             refreshNotchInset()
             if let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}
@@ -8470,6 +8548,12 @@ struct PlayerView: View {
                             }.foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black)
                         }else if state.videoStartupFailed{
                             Button(I18n.text("Play")){state.toggle()}.buttonStyle(.borderedProminent).tint(accent)
+                        }else if state.videoHostOnTV{
+                            VStack(spacing:12){
+                                Image(systemName:"tv").font(.largeTitle)
+                                Text(uiLanguage=="vi" ? "Đang phát trên TV":"Playing on TV")
+                                Button(uiLanguage=="vi" ? "Trở về Mac":"Return to Mac"){tvOutput.closeDisplay()}.buttonStyle(.borderedProminent)
+                            }.foregroundStyle(.white)
                         }else if pipActive{
                             VStack(spacing:12){
                                 Image(systemName:"pip").font(.largeTitle)
@@ -8996,6 +9080,54 @@ struct PlayerView: View {
     private var anyFullscreen:Bool{contentFullscreen || nativeWindowFullscreen}
     // One entry point for the transport button and the F key. Library pages
     // retain their layout; the dedicated player modes retain their overlays.
+    // Transfer the original window snapshot rather than restoring and re-entering
+    // fullscreen. This keeps the same physical screen and original exit frame.
+    private func preserveFullscreenForCurrentMedia(){
+        guard contentFullscreen else{return}
+        let kind=state.current?.kind
+        if (musicFullscreen && kind == .music) || (photoFullscreen && kind == .photos) || (videoFullscreen && isVideo){return}
+        guard kind != nil else{
+            if musicFullscreen{leaveMusicFullscreen()}
+            else if photoFullscreen{leavePhotoFullscreen()}
+            else if videoFullscreen{leaveVideoFullscreen()}
+            return
+        }
+        guard let window=musicFullscreenWindow ?? photoFullscreenWindow ?? videoFullscreenWindow ?? playerHostWindow else{return}
+        let snapshot=musicFullscreenSnapshot ?? photoWindowSnapshot ?? videoFullscreenSnapshot
+        let native=window.styleMask.contains(.fullScreen)
+        if musicFullscreen{resetMusicFullscreenState()}
+        if photoFullscreen{
+            photoFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenRequest=UUID()
+            photoControlsVisible=false;photoControlsHover=false
+            ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
+        }
+        if videoFullscreen{
+            videoFullscreen=false;fullscreenHover=false;videoFullscreenRequest=UUID()
+            ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
+            showVideoSizing=false;showTransportCC=false
+        }
+        expandedPlayer=true
+        let carried=native ? nil:(snapshot ?? OMPPhotoWindowSnapshot(window))
+        if kind == .music{
+            seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window
+            musicFullscreenSnapshot=carried;musicFullscreenFallback = !native;musicControlsVisible=false
+            showingTrackList=false;musicControlsIdle.mouse=NSEvent.mouseLocation
+            musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
+        }else if kind == .photos{
+            photoFullscreen=true;photoFullscreenWindow=window;photoWindowSnapshot=carried
+            ownsPhotoWindowFullscreen=true;photoControlsVisible=false;photoControlsHover=false
+        }else if isVideo{
+            videoFullscreen=true;videoFullscreenWindow=window;videoFullscreenSnapshot=carried
+            ownsVideoFullscreen=true;videoFullscreenFallback = !native;fullscreenControls=false;fullscreenHover=false
+            fullscreenIdle.mouse=NSEvent.mouseLocation;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
+        }
+        carried?.fillScreen(borderless:true,hideSystemChrome:true)
+        refreshNotchInset()
+        NSCursor.setHiddenUntilMouseMoves(true)
+        DispatchQueue.main.async{
+            if isVideo,let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}
+        }
+    }
     private func toggleFullscreen(){
         guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
@@ -9160,21 +9292,14 @@ struct PlayerView: View {
         guard ownsPhotoWindowFullscreen else{return}
         let request=UUID();photoFullscreenRequest=request
         let snapshot=OMPPhotoWindowSnapshot(window);photoWindowSnapshot=snapshot
-        window.level = .normal
-        window.collectionBehavior.remove(.fullScreenAuxiliary)
-        window.collectionBehavior.insert(.fullScreenPrimary)
-        window.makeKeyAndOrderFront(nil)
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.15){
-            guard photoFullscreen,photoFullscreenRequest==request else{return}
-            if !window.styleMask.contains(.fullScreen){
-                if window.attachedSheet==nil{window.toggleFullScreen(nil)}
-            }
-        }
-        // Some window configurations refuse the native fullscreen transition.
-        // Fall back to a screen-sized, chrome-free presentation on the same display.
-        DispatchQueue.main.asyncAfter(deadline:.now()+2.2){
-            guard photoFullscreen,photoFullscreenRequest==request,!window.styleMask.contains(.fullScreen),window.attachedSheet==nil else{return}
-            snapshot.fillScreen()
+        // Use the same in-place fullscreen mechanism as music and video so
+        // changing media cannot race an asynchronous native Space transition.
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+        refreshNotchInset()
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+            guard photoFullscreen,photoFullscreenRequest==request,photoFullscreenWindow === window else{return}
+            if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true,hideSystemChrome:true)}
+            refreshNotchInset()
         }
     }
     private func leavePhotoFullscreen(){
@@ -11985,7 +12110,7 @@ struct PlayerView: View {
             }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
         }
         .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
-        .ignoresSafeArea(.container,edges:(videoFullscreenFallback || musicFullscreenFallback) ? .all:[])
+        .ignoresSafeArea(.container,edges:(videoFullscreenFallback || musicFullscreenFallback || (photoFullscreen && photoWindowSnapshot != nil)) ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
         .background{
@@ -12128,9 +12253,9 @@ struct PlayerView: View {
                 window.makeFirstResponder(nil)
             }
             if isVideo{cancelMediaSwipe()}
-            guard !isBrowsing,isVideo,!state.videoHostInPiP else{return}
+            guard !isBrowsing,isVideo,!state.videoHostAway else{return}
             DispatchQueue.main.async{
-                guard let host=state.videoHost,let container=state.mainVideoContainer,!state.videoHostInPiP else{return}
+                guard let host=state.videoHost,let container=state.mainVideoContainer,!state.videoHostAway else{return}
                 container.restoreHost();state.reconnectVideoSurface(host,afterWindowMove:true)
             }
         }
@@ -12138,7 +12263,7 @@ struct PlayerView: View {
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
-         .onChange(of:state.current?.id){id in updatePhotoFilmstrip();arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};if !isVideo && videoFullscreen{leaveVideoFullscreen()};if state.current?.kind != .photos && photoFullscreen{leavePhotoFullscreen()};if state.current?.kind != .music && musicFullscreen{leaveMusicFullscreen()};if id != nil && !browsing{expandedPlayer=true}}
+         .onChange(of:state.current?.id){id in updatePhotoFilmstrip();arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};preserveFullscreenForCurrentMedia();if id != nil && !browsing{expandedPlayer=true}}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
@@ -12155,7 +12280,7 @@ struct PlayerView: View {
                 rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
             }
         }
-        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia()}
+        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();if nativeWindowFullscreen && !contentFullscreen{if isVideo{toggleVideoFullscreen()}else if state.current?.kind == .photos{enterPhotoFullscreen()}else if state.current?.kind == .music{toggleMusicFullscreen()}}}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }
     }
@@ -12185,7 +12310,7 @@ struct PlayerView: View {
         try? await Task.sleep(nanoseconds:450_000_000)
         pipController.close(returnToMain:true)
         try? await Task.sleep(nanoseconds:650_000_000)
-        let returned = !pipActive && !state.videoHostInPiP && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
+        let returned = !pipActive && !state.videoHostAway && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
         // Repeat the exact PiP X / return-to-main path and also simulate
         // selecting the existing main window while PiP is open.
         let originalMain=playerHostWindow
@@ -12206,7 +12331,7 @@ struct PlayerView: View {
             }
             try? await Task.sleep(nanoseconds:650_000_000)
             let windows=NSApp.windows.filter{!($0 is NSPanel) && $0.title==originalMain?.title && $0.isVisible}.count
-            let valid=opened && !pipActive && !pipController.active && !state.videoHostInPiP &&
+            let valid=opened && !pipActive && !pipController.active && !state.videoHostAway &&
                 playerHostWindow === originalMain && state.videoHost?.window === originalMain &&
                 state.videoHost?.superview === state.mainVideoContainer && state.playing &&
                 state.frameOutput.frameCount>frameBefore && windows==baselineWindows
