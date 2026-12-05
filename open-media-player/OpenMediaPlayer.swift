@@ -2536,6 +2536,22 @@ final class PlayerState: ObservableObject {
         guard let source=subtitleSourceURL else{metadataStatus="Select an SRT subtitle to apply custom style";return}
         attachSubtitle(source)
     }
+    private struct WarmMusicInfo{
+        var title:String
+        var artist:String
+        var album:String
+        var cover:NSImage?
+        var timed:[TimedLyric]
+        var plain:String
+    }
+    private var warmMusicInfo:[String:WarmMusicInfo]=[:]
+    private var warmMusicOrder:[String]=[]
+    private var musicNeighborTask:Task<Void,Never>?
+    private func cacheWarmMusic(_ info:WarmMusicInfo,id:String){
+        warmMusicInfo[id]=info
+        warmMusicOrder.removeAll{$0==id};warmMusicOrder.append(id)
+        while warmMusicOrder.count>8{warmMusicInfo.removeValue(forKey:warmMusicOrder.removeFirst())}
+    }
     private var enrichmentTask: Task<Void,Never>?
     private var subtitleTask: Task<Void,Never>?
     private var tempSubtitles: [URL] = []
@@ -2726,7 +2742,7 @@ final class PlayerState: ObservableObject {
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
     }
-    deinit { photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func refresh() {
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
@@ -3175,12 +3191,14 @@ final class PlayerState: ObservableObject {
         guard !OMPSongArt.hasManual(item.id) else{return}
         OMPSongArt.save(image,item.id);OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
         artRevisions[item.id,default:0]+=1
-        if current?.id==item.id{cover=image}
+        if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
+        if current?.id==item.id,cover !== image{cover=image}
     }
     @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry)throws{
         try OMPSongArt.saveManual(image,item.id)
         OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
         artRevisions[item.id,default:0]+=1
+        if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
         if current?.id==item.id{cover=image}
     }
     @MainActor private func rememberArtistArtwork(_ image:NSImage,_ item:MediaEntry){
@@ -3300,6 +3318,10 @@ final class PlayerState: ObservableObject {
     func selectManualLyrics(_ item:MediaEntry,result:OMPManualLyric,timed:Bool,resetTiming:Bool=false){
         let selection=OMPSelectedLyric(result:result,timed:timed && result.hasTiming)
         selectedLyrics[item.id]=selection
+        if var info=warmMusicInfo[item.id]{
+            info.timed=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
+            info.plain=selection.result.displayText;cacheWarmMusic(info,id:item.id)
+        }
         if let data=try? JSONEncoder().encode(selectedLyrics){UserDefaults.standard.set(data,forKey:"media.selectedLyrics")}
         if resetTiming{
             lyricOffsets.removeValue(forKey:item.id)
@@ -3313,6 +3335,7 @@ final class PlayerState: ObservableObject {
     }
     func editMetadata(_ item:MediaEntry,title:String,artist:String,findLyrics:Bool=false) {
         guard item.kind == .music,!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+        warmMusicInfo.removeValue(forKey:item.id)
         metadataOverrides[item.id]=[title.trimmingCharacters(in:.whitespacesAndNewlines),artist.trimmingCharacters(in:.whitespacesAndNewlines)]
         UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides")
         if current?.id==item.id{
@@ -3419,8 +3442,19 @@ final class PlayerState: ObservableObject {
         pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && resumeUnfinishedVideos && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
         if item.kind == .photos{pendingResume=nil}
         enrichmentTask?.cancel(); subtitleTask?.cancel()
+        musicNeighborTask?.cancel()
+        let warm=item.kind == .music ? warmMusicInfo[item.id]:nil
+        let selection=item.kind == .music ? (selectedLyrics[item.id] ?? (warm==nil ? automaticLyrics[item.id]:nil)):nil
         loadingSongInfo=item.kind == .music
-        cover=(item.kind == .music ? (OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id);lyrics=[];plainLyrics="";restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus="";artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? "";trackTitle=savedSong(item.id)?.first ?? EnrichmentTools.cleanTitle(item.url)
+        // Publish the incoming presentation in the same main-runloop turn as current.
+        // Do not clear cached lyrics and then publish them again after the asset scan.
+        cover=(item.kind == .music ? (warm?.cover ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id)
+        lyrics=warm?.timed ?? [];plainLyrics=warm?.plain ?? ""
+        if let selection{applySelectedLyrics(selection)}
+        else if !lyrics.isEmpty || !plainLyrics.isEmpty{loadingSongInfo=false}
+        restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus=""
+        artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
+        trackTitle=savedSong(item.id)?.first ?? warm?.title ?? EnrichmentTools.cleanTitle(item.url)
         seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
@@ -3471,6 +3505,7 @@ final class PlayerState: ObservableObject {
             }
         }
         if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
+        if item.kind == .music{scheduleMusicNeighborWarmup()}
     }
     private func makeMedia(_ item: MediaEntry) -> VLCMedia {
         let media = VLCMedia(url:item.url)
@@ -3517,14 +3552,16 @@ final class PlayerState: ObservableObject {
             guard let self else{return}
             defer{if self.current?.id==id,!Task.isCancelled{self.loadingSongInfo=false}}
             let asset=AVURLAsset(url:item.url)
-            let tags=(try? await asset.load(.commonMetadata)) ?? []
-            var title=EnrichmentTools.cleanTitle(item.url), performer="", album=""
+            let warm=item.kind == .music && !manual ? self.warmMusicInfo[id]:nil
+            let tags=warm==nil ? ((try? await asset.load(.commonMetadata)) ?? []):[]
+            var title=warm?.title ?? EnrichmentTools.cleanTitle(item.url), performer=warm?.artist ?? "", album=warm?.album ?? ""
             for tag in tags {
                 switch tag.commonKey {
                 case .commonKeyTitle: if let v=try? await tag.load(.stringValue), !v.isEmpty{title=v}
                 case .commonKeyArtist: performer=(try? await tag.load(.stringValue)) ?? ""
                 case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
                 case .commonKeyArtwork:
+                    if item.kind == .music,self.cover != nil{continue}
                     if let data=try? await tag.load(.dataValue),let image=NSImage(data:data),self.current?.id==id,!Task.isCancelled{if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}}
                 default: break
                 }
@@ -3534,7 +3571,8 @@ final class PlayerState: ObservableObject {
             title=EnrichmentTools.repairMetadata(title);performer=EnrichmentTools.repairMetadata(performer);album=EnrichmentTools.repairMetadata(album)
             if let edited=self.savedSong(id),edited.count==2 {title=edited[0];performer=edited[1]}
             performer=EnrichmentTools.preferredArtist(performer)
-            self.artist=performer;self.trackTitle=title
+            if self.artist != performer{self.artist=performer}
+            if self.trackTitle != title{self.trackTitle=title}
             if self.cover==nil {
                 let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first
                 let folder=item.url.deletingLastPathComponent()
@@ -3564,9 +3602,9 @@ final class PlayerState: ObservableObject {
                 return
             }
             if let selection=self.selectedLyrics[id]{self.applySelectedLyrics(selection)}
-            else if !manual,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
+            else if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
                 self.lyrics=EnrichmentTools.lrc(text)
-            }else if !manual,let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
+            }else if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
             if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,item.url.pathExtension.lowercased()=="mp3"{
                 let embedded=await Task.detached(priority:.utility){OMPMusicFileTags.readLyrics(item.url)}.value
                 guard !Task.isCancelled,self.current?.id==id else{return}
@@ -3847,8 +3885,99 @@ final class PlayerState: ObservableObject {
         return nil
     }
     func musicSwipeWarmupCandidates()->[MediaEntry]{
-        guard let current,current.kind == .music,!shuffle else{return []}
-        return [-1,1].compactMap{swipeNeighbor($0)}.filter{$0.kind == .music && $0.url.isFileURL}
+        guard let current,current.kind == .music else{return []}
+        var candidates:[MediaEntry]=[]
+        if shuffle{
+            if let prior=playedBack.last{candidates.append(prior)}
+            if let next=playedForward.last{candidates.append(next)}
+        }
+        let list=navigationList(current)
+        if let index=list.firstIndex(where:{$0.id==current.id}){
+            for step in [1,-1]{
+                let target=index+step
+                if list.indices.contains(target){candidates.append(list[target])}
+                else if repeatMode == .all,list.count>1{if let item=step>0 ? list.first:list.last{candidates.append(item)}}
+            }
+        }
+        var seen=Set<String>()
+        return candidates.filter{$0.id != current.id && $0.kind == .music && $0.url.isFileURL && seen.insert($0.id).inserted}
+    }
+    private func scheduleMusicNeighborWarmup(){
+        musicNeighborTask?.cancel()
+        musicNeighborTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            let candidates=self.musicSwipeWarmupCandidates()
+            for item in candidates{
+                guard !Task.isCancelled else{return}
+                await self.prepareMusicNeighbor(item)
+            }
+        }
+    }
+    @MainActor private func prepareMusicNeighbor(_ item:MediaEntry) async{
+        let id=item.id
+        guard warmMusicInfo[id]==nil,current?.id != id,!Task.isCancelled else{return}
+        let asset=AVURLAsset(url:item.url)
+        let tags=(try? await asset.load(.commonMetadata)) ?? []
+        var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
+        // Resolve exact saved artwork once and reuse its object identity during playback.
+        var art=OMPSongArt.load(id)
+        for tag in tags{
+            guard !Task.isCancelled else{return}
+            switch tag.commonKey{
+            case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
+            case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
+            case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+            case .commonKeyArtwork:
+                if art==nil,let data=try? await tag.load(.dataValue){art=NSImage(data:data)}
+            default:break
+            }
+        }
+        title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist);album=EnrichmentTools.repairMetadata(album)
+        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
+        artist=EnrichmentTools.preferredArtist(artist)
+        if art==nil,let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first{art=NSImage(contentsOf:side)}
+        if let art,OMPSongArt.load(id)==nil,!Task.isCancelled{rememberArtwork(art,item)}
+        art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
+        var timed:[TimedLyric]=[],plain=""
+        if let selected=selectedLyrics[id]{
+            timed=selected.timed ? EnrichmentTools.lrc(selected.result.synced):[]
+            plain=selected.result.displayText
+        }else if let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let content=try? String(contentsOf:local,encoding:.utf8){
+            timed=EnrichmentTools.lrc(content)
+        }else if let cached=automaticLyrics[id]{
+            timed=cached.timed ? EnrichmentTools.lrc(cached.result.synced):[]
+            plain=cached.result.displayText
+        }
+        if timed.isEmpty,plain.isEmpty,item.url.pathExtension.lowercased()=="mp3"{
+            let embedded=await Task.detached(priority:.utility){OMPMusicFileTags.readLyrics(item.url)}.value
+            timed=embedded.timed;plain=embedded.plain
+        }
+        guard !Task.isCancelled,current?.id != id else{return}
+        if let art{OMPMediaThumbnail.rememberSongArtwork(art,id:id)}
+        cacheWarmMusic(WarmMusicInfo(title:title,artist:artist,album:album,cover:art,timed:timed,plain:plain),id:id)
+        // Network lookups respect the existing online-metadata setting and do not delay playback.
+        guard onlineMetadata else{return}
+        let duration=(try? await asset.load(.duration))?.seconds ?? 0
+        if timed.isEmpty,plain.isEmpty,let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
+           !Task.isCancelled,onlineMetadata,current?.id != id,selectedLyrics[id]==nil,let result=OMPManualLyric(row:row){
+            let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
+            let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
+            let useTiming=result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars)
+            if useTiming || !result.displayText.isEmpty{
+                storeAutomaticLyrics(result,item:item,timed:useTiming)
+                if var info=warmMusicInfo[id]{info.timed=useTiming ? EnrichmentTools.lrc(result.synced):[];info.plain=result.displayText;cacheWarmMusic(info,id:id)}
+            }
+            if metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row){
+                rememberSong(item,pair)
+                if var info=warmMusicInfo[id]{info.title=pair[0];info.artist=pair[1];cacheWarmMusic(info,id:id)}
+            }
+        }
+        guard !Task.isCancelled,onlineMetadata,current?.id != id else{return}
+        if art==nil,let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
+           !Task.isCancelled,onlineMetadata,current?.id != id,OMPSongArt.load(id)==nil{
+            rememberArtwork(image,item)
+            if var info=warmMusicInfo[id]{info.cover=image;cacheWarmMusic(info,id:id)}
+        }
     }
     func pauseSlideshowForSwipe(){if slideshowRunning{slideshowTimer?.invalidate();slideshowTimer=nil}}
     func resumeSlideshowAfterSwipe(){if slideshowRunning{armSlideshow()}}
@@ -3929,7 +4058,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -6729,27 +6858,39 @@ private struct OMPCoverBackdrop:View{
     let songID:String?
     let reduceMotion:Bool
     @OMPState private var retained:NSImage?
+    @OMPState private var incoming:NSImage?
+    @OMPState private var incomingOpacity:Double=0
+    private func layer(_ image:NSImage,size:CGSize)->some View{
+        Image(nsImage:image).resizable().scaledToFill()
+            .frame(width:size.width,height:size.height)
+            .clipped().scaleEffect(1.24).blur(radius:85,opaque:true)
+    }
     var body:some View{
         GeometryReader{geo in
             ZStack{
                 Color(white:0.075)
-                if let image=retained{
-                    Image(nsImage:image).resizable().scaledToFill()
-                        .frame(width:geo.size.width,height:geo.size.height)
-                        .clipped().scaleEffect(1.24).blur(radius:85,opaque:true)
-                        .id(ObjectIdentifier(image)).transition(.opacity)
-                }
+                if let retained{layer(retained,size:geo.size)}
+                if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
                 Color.black.opacity(0.48)
                 LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
-                .animation(reduceMotion ? nil:.easeInOut(duration:1.15),value:retained.map{ObjectIdentifier($0)})
         }.allowsHitTesting(false).accessibilityHidden(true)
         .onAppear{retained=cover}
-        .onChange(of:cover.map{ObjectIdentifier($0)}){_ in if let cover{retained=cover}}
-        .task(id:"\(songID ?? ""):\(cover.map{ObjectIdentifier($0).hashValue} ?? 0)"){
-            if let cover{retained=cover;return}
-            try? await Task.sleep(nanoseconds:1_500_000_000)
-            if !Task.isCancelled,cover==nil{retained=nil}
+        .task(id:cover.map{ObjectIdentifier($0)}){
+            guard let cover else{return} // Keep the last background while artwork is loading.
+            if retained === cover && incoming==nil{return}
+            if reduceMotion || retained==nil{retained=cover;incoming=nil;incomingOpacity=0;return}
+            var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            withTransaction(tx){
+                if let incoming{retained=incoming}
+                incoming=cover;incomingOpacity=0
+            }
+            await Task.yield()
+            guard !Task.isCancelled else{return}
+            withAnimation(.easeInOut(duration:0.48)){incomingOpacity=1}
+            try? await Task.sleep(nanoseconds:500_000_000)
+            guard !Task.isCancelled else{return}
+            withTransaction(tx){retained=cover;incoming=nil;incomingOpacity=0}
         }
     }
 }
@@ -11060,14 +11201,7 @@ struct PlayerView: View {
                 return handleMusicSwipe(event,width:artworkWidth)
             },fullscreenFallback:musicFullscreen).allowsHitTesting(false))
         }
-        .task(id:state.current?.id){
-            try? await Task.sleep(nanoseconds:250_000_000)
-            guard !Task.isCancelled else{return}
-            for item in state.musicSwipeWarmupCandidates(){
-                guard !Task.isCancelled else{return}
-                _ = await OMPMediaThumbnail.prepare(item)
-            }
-        }
+
     }
 
     private func filterButton(_ key:String,_ label:String,_ glyph:String)->some View{
