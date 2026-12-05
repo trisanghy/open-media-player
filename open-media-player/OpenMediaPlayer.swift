@@ -5225,7 +5225,20 @@ private enum OMPLyricsCommunity {
         let data=(try? JSONEncoder().encode(parts)) ?? Data()
         return "omp.lrclib.accepted."+SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
     }
-    static func publish(_ original:Payload) async throws -> Receipt {
+    // Full plain-text agreement can disambiguate album variants without asking.
+    // A timing match is handled before this, and duration alone is not proof of identity.
+    static func preferredRecord(_ records:[Existing],_ payload:Payload)->Existing? {
+        if records.count==1{return records.first}
+        let expected=cleanPlain(payload.plainLyrics)
+        guard !expected.isEmpty else{return nil}
+        let matching=records.filter{row in
+            let actual=cleanPlain(row.plainLyrics ?? "")
+            let fromSynced=cleanPlain(songLines(row.syncedLyrics ?? "").map{$0.text}.joined(separator:"\n"))
+            return (!actual.isEmpty && actual==expected) || (!fromSynced.isEmpty && fromSynced==expected)
+        }
+        return matching.count==1 ? matching.first:nil
+    }
+    static func publish(_ original:Payload,chooseRecord:@MainActor ([Existing])->Existing?) async throws -> Receipt {
         guard original.duration.isFinite,(1...3600).contains(original.duration) else{throw issue("LRCLIB duration must be between 1 and 3600 seconds.")}
         let defaults=UserDefaults.standard
         let key=pendingKey(original)
@@ -5259,14 +5272,18 @@ private enum OMPLyricsCommunity {
         if let matched=records.first(where:{matches($0,original)}){
             return Receipt(published:false,url:recordURL(matched.id),verifiedID:true)
         }
-        let albums=Set(records.map{folded($0.albumName)})
-        if original.albumName.isEmpty,albums.count>1{
-            throw issue("Multiple LRCLIB albums match this recording. Enter the correct album explicitly before sharing.")
+        let existing:Existing?
+        if records.isEmpty{existing=nil}
+        else if let preferred=preferredRecord(records,original){existing=preferred}
+        else{
+            let ordered=records.sorted{a,b in
+                let da=abs((a.duration ?? -100)-original.duration)
+                let db=abs((b.duration ?? -100)-original.duration)
+                return da==db ? a.id<b.id:da<db
+            }
+            guard let selected=await chooseRecord(ordered),ordered.contains(where:{$0.id==selected.id}) else{throw CancellationError()}
+            existing=selected
         }
-        if records.count>1{
-            throw issue("Multiple LRCLIB records match this recording. Verify the album and duration before sharing.")
-        }
-        let existing=records.first
         if let row=existing {
             let hasSynced = !songLines(row.syncedLyrics ?? "").isEmpty
             let hasPlain = !cleanPlain(row.plainLyrics ?? "").isEmpty
@@ -5279,10 +5296,18 @@ private enum OMPLyricsCommunity {
                             albumName:existing?.albumName ?? original.albumName,
                             duration:existing?.duration ?? original.duration,
                             plainLyrics:original.plainLyrics,syncedLyrics:original.syncedLyrics)
+        // LRCLIB chooses the oldest matching ID within its two-second album window.
+        // Do not claim a different record can be targeted by specifying an ID.
+        if let selected=existing,records.contains(where:{row in
+            row.id<selected.id && folded(row.albumName)==folded(selected.albumName) &&
+                abs((row.duration ?? -100)-payload.duration.rounded())<=2
+        }){
+            throw issue("LRCLIB cannot safely distinguish these recordings in the same album. No lyrics were uploaded.")
+        }
         let canonicalKey=pendingKey(payload)
         if defaults.object(forKey:canonicalKey) != nil{
             defaults.set(defaults.integer(forKey:canonicalKey),forKey:key)
-            return try await publish(original)
+            return try await publish(original,chooseRecord:chooseRecord)
         }
         NSLog("LRCLIB publish target id=%d, album=%@, duration=%.3f",existing?.id ?? 0,payload.albumName,payload.duration)
         try await Task.sleep(nanoseconds:350_000_000)
@@ -9170,7 +9195,30 @@ struct PlayerView: View {
             defer{sharingLyrics=false}
             let alert=NSAlert()
             do{
-                let receipt=try await OMPLyricsCommunity.publish(payload)
+                let receipt=try await OMPLyricsCommunity.publish(payload){records in
+                    let picker=NSAlert()
+                    picker.messageText=vi ? "Chọn bản thu trên LRCLIB":"Choose the LRCLIB recording"
+                    picker.informativeText=vi ? "Có nhiều album hoặc bản thu cùng tên và thời lượng gần nhau. Chọn đúng bản của bạn; không cần nhập ID hoặc tên album.":"Multiple albums or recordings have similar metadata. Choose your recording; no ID or album typing is required."
+                    let choices=NSPopUpButton(frame:NSRect(x:0,y:0,width:420,height:28),pullsDown:false)
+                    choices.addItem(withTitle:vi ? "Chọn album / bản thu…":"Select an album / recording…")
+                    for row in records{
+                        let album=row.albumName?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+                        let label=album.isEmpty ? (vi ? "Không có tên album":"No album name"):album
+                        let seconds=Int((row.duration ?? 0).rounded())
+                        let duration=String(format:"%02d:%02d",seconds/60,seconds%60)
+                        let hasTiming = !OMPLyricsCommunity.songLines(row.syncedLyrics ?? "").isEmpty
+                        let kind=hasTiming ? "LRC":(OMPLyricsCommunity.cleanPlain(row.plainLyrics ?? "").isEmpty ? (vi ? "Chưa có lời":"No lyrics"):"TXT")
+                        choices.addItem(withTitle:"\(label) · \(duration) · \(kind)")
+                    }
+                    picker.accessoryView=choices
+                    picker.addButton(withTitle:vi ? "Tiếp tục":"Continue")
+                    picker.addButton(withTitle:vi ? "Hủy":"Cancel")
+                    while picker.runModal() == .alertFirstButtonReturn{
+                        let index=choices.indexOfSelectedItem-1
+                        if records.indices.contains(index){return records[index]}
+                    }
+                    return nil
+                }
                 if !receipt.verifiedID {
                     alert.messageText=vi ? "LRCLIB đã tiếp nhận — chưa xác minh":"LRCLIB accepted — not verified"
                     alert.informativeText=vi ? "Máy chủ đã lưu lời (HTTP 201). Chưa xác minh được bản ghi công khai. LRCLIB có thể cần thời gian cập nhật chỉ mục hoặc cache. Bạn có thể chọn chia sẻ lại sau để chỉ kiểm tra trạng thái, ứng dụng sẽ không gửi lại cùng dữ liệu đã được tiếp nhận.":"The server saved the lyrics (HTTP 201). The public record is not verified yet. Choose Share again later to check status; the app will not upload the same accepted data again."
@@ -9201,7 +9249,16 @@ struct PlayerView: View {
                 else if response == .alertSecondButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(shareText,forType:.string)}
                 else if response == .alertThirdButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(receipt.url.absoluteString,forType:.string)}
                 return
-            }catch{alert.messageText=vi ? "Chia sẻ thất bại":"Sharing failed";alert.informativeText=error.localizedDescription}
+            }catch is CancellationError{return}
+            catch{
+                alert.messageText=vi ? "Chia sẻ thất bại":"Sharing failed"
+                let detail=error.localizedDescription
+                if vi,detail=="LRCLIB cannot safely distinguish these recordings in the same album. No lyrics were uploaded."{
+                    alert.informativeText="LRCLIB không phân biệt được các bản thu gần như trùng nhau trong cùng album. Chưa gửi lời để tránh cập nhật nhầm."
+                }else if vi,detail=="LRCLIB is busy. Retry later."{
+                    alert.informativeText="LRCLIB đang bận. Vui lòng thử lại sau."
+                }else{alert.informativeText=detail}
+            }
             alert.runModal()
         }
     }
