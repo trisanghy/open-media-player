@@ -5602,7 +5602,7 @@ private enum OMPLyricsCommunity {
     }
 }
 
-private struct OMPLyricTypography:Equatable {
+private struct OMPLyricTypography:Hashable {
     var size:Double=16
     var spacing:Double=9
     var bold=false
@@ -5667,6 +5667,7 @@ private struct OMPTimedLyricsView: View, Equatable {
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     @OMPState private var hover:Int?
+    @State private var typographySettling=false
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
     }
@@ -5695,7 +5696,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                             }.buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
                              .onHover{hover=$0 ? i:nil}.id(i)
                              .help(I18n.text("Seek to lyric"))
-                             .modifier(OMPLyricEdgeBlur(enabled:!reduceMotion && !selected,viewportHeight:geo.size.height,lineHeight:typography.edgeLineHeight))
+                             .modifier(OMPLyricEdgeBlur(enabled:canSeek && !reduceMotion && !selected && !typographySettling,viewportHeight:geo.size.height,lineHeight:typography.edgeLineHeight))
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
@@ -5710,9 +5711,18 @@ private struct OMPTimedLyricsView: View, Equatable {
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
                 }
-                .onChange(of:typography){_ in if let active{proxy.scrollTo(active,anchor:.center)}}
+                // Coalesce slider updates; never scroll synchronously while the
+                // text rows are being remeasured at a different font size.
+                .onChange(of:typography){_ in typographySettling=true}
+                .task(id:typography){
+                    try? await Task.sleep(nanoseconds:180_000_000)
+                    guard !Task.isCancelled else{return}
+                    typographySettling=false
+                    var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                    withTransaction(tx){if let active,lines.indices.contains(active){proxy.scrollTo(active,anchor:.center)}}
+                }
                 .onChange(of:active){i in
-                    guard let i else{return}
+                    guard let i,lines.indices.contains(i),!typographySettling else{return}
                     withAnimation(reduceMotion ? nil:.timingCurve(0.25,0.1,0.25,1,duration:0.62)){proxy.scrollTo(i,anchor:.center)}
                 }
             }
@@ -5744,9 +5754,17 @@ private struct OMPTVPresentation:View{
     @ObservedObject var output:OMPTVOutput
     @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
     @AppStorage("media.spectrum.style") private var spectrumStyle=1
+    @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
+    @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
+    @AppStorage("media.lyricBold") private var lyricBold=false
+    @AppStorage("media.lyricCentered") private var lyricCentered=false
+    @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
     var body:some View{
         GeometryReader{geo in
             let size=max(22.0,min(58.0,Double(geo.size.width)/34))
+            // Keep the TV's readable default while tracking the Mac's windowed
+            // typography preferences live, scaled to the external viewport.
+            let typography=OMPLyricTypography(size:min(120,max(12,size*lyricFontSize/16)),spacing:min(72,max(0,size*0.32*lyricLineSpacing/9)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
             ZStack{
                 OMPCoverBackdrop(cover:state.current?.kind == .music ? state.cover:nil,songID:state.current?.id,reduceMotion:false)
                 if state.current?.kind == .music{
@@ -5762,9 +5780,9 @@ private struct OMPTVPresentation:View{
                         }.frame(width:geo.size.width*0.32)
                         VStack(spacing:16){
                             if !state.lyrics.isEmpty{
-                                OMPTimedLyricsView(typography:OMPLyricTypography(size:size,spacing:size*0.32),songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,hideScroller:true,accent:.white,seek:{_ in}).equatable()
+                                OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,hideScroller:true,accent:.white,seek:{_ in}).equatable()
                             }else{
-                                ScrollView(showsIndicators:false){Text(state.plainLyrics.isEmpty ? I18n.text("No lyrics available"):state.plainLyrics).font(.system(size:CGFloat(size))).frame(maxWidth:.infinity,alignment:.leading)}
+                                ScrollView(showsIndicators:false){Text(state.plainLyrics.isEmpty ? I18n.text("No lyrics available"):state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing)).multilineTextAlignment(typography.textAlignment).frame(maxWidth:.infinity,alignment:typography.alignment)}
                             }
                             if spectrumEnabled{
                                 OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:false,refreshRate:60).frame(height:geo.size.height*0.13)
@@ -9197,7 +9215,7 @@ struct PlayerView: View {
                     .fixedSize(horizontal:false,vertical:true)
                     .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
                     .padding(10)
-            }.frame(height:min(210,max(100,CGFloat(lyricTypography.size)*2.5+CGFloat(lyricTypography.spacing)+20)))
+            }.frame(height:150) // Stable sheet geometry during continuous slider edits.
                 .background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
             HStack{Button(I18n.text("Reset typography")){setActiveLyricFontSize(16);setActiveLyricLineSpacing(9);lyricBold=false;lyricCentered=false;lyricFontFamily="system"};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
