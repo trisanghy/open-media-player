@@ -5748,52 +5748,199 @@ private final class OMPFileFacts {
 }
 
 
-/* Dedicated TV presentation. No remote transport commands or library access. */
+// Shared player presentation: both the interactive Mac player and the passive
+// TV window use these same layout metrics, spectrum layers and lyric content.
+private struct OMPMusicPalette {
+    let theme:String
+    var accent: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.42,green:0.65,blue:0.93);case "Forest Green":return Color(red:0.55,green:0.78,blue:0.67);case "Pure Black":return .white;case "Light Minimal":return Color(red:0.45,green:0.28,blue:0.75);default:return Color(red:0.63,green:0.66,blue:0.80)}
+    }
+    var panel: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.13,green:0.16,blue:0.21);case "Forest Green":return Color(red:0.14,green:0.24,blue:0.2);case "Pure Black":return Color(white:0.11);case "Light Minimal":return .white;default:return Color(red:0.15,green:0.145,blue:0.17)}
+    }
+    var dark: Color {
+        switch theme {case "Midnight Blue":return Color(red:0.075,green:0.092,blue:0.13);case "Forest Green":return Color(red:0.07,green:0.14,blue:0.11);case "Pure Black":return .black;case "Light Minimal":return Color(white:0.94);default:return Color(red:0.085,green:0.08,blue:0.10)}
+    }
+
+}
+private struct OMPMusicLayoutMetrics {
+    let size:CGSize
+    let fullscreen:Bool
+    let showCard:Bool
+    let expandedLyrics:Bool
+    let spectrumEnabled:Bool
+    let spectrumStyle:Int
+    let controlsVisible:Bool
+    let controlScale:CGFloat
+    let transportBase:CGFloat
+    var radial:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
+    var wide:Bool{fullscreen && spectrumEnabled && !radial}
+    var smallSpectrum:Bool{!fullscreen && spectrumEnabled}
+    var dramatic:Bool{(20...26).contains(spectrumStyle) && spectrumStyle != 26}
+    var visualHeight:CGFloat{size.height*(dramatic ? 0.29:0.16)}
+    var musicInset:CGFloat{fullscreen ? (transportBase+16)*controlScale+8:0}
+    var spectrumBottom:CGFloat{wide && controlsVisible ? musicInset:0}
+    var lyricBottomClearance:CGFloat{fullscreen ? max(musicInset,(wide ? size.height*0.18:0)+spectrumBottom):0}
+    var usableHeight:CGFloat{max(1,size.height-musicInset)}
+    var compact:Bool{usableHeight<310}
+    var lyricWidth:CGFloat{max(220,size.width*(expandedLyrics ? 0.60:0.46))}
+    var artworkColumnWidth:CGFloat{max(1,size.width-(showCard ? lyricWidth+16:0)-36)}
+    var actionScale:CGFloat{max(0.3,min(controlScale,min(artworkColumnWidth/200,usableHeight/160)))}
+    var textAndActions:CGFloat{(compact ? 68:100)+40*actionScale+(compact ? 18:36)}
+    var artSize:CGFloat{max(24,min(fullscreen ? 620:320,min(max(24,usableHeight-textAndActions-(compact ? 16:36)),min(usableHeight*(compact ? 0.37:0.56),artworkColumnWidth*0.86))))}
+    static func transportBaseHeight(_ preference:Double)->CGFloat{
+        max(98,106*CGFloat(min(2.0,max(0.9,preference.isFinite ? preference:1))))
+    }
+    static func transportScale(_ size:CGSize,fullscreen:Bool,buttonPreference:Double,baseHeight:CGFloat)->CGFloat{
+        let preferred=min(size.width/1280,size.height/800)
+        let automatic=max(0.78,min(fullscreen ? 1.65:1.30,preferred))
+        let requested=automatic*CGFloat(min(2.0,max(0.7,buttonPreference.isFinite ? buttonPreference:1)))
+        let widthLimit=max(0.1,size.width/790)
+        let heightBudget=max(1,min(size.height*0.42,size.height-(fullscreen ? 200:250)))
+        let heightLimit=heightBudget/(baseHeight+(fullscreen ? 16:0))
+        return max(0.1,min(requested,min(widthLimit,heightLimit)))
+    }
+}
+private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
+    @ObservedObject var state:PlayerState
+    let metrics:OMPMusicLayoutMetrics
+    let reduceMotion:Bool
+    let refreshRate:Int
+    @ViewBuilder var artwork:()->Artwork
+    @ViewBuilder var lyrics:()->Lyrics
+    var body:some View{
+        let m=metrics
+        ZStack(alignment:.bottom){
+            if m.wide{
+                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                    .frame(width:m.size.width,height:m.visualHeight*1.32)
+                    .padding(.bottom,m.spectrumBottom)
+                    .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
+                    .allowsHitTesting(false).zIndex(0)
+            }
+            HStack(spacing:16){
+                artwork().frame(maxWidth:.infinity,maxHeight:.infinity).clipped().padding(.bottom,m.musicInset)
+                if !m.showCard && m.smallSpectrum{
+                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                        .frame(width:max(100,m.size.width*0.32),height:m.compact ? 38:64)
+                }
+                if m.showCard{
+                    VStack(spacing:8){
+                        lyrics().frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+                        if m.smallSpectrum{
+                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                                .frame(height:m.compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)
+                        }
+                    }.frame(width:m.lyricWidth).frame(maxHeight:.infinity).clipped()
+                        .padding(.bottom,m.lyricBottomClearance)
+                        .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
+                }
+            }.padding(m.compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
+        }.frame(width:m.size.width,height:m.size.height)
+    }
+}
+private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
+    @ObservedObject var state:PlayerState
+    let compact:Bool
+    @ViewBuilder var artwork:()->Artwork
+    @ViewBuilder var actions:()->Actions
+    var body:some View{
+        VStack(spacing:compact ? 6:12){
+            artwork()
+            Text(state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle)
+                .font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                .animation(nil,value:state.trackTitle.isEmpty ? state.current?.name ?? "" : state.trackTitle)
+            Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            actions()
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+}
+private struct OMPMusicLyricsContent<EmptyContent:View>:View{
+    @ObservedObject var state:PlayerState
+    let typography:OMPLyricTypography
+    let active:Int?
+    let canSeek:Bool
+    let fullscreen:Bool
+    let accent:Color
+    @ViewBuilder var empty:()->EmptyContent
+    var body:some View{
+        VStack(alignment:.leading,spacing:10){
+            if !state.lyrics.isEmpty{
+                OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
+            }else if !state.plainLyrics.isEmpty{
+                ScrollView(.vertical,showsIndicators:!fullscreen){
+                    Text(state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
+                        .multilineTextAlignment(typography.textAlignment).fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,alignment:typography.alignment).foregroundStyle(.secondary)
+                        .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!fullscreen)
+                }.modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
+            }else if state.loadingSongInfo{
+                Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
+            }else{empty()}
+        }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+}
+/* Passive TV presentation. Same fullscreen content as Mac, with only a timeline. */
 private struct OMPTVPresentation:View{
     @ObservedObject var state:PlayerState
     @ObservedObject var output:OMPTVOutput
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    @AppStorage("media.theme") private var theme="Graphite Purple"
     @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
     @AppStorage("media.spectrum.style") private var spectrumStyle=1
+    @AppStorage("media.view.showLyrics.v1") private var showLyrics=true
+    @AppStorage("media.view.expandedLyrics.v1") private var expandedLyrics=false
     @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
     @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
+    @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
+    @AppStorage("media.fullscreenLyricLineSpacing") private var fullscreenLyricLineSpacing = -1.0
     @AppStorage("media.lyricBold") private var lyricBold=false
     @AppStorage("media.lyricCentered") private var lyricCentered=false
     @AppStorage("media.lyricFontFamily") private var lyricFontFamily="system"
+    @AppStorage("media.transport.fullscreenButtonScale.v1") private var buttonScale=1.0
+    @AppStorage("media.transport.fullscreenHeightScale.v1") private var heightScale=1.0
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    private var typography:OMPLyricTypography{
+        OMPLyricTypography(size:min(100,max(12,fullscreenLyricFontSize>=12 ? fullscreenLyricFontSize:lyricFontSize)),spacing:min(50,max(0,fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+    }
     var body:some View{
         GeometryReader{geo in
-            let size=max(22.0,min(58.0,Double(geo.size.width)/34))
-            // Keep the TV's readable default while tracking the Mac's windowed
-            // typography preferences live, scaled to the external viewport.
-            let typography=OMPLyricTypography(size:min(120,max(12,size*lyricFontSize/16)),spacing:min(72,max(0,size*0.32*lyricLineSpacing/9)),bold:lyricBold,centered:lyricCentered,family:lyricFontFamily)
+            let palette=OMPMusicPalette(theme:theme)
+            let base=OMPMusicLayoutMetrics.transportBaseHeight(heightScale)
+            let scale=OMPMusicLayoutMetrics.transportScale(geo.size,fullscreen:true,buttonPreference:buttonScale,baseHeight:base)
+            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:true,showCard:showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:spectrumEnabled,spectrumStyle:spectrumStyle,controlsVisible:false,controlScale:scale,transportBase:base)
             ZStack{
-                OMPCoverBackdrop(cover:state.current?.kind == .music ? state.cover:nil,songID:state.current?.id,reduceMotion:false)
+                OMPCoverBackdrop(cover:state.current?.kind == .music ? state.cover:nil,songID:state.current?.id,reduceMotion:reduceMotion)
                 if state.current?.kind == .music{
-                    HStack(spacing:geo.size.width*0.05){
-                        VStack(spacing:16){
-                            if let cover=state.cover{
-                                Image(nsImage:cover).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:18))
-                            }else{
-                                Image(systemName:"music.note").resizable().scaledToFit().padding(70).foregroundStyle(.white.opacity(0.55))
+                    OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
+                        OMPMusicArtworkColumn(state:state,compact:m.compact){
+                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil)
+                        } actions:{
+                            Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
+                        }
+                    } lyrics:{
+                        OMPMusicLyricsContent(state:state,typography:typography,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,fullscreen:true,accent:palette.accent){
+                            Spacer(minLength:0)
+                            VStack(spacing:12){
+                                Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(palette.accent.opacity(0.75))
+                                Text(I18n.text("No lyrics available")).foregroundStyle(.secondary)
+                            }.frame(maxWidth:.infinity)
+                            Spacer(minLength:0)
+                        }
+                    }
+                    .overlay(alignment:.bottom){
+                        GeometryReader{bar in
+                            let fraction=state.duration.isFinite && state.duration>0 && state.elapsed.isFinite ? min(1,max(0,state.elapsed/state.duration)):0
+                            ZStack(alignment:.leading){
+                                Capsule().fill(Color.white.opacity(0.22))
+                                Capsule().fill(Color.white.opacity(0.92)).frame(width:bar.size.width*CGFloat(fraction))
                             }
-                            Text(state.trackTitle.isEmpty ? state.current.map{state.songDisplay($0)} ?? "":state.trackTitle).font(.system(size:CGFloat(size*0.85),weight:.semibold)).multilineTextAlignment(.center)
-                            Text(state.artist).font(.system(size:CGFloat(size*0.58))).foregroundStyle(.secondary)
-                        }.frame(width:geo.size.width*0.32)
-                        VStack(spacing:16){
-                            if !state.lyrics.isEmpty{
-                                OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,hideScroller:true,accent:.white,seek:{_ in}).equatable()
-                            }else{
-                                ScrollView(showsIndicators:false){Text(state.plainLyrics.isEmpty ? I18n.text("No lyrics available"):state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing)).multilineTextAlignment(typography.textAlignment).frame(maxWidth:.infinity,alignment:typography.alignment)}
-                            }
-                            if spectrumEnabled{
-                                OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:false,refreshRate:60).frame(height:geo.size.height*0.13)
-                            }
-                            ProgressView(value:min(max(0,state.elapsed),max(1,state.duration)),total:max(1,state.duration)).tint(.white)
-                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    }.padding(geo.size.width*0.055)
-                }else{
-                    Text("Open Media Player").font(.system(size:36,weight:.semibold))
-                }
-            }.foregroundStyle(.white).preferredColorScheme(.dark)
+                        }.frame(height:4).padding(.horizontal,18).padding(.bottom,12)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }else{Text("Open Media Player").font(.system(size:36,weight:.semibold))}
+            }.preferredColorScheme(.dark)
         }
     }
 }
@@ -8930,7 +9077,7 @@ struct PlayerView: View {
         let v=fullscreen ? fullscreenTransportHeightScale:windowTransportHeightScale
         return CGFloat(min(2.0,max(0.9,v.isFinite ? v:1)))
     }
-    private func transportBaseHeight(_ fullscreen:Bool)->CGFloat{max(98,106*transportHeightPreference(fullscreen))}
+    private func transportBaseHeight(_ fullscreen:Bool)->CGFloat{OMPMusicLayoutMetrics.transportBaseHeight(fullscreen ? fullscreenTransportHeightScale:windowTransportHeightScale)}
     private func transportPreference(_ fullscreen:Bool)->CGFloat{
         let value=fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale
         return CGFloat(min(2.0,max(0.7,value.isFinite ? value:1)))
@@ -8939,13 +9086,7 @@ struct PlayerView: View {
     // Preserve the existing automatic layout at 100%; cap enlargement only
     // when the available area cannot accommodate the controls.
     private func transportScale(_ size:CGSize,fullscreen:Bool)->CGFloat{
-        let preferred=min(size.width/1280,size.height/800)
-        let automatic=max(0.78,min(fullscreen ? 1.65:1.30,preferred))
-        let requested=automatic*transportPreference(fullscreen)
-        let widthLimit=max(0.1,size.width/790)
-        let heightBudget=max(1,min(size.height*0.42,size.height-(fullscreen ? 200:250)))
-        let heightLimit=heightBudget/(transportBaseHeight(fullscreen)+(fullscreen ? 16:0))
-        return max(0.1,min(requested,min(widthLimit,heightLimit)))
+        OMPMusicLayoutMetrics.transportScale(size,fullscreen:fullscreen,buttonPreference:fullscreen ? fullscreenTransportButtonScale:windowTransportButtonScale,baseHeight:transportBaseHeight(fullscreen))
     }
     // Video and photo fullscreen toolbars have independent native layout,
     // so scale their symbols and click targets rather than the entire overlay.
@@ -9181,11 +9322,11 @@ struct PlayerView: View {
     private var activeLyricLineSpacing:Double{min(50,max(0,musicFullscreen && fullscreenLyricLineSpacing>=0 ? fullscreenLyricLineSpacing:lyricLineSpacing))}
     private func setActiveLyricFontSize(_ value:Double){
         seedFullscreenLyricTypography()
-        if musicFullscreen{fullscreenLyricFontSize=min(100,max(12,value))}else{lyricFontSize=min(100,max(12,value))}
+        if musicFullscreen{fullscreenLyricFontSize=min(100,max(12,value))}else{lyricFontSize=min(100,max(12,value));if tvOutput.windowOpen{fullscreenLyricFontSize=lyricFontSize}}
     }
     private func setActiveLyricLineSpacing(_ value:Double){
         seedFullscreenLyricTypography()
-        if musicFullscreen{fullscreenLyricLineSpacing=min(50,max(0,value))}else{lyricLineSpacing=min(50,max(0,value))}
+        if musicFullscreen{fullscreenLyricLineSpacing=min(50,max(0,value))}else{lyricLineSpacing=min(50,max(0,value));if tvOutput.windowOpen{fullscreenLyricLineSpacing=lyricLineSpacing}}
     }
     @AppStorage("media.lyricBold") private var lyricBold=false
     @AppStorage("media.lyricCentered") private var lyricCentered=false
@@ -9251,15 +9392,9 @@ struct PlayerView: View {
     @OMPState private var editorTab="lyrics"
     @OMPState private var editorCover:NSImage?
     @OMPState private var url = ""
-    private var accent: Color {
-        switch theme {case "Midnight Blue":return Color(red:0.42,green:0.65,blue:0.93);case "Forest Green":return Color(red:0.55,green:0.78,blue:0.67);case "Pure Black":return .white;case "Light Minimal":return Color(red:0.45,green:0.28,blue:0.75);default:return Color(red:0.63,green:0.66,blue:0.80)}
-    }
-    private var panel: Color {
-        switch theme {case "Midnight Blue":return Color(red:0.13,green:0.16,blue:0.21);case "Forest Green":return Color(red:0.14,green:0.24,blue:0.2);case "Pure Black":return Color(white:0.11);case "Light Minimal":return .white;default:return Color(red:0.15,green:0.145,blue:0.17)}
-    }
-    private var dark: Color {
-        switch theme {case "Midnight Blue":return Color(red:0.075,green:0.092,blue:0.13);case "Forest Green":return Color(red:0.07,green:0.14,blue:0.11);case "Pure Black":return .black;case "Light Minimal":return Color(white:0.94);default:return Color(red:0.085,green:0.08,blue:0.10)}
-    }
+    private var accent:Color{OMPMusicPalette(theme:theme).accent}
+    private var panel:Color{OMPMusicPalette(theme:theme).panel}
+    private var dark:Color{OMPMusicPalette(theme:theme).dark}
     // All library tabs share one theme surface, including IPTV and playlists.
     private var libraryBackground:RadialGradient{
         RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700)
@@ -10582,24 +10717,7 @@ struct PlayerView: View {
         .disabled(!canExportLyrics)
     }
     private var lyricsCard:some View {
-        VStack(alignment:.leading,spacing:10){
-            if !state.lyrics.isEmpty {
-                OMPTimedLyricsView(typography:lyricTypography,songID:state.current?.id ?? "",lines:state.lyrics,active:state.activeLyric,canSeek:state.canSeek,hideScroller:musicFullscreen,accent:accent,seek:state.seekLyric).equatable()
-            }else if !state.plainLyrics.isEmpty {
-                ScrollView(.vertical,showsIndicators:!musicFullscreen){
-                    Text(state.plainLyrics)
-                        .font(lyricTypography.font)
-                        .lineSpacing(CGFloat(lyricTypography.spacing))
-                        .multilineTextAlignment(lyricTypography.textAlignment)
-                        .fixedSize(horizontal:false,vertical:true)
-                        .frame(maxWidth:.infinity,alignment:lyricTypography.alignment)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!musicFullscreen)
-                }
-                .modifier(OMPLyricViewportFade(lineHeight:lyricTypography.edgeLineHeight))
-            }else if state.loadingSongInfo{
-                Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
-            }else{
+        OMPMusicLyricsContent(state:state,typography:lyricTypography,active:state.activeLyric,canSeek:state.canSeek,fullscreen:musicFullscreen,accent:accent){
                 Spacer(minLength:0)
                 VStack(spacing:12){
                     Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(accent.opacity(0.75))
@@ -10610,9 +10728,7 @@ struct PlayerView: View {
                     if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPPressFadeStyle())}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)
-            }
-            
-        }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
         .contextMenu{
             if let item=state.current,item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)}}
             Button(I18n.text("Export lyrics")+" (LRC)"){exportLyrics(timed:true)}.disabled(!canExportLyrics || state.lyrics.isEmpty)
@@ -10661,94 +10777,34 @@ struct PlayerView: View {
             }.ompThinScrollIndicator()
         }.padding(12).frame(width:420,height:510)
     }
-    private func playingPanel(video:Bool)->some View {
+    private func playingPanel()->some View {
         GeometryReader{geo in
-            let showCard=showLyrics && !video
-            // Windowed presets remain compact under lyrics. Fullscreen linear
-            // presets are an independent background layer, not a layout row.
-            let wide = !video && musicFullscreen && spectrumEnabled && !radialSpectrum
-            let smallSpectrum = !video && !musicFullscreen && spectrumEnabled
-            let premium = (20...26).contains(spectrumStyle)
-            let dramatic = premium && spectrumStyle != 26
-            let heightRatio:CGFloat=dramatic ? 0.29:0.16
-            let visualHeight:CGFloat=geo.size.height*heightRatio
-            let controlScale=transportScale(geo.size,fullscreen:musicFullscreen)
-            // Match the overlay's actual height, including its bottom padding.
-            // Keep the artwork/actions above it even while the toolbar animates.
-            let musicInset:CGFloat=musicFullscreen && !video ? (transportBaseHeight(true)+16)*controlScale+8:0
-            let spectrumBottom:CGFloat=wide && musicControlsVisible ? musicInset:0
-            let lyricWaveBand:CGFloat=wide ? geo.size.height*0.18:0
-            let lyricBottomClearance:CGFloat=musicFullscreen && !video ? max(musicInset,lyricWaveBand+spectrumBottom):0
-            let usableHeight=max(1,geo.size.height-musicInset)
-            let compact=usableHeight<310
-            let artworkColumnWidth=max(1,geo.size.width-(showCard ? max(220,geo.size.width*(expandedLyrics ? 0.60:0.46))+16:0)-36)
-            let actionScale=max(0.3,min(controlScale,min(artworkColumnWidth/200,usableHeight/160)))
-            let textAndActions:CGFloat=(compact ? 68:100)+40*actionScale+(compact ? 18:36)
-            let artSize=max(24,min(musicFullscreen ? 620:320,min(max(24,usableHeight-textAndActions-(compact ? 16:36)),min(usableHeight*(compact ? 0.37:0.56),artworkColumnWidth*0.86))))
-            ZStack(alignment:.bottom){
-            if wide{
-                OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate)
-                    .frame(width:geo.size.width,height:visualHeight*1.32)
-                    .padding(.bottom,spectrumBottom)
-                    .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
-                    .allowsHitTesting(false).zIndex(0)
-            }
-            HStack(spacing:16){
+            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:spectrumEnabled,spectrumStyle:spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
+            OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
-                swipePage(musicSize:artSize,musicCompact:compact){
-                VStack(spacing:compact ? 6:12){
-                    if video {
-                        NativeVideo(state:state,menuProvider:makeViewedVideoMenu).background(.black).clipShape(RoundedRectangle(cornerRadius:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
-                    }else{
-                        musicArtwork(artSize).contextMenu{if let item=state.current{songMenu(item)}}
-                    }
-                    Text(trackName).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center).animation(nil,value:trackName)
-                    Text(state.artist.isEmpty ? " ":state.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    if video {HStack{Button(I18n.text("Subtitles")){showSubtitles=true};Button(I18n.text("Import subtitles"),action:pickSubtitleFile)}}else{
-                        trackActions
-                            .scaleEffect(actionScale)
-                            .frame(height:40*actionScale)
-                            .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
-                            .allowsHitTesting(!musicFullscreen || musicControlsVisible)
-                            .accessibilityHidden(musicFullscreen && !musicControlsVisible)
-                            .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
-                            .onHover{inside in musicArtworkHover=inside;if inside{wakeMusicControls()}}
-                    }
-                }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                }
-                    .modifier(OMPMusicFlip(angle:showingTrackList && !video ? 180:0,enabled:!reduceMotion && !video,front:true))
-                    .allowsHitTesting(!showingTrackList || video)
-                    if !video{
-                        trackListPanel
-                            .modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
-                            .allowsHitTesting(showingTrackList)
-                    }
-                }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
-                    .padding(.bottom,musicInset)
-                    .animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
-                if !showCard && smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(width:max(100,geo.size.width*0.32),height:compact ? 38:64)}
-                if showCard {
-                    VStack(spacing:8){
-                        lyricsCard
-                            .frame(maxWidth:.infinity,maxHeight:.infinity)
-                            .clipped()
-                        if smallSpectrum{OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate).frame(height:compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)}
-                    }
-                    .frame(width:max(220,geo.size.width*(expandedLyrics ? 0.60:0.46)))
-                    .frame(maxHeight:.infinity)
-                    .clipped()
-                    .padding(.bottom,lyricBottomClearance)
-                    .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
-                }
-            }.padding(compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
-            }.frame(width:geo.size.width,height:geo.size.height)
-                .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !video && !showingTrackList && !browsing,handle:{event,size,_ in
-                    let artworkWidth=max(1,size.width-(compact ? 16:36)-(showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
-                    return handleMusicSwipe(event,width:artworkWidth)
-                },fullscreenFallback:musicFullscreen).allowsHitTesting(false))
-        }.background(video ? AnyView(RadialGradient(colors:[panel.opacity(0.72),dark],center:.topLeading,startRadius:0,endRadius:700)):AnyView(Color.clear))
+                    swipePage(musicSize:m.artSize,musicCompact:m.compact){
+                        OMPMusicArtworkColumn(state:state,compact:m.compact){
+                            musicArtwork(m.artSize).contextMenu{if let item=state.current{songMenu(item)}}
+                        } actions:{
+                            trackActions.scaleEffect(m.actionScale).frame(height:40*m.actionScale)
+                                .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
+                                .allowsHitTesting(!musicFullscreen || musicControlsVisible)
+                                .accessibilityHidden(musicFullscreen && !musicControlsVisible)
+                                .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
+                                .onHover{inside in musicArtworkHover=inside;if inside{wakeMusicControls()}}
+                        }
+                    }.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:true))
+                        .allowsHitTesting(!showingTrackList)
+                    trackListPanel.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
+                        .allowsHitTesting(showingTrackList)
+                }.animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
+            } lyrics:{lyricsCard}
+            .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !showingTrackList && !browsing,handle:{event,size,_ in
+                let artworkWidth=max(1,size.width-(m.compact ? 16:36)-(m.showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
+                return handleMusicSwipe(event,width:artworkWidth)
+            },fullscreenFallback:musicFullscreen).allowsHitTesting(false))
+        }
         .task(id:state.current?.id){
-            guard !video else{return}
             try? await Task.sleep(nanoseconds:250_000_000)
             guard !Task.isCancelled else{return}
             for item in state.musicSwipeWarmupCandidates(){
@@ -11221,7 +11277,7 @@ struct PlayerView: View {
                         }
                         else if state.current?.kind == .music {
                             GeometryReader{musicViewport in
-                                playingPanel(video:false)
+                                playingPanel()
                                     .overlay(alignment:.bottom){if musicFullscreen{musicControlOverlay(size:musicViewport.size)}}
                             }
                         }
