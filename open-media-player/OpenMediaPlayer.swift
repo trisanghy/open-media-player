@@ -2580,6 +2580,8 @@ final class PlayerState: ObservableObject {
     private var warmMusicInfo:[String:WarmMusicInfo]=[:]
     private var warmMusicOrder:[String]=[]
     private var musicNeighborTask:Task<Void,Never>?
+    @Published fileprivate var musicArtworkPending=false
+    fileprivate var musicSwipePresentationID:String?
     private var preparedMusicMedia:[String:VLCMedia]=[:]
     private var preparedMusicURLs:[String:URL]=[:]
     private func cacheWarmMusic(_ info:WarmMusicInfo,id:String){
@@ -3232,7 +3234,7 @@ final class PlayerState: ObservableObject {
         OMPSongArt.save(image,item.id);OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
         artRevisions[item.id,default:0]+=1
         if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
-        if current?.id==item.id,cover !== image{cover=image}
+        if current?.id==item.id{if cover !== image{cover=image};musicArtworkPending=false}
     }
     @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry)throws{
         try OMPSongArt.saveManual(image,item.id)
@@ -3247,7 +3249,7 @@ final class PlayerState: ObservableObject {
         OMPSongArt.saveFallback(image,item.id)
         OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
         artRevisions[item.id,default:0]+=1
-        if current?.id==item.id,cover==nil{cover=image}
+        if current?.id==item.id,cover==nil{cover=image;musicArtworkPending=false}
     }
     func scheduleLibraryMetadata(){
         guard onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
@@ -3316,7 +3318,7 @@ final class PlayerState: ObservableObject {
     }
     func songDisplay(_ item:MediaEntry)->String{
         if current?.id==item.id,!trackTitle.isEmpty{return trackTitle}
-        return savedSong(item.id)?.first ?? EnrichmentTools.songTitle(item.name)
+        return savedSong(item.id)?.first ?? warmMusicInfo[item.id]?.title ?? EnrichmentTools.songTitle(item.name)
     }
     func mediaDisplay(_ item:MediaEntry)->String{
         if item.kind == .music{return songDisplay(item)}
@@ -3334,7 +3336,11 @@ final class PlayerState: ObservableObject {
     }
     func songArtist(_ item:MediaEntry)->String{
         if current?.id==item.id,!artist.isEmpty{return artist}
-        return savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? ""
+        return savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? warmMusicInfo[item.id]?.artist ?? ""
+    }
+    func musicPreviewArtwork(_ item:MediaEntry)->NSImage?{
+        guard item.kind == .music else{return nil}
+        return warmMusicInfo[item.id]?.cover ?? OMPMediaThumbnail.cached(item.id)
     }
     private var selectedLyrics:[String:OMPSelectedLyric]={
         guard let data=UserDefaults.standard.data(forKey:"media.selectedLyrics"),let rows=try? JSONDecoder().decode([String:OMPSelectedLyric].self,from:data) else{return [:]}
@@ -3439,8 +3445,9 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false){
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
         cancelKeyboardPhotos()
+        musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
         guard item.kind != .streams || sourceVisibility.allows(item) else{return}
         if Self.confirmedMissing(item){
@@ -3492,12 +3499,13 @@ final class PlayerState: ObservableObject {
         // Publish the incoming presentation in the same main-runloop turn as current.
         // Do not clear cached lyrics and then publish them again after the asset scan.
         cover=(item.kind == .music ? (warm?.cover ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id)
+        musicArtworkPending=item.kind == .music && item.url.isFileURL && cover==nil
         lyrics=warm?.timed ?? [];plainLyrics=warm?.plain ?? ""
         if let selection{applySelectedLyrics(selection)}
         else if !lyrics.isEmpty || !plainLyrics.isEmpty{loadingSongInfo=false}
         restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus=""
         artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
-        trackTitle=savedSong(item.id)?.first ?? warm?.title ?? EnrichmentTools.cleanTitle(item.url)
+        trackTitle=savedSong(item.id)?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url))
         seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
@@ -3597,7 +3605,7 @@ final class PlayerState: ObservableObject {
         let id=item.id
         enrichmentTask=Task { @MainActor [weak self] in
             guard let self else{return}
-            defer{if self.current?.id==id,!Task.isCancelled{self.loadingSongInfo=false}}
+            defer{if self.current?.id==id,!Task.isCancelled{self.loadingSongInfo=false;self.musicArtworkPending=false}}
             let asset=AVURLAsset(url:item.url)
             let warm=item.kind == .music && !manual ? self.warmMusicInfo[id]:nil
             let tags=warm==nil ? ((try? await asset.load(.commonMetadata)) ?? []):[]
@@ -3963,19 +3971,18 @@ final class PlayerState: ObservableObject {
                     self.preparedMusicURLs[item.id]=item.url
                 }
             }
-            // Warm file headers off the UI thread; no second audio decoder or playback.
+            // Prepare nearest artwork, titles and lyrics immediately. Do not
+            // make visual readiness wait behind a batch of file header reads.
             for item in candidates{
                 guard !Task.isCancelled else{return}
                 let url=item.url
-                await Task.detached(priority:.utility){
+                let header=Task.detached(priority:.utility){
                     guard let handle=try? FileHandle(forReadingFrom:url) else{return}
                     defer{try? handle.close()}
                     _=try? handle.read(upToCount:256*1024)
-                }.value
-            }
-            for item in candidates{
-                guard !Task.isCancelled else{return}
+                }
                 await self.prepareMusicNeighbor(item)
+                _=await header.value
             }
             // Finish both local neighbors before waiting on any network lookup.
             for item in candidates{
@@ -4077,7 +4084,9 @@ final class PlayerState: ObservableObject {
             userPausedPlayback=true
             if player.isPlaying{player.pause()}
         }
-        enqueue([item]);load(item)
+        enqueue([item])
+        if item.kind == .music{cancelTrackTransition();loadNow(item,visualSwipe:true)}
+        else{load(item)}
         if liveVideoSwitch,current.id != item.id,self.current?.id==item.id{
             // The drawable is already mounted for a video-to-video swipe.
             // Start decoding now rather than waiting for a transition timer.
@@ -4551,6 +4560,10 @@ private struct OMPAlbumArtwork:View{
     var record=false
     var spectrum:AnyView?=nil
     var songID:String?=nil
+    var artworkPending=false
+    var skipTrackCrossfade=false
+    var preview=false
+    @OMPState private var baseSongID:String?
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     @OMPState private var baseArt:NSImage?
@@ -4560,7 +4573,7 @@ private struct OMPAlbumArtwork:View{
     @OMPState private var initialized=false
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var artworkKey:String{
-        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)
+        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)+"|"+String(artworkPending)
     }
     private func artworkLayer(_ image:NSImage?)->some View{
         ZStack{
@@ -4571,7 +4584,7 @@ private struct OMPAlbumArtwork:View{
             }else{
                 LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+                if !preview && !artworkPending{Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))}
             }
         }.frame(width:size,height:size).clipped()
     }
@@ -4585,19 +4598,28 @@ private struct OMPAlbumArtwork:View{
             .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
             .task(id:artworkKey){
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                if !initialized || reduceMotion{
-                    withTransaction(tx){baseArt=cover;nextArt=nil;nextOpacity=0;transitioning=false;initialized=true}
+                let changedSong=baseSongID != songID
+                if !initialized || reduceMotion || (changedSong && skipTrackCrossfade && cover != nil){
+                    withTransaction(tx){baseArt=cover;nextArt=nil;nextOpacity=0;transitioning=false;initialized=true;baseSongID=songID}
+                    return
+                }
+                // Never show a fallback merely because local/online lookup has
+                // not finished. When a swipe already presented the incoming
+                // card, do not crossfade the old card over it a second time.
+                if cover==nil && artworkPending{
+                    if changedSong && skipTrackCrossfade{
+                        withTransaction(tx){baseArt=nil;nextArt=nil;nextOpacity=0;transitioning=false;baseSongID=songID}
+                    }
                     return
                 }
                 if cover==nil{
-                    // A cache miss is not a missing cover. Allow pending local decode
-                    // or metadata to finish before showing the fallback.
-                    try? await Task.sleep(nanoseconds:450_000_000)
+                    try? await Task.sleep(nanoseconds:850_000_000)
                     guard !Task.isCancelled else{return}
                 }
                 if transitioning{
                     withTransaction(tx){baseArt=nextArt;nextArt=nil;nextOpacity=0;transitioning=false}
                 }
+                baseSongID=songID
                 if baseArt === cover{return}
                 withTransaction(tx){nextArt=cover;nextOpacity=0;transitioning=true}
                 // Give SwiftUI one display interval to mount the new opaque layer.
@@ -4646,7 +4668,7 @@ private struct OMPSwipePreview:View{
                 if item.kind == .music{
                     let side=musicSize ?? min(geo.size.width*0.62,geo.size.height*0.57)
                     VStack(spacing:musicCompact ? 6:12){
-                        OMPAlbumArtwork(size:side,cover:initialImage ?? image,accent:accent,panel:musicPanel,record:true)
+                        OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,preview:true)
                         Text(title).font(.system(size:musicCompact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
                         Text(artist.isEmpty ? " ":artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         HStack(spacing:7){ForEach([favorite ? "heart.fill":"heart","list.bullet","pencil"],id:\.self){glyph in Image(systemName:glyph).font(.system(size:17,weight:.medium)).frame(width:40,height:40)}}
@@ -5981,7 +6003,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
-                .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}}
+                .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
                 .onChange(of:songID){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
@@ -6186,6 +6208,7 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
         VStack(alignment:.leading,spacing:10){
             if !state.lyrics.isEmpty{
                 OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
+                    .id(state.current?.id)
             }else if !state.plainLyrics.isEmpty{
                 ScrollView(.vertical,showsIndicators:!fullscreen){
                     Text(state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
@@ -6277,7 +6300,7 @@ private struct OMPTVPresentation:View{
                     OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
                     OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(state:state,compact:m.compact){
-                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil,songID:state.current?.id)
+                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -8822,7 +8845,7 @@ struct PlayerView: View {
                         .offset(x:swipeFraction*geo.size.width)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let item=swipePreview,!reduceMotion{
-                    OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
+                    OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
                         .id(item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
                         .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
@@ -11311,7 +11334,7 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:state.cover.map{ObjectIdentifier($0)})
     }
     private func musicArtwork(_ size:CGFloat)->some View {
-        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil,songID:state.current?.id)
+        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id)
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
@@ -11416,7 +11439,10 @@ struct PlayerView: View {
                     trackListPanel.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
                         .allowsHitTesting(showingTrackList)
                 }.animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
-            } lyrics:{lyricsCard}
+            } lyrics:{
+                lyricsCard.opacity(reduceMotion ? 1:max(0,1-Double(abs(swipeFraction))*1.7))
+                    .allowsHitTesting(abs(swipeFraction)<0.05)
+            }
             .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !showingTrackList && !browsing,handle:{event,size,_ in
                 let artworkWidth=max(1,size.width-(m.compact ? 16:36)-(m.showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
                 return handleMusicSwipe(event,width:artworkWidth)
