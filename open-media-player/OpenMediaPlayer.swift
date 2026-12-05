@@ -8913,7 +8913,7 @@ struct PlayerView: View {
     }
     private func importedLyricResult(_ input:String)->OMPManualLyric?{
         // Preserve visible attribution and timestamp-only cues in local playback.
-        // Only community publishing and export deduplication remove credit.
+        // Community publishing offers explicit contributor credit retention; export deduplicates credit.
         let value=OMPLyricExport.localImportText(input)
         guard !value.isEmpty,value.utf8.count<240*1024 else{return nil}
         var synced="",plain=""
@@ -9127,11 +9127,23 @@ struct PlayerView: View {
         let title=manualTitle.trimmingCharacters(in:.whitespacesAndNewlines)
         let artist=manualArtist.trimmingCharacters(in:.whitespacesAndNewlines)
         let parsed=imported ? importedLyricResult(source ?? importedLyricText):nil
-        let rows=(imported ? EnrichmentTools.lrc(parsed?.synced ?? ""):state.lyrics).filter{!OMPLyricExport.isCredit($0.text)}
+        let sourceRows=imported ? EnrichmentTools.lrc(parsed?.synced ?? ""):state.lyrics
+        let rows=sourceRows.filter{!OMPLyricExport.isCredit($0.text)}
         let offset=imported ? 0:state.lyricOffset
         let synced=OMPLyricExport.lrc(rows,offset:offset)
+        // Retain only an explicitly supplied contributor credit, after the final sung line.
+        // Never add a signature to somebody else's downloaded lyrics automatically.
+        let lastSung=rows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.map{$0.seconds}.max()
+        let explicitCredit=sourceRows.filter{$0.text.trimmingCharacters(in:.whitespacesAndNewlines)==OMPLyricExport.credit}
+        let creditedRows:[TimedLyric]
+        if explicitCredit.count==1,let credit=explicitCredit.first,let lastSung,
+           credit.seconds.isFinite,credit.seconds>lastSung,credit.seconds-offset>=0,credit.seconds-offset<state.duration {
+            creditedRows=sourceRows.filter{!OMPLyricExport.isCredit($0.text) || $0.seconds==credit.seconds && $0.text.trimmingCharacters(in:.whitespacesAndNewlines)==OMPLyricExport.credit}
+        }else{creditedRows=rows}
+        let signedSynced=OMPLyricExport.lrc(creditedRows,offset:offset)
+        let hasContributorCredit=signedSynced != synced
         let plain=OMPLyricExport.withoutCredit(OMPLyricExport.plain(rows,rows.isEmpty ? (imported ? parsed?.plain ?? "":state.plainLyrics):"")).trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !title.isEmpty,!artist.isEmpty,!plain.isEmpty,plain.utf8.count+synced.utf8.count<=480*1024,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}) else{
+        guard !title.isEmpty,!artist.isEmpty,!plain.isEmpty,plain.utf8.count+max(synced.utf8.count,signedSynced.utf8.count)<=480*1024,rows.allSatisfy({$0.seconds.isFinite && $0.seconds-offset>=0 && $0.seconds-offset<=state.duration+0.5}) else{
             let alert=NSAlert();alert.messageText=vi ? "Cần lời hợp lệ, tên bài và ca sĩ":"Valid lyrics, title and artist required";alert.runModal();return
         }
         let confirm=NSAlert()
@@ -9139,11 +9151,20 @@ struct PlayerView: View {
         confirm.informativeText=title+" — "+artist+" · "+time(state.duration)+" · "+(synced.isEmpty ? "TXT":"LRC")+"\n\n"+(vi ? "Chỉ xác nhận nếu bạn có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai. Nhập album chính xác (có thể để trống nếu không có).":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and song metadata will be public. Enter the correct album (blank if none).")
         let album=NSTextField(frame:NSRect(x:0,y:0,width:260,height:24))
         album.placeholderString=vi ? "Album (nếu có)":"Album (if any)"
-        confirm.accessoryView=album
+        let creditOption=NSButton(checkboxWithTitle:vi ? "Giữ chữ ký đóng góp (nếu bạn thực sự đồng bộ lời)":"Keep contributor credit (only for your own timing work)",target:nil,action:nil)
+        creditOption.state=hasContributorCredit ? .on:.off
+        creditOption.isEnabled=hasContributorCredit
+        if hasContributorCredit{
+            let fields=NSStackView(views:[album,creditOption])
+            fields.orientation = .vertical
+            fields.alignment = .leading
+            fields.spacing=8
+            confirm.accessoryView=fields
+        }else{confirm.accessoryView=album}
         confirm.addButton(withTitle:vi ? "Xác nhận chia sẻ":"Confirm sharing")
         confirm.addButton(withTitle:I18n.text("Cancel"))
         guard confirm.runModal() == .alertFirstButtonReturn else{return}
-        let payload=OMPLyricsCommunity.Payload(trackName:title,artistName:artist,albumName:album.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),duration:state.duration,plainLyrics:plain,syncedLyrics:synced)
+        let payload=OMPLyricsCommunity.Payload(trackName:title,artistName:artist,albumName:album.stringValue.trimmingCharacters(in:.whitespacesAndNewlines),duration:state.duration,plainLyrics:plain,syncedLyrics:creditOption.state == .on ? signedSynced:synced)
         sharingLyrics=true
         Task { @MainActor in
             defer{sharingLyrics=false}
