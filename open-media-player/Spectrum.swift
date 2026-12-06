@@ -11,7 +11,19 @@ import MetalKit
 // incremental driver can rebuild it without recompiling the entire player UI.
 private typealias OMPState<Value> = SwiftUI.State<Value>
 
+// Immutable coefficient tables survive a spectrum view being unmounted.
+// NSCache provides thread-safe, bounded, purgeable storage across readers.
+private final class OMPSpectrumFrequencyBasis{
+    let values:[Double]
+    init(_ values:[Double]){self.values=values}
+}
 actor OMPSpectrumReader{
+    private static let basisCache:NSCache<NSNumber,OMPSpectrumFrequencyBasis>={
+        let cache=NSCache<NSNumber,OMPSpectrumFrequencyBasis>()
+        cache.countLimit=4
+        cache.totalCostLimit=4*1024*1024
+        return cache
+    }()
     private var file:AVAudioFile?
     private var lastURL:URL?
     private var pcmBuffer:AVAudioPCMBuffer?
@@ -75,16 +87,24 @@ actor OMPSpectrumReader{
                     SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
                 }
             }else{
-                var basis=[Double](repeating:0,count:2*count*n)
-                for (band,angle) in angles.enumerated(){
-                    let start=2*band*n
-                    for j in 0..<n{
-                        let phase=angle*Double(j)
-                        basis[start+j]=cos(phase)
-                        basis[start+n+j]=sin(phase)
+                // The sample rate uniquely determines this fixed 32 x 2048
+                // basis. A new reader can reuse its immutable backing array.
+                let key=NSNumber(value:rate)
+                if let cached=Self.basisCache.object(forKey:key){
+                    frequencyBasis=cached.values
+                }else{
+                    var basis=[Double](repeating:0,count:2*count*n)
+                    for (band,angle) in angles.enumerated(){
+                        let start=2*band*n
+                        for j in 0..<n{
+                            let phase=angle*Double(j)
+                            basis[start+j]=cos(phase)
+                            basis[start+n+j]=sin(phase)
+                        }
                     }
+                    Self.basisCache.setObject(OMPSpectrumFrequencyBasis(basis),forKey:key,cost:basis.count*MemoryLayout<Double>.stride)
+                    frequencyBasis=basis
                 }
-                frequencyBasis=basis
             }
             coefficientRate=rate
         }
@@ -533,7 +553,7 @@ private final class OMPMistMetalResources{
         float4 rightHeights [[flat]];
         float2 last [[flat]];
     };
-    float mistStripHeight(constant float *levels,float4 parameters,uint i,uint layer){
+    float mistStripEnergy(constant float *levels,float4 parameters,uint i){
         const float pi=3.14159265358979323846f;
         float x=float(i)/80.0f;
         float p=x*63.0f;
@@ -541,7 +561,11 @@ private final class OMPMistMetalResources{
         uint right=min(left+1u,63u);
         float value=mix(levels[left],levels[right],p-float(left));
         float weighted=value*0.48f+parameters.x*0.22f+parameters.y*0.30f;
-        float energy=min(1.0f,pow(max(0.0f,weighted),0.72f)*1.35f)*(0.48f+0.52f*sin(pi*x));
+        return min(1.0f,pow(max(0.0f,weighted),0.72f)*1.35f)*(0.48f+0.52f*sin(pi*x));
+    }
+    float mistStripHeight(float energy,float4 parameters,uint i,uint layer){
+        const float pi=3.14159265358979323846f;
+        float x=float(i)/80.0f;
         float k=float(layer);
         float a=sin(pi*x*(3.2f+k*0.53f)+parameters.z*0.9f+k*1.37f);
         float b=sin(pi*x*7.0f-parameters.z*0.55f+k*0.7f);
@@ -560,11 +584,14 @@ private final class OMPMistMetalResources{
         MistStripVertex v;
         v.position=float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0);
         v.uv=uv;v.segment=segment;
+        // All five curves use the same energy at either endpoint.
+        float leftEnergy=mistStripEnergy(levels,parameters,segment);
+        float rightEnergy=mistStripEnergy(levels,parameters,segment+1u);
         for(uint k=0u;k<4u;k++){
-            v.leftHeights[k]=mistStripHeight(levels,parameters,segment,k);
-            v.rightHeights[k]=mistStripHeight(levels,parameters,segment+1u,k);
+            v.leftHeights[k]=mistStripHeight(leftEnergy,parameters,segment,k);
+            v.rightHeights[k]=mistStripHeight(rightEnergy,parameters,segment+1u,k);
         }
-        v.last=float2(mistStripHeight(levels,parameters,segment,4u),mistStripHeight(levels,parameters,segment+1u,4u));
+        v.last=float2(mistStripHeight(leftEnergy,parameters,segment,4u),mistStripHeight(rightEnergy,parameters,segment+1u,4u));
         return v;
     }
 
