@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v13 — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v14 — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -103,7 +103,7 @@ repo=https://github.com/trisanghy/open-media-player.git
 branch=experiment/open-media-player-lab
 # Do not populate even the repository root until source-only exclusions are installed.
 /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$work/source"
-/usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
+/usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/LICENSE' '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
 anchor=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 cd "$work/source"
 /usr/bin/git merge-base --is-ancestor "$anchor" HEAD || { echo "Version anchor missing." >&2; exit 1; }
