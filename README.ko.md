@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-libVLC 기반의 네이티브 미디어 플레이어로 동기화 가사, 스펙트럼, 제스처, 로컬 추천 및 외부 화면을 통합합니다. 0.10.0은 검증 대상이며 실제 출시 상태는 GitHub Releases를 확인하세요. 아래 기능은 주로 macOS 기준입니다.
+libVLC 기반의 네이티브 미디어 플레이어로 동기화 가사, 스펙트럼, 제스처, 로컬 추천 및 외부 화면을 통합합니다. 0.10.0은 macOS ARM64 및 Windows x64 CI를 통과했으며, Stable 출시 전 라이브러리 재배포 검토가 남아 있습니다. 아래 기능은 주로 macOS 기준입니다.
 
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
