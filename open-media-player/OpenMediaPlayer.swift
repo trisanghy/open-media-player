@@ -3200,7 +3200,7 @@ final class PlayerState: ObservableObject {
     var elapsed:Double{
         get{playbackClock.elapsed}
         set{
-            // Explicit seeks, loads and non-music playback retain the previous
+            // Explicit seeks, loads and recovery paths retain the previous
             // full-state invalidation behavior.
             objectWillChange.send()
             playbackClock.elapsed=newValue
@@ -3505,6 +3505,7 @@ final class PlayerState: ObservableObject {
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
+    private let legacyVideoClockInvalidation=UserDefaults.standard.bool(forKey:"media.transport.legacyVideoClockInvalidation")
     private func reportedPlaybackLength(at actual:Double)->Double{
         let stableMusic=current?.kind == .music && current?.url.isFileURL == true &&
             playing && !casting && !startupPausePending && pendingResume==nil &&
@@ -3571,7 +3572,17 @@ final class PlayerState: ObservableObject {
             // native video host for ordinary background clock ticks.
             let quietVideoClock=current?.kind == .video && !localVideoDemand &&
                 backgroundVideoAudioOnly && !pendingVideo && !startupPausePending && pendingResume==nil
-            if (current?.kind == .music || quietVideoClock) && playing && seekTarget==nil && pausedMusicSeek==nil{
+            // Both windowed and fullscreen transports already subscribe to
+            // playbackClock directly. Steady local video/IPTV clock ticks do
+            // not need to rebuild the whole player layout or native drawable.
+            // Preserve external/PiP/Cast and every transition/recovery path.
+            let steadyVideoClock = !legacyVideoClockInvalidation &&
+                (current?.kind == .video || current?.kind == .streams) &&
+                !casting && !videoHostAway && tvPresentationWindow==nil &&
+                !pendingVideo && !startupPausePending && pendingResume==nil &&
+                pendingTrack==nil && castResume==nil && videoOutputRetryPosition==nil &&
+                !userPausedPlayback && fadePhase==0 && !endHandled
+            if (current?.kind == .music || quietVideoClock || steadyVideoClock) && playing && seekTarget==nil && pausedMusicSeek==nil{
                 playbackClock.elapsed=shown
             }else{elapsed=shown}
         }
