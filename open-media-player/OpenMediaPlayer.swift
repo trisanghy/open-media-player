@@ -1099,7 +1099,17 @@ private final class OMPPhotoWindowAnchor:NSView{
 // Measure the actual SwiftUI viewport before custom padding.
 private final class OMPNotchViewportAnchor:NSView{
     var report:((OMPNotchViewportAnchor)->Void)?
-    func publish(){DispatchQueue.main.async{[weak self] in guard let self,self.window != nil else{return};self.report?(self)}}
+    private var reportPending=false
+    func publish(){
+        guard !reportPending else{return}
+        reportPending=true
+        DispatchQueue.main.async{[weak self] in
+            guard let self else{return}
+            self.reportPending=false
+            guard self.window != nil else{return}
+            self.report?(self)
+        }
+    }
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();publish()}
     override func setFrameSize(_ size:NSSize){super.setFrameSize(size);publish()}
     override func setFrameOrigin(_ point:NSPoint){super.setFrameOrigin(point);publish()}
@@ -2808,6 +2818,7 @@ final class PlayerState: ObservableObject {
     private var suspendedVideo:(generation:UUID,track:Int32,subtitle:Int32)?
     private var videoRestoreGraceUntil:TimeInterval=0
     private var videoRestoreRetryAt:TimeInterval=0
+    private var videoRestoreDeadline:TimeInterval=0
     private var videoSuspendRetryAt:TimeInterval=0
     private var videoRestoreRetry:(generation:UUID,track:Int32,subtitle:Int32)?
     fileprivate var backgroundVideoAudioOnly:Bool{
@@ -2818,7 +2829,7 @@ final class PlayerState: ObservableObject {
     }
     private func clearBackgroundVideoState(){
         suspendedVideo=nil;videoRestoreRetry=nil;videoRestoreGraceUntil=0
-        videoRestoreRetryAt=0;videoSuspendRetryAt=0;hiddenSince=nil
+        videoRestoreRetryAt=0;videoRestoreDeadline=0;videoSuspendRetryAt=0;hiddenSince=nil
     }
     private func refreshBackgroundVideo(){
         guard current?.kind == .video || current?.kind == .streams else{
@@ -2838,6 +2849,7 @@ final class PlayerState: ObservableObject {
                 if saved.subtitle>=0{player.currentVideoSubTitleIndex=saved.subtitle}
                 videoRestoreGraceUntil=now+6
                 videoRestoreRetryAt=now+1.2
+                videoRestoreDeadline=now+8
                 videoRestoreRetry=saved
                 // Give the restored video track time to reach a keyframe.
                 // Local-video recovery remains available after the grace period.
@@ -2847,14 +2859,29 @@ final class PlayerState: ObservableObject {
                 debugEvent("Background audio-only: restoring original video track")
             }else if let saved=videoRestoreRetry{
                 if saved.generation != playbackGeneration{videoRestoreRetry=nil}
-                else if player.currentVideoTrackIndex==saved.track && videoOutputReady{
+                else if !player.isPlaying{
+                    // HLS may rebuild its elementary streams on resume. Start
+                    // the restoration deadline only while playback is active.
+                    videoRestoreDeadline=now+8
+                    videoRestoreRetryAt=now
+                }else if player.currentVideoTrackIndex>=0 && videoOutputReady{
                     videoRestoreRetry=nil
-                }else if now>=videoRestoreRetryAt,player.isPlaying{
-                    // Bounded retry only if libVLC has not accepted the track.
-                    // Do not stop, seek or cycle a functioning decoder.
-                    if player.currentVideoTrackIndex<0{player.currentVideoTrackIndex=saved.track}
+                }else if now>=videoRestoreDeadline{
+                    videoRestoreRetry=nil
+                    // Only a failed bounded restoration needs a fresh live
+                    // session. A successful track restore never reconnects.
+                    if let item=current,item.kind == .streams,!userPausedPlayback{
+                        debugEvent("IPTV background video restore timeout; reconnect once")
+                        queueStreamSwitch(item)
+                    }
+                }else if now>=videoRestoreRetryAt{
+                    videoRestoreRetryAt=now+1.2
+                    if player.currentVideoTrackIndex<0{
+                        let available=(player.videoTrackIndexes as? [NSNumber] ?? []).map{$0.int32Value}.filter{$0>=0}
+                        let track=available.contains(saved.track) ? saved.track:(available.first ?? saved.track)
+                        player.currentVideoTrackIndex=track
+                    }
                     if saved.subtitle>=0 && player.currentVideoSubTitleIndex<0{player.currentVideoSubTitleIndex=saved.subtitle}
-                    videoRestoreRetry=nil
                 }
             }
             return
@@ -2984,11 +3011,12 @@ final class PlayerState: ObservableObject {
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
             pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             ProcessInfo.processInfo.environment["CI"] != "true"
-        let interval:TimeInterval = quiet ? (player.isPlaying ? 0.5:1.0):0.15
+        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !player.isPlaying && !playing && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && ProcessInfo.processInfo.environment["CI"] != "true"
+        let interval:TimeInterval = quiet ? (player.isPlaying ? 0.75:1.0):(idleVisible ? 0.35:0.15)
         if let timer, timer.isValid,abs(timer.timeInterval-interval)<0.001{return}
         timer?.invalidate()
         let playbackTimer=Timer(timeInterval:interval,repeats:true){[weak self] _ in self?.refresh()}
-        playbackTimer.tolerance=quiet ? interval*0.10:0
+        playbackTimer.tolerance=(quiet || idleVisible) ? interval*0.10:0
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
     }
     private func refresh() {
@@ -7743,6 +7771,7 @@ private struct OMPSpectrumView:View{
     var recordRim=false
     var refreshRate=60
     @OMPState private var frames=OMPSpectrumFrames()
+    @OMPState private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var reader=OMPSpectrumReader()
     static let names=["Classic bars","Rounded bars","Mirror bars","Dot matrix","Segmented bars","Smooth wave","Twin waves","Frequency line","Filled wave","Radial spokes","Radial dots","Pulse ring","Orbit rings","Starburst","Skyline","Peak dots","Diagonal bars","Semicircle","Layered wave","Ribbon","Liquid glow","Crystal peaks","Ribbon mesh","Starlight dots","Soft mist","Mint flow","Studio glow bars"]
     static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
@@ -7870,7 +7899,7 @@ private struct OMPSpectrumView:View{
         if reduceMotion{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
         }else if #available(macOS 14.0,*){
-            OMPSpectrumDisplayCanvas(frames:frames,style:style,recordRim:recordRim,refreshRate:refreshRate)
+            OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
         }else{
             TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
                 timeline in
@@ -7886,7 +7915,7 @@ private struct OMPSpectrumView:View{
             if state.playing,state.current?.kind == .music{
                 animatedCanvas
                     .task(id:state.current?.id){
-                        frames=OMPSpectrumFrames()
+                        frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
                         var lastElapsed = -1.0
                         var anchor=Date().timeIntervalSinceReferenceDate
                         while !Task.isCancelled && state.playing{
@@ -7898,7 +7927,12 @@ private struct OMPSpectrumView:View{
                             let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
                             let target=await reader.bands(url:url,time:position)
                             guard !Task.isCancelled,state.playing else{return}
-                            frames=frames.retarget(target,at:Date().timeIntervalSinceReferenceDate)
+                            let stamp=Date().timeIntervalSinceReferenceDate
+                            frameStore.frames=frameStore.frames.retarget(target,at:stamp)
+                            // Native display link already invalidates the canvas at
+                            // the screen cadence. Avoid a second 50 Hz state publisher.
+                            if reduceMotion{frames=frameStore.frames}
+                            else if #available(macOS 14.0,*){}else{frames=frameStore.frames}
                             let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
                             let delay=max(0.004,0.020-spent)
                             try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
@@ -7933,6 +7967,10 @@ private struct OMPSpectrumFrames{
         return Self(from:current,target:next,start:time)
     }
 }
+// The analysis task and synchronous Canvas consume this main-thread snapshot.
+private final class OMPSpectrumFrameStore{
+    var frames=OMPSpectrumFrames()
+}
 // Native display link follows the NSView's current screen (including ProMotion).
 // The system may lower the actual callback rate for power or thermal reasons.
 @available(macOS 14.0,*)
@@ -7941,7 +7979,7 @@ private final class OMPSpectrumDisplayClock:ObservableObject{
 }
 @available(macOS 14.0,*)
 private struct OMPSpectrumDisplayCanvas:View{
-    let frames:OMPSpectrumFrames
+    let store:OMPSpectrumFrameStore
     let style:Int
     let recordRim:Bool
     let refreshRate:Int
@@ -7949,7 +7987,7 @@ private struct OMPSpectrumDisplayCanvas:View{
     var body:some View{
         Canvas{ctx,size in
             let time=clock.time
-            OMPSpectrumView.draw(ctx,size,levels:frames.values(at:time),style:style,recordRim:recordRim,phase:time.truncatingRemainder(dividingBy:600))
+            OMPSpectrumView.draw(ctx,size,levels:store.frames.values(at:time),style:style,recordRim:recordRim,phase:time.truncatingRemainder(dividingBy:600))
         }.background(OMPSpectrumDisplayBridge(clock:clock,refreshRate:refreshRate).allowsHitTesting(false))
     }
 }
