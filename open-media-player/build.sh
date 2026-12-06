@@ -143,7 +143,9 @@ if [[ -n "$fast" ]]; then
 OMP_MAP
   echo "FAST BUILD: Swift -O incremental, 2 jobs, $target"
   swift_started=$SECONDS
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer); then
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+    echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
+    grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
     echo "Incremental compile failed; cache invalidated. Existing installed app unchanged." >&2
     exit 1

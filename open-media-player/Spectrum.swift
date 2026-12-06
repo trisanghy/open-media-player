@@ -977,7 +977,8 @@ private struct OMPSpectrumDisplayBridge:NSViewRepresentable{
 // A spectrum tile must accept the first click even when the transient
 // AppKit popover has not yet become key. Keep the native control's identity
 // stable while playback clock updates redraw its SwiftUI preview.
-private final class OMPSpectrumFirstClickButton:NSButton{
+// NSViewRepresentable's internal protocol witnesses expose this NSView type.
+final class OMPSpectrumFirstClickButton:NSButton{
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
 }
 struct OMPSpectrumTileHitTarget:NSViewRepresentable{
