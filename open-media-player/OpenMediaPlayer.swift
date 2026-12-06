@@ -1649,6 +1649,10 @@ private enum OMPPlaybackSessionStore{
     // need not block SwiftUI; explicit saves wait for earlier writes to finish.
     private static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.session",qos:.utility)
     private static var lastWritten:Record?
+    // The directory is shared by every checkpoint. Recreate it after a
+    // failed write (including deletion while the player is running), not
+    // before each successful atomic replacement.
+    private static var directoryReady=false
     private static func legacy()->Record{
         let defaults=UserDefaults.standard
         return Record(entry:defaults.data(forKey:"media.lastSession"),position:defaults.double(forKey:"media.lastSessionPosition"))
@@ -1672,12 +1676,24 @@ private enum OMPPlaybackSessionStore{
         if lastWritten==record{return}
         let defaults=UserDefaults.standard
         do{
-            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            if !directoryReady{
+                try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                directoryReady=true
+            }
             let data=try PropertyListEncoder().encode(record)
-            try data.write(to:file,options:.atomic)
+            do{try data.write(to:file,options:.atomic)}
+            catch{
+                // Retry once if the parent was removed or replaced after
+                // a successful checkpoint. Preserve the existing fallback.
+                directoryReady=false
+                try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                directoryReady=true
+                try data.write(to:file,options:.atomic)
+            }
             lastWritten=record
             if defaults.bool(forKey:fallbackKey){defaults.removeObject(forKey:fallbackKey)}
         }catch{
+            directoryReady=false
             // If Application Support is unavailable, preserve recovery through
             // the old preference keys, and give those keys priority on restart.
             lastWritten=nil
@@ -2314,15 +2330,21 @@ final class PlayerState: ObservableObject {
     // Only the position changes during periodic recovery checkpoints.
     private var sessionEntryData:Data?
     func saveSession(periodic:Bool=false){
+        saveSession(periodic:periodic,sampledTime:nil)
+    }
+    private func saveSession(periodic:Bool,sampledTime:Double?){
         guard !OMPLaunchFlags.ci,let item=current,item.kind != .photos,item.url.isFileURL else{return}
         if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
         guard let data=sessionEntryData else{return}
-        let time=max(0,Double(player.time.intValue)/1000)
+        let time=sampledTime ?? max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
         OMPPlaybackSessionStore.save(data,position:pos,asynchronously:periodic && item.kind == .music)
     }
     func saveProgress(periodic:Bool=false) {
-        saveSession(periodic:periodic)
+        saveProgress(periodic:periodic,sampledTime:nil)
+    }
+    private func saveProgress(periodic:Bool,sampledTime:Double?) {
+        saveSession(periodic:periodic,sampledTime:sampledTime)
         guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
         if LibraryTools.resumable(elapsed,duration) { resumePositions[item.id]=elapsed }
         else if elapsed >= duration - 8 {resumePositions.removeValue(forKey:item.id)}
@@ -3453,7 +3475,13 @@ final class PlayerState: ObservableObject {
         // Keep crash recovery checkpoints, but avoid frequent preference
         // writes for background music. Explicit pause/close/quit still save.
         let saveInterval:TimeInterval = !localPresentationVisible && (current?.kind == .music || backgroundVideoAudioOnly) ? 10:2
-        if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress(periodic:true)}
+        if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {
+            lastSaved=Date()
+            // Reuse the clock read at the start of this tick for steady
+            // local music only. Explicit saves and other media query VLC.
+            let sample:Double? = current?.kind == .music && !casting && seekTarget==nil && pausedMusicSeek==nil ? actual:nil
+            saveProgress(periodic:true,sampledTime:sample)
+        }
         if pendingVideo { startVideoIfReady() }
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
