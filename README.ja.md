@@ -13,13 +13,17 @@ libVLC を基盤としたネイティブプレーヤーです。同期歌詞、�
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-実際の Mac アプリの最新保存画像：0.9.393（53f6cd2）。0.10.0 の画像ではありません。
+**macOS 0.10.0 実際のスクリーンショット** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+
+Mac のビルド、DMG、再生テストは成功。Windows のビルドは成功しましたが回帰テストは中断されました。
 
 | ライブラリ | 動画 |
 |---|---|
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" width="480" alt="ライブラリ"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" width="480" alt="動画"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="ライブラリ"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="動画"> |
+| **音楽** | **Finder から開く** |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="音楽"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Finder から開く"> |
 | **設定** | **小型ウィンドウ** |
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" width="480" alt="設定"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" width="480" alt="小型ウィンドウ"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="設定"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="小型ウィンドウ"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## 機能
