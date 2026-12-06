@@ -1564,8 +1564,9 @@ private struct OMPTransportTimeLabel:View,Equatable{
         seconds=Int(max(0,min(value.isFinite ? value:0,999999)))
         self.remaining=remaining
     }
-    var formatted:String{(remaining ? "-":"")+String(format:"%02d:%02d",seconds/60,seconds%60)}
-    var body:some View{Text(formatted).monospacedDigit()}
+    var body:some View{
+        Text((remaining ? "-":"")+String(format:"%02d:%02d",seconds/60,seconds%60)).monospacedDigit()
+    }
 }
 // Only the slider observes fractional clock ticks. Labels receive distinct
 // integer seconds; the surrounding HStack does not subscribe to the clock.
@@ -1590,52 +1591,6 @@ private struct OMPTransportClockLabel:View{
                 let value=Self.label(clock.elapsed,duration,remaining)
                 if label != value{label=value}
             }
-    }
-}
-// Keep time-label updates in AppKit alongside the native windowed music
-// slider. Neither label needs a SwiftUI transaction for a clock publication.
-private struct OMPNativeTransportClockLabel:NSViewRepresentable{
-    let clock:OMPPlaybackClock
-    let duration:Double
-    let remaining:Bool
-    final class Coordinator{
-        weak var field:NSTextField?
-        weak var clock:OMPPlaybackClock?
-        var subscription:AnyCancellable?
-        var duration:Double=0
-        var remaining=false
-        private var displayed:OMPTransportTimeLabel?
-        func display(_ elapsed:Double){
-            let value=OMPTransportTimeLabel(remaining ? max(0,duration-elapsed):elapsed,remaining:remaining)
-            guard displayed != value,let field else{return}
-            displayed=value
-            field.stringValue=value.formatted
-        }
-        func bind(_ clock:OMPPlaybackClock){
-            guard self.clock !== clock else{return}
-            subscription?.cancel();self.clock=clock
-            subscription=clock.$elapsed.sink{[weak self] in self?.display($0)}
-        }
-    }
-    func makeCoordinator()->Coordinator{Coordinator()}
-    func makeNSView(context:Context)->NSTextField{
-        let field=NSTextField(labelWithString:"")
-        field.font=NSFont.monospacedDigitSystemFont(ofSize:10,weight:.regular)
-        field.textColor = .secondaryLabelColor
-        field.lineBreakMode = .byClipping
-        field.setContentHuggingPriority(.required,for:.horizontal)
-        field.setContentCompressionResistancePriority(.required,for:.horizontal)
-        context.coordinator.field=field
-        return field
-    }
-    func updateNSView(_ field:NSTextField,context:Context){
-        let c=context.coordinator
-        c.duration=duration;c.remaining=remaining
-        c.bind(clock);c.display(clock.elapsed)
-    }
-    static func dismantleNSView(_ field:NSTextField,coordinator:Coordinator){
-        coordinator.subscription?.cancel();coordinator.subscription=nil
-        coordinator.clock=nil;coordinator.field=nil
     }
 }
 private struct OMPTransportClockSlider:View{
@@ -1716,23 +1671,16 @@ private struct OMPTransportTimeline:View{
     let spacing:CGFloat
     var nativeSlider=false
     let seek:(Double)->Void
-    private static let legacyLabels=UserDefaults.standard.bool(forKey:"media.transport.legacyMusicClockLabels")
-    @ViewBuilder private func timeLabel(remaining:Bool)->some View{
-        if nativeSlider && !Self.legacyLabels{
-            OMPNativeTransportClockLabel(clock:clock,duration:duration,remaining:remaining)
-                .fixedSize(horizontal:true,vertical:true)
-        }else{OMPTransportClockLabel(clock:clock,duration:duration,remaining:remaining)}
-    }
     var body:some View{
         HStack(spacing:spacing){
-            timeLabel(remaining:false)
+            OMPTransportClockLabel(clock:clock,duration:duration)
             if nativeSlider{
                 OMPNativeMusicClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
                     .frame(maxWidth:.infinity)
             }else{
                 OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
             }
-            timeLabel(remaining:true)
+            OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
         }
     }
 }
