@@ -815,6 +815,14 @@ private struct OMPMistMetalView:NSViewRepresentable{
         private let useSharedUniforms = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyUniforms")
         // Main-run-loop renderer; reuse its upload storage across display ticks.
         private var uploadLevels=[Float](repeating:0,count:64)
+        // At the end of the 65 ms interpolation the amplitude uniforms are
+        // identical until the next analysis frame. Phase still advances on
+        // every display tick, including while amplitudes are settled.
+        private var settledStart:Double?
+        private var settledStore:ObjectIdentifier?
+        private var settledSum=0.0
+        private var settledMean:Float=0,settledBass:Float=0
+        private let useSettledCache = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyFramePreparation")
         private let useStripGeometry = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyGeometry")
         init(_ parent:OMPMistMetalView){
             resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
@@ -864,16 +872,26 @@ private struct OMPMistMetalView:NSViewRepresentable{
             let valid=frames.from.count==64 && frames.target.count==64
             if valid{
                 let t=min(1,max(0,(now-frames.start)/0.065))
-                let eased=t*t*(3-2*t)
-                for i in 0..<64{
-                    let value=frames.from[i]+(frames.target[i]-frames.from[i])*eased
-                    sum+=value
-                    let level=Float(value*0.82)
-                    uploadLevels[i]=level
-                    mean+=level
-                    if i<12{bass+=level}
+                let identity=ObjectIdentifier(store)
+                if useSettledCache,t==1,settledStart==frames.start,settledStore==identity{
+                    sum=settledSum;mean=settledMean;bass=settledBass
+                }else{
+                    settledStart=nil
+                    let eased=t*t*(3-2*t)
+                    for i in 0..<64{
+                        let value=frames.from[i]+(frames.target[i]-frames.from[i])*eased
+                        sum+=value
+                        let level=Float(value*0.82)
+                        uploadLevels[i]=level
+                        mean+=level
+                        if i<12{bass+=level}
+                    }
+                    if useSettledCache,t==1{
+                        settledStart=frames.start;settledStore=identity
+                        settledSum=sum;settledMean=mean;settledBass=bass
+                    }
                 }
-            }
+            }else{settledStart=nil}
             let active=valid && sum/64.0>0.004
             // The new pipeline preserves full drawable resolution and display
             // cadence. Opt out independently for visual/performance comparison.
