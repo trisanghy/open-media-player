@@ -1,5 +1,13 @@
 # Changelog / Nhật ký thay đổi
 
+## 0.10.1 — 2026-12-06 — fix release candidate / ứng viên bản sửa lỗi
+
+- macOS: keep app theme consistent during music playback, use a light album scrim for Light Minimal, correct settings and song editor colors, and improve selected-track and artwork contrast.
+- Windows: contrast-aware accent buttons and controls, coherent light playback backdrop and fullscreen surfaces.
+- Native visual CI: five themes, 119 Mac window captures and 55 WPF renders in the previous 0.10.0 test run; fix false contrast failures caused by downsampling text. The 0.10.1 build must pass its own tests.
+- Local updater v14: include the repository LICENSE in sparse checkout so installation from source works with the new license packaging.
+- Preserve third-party notices; stable redistribution review remains pending.
+
 ## 0.10.0 — 2026-12-05 — release candidate / ứng viên phát hành
 
 - Video: pointer-focused zoom, rotation/pan and reversible edge paging; fullscreen/PiP, subtitle tools and TV output.
