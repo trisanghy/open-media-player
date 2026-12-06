@@ -74,4 +74,6 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 Mac：需要 Apple Silicon 和兼容开发工具。Windows：经过测试的 Lab 工件可能需要登录下载。均不是 Stable；正式包在 Releases 公布。格式支持取决于 libVLC、系统及文件；在线查询仅在启用或主动请求时发送元数据。
 
-[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
+
+项目源代码：[GPL-3.0-or-later](LICENSE)。[第三方许可与版权声明](open-media-player/THIRD_PARTY.md)。
