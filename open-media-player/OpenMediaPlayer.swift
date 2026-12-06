@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AppKit
 import CoreFoundation
 import VLCKit
@@ -6412,6 +6413,32 @@ private struct OMPLyricEdgeBlur: ViewModifier {
         }else{content}
     }
 }
+// The playback clock can tick several times within the same lyric line.
+// Subscribe to distinct active indices rather than rebuilding the lyric
+// subtree on each clock publication. Seek and offset changes still use
+// the same lookup and trigger the same scrolling animation.
+private struct OMPActiveLyricReader<Content:View>:View{
+    let clock:OMPPlaybackClock
+    let lines:[TimedLyric]
+    let offset:Double
+    let content:(Int?)->Content
+    @OMPState private var active:Int?
+    init(clock:OMPPlaybackClock,lines:[TimedLyric],offset:Double,@ViewBuilder content:@escaping(Int?)->Content){
+        self.clock=clock;self.lines=lines;self.offset=offset;self.content=content
+        _active=OMPState(initialValue:EnrichmentTools.activeLine(lines,clock.elapsed+offset))
+    }
+    private func update(_ index:Int?){
+        if active != index{active=index}
+    }
+    var body:some View{
+        content(active)
+            .onReceive(clock.$elapsed.map{EnrichmentTools.activeLine(lines,$0+offset)}.removeDuplicates()){index in
+                update(index)
+            }
+            .onChange(of:offset){_ in update(EnrichmentTools.activeLine(lines,clock.elapsed+offset))}
+            .onChange(of:lines){_ in update(EnrichmentTools.activeLine(lines,clock.elapsed+offset))}
+    }
+}
 private struct OMPTimedLyricsView: View, Equatable {
     let typography:OMPLyricTypography
     let songID:String
@@ -6677,10 +6704,9 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
             if !state.lyrics.isEmpty{
-                OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
-                    OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,elapsed+state.lyricOffset+timeOffset),canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
-                        .id(state.current?.id)
-                }
+                OMPActiveLyricReader(clock:state.playbackClock,lines:state.lyrics,offset:state.lyricOffset+timeOffset){active in
+                    OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
+                }.id(state.current?.id)
             }else if !state.plainLyrics.isEmpty{
                 ScrollView(.vertical,showsIndicators:!fullscreen){
                     Text(state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
