@@ -6790,17 +6790,42 @@ private struct OMPTimedLyricsView: View, Equatable {
         }
     }
 }
+// Compare existing values directly on the hot path. Avoid formatting and
+// concatenating ten strings just to discover that the list is unchanged.
+private struct OMPVisibleLibraryKey:Hashable{
+    let revision:UInt64
+    let section:String
+    let currentID:String?
+    let title:String
+    let artist:String
+    let mediaFilter:String
+    let folderFilter:String
+    let query:String
+    let sort:String
+    let descending:Bool
+}
 private final class OMPFileFacts {
-    var visibleKey=""{didSet{if visibleKey.isEmpty{views.removeAll();viewOrder.removeAll()}}}
+    var visibleKey:OMPVisibleLibraryKey?
     var visible:[MediaEntry]=[]
-    private var views:[String:[MediaEntry]]=[:]
-    private var viewOrder:[String]=[]
-    func cachedView(_ key:String)->[MediaEntry]?{
+    private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
+    private var viewOrder:[OMPVisibleLibraryKey]=[]
+    private var cachedRevision:UInt64?
+    func invalidateViews(){
+        visibleKey=nil;visible=[]
+        views.removeAll();viewOrder.removeAll();cachedRevision=nil
+    }
+    func cachedView(_ key:OMPVisibleLibraryKey)->[MediaEntry]?{
+        // Old revisions cannot match any future lookup. Retain the LRU
+        // across navigation within the same revision, not across mutations.
+        if cachedRevision != key.revision{
+            views.removeAll();viewOrder.removeAll();cachedRevision=key.revision
+            if visibleKey?.revision != key.revision{visibleKey=nil;visible=[]}
+        }
         guard let rows=views[key] else{return nil}
         viewOrder.removeAll{$0==key};viewOrder.append(key)
         return rows
     }
-    func rememberView(_ key:String,_ rows:[MediaEntry]){
+    func rememberView(_ key:OMPVisibleLibraryKey,_ rows:[MediaEntry]){
         views[key]=rows;viewOrder.removeAll{$0==key};viewOrder.append(key)
         while viewOrder.count>16{views.removeValue(forKey:viewOrder.removeFirst())}
     }
@@ -10448,7 +10473,10 @@ struct PlayerView: View {
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
     private var visible: [MediaEntry] {
-        let key=[String(state.libraryRevision),section,state.current?.id ?? "idle",state.current?.kind == .music ? state.trackTitle:"",state.current?.kind == .music ? state.artist:"",mediaFilter,folderFilter,query,mediaSort,mediaSortDescending ? "desc":"asc"].map{String($0.count)+":"+$0}.joined(separator:"|")
+        let music=state.current?.kind == .music
+        let key=OMPVisibleLibraryKey(revision:state.libraryRevision,section:section,currentID:state.current?.id,
+            title:music ? state.trackTitle:"",artist:music ? state.artist:"",
+            mediaFilter:mediaFilter,folderFilter:folderFilter,query:query,sort:mediaSort,descending:mediaSortDescending)
         if key==fileFacts.visibleKey{return fileFacts.visible}
         if let cached=fileFacts.cachedView(key){fileFacts.visibleKey=key;fileFacts.visible=cached;return cached}
         let started=ProcessInfo.processInfo.systemUptime
@@ -13042,12 +13070,12 @@ struct PlayerView: View {
             section=sections.contains(savedSection) ? savedSection:"home"
             if state.current != nil{
                 section="queue";mediaFilter="all";folderFilter="";expandedPlayer=true
-                fileFacts.visibleKey=""
+                fileFacts.invalidateViews()
             }else if section=="queue"{
                 // An idle restored player uses the same full library as Home,
                 // never a stale last-played IPTV queue or folder.
                 mediaFilter="all";folderFilter="";expandedPlayer=false
-                fileFacts.visibleKey=""
+                fileFacts.invalidateViews()
             }else{
                 mediaFilter=savedFilter;folderFilter=savedFolder;expandedPlayer=savedExpanded && state.current != nil
             }
@@ -13297,7 +13325,7 @@ struct PlayerView: View {
         }
         )
         let mediaEvents = AnyView(searchEvents
-        .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.visibleKey=""}}
+        .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.invalidateViews()}}
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
@@ -13313,7 +13341,7 @@ struct PlayerView: View {
             if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
         }
         .onChange(of:state.current == nil){empty in
-            fileFacts.visibleKey=""
+            fileFacts.invalidateViews()
             if empty && section=="queue" && !restoringSession{
                 expandedPlayer=false;mediaFilter="all";folderFilter="";clearMediaSelection()
             }else if !empty && !restoringSession{
