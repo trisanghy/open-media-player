@@ -1,0 +1,201 @@
+name: OMP 0.10.2 — Intel and Universal 2 release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/omp-mac-architecture-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omp-v0102-mac-extra
+  cancel-in-progress: false
+env:
+  OMP_RELEASE_SHA: abddbed0d0c419b3181120d59e30f250571e601c
+  OMP_UNIVERSAL: OpenMediaPlayer-0.10.2-mac-universal-abddbed0.dmg
+  OMP_INTEL: OpenMediaPlayer-0.10.2-mac-x86_64-abddbed0.dmg
+jobs:
+  universal:
+    name: Build Universal 2 and test on Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: abddbed0d0c419b3181120d59e30f250571e601c
+          path: source
+      - name: Build both native slices from the published source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git -C source rev-parse HEAD)" = "$OMP_RELEASE_SHA"
+          cp tools/open-media-player/build.sh source/open-media-player/build.sh
+          cp tools/open-media-player/build-latest-mac.sh source/open-media-player/build-latest-mac.sh
+          bash -n source/open-media-player/build.sh
+          GITHUB_SHA="$OMP_RELEASE_SHA" OMP_BUILD_ARCH=universal OMP_SKIP_DMG=1 bash source/open-media-player/build.sh
+          app="source/open-media-player/dist/Open Media Player.app"
+          for bin in "$app/Contents/MacOS/OpenMediaPlayer" "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"; do
+            lipo -verify_arch arm64 x86_64 "$bin"
+            lipo -info "$bin"
+          done
+          codesign --verify --deep --strict --all-architectures "$app"
+      - name: Test real Universal player on ARM64
+        run: |
+          command -v ffmpeg || brew install ffmpeg
+          bash source/open-media-player/capture.sh home
+          bash source/open-media-player/capture.sh playback
+      - name: Package and validate Universal DMG
+        run: |
+          mkdir -p "$RUNNER_TEMP/omp-universal"
+          bash source/open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/source/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-universal/$OMP_UNIVERSAL"
+          cp source/open-media-player/dist/playback.json "$RUNNER_TEMP/omp-universal/universal-arm64-playback.json"
+          cp source/open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-universal/universal-arm64-playback.png"
+          GITHUB_SHA="$OMP_RELEASE_SHA" python3 source/open-media-player/collect-license-evidence.py --publish "source/open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-universal/license-evidence"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-v0102-universal-tested-arm64
+          path: ${{ runner.temp }}/omp-universal/
+          if-no-files-found: error
+          retention-days: 14
+  intel:
+    name: Test Universal 2 on Intel and package native Intel DMG
+    needs: universal
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: abddbed0d0c419b3181120d59e30f250571e601c
+      - uses: actions/download-artifact@v4
+        with:
+          name: omp-v0102-universal-tested-arm64
+          path: universal-input
+      - name: Verify and extract exact Universal DMG on native Intel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          (cd universal-input && shasum -a 256 -c SHA256SUMS.txt)
+          mkdir -p open-media-player/dist "$RUNNER_TEMP/omp-mount"
+          mount="$RUNNER_TEMP/omp-mount"
+          hdiutil attach "universal-input/$OMP_UNIVERSAL" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          ditto "$mount/Open Media Player.app" "open-media-player/dist/Open Media Player.app"
+          app="open-media-player/dist/Open Media Player.app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/OpenMediaPlayer"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"
+          codesign --verify --deep --strict --all-architectures "$app"
+      - name: Test the exact Universal binary on Intel
+        run: |
+          command -v ffmpeg || brew install ffmpeg
+          bash open-media-player/capture.sh home
+          bash open-media-player/capture.sh playback
+          mkdir -p "$RUNNER_TEMP/omp-intel"
+          cp open-media-player/dist/playback.json "$RUNNER_TEMP/omp-intel/universal-intel-playback.json"
+          cp open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-intel/universal-intel-playback.png"
+      - name: Thin Universal application and VLC framework to Intel only
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="open-media-player/dist/Open Media Player.app"
+          for bin in "$app/Contents/MacOS/OpenMediaPlayer" "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"; do
+            lipo "$bin" -thin x86_64 -output "$bin.intel"
+            chmod +x "$bin.intel"
+            mv "$bin.intel" "$bin"
+            test "$(lipo -archs "$bin")" = x86_64
+          done
+          codesign --force --deep --sign - "$app/Contents/Frameworks/VLCKit.framework"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+      - name: Test Intel-only application and build signed DMG
+        run: |
+          bash open-media-player/capture.sh home
+          bash open-media-player/capture.sh playback
+          bash open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-intel/$OMP_INTEL"
+          cp open-media-player/dist/playback.json "$RUNNER_TEMP/omp-intel/intel-playback.json"
+          cp open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-intel/intel-playback.png"
+          GITHUB_SHA="$OMP_RELEASE_SHA" python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-intel/license-evidence"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-v0102-intel-and-universal-tested
+          path: ${{ runner.temp }}/omp-intel/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    name: Add verified Intel and Universal DMGs to existing Stable v0.10.2
+    needs: [universal, intel]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: omp-v0102-universal-tested-arm64
+          path: universal
+      - uses: actions/download-artifact@v4
+        with:
+          name: omp-v0102-intel-and-universal-tested
+          path: intel
+      - name: Verify artifacts and append release assets without modifying existing binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd universal && sha256sum -c SHA256SUMS.txt)
+          (cd intel && sha256sum -c SHA256SUMS.txt)
+          gh release view v0.10.2 --json isDraft,isPrerelease,targetCommitish,assets > release.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open("release.json"))
+          assert not r["isDraft"] and not r["isPrerelease"]
+          names={a["name"] for a in r["assets"]}
+          assert {"OpenMediaPlayer-0.10.2-mac-arm64-abddbed0.dmg","OpenMediaPlayer-0.10.2-windows-x64.zip","SHA256SUMS.txt"} <= names
+          PY
+          mkdir -p upload
+          cp "universal/$OMP_UNIVERSAL" "intel/$OMP_INTEL" upload/
+          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence universal-arm64-playback.json universal-arm64-playback.png)
+          (cd intel && zip -q -r ../upload/OMP-0.10.2-intel-evidence.zip license-evidence universal-intel-playback.json universal-intel-playback.png intel-playback.json intel-playback.png)
+          gh release download v0.10.2 --pattern SHA256SUMS.txt --dir .
+          python3 - <<'PY'
+          import hashlib,pathlib
+          old=pathlib.Path("SHA256SUMS.txt").read_text().splitlines()
+          names={p.name for p in pathlib.Path("upload").iterdir()}
+          lines=[l for l in old if l.split()[-1].lstrip("*") not in names] 
+          for p in sorted(pathlib.Path("upload").iterdir()):
+              lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
+          pathlib.Path("upload/SHA256SUMS.txt").write_text("\n".join(lines)+"\n")
+          PY
+          gh release upload v0.10.2 "upload/$OMP_UNIVERSAL" "upload/$OMP_INTEL" upload/OMP-0.10.2-universal-evidence.zip upload/OMP-0.10.2-intel-evidence.zip --clobber
+          gh release upload v0.10.2 upload/SHA256SUMS.txt --clobber
+          gh release view v0.10.2 --json body --jq .body > old-notes.md
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          old=Path("old-notes.md").read_text()
+          old=old.replace("macOS Apple Silicon (M1–M series) — Terminal","macOS Apple Silicon / Intel — Terminal (auto-detect)")
+          old=old.replace("f1ff7261ffca0bccf47b0592c6059095c785445b/installers/install-v0.10.2-mac.sh","75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh")
+          old=re.sub(r"<!-- OMP_MAC_ARCH_BEGIN -->.*?<!-- OMP_MAC_ARCH_END -->","",old,flags=re.S)
+          extra="""<!-- OMP_MAC_ARCH_BEGIN -->
+          ## macOS — 3 lựa chọn / Three builds
+
+          - **Apple Silicon (arm64):** bộ cài nhỏ nhất cho M-series; unchanged original release.
+          - **Intel (x86_64):** native Intel DMG.
+          - **Universal 2:** một DMG hỗ trợ cả Intel và Apple Silicon.
+
+          Universal đã chạy kiểm thử media trên cả hai kiến trúc; bản Intel riêng đã chạy kiểm thử trên Intel. Cả hai sử dụng đúng nguồn v0.10.2 và VLCKit chính thức, kiểm tra chữ ký ad-hoc và SHA-256. Các điều khoản phân phối gốc và hồ sơ bằng chứng đi kèm vẫn được giữ nguyên. Chưa notarize. Tested on GitHub-hosted macOS 15 runners; not a guarantee for every Mac model or OS release.
+
+          Lệnh Terminal phía trên tự chọn bản nhỏ theo máy. Muốn cài Universal 2, thêm đối số `universal` vào trình cài như sau:
+
+          ```bash
+          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \\"$p\\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh" -o "$p"; /bin/bash "$p" universal'
+          ```
+          <!-- OMP_MAC_ARCH_END -->"""
+          Path("new-notes.md").write_text(old.rstrip()+"\n\n"+extra+"\n")
+          PY
+          gh release edit v0.10.2 --notes-file new-notes.md
+          gh release view v0.10.2 --json assets --jq '.assets[].name'
