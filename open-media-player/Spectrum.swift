@@ -1073,12 +1073,39 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             renderer=OMPMistMetalView.Coordinator(OMPMistMetalView(store:parent.store,refreshRate:parent.refreshRate,resources:parent.resources))
             requestedRate=parent.refreshRate;fallback=parent.fallback
         }
+        // Window visibility and logical drawable size change at lifecycle/layout
+        // events, not at the display cadence. Avoid AppKit queries every frame.
+        private weak var observedWindow:NSWindow?
+        private var presentationVisible=false
+        private var presentationSize=CGSize.zero
+        private let legacyVisibilityPolling=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyVisibilityPolling")
         private var visible:Bool{
             guard let host,let window=host.window else{return false}
             return !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
         }
+        private func updatePresentation(){
+            presentationVisible=visible
+            presentationSize=host?.bounds.size ?? .zero
+        }
+        @objc private func presentationChanged(_ notification:Notification){
+            updatePresentation()
+        }
+        private func observeWindow(_ window:NSWindow){
+            guard observedWindow !== window else{return}
+            let center=NotificationCenter.default
+            center.removeObserver(self)
+            observedWindow=window
+            for name in [NSWindow.didChangeOcclusionStateNotification,NSWindow.didMiniaturizeNotification,NSWindow.didDeminiaturizeNotification,NSWindow.didResizeNotification]{
+                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:window)
+            }
+            for name in [NSApplication.didHideNotification,NSApplication.didUnhideNotification]{
+                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:NSApp)
+            }
+        }
         func refresh(){
-            guard let host,host.window != nil else{stop();return}
+            guard let host,let window=host.window else{stop();return}
+            observeWindow(window)
+            updatePresentation()
             guard host.bounds.width>0,host.bounds.height>0 else{return}
             if link==nil{
                 let next=CAMetalDisplayLink(metalLayer:host.metal)
@@ -1102,16 +1129,22 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
                 else{self.checkStartup(token)}
             }
         }
-        func stop(){link?.invalidate();link=nil;appliedRate=0;generation=UUID()}
+        func stop(){
+            link?.invalidate();link=nil;appliedRate=0;generation=UUID()
+            NotificationCenter.default.removeObserver(self)
+            observedWindow=nil;presentationVisible=false;presentationSize = .zero
+        }
         func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
-            guard self.link === link,visible,let host else{return}
+            guard self.link === link else{return}
+            if legacyVisibilityPolling{updatePresentation()}
+            guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
             let drawable=update.drawable
             let pass=renderPass
             pass.colorAttachments[0].texture=drawable.texture
             // The encoder retains its attachment; don't pin the previous
             // drawable in the reusable descriptor after encoding.
             defer{pass.colorAttachments[0].texture=nil}
-            if renderer.render(size:host.bounds.size,direct:true,acquire:{(pass,drawable)}){submitted=true}
+            if renderer.render(size:presentationSize,direct:true,acquire:{(pass,drawable)}){submitted=true}
         }
     }
     func makeCoordinator()->Coordinator{Coordinator(self)}
