@@ -2586,6 +2586,7 @@ final class PlayerState: ObservableObject {
         localPresentationVisible=visible
         if !visible{
             libraryMetadataTask?.cancel()
+            warmupTask?.cancel();warmupTask=nil
         }else{
             nextLibraryMetadataCheck=Date.distantPast
         }
@@ -2766,7 +2767,7 @@ final class PlayerState: ObservableObject {
     private var videoSurfaceVisible:Bool{
         let view:NSView?=useFrameOutput ? frameOutput:nativeDrawable
         guard let view,let window=view.window else{return false}
-        return window.isVisible && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
+        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible) && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
     }
     private func queueVideoStart(){
         debugEvent("queue video start")
@@ -2906,7 +2907,7 @@ final class PlayerState: ObservableObject {
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
         // Resume deferred bulk enrichment only while the local UI is visible.
-        if localPresentationVisible,onlineMetadata,libraryMetadataTask==nil,Date()>=nextLibraryMetadataCheck{
+        if localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,Date()>=nextLibraryMetadataCheck{
             nextLibraryMetadataCheck=Date().addingTimeInterval(60)
             scheduleLibraryMetadata()
         }
@@ -3238,10 +3239,12 @@ final class PlayerState: ObservableObject {
     }
     @MainActor private func warmThumbnails(){
         warmupTask?.cancel()
+        guard localPresentationVisible,current?.kind != .video,current?.kind != .streams else{warmupTask=nil;return}
         let entries=library,facts=indexedFacts
         warmupTask=Task { @MainActor [weak self] in
             for item in entries where item.kind == .music || item.kind == .video || item.kind == .photos {
-                guard !Task.isCancelled else{return}
+                guard !Task.isCancelled,let self,self.localPresentationVisible,
+                      self.current?.kind != .video,self.current?.kind != .streams else{return}
                 _=await OMPMediaThumbnail.prepare(item,knownFacts:facts[item.id],background:true)
                 try? await Task.sleep(nanoseconds:15_000_000)
             }
@@ -3412,7 +3415,7 @@ final class PlayerState: ObservableObject {
         if current?.id==item.id,cover==nil{cover=image;musicArtworkPending=false}
     }
     func scheduleLibraryMetadata(){
-        guard localPresentationVisible,onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        guard localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
         nextLibraryMetadataCheck=Date().addingTimeInterval(60)
         let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
         guard !candidates.isEmpty else{return}
@@ -3638,6 +3641,9 @@ final class PlayerState: ObservableObject {
         cancelKeyboardPhotos()
         musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
+        if item.kind == .video || item.kind == .streams{
+            libraryMetadataTask?.cancel();warmupTask?.cancel();warmupTask=nil
+        }
         guard item.kind != .streams || sourceVisibility.allows(item) else{return}
         if Self.confirmedMissing(item){
             let rows=navigationList(item)
@@ -8947,6 +8953,7 @@ struct PlayerView: View {
     }
     private func togglePiP(){if pipActive{pipController.close(returnToMain:true)}else{enterPiP()}}
     private func maybeAutoPiP(){
+        guard OMPBenchmark.directory==nil else{return}
         guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
               let window=playerHostWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
               !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor else{return}
@@ -9552,10 +9559,10 @@ struct PlayerView: View {
                         }
                     }
             }
-            if videoFullscreen{fullscreenToolbar}
+            if videoFullscreen && localVisualsVisible{fullscreenToolbar}
         }.background(.black).environment(\.colorScheme,.dark).clipped()
-        .task(id:videoFullscreen){
-            guard videoFullscreen else{return}
+        .task(id:videoFullscreen && localVisualsVisible){
+            guard videoFullscreen && localVisualsVisible else{return}
             refreshNotchInset()
             fullscreenIdle.mouse=NSEvent.mouseLocation
             while !Task.isCancelled{
@@ -13195,19 +13202,30 @@ struct PlayerView: View {
             let transportHeight:CGFloat=contentFullscreen ? 0:transportBaseHeight(false)*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
             VStack(spacing:0) {
-                header(compact:width<1000).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
+                Group{
+                    if localVisualsVisible && !contentFullscreen{header(compact:width<1000)}
+                    else{Color.clear.accessibilityHidden(true)}
+                }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 HStack(spacing:0){
-                    if sidebar && !contentFullscreen {librarySidebar;Divider()}
+                    if sidebar && !contentFullscreen {
+                        if localVisualsVisible{librarySidebar;Divider()}
+                        else{Color.clear.frame(width:0)}
+                    }
                     GeometryReader{geometry in
                         let available=geometry.size.height
                         ZStack{
                             if state.current != nil && (isVideo || (localVisualsVisible && !browsing)){displayPanel.allowsHitTesting(!browsing).accessibilityHidden(browsing)}
-                            if browsing{ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}.transition(isVideo ? .identity:.opacity)}
+                            if browsing && localVisualsVisible{ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}.transition(isVideo ? .identity:.opacity)}
                         }.frame(width:geometry.size.width,height:available).clipped()
                             .animation(reduceMotion || isVideo ? nil:.easeInOut(duration:0.22),value:browsing)
                     }
                 }.frame(width:width,height:contentHeight).clipped()
-                if !musicFullscreen{adaptivePlaybackControls(width:width,scale:controlScale).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
+                if !musicFullscreen{
+                    Group{
+                        if localVisualsVisible && !contentFullscreen{adaptivePlaybackControls(width:width,scale:controlScale)}
+                        else{Color.clear.accessibilityHidden(true)}
+                    }.frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()
+                }
                 
             }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
            }
@@ -13634,8 +13652,75 @@ struct PlayerView: View {
         .allowsHitTesting(!showEditMetadata)
         .overlay { songEditorOverlay })
     }
+    @MainActor private func runLocalBenchmark() async{
+        guard let directory=OMPBenchmark.directory else{return}
+        let request=directory.appendingPathComponent("request")
+        let response=directory.appendingPathComponent("response.json")
+        var selected:MediaEntry?
+        var selectedKind=""
+        while !Task.isCancelled{
+            if let data=try? Data(contentsOf:request),data.count<=128,
+               let raw=String(data:data,encoding:.utf8){
+                try? FileManager.default.removeItem(at:request)
+                let command=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+                var result="ok"
+                switch command{
+                case "music","video","iptv":
+                    let kind:MediaKind=command=="music" ? .music:(command=="video" ? .video:.streams)
+                    let rows=kind == .streams ? state.enabledStreamSources.flatMap{$0.entries} : state.library+state.items+state.history
+                    let candidates=rows.filter{item in
+                        item.kind==kind && state.isVisibleInLibrary(item) &&
+                        (kind == .streams || (item.url.isFileURL && FileManager.default.fileExists(atPath:item.url.path)))
+                    }
+                    if let item=candidates.first{
+                        selected=item;selectedKind=command
+                        NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
+                        NSApp.activate(ignoringOtherApps:true)
+                        state.select(item,context:[item]);revealExternalMedia()
+                    }else{selected=nil;selectedKind="";result="no_media"}
+                case "show":
+                    NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
+                    NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
+                case "hide":NSApp.hide(nil)
+                case "minimize":playerHostWindow?.miniaturize(nil)
+                case "pause":if state.player.isPlaying{state.toggle()}
+                case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
+                case "status":break
+                case "stop":state.stop()
+                case "finish":
+                    NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
+                    playerHostWindow?.makeKeyAndOrderFront(nil)
+                default:result="invalid_command"
+                }
+                let video=state.current?.kind == .video || state.current?.kind == .streams
+                let w=playerHostWindow
+                let size=video ? state.player.videoSize:.zero
+                let payload:[String:Any]=[
+                    "command":command,"result":result,"selected":selectedKind,
+                    "matched":selected != nil && selected?.id==state.current?.id,
+                    "kind":state.current?.kind.rawValue ?? "none",
+                    "playing":state.player.isPlaying,"elapsed":state.elapsed.isFinite ? state.elapsed:0,
+                    "duration":state.duration.isFinite ? state.duration:0,
+                    "state":String(describing:state.player.state),
+                    "hidden":NSApp.isHidden,"minimized":w?.isMiniaturized ?? false,
+                    "visible":w?.occlusionState.contains(.visible) ?? false,
+                    "videoOutput":video && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
+                    "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
+                    "recoveryCount":state.debugRecoveryCount,
+                    "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
+                    "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
+                ]
+                if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
+                    try? bytes.write(to:response,options:.atomic)
+                }
+                if command=="finish"{return}
+            }
+            try? await Task.sleep(nanoseconds:500_000_000)
+        }
+    }
     var body: some View {
         AnyView(playerPrimaryPresentation
+        .task{await runLocalBenchmark()}
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .sheet(isPresented:$showMetadata) {
             metadataSheet
@@ -13648,6 +13733,21 @@ struct PlayerView: View {
         .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
         .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
     }
+}
+// Local opt-in benchmark IPC. No listener, URL, token or remote commands.
+// Only a launch argument plus an existing private temporary directory enables it.
+private enum OMPBenchmark{
+    static let directory:URL?={
+        let args=ProcessInfo.processInfo.arguments
+        guard let i=args.firstIndex(of:"--omp-benchmark-dir"),i+1<args.count else{return nil}
+        let url=URL(fileURLWithPath:args[i+1],isDirectory:true).standardizedFileURL
+        guard url.lastPathComponent.hasPrefix("OMP-Benchmark-"),
+              let attr=try? FileManager.default.attributesOfItem(atPath:url.path),
+              attr[.type] as? FileAttributeType == .typeDirectory,
+              let mode=attr[.posixPermissions] as? NSNumber,mode.intValue & 0o077 == 0,
+              let owner=attr[.ownerAccountID] as? NSNumber,owner.uint32Value==getuid() else{return nil}
+        return url
+    }()
 }
 // Finder sends open-document Apple Events, not necessarily SwiftUI URL events.
 // Buffer them until the shared player exists, including cold starts.
