@@ -12,7 +12,9 @@ destination="${3:-$HOME/Applications/Open Media Player.app}"
 lock=""
 export GIT_TERMINAL_PROMPT=0
 unset CI MEDIA_SMOKE_FILE MEDIA_SMOKE_REPORT
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "Requires Apple Silicon macOS (native Terminal, not Rosetta)." >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || { echo "Requires macOS." >&2; exit 1; }
+case "$(uname -m)" in arm64|x86_64) ;; *) echo "Unsupported macOS CPU" >&2; exit 1;; esac
+if [[ "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" == 1 && "$(uname -m)" != arm64 ]]; then echo "Use a native Terminal, not Rosetta." >&2; exit 1; fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/omp-source.XXXXXXXX")"
 marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
 own_marker=0
@@ -147,6 +149,7 @@ printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
 GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
 test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
+test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
 app="$PWD/dist/Open Media Player.app"
 test -x "$app/Contents/MacOS/OpenMediaPlayer"
 test "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$app/Contents/Info.plist")" = "$sha"
