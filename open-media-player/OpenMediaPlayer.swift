@@ -5104,12 +5104,11 @@ final class PlayerSystemControls: NSObject {
         guard !resettingNowPlaying else{return}
         let photos=state.current?.kind == .photos
         let item=photos ? state.photoMusic:state.current
-        let center=MPRemoteCommandCenter.shared()
-        let info=MPNowPlayingInfoCenter.default()
         let active=item != nil
         // These setters may cross into MediaRemote even for identical values.
         // Update capabilities only when changed, or after an explicit refresh.
         if force || lastCommandActive != active{
+            let center=MPRemoteCommandCenter.shared()
             for command in [center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.nextTrackCommand,center.previousTrackCommand,center.stopCommand]{
                 command.isEnabled=active
             }
@@ -5117,11 +5116,14 @@ final class PlayerSystemControls: NSObject {
         }
         let seekable=active && !photos && state.canSeek
         if force || lastCommandSeekable != seekable{
-            center.changePlaybackPositionCommand.isEnabled=seekable
+            MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled=seekable
             lastCommandSeekable=seekable
         }
         guard let item else{
-            if nowPlayingKey != nil{info.nowPlayingInfo=nil;info.playbackState = .stopped}
+            if nowPlayingKey != nil{
+                let info=MPNowPlayingInfoCenter.default()
+                info.nowPlayingInfo=nil;info.playbackState = .stopped
+            }
             nowPlayingKey=nil;lastNowPlayingRate = -1;publishedArtwork=nil;publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
             return
         }
@@ -5165,6 +5167,9 @@ final class PlayerSystemControls: NSObject {
         guard force || changed || artworkChanged || rate != lastNowPlayingRate || abs(time-expected)>2.0 else{return}
         // Preserve the original incremental Now Playing behavior in compatibility mode.
         // Force a complete snapshot for an explicit refresh, route change, or new artwork.
+        // Resolve the MediaRemote singleton only when publishing a snapshot.
+        // Ordinary playback ticks still perform the same change/seek checks.
+        let info=MPNowPlayingInfoCenter.default()
         var data:[String:Any] = useOriginalAirPlayArtwork && !changed && !force && !artworkChanged ? (info.nowPlayingInfo ?? [:]):[:]
         data[MPMediaItemPropertyTitle]=title
         data[MPMediaItemPropertyArtist]=artist
@@ -5278,13 +5283,14 @@ final class PlayerSystemControls: NSObject {
         guard state.quickControls else{if !items.isEmpty{removeItems()};return}
         if items.isEmpty{createItems()}
         guard items.count==3 else{return}
-        let icons=["backward.end.fill",audioPlaying ? "pause.fill":"play.fill","forward.end.fill"]
-        let labels=["Previous","Play / Pause","Next"]
         if !titleVisible{
             let language=I18n.language
             let changedLanguage=lastControlLanguage != language
-            let changedIcons=icons != lastIcons
+            let playbackIcon=audioPlaying ? "pause.fill":"play.fill"
+            let changedIcons=lastIcons.count != 3 || lastIcons[1] != playbackIcon
+            let labels=["Previous","Play / Pause","Next"]
             if changedIcons || changedLanguage{
+                let icons=["backward.end.fill",playbackIcon,"forward.end.fill"]
                 for (i,item) in items.enumerated(){
                     let image=NSImage(systemSymbolName:icons[i],accessibilityDescription:I18n.text(labels[i]));image?.isTemplate=true
                     item.button?.image=image
