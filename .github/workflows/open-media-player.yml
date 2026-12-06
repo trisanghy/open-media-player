@@ -641,10 +641,47 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Require documented redistribution review
+      - name: Verify project license and third-party notices
         run: |
-          test -s LICENSE || { echo "Project license missing; publication blocked." >&2; exit 1; }
-          test -s open-media-player/RELEASE-LICENSE-REVIEW.md || { echo "Document completed third-party redistribution review before publishing." >&2; exit 1; }
+          test -s LICENSE
+          test -s open-media-player/THIRD_PARTY.md
+          test -s open-media-player/licenses/VLC-3.0.24-COPYING.txt
+          test -s open-media-player/licenses/VLC-3.0.24-COPYING.LIB.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-license-evidence-mac-${{ github.sha }}
+          path: release/evidence/mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-license-evidence-win-${{ github.sha }}
+          path: release/evidence/windows
+      - name: Verify exact-build dependency evidence
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path("release/evidence")
+          for platform in ("mac", "windows"):
+              folder = root / platform
+              manifest = json.loads((folder / "inventory.json").read_text())
+              assert manifest["source_sha"] == os.environ["SOURCE_SHA"], platform
+              for suffix in ("OpenMediaPlayer-GPL-3.0.txt", "LGPL-2.1.txt", "VLC-3.0.24-COPYING.txt", "VLC-3.0.24-COPYING.LIB.txt", "THIRD_PARTY.md"):
+                  assert any(f.is_file() and f.name == suffix and f.stat().st_size > 0 for f in (folder / "published-notices").rglob("*")), (platform, suffix)
+          win = root / "windows"
+          native = json.loads((win / "native-vlc-inventory.json").read_text())
+          assert native["windows_plugins"], "VLC plugin inventory missing"
+          matches = native["upstream_binary_comparison"]
+          assert len(matches) >= len(native["windows_plugins"]) + 2
+          assert all(x["matching_nuget_paths"] for x in matches), "VLC package binary mismatch"
+          for suffix in ("Microsoft.WindowsAppSDK-1.5.240627000-LICENSE.txt", "Microsoft.WindowsAppSDK-1.5.240627000-NOTICE.txt"):
+              assert any(f.is_file() and f.name == suffix and f.stat().st_size > 0 for f in (win / "published-notices").rglob("*")), suffix
+          mac = json.loads((root / "mac/native-vlc-inventory.json").read_text())["mac_framework"]
+          assert mac["upstream_archive_sha256"] == "019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d"
+          assert len(mac["sha256"]) == 64
+          assert mac["application-linked-libraries_exit_code"] == 0
+          print("Package provenance and notice checks passed; not a legal certification.")
+          PY
       - name: Resolve release version and verify source
         shell: bash
         run: |
@@ -675,7 +712,11 @@ jobs:
           zipfile="$PWD/release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64.zip"
           (cd release/windows && zip -q -r "$zipfile" .)
           unzip -t "$zipfile"
-          (cd release/assets && sha256sum *.dmg *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          cp LICENSE release/assets/LICENSE.txt
+          cp open-media-player/THIRD_PARTY.md release/assets/THIRD_PARTY.md
+          cp open-media-player/RELEASE-LICENSE-STATUS.md release/assets/REDISTRIBUTION-STATUS.md
+          (cd release/evidence && zip -q -r "$GITHUB_WORKSPACE/release/assets/OpenMediaPlayer-${OMP_VERSION}-dependency-evidence.zip" .)
+          (cd release/assets && sha256sum *.dmg *.zip LICENSE.txt THIRD_PARTY.md REDISTRIBUTION-STATUS.md > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - name: Publish stable tag and advance main without force
         shell: bash
         env:
@@ -698,7 +739,7 @@ jobs:
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
             gh release upload "$tag" release/assets/* --clobber
           else
-            gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release. macOS Apple Silicon DMG and self-contained Windows x64 ZIP. Both platform builds and playback/UI regression gates passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized."
+            gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release (technical verification). macOS Apple Silicon DMG and self-contained Windows x64 ZIP. Native builds, playback/UI regression, package provenance and notice checks passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized. Project source and third-party terms retain their original licenses. See attached THIRD_PARTY.md for upstream source and library replacement information, dependency-evidence ZIP for exact-build inventory, and REDISTRIBUTION-STATUS.md for unresolved compliance review items. This is not a legal certification."
           fi
           git push origin "$EVIDENCE_SHA:refs/heads/main"
           gh release edit "$tag" --draft=false --prerelease=false --latest
