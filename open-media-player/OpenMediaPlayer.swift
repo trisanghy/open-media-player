@@ -4778,6 +4778,10 @@ final class PlayerSystemControls: NSObject {
     private var publishedArtworkRevision = -1
     private var lastNowPlayingUptime=0.0
     private var lastRouteCheck = -10.0
+    private var routeDirty=true
+    private var defaultRouteListener:AudioObjectPropertyListenerBlock?
+    private var transportRouteListener:AudioObjectPropertyListenerBlock?
+    private var transportListenerDevice:AudioDeviceID=0
     private var outputDevice:AudioDeviceID=0
     private var outputTransport:UInt32=0
     private var routeGeneration=UUID()
@@ -4805,11 +4809,43 @@ final class PlayerSystemControls: NSObject {
         _=AudioObjectGetPropertyData(device,&address,0,nil,&size,&transport)
         return (device,transport)
     }
+    private static func routeAddress(_ selector:AudioObjectPropertySelector)->AudioObjectPropertyAddress{
+        AudioObjectPropertyAddress(mSelector:selector,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+    }
+    private func observeDefaultRoute(){
+        guard defaultRouteListener==nil else{return}
+        var address=Self.routeAddress(kAudioHardwarePropertyDefaultOutputDevice)
+        let listener:AudioObjectPropertyListenerBlock={[weak self] _,_ in self?.routeDirty=true}
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),&address,DispatchQueue.main,listener)==noErr{
+            defaultRouteListener=listener
+        }
+    }
+    private func removeTransportRouteListener(){
+        if let listener=transportRouteListener{
+            var address=Self.routeAddress(kAudioDevicePropertyTransportType)
+            _=AudioObjectRemovePropertyListenerBlock(transportListenerDevice,&address,DispatchQueue.main,listener)
+        }
+        transportRouteListener=nil;transportListenerDevice=0
+    }
+    private func observeTransportRoute(_ device:AudioDeviceID){
+        if transportListenerDevice==device,transportRouteListener != nil{return}
+        removeTransportRouteListener()
+        guard device != 0 else{return}
+        var address=Self.routeAddress(kAudioDevicePropertyTransportType)
+        let listener:AudioObjectPropertyListenerBlock={[weak self] _,_ in self?.routeDirty=true}
+        if AudioObjectAddPropertyListenerBlock(device,&address,DispatchQueue.main,listener)==noErr{
+            transportRouteListener=listener;transportListenerDevice=device
+        }
+    }
     private func checkOutputRoute(_ state:PlayerState){
         let now=ProcessInfo.processInfo.systemUptime
-        guard now-lastRouteCheck>=0.8 else{return}
-        lastRouteCheck=now
+        // The callbacks mark a dirty snapshot on the main queue. Keep the
+        // original poll interval if either subscription is unsupported.
+        let interval:Double = defaultRouteListener != nil && transportRouteListener != nil ? 5:0.8
+        guard routeDirty || now-lastRouteCheck>=interval else{return}
+        routeDirty=false;lastRouteCheck=now
         let route=Self.outputRoute()
+        observeTransportRoute(route.0)
         guard route.0 != outputDevice || route.1 != outputTransport else{return}
         outputDevice=route.0;outputTransport=route.1
         state.debugEvent("Audio output changed device=\(route.0) transport=\(route.1)")
@@ -4841,7 +4877,7 @@ final class PlayerSystemControls: NSObject {
             "No receiver acknowledgement is available through this API."
         ].joined(separator:"\n")
     }
-    func bind(_ state:PlayerState){self.state=state;bindMediaCommands()}
+    func bind(_ state:PlayerState){self.state=state;observeDefaultRoute();bindMediaCommands()}
 
     // macOS Touch Bar / Control Center / media keys use the same public
     // MediaPlayer command center. Never install a global keyboard event tap.
@@ -5146,7 +5182,15 @@ final class PlayerSystemControls: NSObject {
             else if id==nil{restoreControls(immediate:true)}
         }
     }
-    deinit{for (command,target) in remoteTargets{command.removeTarget(target)};items.forEach{NSStatusBar.system.removeStatusItem($0)}}
+    deinit{
+        if let listener=defaultRouteListener{
+            var address=Self.routeAddress(kAudioHardwarePropertyDefaultOutputDevice)
+            _=AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),&address,DispatchQueue.main,listener)
+        }
+        removeTransportRouteListener()
+        for (command,target) in remoteTargets{command.removeTarget(target)}
+        items.forEach{NSStatusBar.system.removeStatusItem($0)}
+    }
 }
 // The monitor observes only events inside the media viewport, without
 // installing a hit-testing overlay over the native VLC view or the controls.
