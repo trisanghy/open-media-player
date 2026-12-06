@@ -1,12 +1,14 @@
 # Open Media Player
 
+**0.10.1 (кандидат на выпуск)**: исправлены светлая тема и контраст элементов управления, добавлены проверки реальных снимков пяти тем. Стабильный выпуск требует успешного CI и проверки прав распространения.
+
 **Музыка, видео, фотографии и IPTV в одном приложении.**
 
 macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 Нативный медиаплеер на libVLC с общей библиотекой, синхронными текстами песен, визуализаторами, жестами, локальными рекомендациями и выводом на телевизор. Версия 0.10.0 прошла CI на macOS ARM64 и Windows x64; перед стабильным выпуском требуется завершить проверку условий распространения библиотек. Ниже преимущественно возможности macOS.
 
