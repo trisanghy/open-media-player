@@ -74,4 +74,6 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 Mac은 Apple Silicon 및 개발 도구 필요. Windows Lab은 테스트한 아티팩트를 사용하며 로그인 필요 가능. Stable이 아닙니다. 실제 재생은 libVLC, 시스템, 형식에 따라 달라집니다.
 
-[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
+
+프로젝트 소스: [GPL-3.0-or-later](LICENSE). [제3자 라이선스 및 저작권](open-media-player/THIRD_PARTY.md).
