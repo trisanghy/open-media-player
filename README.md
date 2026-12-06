@@ -15,16 +15,29 @@ Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trìn
 ## Ảnh chụp ứng dụng thực tế
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-Bộ ảnh Mac đã lưu gần nhất khi soạn README: **0.9.393**, mã nguồn `53f6cd2`. Đây là ảnh chụp cửa sổ ứng dụng thật từ quá trình kiểm thử, không phải ảnh thiết kế hoặc ảnh của 0.10.0.
+**Ảnh chụp ứng dụng thật — macOS 0.10.0** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
 
-| Thư viện media | Trình phát video |
+Mac đã vượt qua build, DMG và kiểm thử phát video; Windows đã build nhưng kiểm thử bị gián đoạn.
+
+| Thư viện media | Video |
 |---|---|
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" alt="Thư viện media macOS, ảnh chụp thật" width="480"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" alt="Video macOS, ảnh chụp thật" width="480"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="Thư viện media"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="Video"> |
+| **Nhạc** | **Mở tệp từ Finder** |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="Nhạc"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Mở tệp từ Finder"> |
 | **Cài đặt** | **Cửa sổ nhỏ** |
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" alt="Cài đặt macOS, ảnh chụp thật" width="480"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" alt="Cửa sổ nhỏ macOS, ảnh chụp thật" width="480"> |
-
-[Ảnh, log và kết quả CI mới nhất](https://github.com/trisanghy/open-media-player/actions) · [Ảnh của các bản phát hành](https://github.com/trisanghy/open-media-player/releases). Ảnh 0.10.0 sẽ chỉ được gắn nhãn đúng phiên bản khi có kết quả chụp thành công.
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="Cài đặt"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="Cửa sổ nhỏ"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
+
+## Những điểm khác biệt nổi bật
+
+| Trải nghiệm | Tính năng |
+|---|---|
+| Nghe nhạc như một không gian riêng | Lời đồng bộ, bấm lời để tua, nền blur theo cover, đĩa than và nhiều kiểu spectrum. |
+| Lướt media như trên điện thoại | Pinch, zoom bám con trỏ, pan, xoay và chuyển ảnh/video ở mép ngay khi đang zoom. |
+| Slideshow có nhạc riêng | Chọn nhạc nền độc lập, ghép hai ảnh dọc trên màn ngang và tùy chỉnh hiệu ứng. |
+| Trình phát TV riêng | Nút TV tự hiện khi có màn hình ngoài trên Mac; giao diện nghe nhạc, lyric và spectrum. |
+| Công cụ lời và phụ đề | LRCLIB, chỉnh timestamp, xuất LRC/TXT, tạo prompt AI và dữ liệu phân tích âm thanh cục bộ. |
+| Thư viện thông minh | Gợi ý Bayesian tại máy, tìm không dấu, cache ảnh và bộ sưu tập đa loại media. |
 
 ## 1. Video — từ xem nhanh đến rạp phim tại nhà
 
