@@ -5259,13 +5259,13 @@ private struct OMPRecordSurface:View,Equatable{
         }.frame(width:size*0.91,height:size*0.91)
     }
 }
-private struct OMPAlbumArtwork:View{
+private struct OMPAlbumArtwork:View,Equatable{
     let size:CGFloat
     let cover:NSImage?
     let accent:Color
     let panel:Color
     var record=false
-    var spectrum:AnyView?=nil
+    var spectrum:OMPSpectrumView?=nil
     var songID:String?=nil
     var artworkPending=false
     var skipTrackCrossfade=false
@@ -5278,6 +5278,15 @@ private struct OMPAlbumArtwork:View{
     @OMPState private var nextOpacity:Double=0
     @OMPState private var transitioning=false
     @OMPState private var initialized=false
+    // Parent playback updates must not rebuild an unchanged artwork subtree.
+    // Keep local crossfade state and environment-driven changes independent.
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.size==rhs.size && lhs.cover === rhs.cover &&
+        lhs.accent==rhs.accent && lhs.panel==rhs.panel &&
+        lhs.record==rhs.record && lhs.spectrum==rhs.spectrum &&
+        lhs.songID==rhs.songID && lhs.artworkPending==rhs.artworkPending &&
+        lhs.skipTrackCrossfade==rhs.skipTrackCrossfade && lhs.preview==rhs.preview
+    }
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var artworkKey:String{
         (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)+"|"+String(artworkPending)
@@ -5342,7 +5351,7 @@ private struct OMPAlbumArtwork:View{
         if record{
             ZStack(alignment:.leading){
                 OMPRecordSurface(size:size,cover:cover,panel:panel).equatable()
-                    .overlay{if let spectrum{spectrum.frame(width:size*1.13,height:size*1.13)}}
+                    .overlay{if let spectrum{spectrum.equatable().frame(width:size*1.13,height:size*1.13)}}
                     .offset(x:size*0.20)
                 sleeve.shadow(color:.black.opacity(0.23),radius:10,x:0,y:5)
             }.frame(width:size*(spectrum == nil ? 1.12:1.24),height:size,alignment:.leading).accessibilityHidden(true)
@@ -5370,7 +5379,7 @@ private struct OMPSwipePreview:View{
                 if item.kind == .music{
                     let side=musicSize ?? min(geo.size.width*0.62,geo.size.height*0.57)
                     VStack(alignment:.ompAlbumSleeveCenter,spacing:musicCompact ? 6:12){
-                        OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,preview:true)
+                        OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,preview:true).equatable()
                             .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+side/2}
                         Text(title).font(.system(size:musicCompact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
                         Text(artist.isEmpty ? " ":artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -7144,7 +7153,7 @@ private struct OMPTVPresentation:View{
                     OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
                     OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
+                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -11856,7 +11865,7 @@ struct PlayerView: View {
             light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
     }
     private func musicArtwork(_ size:CGFloat)->some View {
-        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id)
+        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id).equatable()
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
