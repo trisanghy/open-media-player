@@ -54,3 +54,7 @@ CI 47596418518: Windows compilation/publish succeeded and .NET Core 8.0.34 pack 
 ## 0.10.1 candidate
 
 Previous run 47607614825: native Windows job passed; macOS built and captured 119 real windows but the downscaled pixel checker failed 43 settings captures. Direct image review and full-resolution sampling of the 45 settings screenshots showed readable labels in all three navigation bands, unlike the original white-on-white user screenshot (cropped to comparable sheet geometry). The checker now preserves native pixels and independently checks three navigation bands; its actual macOS execution still requires CI. The source updater now includes the root LICENSE in sparse checkout. New versioned candidate may be mirrored to main as source only; neither main nor a version marker is proof of stable publication. Do not create the completed redistribution review until the native VLC and other remaining obligations are verified.
+
+## Light Minimal album backdrop refinement
+
+Retain the animated album-cover backdrop on macOS and Windows. Reduce the Mac white scrim from 84% to 58%, use a subtle 2–10% white gradient and 58pt light-theme blur (dark theme unchanged). Reduce the Windows light scrim alpha from 215 to 130; dark alpha unchanged. The existing native theme matrix and settings contrast gate must pass again. The new color treatment has not yet been visually confirmed on the resulting build. No change to stable redistribution status.
