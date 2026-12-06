@@ -7713,7 +7713,7 @@ private actor OMPSpectrumReader{
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
     func bands(url:URL,time:Double)->[Double]{
-        let count=64,n=2048
+        let count=32,n=2048
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
@@ -7759,8 +7759,9 @@ private actor OMPSpectrumReader{
             }
             coefficientRate=rate
         }
-        // Evaluate independent Goertzel recurrences in parallel. Preserve each
-        // band's frequencies, operation order, window, normalization and cadence.
+        // Analyze 32 logarithmically spaced bands, then reconstruct the 64
+        // display positions by linear interpolation in log-frequency space.
+        // Keep both frequency endpoints, the PCM window and analysis cadence.
         var bands=[Double]();bands.reserveCapacity(count)
         for coeff in coefficientGroups{
             var q1=SIMD4<Double>(repeating:0),q2=q1
@@ -7782,7 +7783,13 @@ private actor OMPSpectrumReader{
                 bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
             }
         }
-        return bands
+        return (0..<64).map{ index in
+            let position=Double(index)*Double(count-1)/63.0
+            let left=Int(position)
+            let right=min(count-1,left+1)
+            let fraction=position-Double(left)
+            return bands[left]+(bands[right]-bands[left])*fraction
+        }
     }
 }
 private struct OMPSpectrumView:View{
@@ -7920,7 +7927,7 @@ private struct OMPSpectrumView:View{
         if reduceMotion{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
         }else if #available(macOS 14.0,*){
-            OMPSpectrumIsolatedHost(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
+            OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
         }else{
             TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
                 timeline in
@@ -7997,31 +8004,6 @@ private final class OMPSpectrumFrameStore{
 @available(macOS 14.0,*)
 private final class OMPSpectrumDisplayClock:ObservableObject{
     @Published var time=Date().timeIntervalSinceReferenceDate
-}
-// Isolate display-link invalidations from the main player SwiftUI graph.
-// The same Canvas, frame store and display link live in a separate AppKit host.
-// Playback-clock changes in the parent must not replace the hosted root.
-@available(macOS 14.0,*)
-private struct OMPSpectrumIsolatedHost:NSViewRepresentable{
-    let store:OMPSpectrumFrameStore
-    let style:Int
-    let recordRim:Bool
-    let refreshRate:Int
-    private var canvas:OMPSpectrumDisplayCanvas{
-        OMPSpectrumDisplayCanvas(store:store,style:style,recordRim:recordRim,refreshRate:refreshRate)
-    }
-    func makeNSView(context:Context)->NSHostingView<OMPSpectrumDisplayCanvas>{
-        let host=NSHostingView(rootView:canvas)
-        // The outer SwiftUI layout owns the spectrum's bounds; the inner
-        // drawing graph must not publish intrinsic sizing on each animation tick.
-        host.sizingOptions=[]
-        return host
-    }
-    func updateNSView(_ host:NSHostingView<OMPSpectrumDisplayCanvas>,context:Context){
-        let old=host.rootView
-        guard old.store !== store || old.style != style || old.recordRim != recordRim || old.refreshRate != refreshRate else{return}
-        host.rootView=canvas
-    }
 }
 @available(macOS 14.0,*)
 private struct OMPSpectrumDisplayCanvas:View{
