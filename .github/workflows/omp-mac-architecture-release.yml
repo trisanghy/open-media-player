@@ -32,6 +32,25 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = arm64
           test "$(git -C source rev-parse HEAD)" = "$OMP_RELEASE_SHA"
+          # The only first-party code change from the published tag is the
+          # mathematically equivalent, explicitly typed Hann window compiler fix.
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path("source/open-media-player/OpenMediaPlayer.swift")
+          old="        let window = (0..<n).map { 0.5-0.5*cos(2*Double.pi*Double($0)/Double(n-1)) }"
+          new="""        let windowScale: Double = (2.0 * Double.pi) / Double(n - 1)
+                  let window: [Double] = (0..<n).map { (index: Int) -> Double in
+                      let angle: Double = windowScale * Double(index)
+                      let cosine: Double = Darwin.cos(angle)
+                      return 0.5 - (0.5 * cosine)
+                  }"""
+          text=source.read_text()
+          assert text.count(old)==1
+          updated=text.replace(old,new)
+          assert updated==Path("tools/open-media-player/OpenMediaPlayer.swift").read_text(), "Unexpected source changes since v0.10.2"
+          source.write_text(updated)
+          PY
+          git -C source diff -- open-media-player/OpenMediaPlayer.swift > "$RUNNER_TEMP/omp-intel-compiler-fix.patch"
           cp tools/open-media-player/build.sh source/open-media-player/build.sh
           cp tools/open-media-player/build-latest-mac.sh source/open-media-player/build-latest-mac.sh
           bash -n source/open-media-player/build.sh
@@ -51,6 +70,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/omp-universal"
           bash source/open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/source/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-universal/$OMP_UNIVERSAL"
+          cp "$RUNNER_TEMP/omp-intel-compiler-fix.patch" "$RUNNER_TEMP/omp-universal/intel-compiler-fix.patch"
           cp source/open-media-player/dist/playback.json "$RUNNER_TEMP/omp-universal/universal-arm64-playback.json"
           cp source/open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-universal/universal-arm64-playback.png"
           GITHUB_SHA="$OMP_RELEASE_SHA" python3 source/open-media-player/collect-license-evidence.py --publish "source/open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-universal/license-evidence"
@@ -158,7 +178,7 @@ jobs:
           PY
           mkdir -p upload
           cp "universal/$OMP_UNIVERSAL" "intel/$OMP_INTEL" upload/
-          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence universal-arm64-playback.json universal-arm64-playback.png)
+          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence intel-compiler-fix.patch universal-arm64-playback.json universal-arm64-playback.png)
           (cd intel && zip -q -r ../upload/OMP-0.10.2-intel-evidence.zip license-evidence universal-intel-playback.json universal-intel-playback.png intel-playback.json intel-playback.png)
           gh release download v0.10.2 --pattern SHA256SUMS.txt --dir .
           python3 - <<'PY'
@@ -187,7 +207,7 @@ jobs:
           - **Intel (x86_64):** native Intel DMG.
           - **Universal 2:** một DMG hỗ trợ cả Intel và Apple Silicon.
 
-          Universal đã chạy kiểm thử media trên cả hai kiến trúc; bản Intel riêng đã chạy kiểm thử trên Intel. Cả hai sử dụng đúng nguồn v0.10.2 và VLCKit chính thức, kiểm tra chữ ký ad-hoc và SHA-256. Các điều khoản phân phối gốc và hồ sơ bằng chứng đi kèm vẫn được giữ nguyên. Chưa notarize. Tested on GitHub-hosted macOS 15 runners; not a guarantee for every Mac model or OS release.
+          Universal đã chạy kiểm thử media trên cả hai kiến trúc; bản Intel riêng đã chạy kiểm thử trên Intel. Cả hai sử dụng nguồn v0.10.2 với bản sửa biểu thức Swift tương đương cho trình biên dịch Intel (patch đi kèm hồ sơ Universal), và VLCKit chính thức, kiểm tra chữ ký ad-hoc và SHA-256. Các điều khoản phân phối gốc và hồ sơ bằng chứng đi kèm vẫn được giữ nguyên. Chưa notarize. Tested on GitHub-hosted macOS 15 runners; not a guarantee for every Mac model or OS release.
 
           Lệnh Terminal phía trên tự chọn bản nhỏ theo máy. Muốn cài Universal 2, thêm đối số `universal` vào trình cài như sau:
 
