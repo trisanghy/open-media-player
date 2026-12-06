@@ -4670,7 +4670,7 @@ private struct OMPAlbumArtwork:View{
             }else{
                 LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                if !preview && !artworkPending{Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))}
+                if !preview && !artworkPending{Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(themeScheme == .light ? accent:Color.white.opacity(0.9))}
             }
         }.frame(width:size,height:size).clipped()
     }
@@ -7160,6 +7160,7 @@ private struct OMPCoverBackdrop:View{
     let cover:NSImage?
     let songID:String?
     let reduceMotion:Bool
+    var light=false
     @OMPState private var retained:NSImage?
     @OMPState private var incoming:NSImage?
     @OMPState private var incomingOpacity:Double=0
@@ -7171,11 +7172,17 @@ private struct OMPCoverBackdrop:View{
     var body:some View{
         GeometryReader{geo in
             ZStack{
-                Color(white:0.075)
+                Color(white:light ? 0.94:0.075)
                 if let retained{layer(retained,size:geo.size)}
                 if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
-                Color.black.opacity(0.48)
-                LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+                // Light mode needs a light scrim over every album, including very dark covers.
+                if light{
+                    Color.white.opacity(0.84)
+                    LinearGradient(colors:[.white.opacity(0.04),.white.opacity(0.18)],startPoint:.top,endPoint:.bottom)
+                }else{
+                    Color.black.opacity(0.48)
+                    LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+                }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
         }.allowsHitTesting(false).accessibilityHidden(true)
         .onAppear{retained=cover}
@@ -8612,7 +8619,7 @@ struct PlayerView: View {
                 }
 
             }.padding(14).frame(width:320).background(dark).tint(accent)
-                .preferredColorScheme(theme == "Light Minimal" ? .light:.dark)
+                .environment(\.colorScheme,themeScheme)
         }
     }
     private var fullscreenToolbar:some View{
@@ -9277,7 +9284,7 @@ struct PlayerView: View {
                     }
             }
             if videoFullscreen{fullscreenToolbar}
-        }.background(.black).clipped()
+        }.background(.black).environment(\.colorScheme,.dark).clipped()
         .task(id:videoFullscreen){
             guard videoFullscreen else{return}
             refreshNotchInset()
@@ -9741,6 +9748,7 @@ struct PlayerView: View {
             Slider(value:$state.volume,in:0...1).frame(width:85).tint(accent)
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
         }.foregroundStyle(.white)
+        .environment(\.colorScheme,.dark)
         .environment(\.ompTransportButtonScale,buttonScale)
         .padding(.horizontal,12).padding(.vertical,12*transportHeightPreference(true))
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
@@ -10092,7 +10100,7 @@ struct PlayerView: View {
         }.padding(20).frame(width:520)
             .background(dark)
             .tint(accent)
-            .preferredColorScheme(theme == "Light Minimal" ? .light:.dark)
+            .environment(\.colorScheme,themeScheme)
     }
     @OMPState private var showFolders=false
     @OMPState private var defaultPrompt = false
@@ -10257,6 +10265,7 @@ struct PlayerView: View {
     private var accent:Color{OMPMusicPalette(theme:theme).accent}
     private var panel:Color{OMPMusicPalette(theme:theme).panel}
     private var dark:Color{OMPMusicPalette(theme:theme).dark}
+    private var themeScheme:ColorScheme{theme == "Light Minimal" ? .light:.dark}
     // All library tabs share one theme surface, including IPTV and playlists.
     private var libraryBackground:RadialGradient{
         RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700)
@@ -11125,7 +11134,8 @@ struct PlayerView: View {
                         songEditorDialog
                             .frame(width:min(860,max(1,geometry.size.width-32)),
                                    height:min(620,max(1,geometry.size.height-32)))
-                            .background(Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:16))
+                            .background(dark,in:RoundedRectangle(cornerRadius:16))
+                            .environment(\.colorScheme,themeScheme)
                             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
                             .shadow(color:.black.opacity(0.30),radius:16,y:7)
                     }
@@ -11567,7 +11577,7 @@ struct PlayerView: View {
                                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                             }.buttonStyle(OMPPressFadeStyle())
                             icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0)
-                        }.padding(5).background(state.current?.id==item.id ? Color.white.opacity(0.14):Color.clear,in:RoundedRectangle(cornerRadius:9))
+                        }.padding(5).background(state.current?.id==item.id ? accent.opacity(themeScheme == .light ? 0.16:0.24):Color.clear,in:RoundedRectangle(cornerRadius:9))
                         .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}
                         .contextMenu{songMenu(item)}.id(item.id)
                     }}.ompThinScrollIndicator()
@@ -12669,6 +12679,9 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500).background(dark)
+            .foregroundStyle(Color.primary)
+            .tint(accent)
+            .environment(\.colorScheme,themeScheme)
     }
 
     private func pickSubtitleFile() {
@@ -12900,7 +12913,7 @@ struct PlayerView: View {
         // extends underneath the title and traffic-light buttons.
         .background{
             if musicBackdropActive{
-                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
+                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light)
                     .ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
@@ -13024,7 +13037,7 @@ struct PlayerView: View {
         )
         return AnyView(closingEvents
         .frame(minWidth:820,minHeight:540)
-        .background(dark).preferredColorScheme(musicBackdropActive ? .dark:(theme == "Light Minimal" ? .light : .dark))
+        .background(dark).preferredColorScheme(themeScheme)
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
             if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
@@ -13211,7 +13224,7 @@ struct PlayerView: View {
         AnyView(playerPrimaryPresentation
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false})}
         .sheet(isPresented:$showMetadata) {
-            metadataSheet.environment(\.locale,Locale(identifier:uiLanguage))
+            metadataSheet.environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
         }
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet
