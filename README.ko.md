@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.1 (릴리스 후보)**: 밝은 테마 및 재생·설정 대비를 수정하고 5개 테마의 실제 화면 테스트를 추가했습니다. Stable 출시는 CI 및 재배포 검토 통과 후 가능합니다.
+**0.10.2 (릴리스 후보)**: 밝은 테마 및 재생·설정 대비를 수정하고 5개 테마의 실제 화면 테스트를 추가했습니다. Stable 출시는 CI 및 재배포 검토 통과 후 가능합니다.
 
 **음악, 동영상, 사진, IPTV를 한 앱에서.**
 
@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.2](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 libVLC 기반의 네이티브 미디어 플레이어로 동기화 가사, 스펙트럼, 제스처, 로컬 추천 및 외부 화면을 통합합니다. 0.10.0은 macOS ARM64 및 Windows x64 CI를 통과했으며, Stable 출시 전 라이브러리 재배포 검토가 남아 있습니다. 아래 기능은 주로 macOS 기준입니다.
 
