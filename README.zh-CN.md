@@ -1,12 +1,14 @@
 # Open Media Player
 
+**0.10.1（候选版本）**：修复浅色主题、播放控件及设置对比度，增加五种主题的真实截图测试。正式发布仍需通过 CI 与再分发许可审查。
+
 **音乐、视频、照片、IPTV — 一个原生桌面播放器。**
 
 macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 基于 libVLC，统一管理本地媒体，提供同步歌词、音频频谱、手势浏览、设备内推荐以及外接电视播放器。0.10.0 已通过 macOS ARM64 与 Windows x64 的 CI 测试；Stable 发布前仍需完成第三方库再分发许可审查。详细功能主要对应 macOS；Windows 差异见平台对照。
 
