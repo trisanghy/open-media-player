@@ -3068,7 +3068,12 @@ final class PlayerState: ObservableObject {
             if fadePhase != 1 && (abs(actual-target)<(current?.kind == .music ? 0.15:0.6) || Date()>=seekDeadline){seekTarget=nil}else{shown=target}
         }
         if abs(elapsed-shown)>0.015{
-            if current?.kind == .music && playing && seekTarget==nil && pausedMusicSeek==nil{
+            // A suspended local video still has an audio clock but no local,
+            // PiP, Cast or TV picture to update. Do not invalidate its mounted
+            // native video host for ordinary background clock ticks.
+            let quietVideoClock=current?.kind == .video && !localVideoDemand &&
+                backgroundVideoAudioOnly && !pendingVideo && !startupPausePending && pendingResume==nil
+            if (current?.kind == .music || quietVideoClock) && playing && seekTarget==nil && pausedMusicSeek==nil{
                 playbackClock.elapsed=shown
             }else{elapsed=shown}
         }
