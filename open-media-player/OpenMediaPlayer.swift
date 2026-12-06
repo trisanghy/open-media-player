@@ -2796,7 +2796,7 @@ final class PlayerState: ObservableObject {
         let wasCPU=useFrameOutput
         resetPlaybackEngine(replace:true)
         // Retry once with a fresh CPU session before switching renderer.
-        softwareDecode = videoRecoveryAttempts==1 ? wasCPU : !wasCPU
+        softwareDecode = (OMPBenchmark.active && benchmarkPreferNativeVideo) ? true : (videoRecoveryAttempts==1 ? wasCPU : !wasCPU)
         useFrameOutput=softwareDecode && frameOutput.attach(player)
         if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
         player.media=makeMedia(item);videoOutputRetryPosition=position
@@ -2886,6 +2886,7 @@ final class PlayerState: ObservableObject {
         videoOutputDeadline=nil;streamOpeningDeadline=nil;videoRestoreGraceUntil=0
         debugEvent("Background audio-only: disabled video track")
     }
+    fileprivate var benchmarkPreferNativeVideo=false
     private var softwareDecode = false
     @Published private(set) var useFrameOutput = false
     let frameOutput = OMPFrameView(frame:.zero)
@@ -3078,7 +3079,7 @@ final class PlayerState: ObservableObject {
         if localVideoDemand,suspendedVideo==nil,playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
         let state = player.state
         if let item=current,item.kind == .streams,!casting,!userPausedPlayback,!pendingVideo{
-            if state == .playing && (videoOutputReady || backgroundVideoAudioOnly){
+            if player.isPlaying && (videoOutputReady || backgroundVideoAudioOnly){
                 streamOpeningDeadline=nil;streamStartupTimedOut=false
             }else if let deadline=streamOpeningDeadline,Date()>=deadline{
                 streamOpeningDeadline=nil
@@ -3794,7 +3795,7 @@ final class PlayerState: ObservableObject {
         trackTitle=item.kind == .streams ? mediaDisplay(item):(savedSong(item.id)?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
         seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
-        softwareDecode = (item.kind == .video && item.url.isFileURL && !casting) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
+        softwareDecode = (item.kind == .video && item.url.isFileURL && !casting && !(OMPBenchmark.active && benchmarkPreferNativeVideo)) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         let leavingFrameSession = !casting && useFrameOutput
@@ -13755,6 +13756,7 @@ struct PlayerView: View {
         var selected:MediaEntry?
         var selectedKind=""
         var nextCandidate:[String:Int]=[:]
+        var benchmarkVideo:MediaEntry?
         while !Task.isCancelled{
             if let data=try? Data(contentsOf:request),data.count<=128,
                let raw=String(data:data,encoding:.utf8){
@@ -13762,17 +13764,20 @@ struct PlayerView: View {
                 let command=raw.trimmingCharacters(in:.whitespacesAndNewlines)
                 var result="ok"
                 switch command{
-                case "music","video","iptv":
-                    let kind:MediaKind=command=="music" ? .music:(command=="video" ? .video:.streams)
+                case "music","video","video_native","iptv":
+                    state.benchmarkPreferNativeVideo=command=="video_native"
+                    let kind:MediaKind=command=="music" ? .music:(command=="iptv" ? .streams:.video)
                     let rows=kind == .streams ? state.enabledStreamSources.flatMap{$0.entries} : state.library+state.items+state.history
                     let candidates=rows.filter{item in
                         item.kind==kind && state.isVisibleInLibrary(item) &&
                         (kind == .streams || (item.url.isFileURL && FileManager.default.fileExists(atPath:item.url.path)))
                     }
-                    if !candidates.isEmpty{
-                        let index=nextCandidate[command,default:0] % candidates.count
+                    let choices=command=="video_native" ? (benchmarkVideo.map{[$0]} ?? []) : candidates
+                    if !choices.isEmpty{
+                        let index=nextCandidate[command,default:0] % choices.count
                         nextCandidate[command]=index+1
-                        let item=candidates[index]
+                        let item=choices[index]
+                        if command=="video"{benchmarkVideo=item}
                         selected=item;selectedKind=command
                         NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                         NSApp.activate(ignoringOtherApps:true)
@@ -13788,6 +13793,7 @@ struct PlayerView: View {
                 case "status":break
                 case "stop":state.stop()
                 case "finish":
+                    state.benchmarkPreferNativeVideo=false
                     NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                     playerHostWindow?.makeKeyAndOrderFront(nil)
                 default:result="invalid_command"
