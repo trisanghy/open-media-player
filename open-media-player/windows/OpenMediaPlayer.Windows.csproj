@@ -5,7 +5,7 @@
     <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <EnablePreviewMsixTooling>false</EnablePreviewMsixTooling>
-<Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><RuntimeIdentifier>win-x64</RuntimeIdentifier><RuntimeIdentifiers>win-x64</RuntimeIdentifiers><UseRidGraph>true</UseRidGraph><Platforms>x64</Platforms><Platform Condition="'$(Platform)' == '' Or '$(Platform)' == 'AnyCPU'">x64</Platform><PlatformTarget>x64</PlatformTarget><Version>0.10.0</Version><AssemblyName>OpenMediaPlayer</AssemblyName><ApplicationIcon>..\assets\OpenMediaPlayer.ico</ApplicationIcon></PropertyGroup>
+<Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><RuntimeIdentifier>win-x64</RuntimeIdentifier><RuntimeIdentifiers>win-x64</RuntimeIdentifiers><UseRidGraph>true</UseRidGraph><Platforms>x64</Platforms><Platform Condition="'$(Platform)' == '' Or '$(Platform)' == 'AnyCPU'">x64</Platform><PlatformTarget>x64</PlatformTarget><Version>0.10.1</Version><AssemblyName>OpenMediaPlayer</AssemblyName><ApplicationIcon>..\assets\OpenMediaPlayer.ico</ApplicationIcon></PropertyGroup>
   <ItemGroup><PackageReference Include="LibVLCSharp.WPF" Version="3.9.3"/>
     <!-- Pin the already-resolved Windows runtime package and preserve its own terms. -->
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.5.240627000" GeneratePathProperty="true"/><PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24"/><PackageReference Include="TagLibSharp" Version="2.3.0"/><PackageReference Include="NAudio" Version="2.2.1"/></ItemGroup>
