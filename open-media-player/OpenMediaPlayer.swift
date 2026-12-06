@@ -4670,7 +4670,7 @@ private struct OMPAlbumArtwork:View{
             }else{
                 LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                if !preview && !artworkPending{Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(themeScheme == .light ? accent:Color.white.opacity(0.9))}
+                if !preview && !artworkPending{Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(Color.primary.opacity(0.9))}
             }
         }.frame(width:size,height:size).clipped()
     }
@@ -11597,7 +11597,7 @@ struct PlayerView: View {
             RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
             ZStack{
                 Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(.white.opacity(0.9))
+                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(themeScheme == .light ? accent:Color.white.opacity(0.9))
             }.opacity(state.cover == nil ? 1:0)
             if let cover=state.cover{
                 Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
@@ -13113,6 +13113,10 @@ struct PlayerView: View {
         let pages=["general","appearance","playback","shortcuts","slideshow","metadata","subtitles","updates","debug"]
         var previous=""
         state.onlineMetadata=false
+        for _ in 0..<50{
+            if !state.library.isEmpty{break}
+            try? await Task.sleep(nanoseconds:100_000_000)
+        }
         while !Task.isCancelled{
             guard let bytes=try? Data(contentsOf:request),
                   let command=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:String],
