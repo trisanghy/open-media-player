@@ -12830,10 +12830,6 @@ struct PlayerView: View {
     }
     private func header(compact:Bool)->some View {
         HStack(spacing:8) {
-            ZStack { RoundedRectangle(cornerRadius:10).fill(LinearGradient(colors:[.cyan,accent],startPoint:.topLeading,endPoint:.bottomTrailing)); Image(systemName:"play.fill").foregroundStyle(.white) }.frame(width:34,height:34)
-            if !compact {
-                Text("Open Media Player").font(.system(size:15,weight:.semibold)).lineLimit(1)
-            }
             HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);OMPMouseSearchField(text:$query,placeholder:I18n.text("Search library"),submit:{playSelected()}).frame(height:20)}
                 .padding(8).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:10)).frame(minWidth:110,maxWidth:420)
             if state.showRecommendations{recommendationButton(compact:compact)}
