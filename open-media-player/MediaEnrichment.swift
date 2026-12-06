@@ -312,11 +312,18 @@ enum EnrichmentTools {
     static func preferredArtist(_ value:String)->String {
         artistKey(value)=="son tung" ? "Sơn Tùng M-TP" : repairMetadata(value)
     }
-    static func plainFallback(titles:[String],artist:String,row:[String:Any])->[String:Any]? {
+    private static func plainFallbackIdentityMatches(titles:[String],artist:String,row:[String:Any])->Bool {
         let title=row["trackName"] as? String ?? "", performer=row["artistName"] as? String ?? ""
-        guard row["instrumental"] as? Bool != true,
-              artistSimilarity(artist,performer,minimum:0.75)>=0.75,
-              titleSimilarity(titles,title,minimum:0.93)>=0.93 else{return nil}
+        return row["instrumental"] as? Bool != true &&
+            artistSimilarity(artist,performer,minimum:0.75)>=0.75 &&
+            titleSimilarity(titles,title,minimum:0.93)>=0.93
+    }
+    static func plainFallback(titles:[String],artist:String,row:[String:Any])->[String:Any]? {
+        guard plainFallbackIdentityMatches(titles:titles,artist:artist,row:row) else{return nil}
+        return plainFallbackText(row)
+    }
+    private static func plainFallbackText(_ row:[String:Any])->[String:Any]? {
+        let title=row["trackName"] as? String ?? "", performer=row["artistName"] as? String ?? ""
         var plain=row["plainLyrics"] as? String ?? ""
         if plain.isEmpty {plain=lrc(row["syncedLyrics"] as? String ?? "").map(\.text).joined(separator:"\n")}
         guard !plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return nil}
@@ -466,8 +473,10 @@ enum EnrichmentTools {
         // pure scores for this lookup, including rejected candidates; never
         // cache or substitute the lyric text or server response.
         var scores:[LyricCandidateScoreKey:Double]=[:]
-        func rowScore(_ row:[String:Any])->Double?{
-            let key=LyricCandidateScoreKey(row)
+        // The same rejected identity can appear in many search variants.
+        // Cache only the identity predicate, never the lyrics or text validity.
+        var plainIdentities:[LyricCandidateScoreKey:Bool]=[:]
+        func rowScore(_ row:[String:Any],key:LyricCandidateScoreKey)->Double?{
             if let score=scores[key]{return score<0 ? nil:score}
             let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row)
             if scores.count<512{scores[key]=score ?? -1}
@@ -479,12 +488,15 @@ enum EnrichmentTools {
             if !album.isEmpty{params.append(("album_name",album))}
             if duration.isFinite,duration>=1,duration<=3600{params.append(("duration",String(Int(duration.rounded()))))}
             if let u=url("https://lrclib.net/api/get",params),let row=try? await json(u),
-               rowScore(row) != nil,
+               rowScore(row,key:LyricCandidateScoreKey(row)) != nil,
                !(row["syncedLyrics"] as? String ?? "").isEmpty{return row}
         }
         var queries:[[ (String,String) ]]=[]
         var plainCandidate:[String:Any]?
-        func add(_ q:[(String,String)]){if !queries.contains(where:{$0.map{$0.0+"="+$0.1}==q.map{$0.0+"="+$0.1}}){queries.append(q)}}
+        var queryKeys=Set<[String]>()
+        func add(_ q:[(String,String)]){
+            if queryKeys.insert(q.map{$0.0+"="+$0.1}).inserted{queries.append(q)}
+        }
         // Search the combined title/artist first. Some indexed artist fields
         // use an official stage name even when the local tag is abbreviated.
         for alias in aliases.prefix(4) {
@@ -525,8 +537,17 @@ enum EnrichmentTools {
                   let rows=(try? JSONSerialization.jsonObject(with:bytes)) as? [[String:Any]] else{continue}
             for row in rows {
                 if Task.isCancelled{return nil}
-                if plainCandidate==nil {plainCandidate=plainFallback(titles:titles,artist:artist,row:row)}
-                guard let score=rowScore(row) else{continue}
+                let key=LyricCandidateScoreKey(row)
+                if plainCandidate==nil {
+                    let matches:Bool
+                    if let cached=plainIdentities[key]{matches=cached}
+                    else{
+                        matches=plainFallbackIdentityMatches(titles:titles,artist:artist,row:row)
+                        if plainIdentities.count<512{plainIdentities[key]=matches}
+                    }
+                    if matches{plainCandidate=plainFallbackText(row)}
+                }
+                guard let score=rowScore(row,key:key) else{continue}
                 if best == nil || score>best!.1{best=(row,score)}
             }
             if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
