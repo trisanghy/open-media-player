@@ -7657,30 +7657,33 @@ private struct OMPSpectrumView:View{
         }
     }
     var body:some View{
-        animatedCanvas.mask{Self.edgeMask(style)}.accessibilityHidden(true).allowsHitTesting(false)
-        .task(id:state.current?.id){
-            frames=OMPSpectrumFrames()
-            var lastElapsed = -1.0
-            var anchor=Date().timeIntervalSinceReferenceDate
-            var wasPlaying=false
-            while !Task.isCancelled{
-                let now=Date().timeIntervalSinceReferenceDate
-                let playing=state.playing
-                if state.elapsed != lastElapsed || playing != wasPlaying{
-                    lastElapsed=state.elapsed;anchor=now;wasPlaying=playing
-                }
-                let target:[Double]
-                if playing,let url=state.current?.url,state.current?.kind == .music{
-                    let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
-                    target=await reader.bands(url:url,time:position)
-                }else{target=Array(repeating:0,count:64)}
-                guard !Task.isCancelled else{return}
-                frames=frames.retarget(target,at:Date().timeIntervalSinceReferenceDate)
-                let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
-                let delay=max(0.004,0.020-spent)
-                try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
+        Group{
+            if state.playing,state.current?.kind == .music{
+                animatedCanvas
+                    .task(id:state.current?.id){
+                        frames=OMPSpectrumFrames()
+                        var lastElapsed = -1.0
+                        var anchor=Date().timeIntervalSinceReferenceDate
+                        while !Task.isCancelled && state.playing{
+                            guard let url=state.current?.url,state.current?.kind == .music else{return}
+                            let now=Date().timeIntervalSinceReferenceDate
+                            if state.elapsed != lastElapsed{
+                                lastElapsed=state.elapsed;anchor=now
+                            }
+                            let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
+                            let target=await reader.bands(url:url,time:position)
+                            guard !Task.isCancelled,state.playing else{return}
+                            frames=frames.retarget(target,at:Date().timeIntervalSinceReferenceDate)
+                            let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
+                            let delay=max(0.004,0.020-spent)
+                            try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
+                        }
+                    }
+            }else{
+                // Paused/idle: no FFT task, TimelineView or display link.
+                Canvas{ctx,size in Self.draw(ctx,size,levels:Array(repeating:0.0,count:64),style:style,recordRim:recordRim)}
             }
-        }
+        }.mask{Self.edgeMask(style)}.accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
@@ -8215,6 +8218,15 @@ private struct OMPShortcutSettings:View{
 
 private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
 struct PlayerView: View {
+    @OMPState private var localVisualsVisible=true
+    // Only suspend the main window. External media surfaces are independent.
+    private func refreshLocalVisualVisibility(_ candidate:NSWindow?=nil){
+        let window=candidate ?? playerHostWindow
+        let visible=window.map{!NSApp.isHidden && $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)} ?? false
+        guard localVisualsVisible != visible else{return}
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){localVisualsVisible=visible}
+    }
     @OMPState private var fileFacts=OMPFileFacts()
     @ObservedObject var state: PlayerState
     @AppStorage("media.uiLanguage") private var uiLanguage = "en"
@@ -8222,7 +8234,7 @@ struct PlayerView: View {
     @AppStorage("media.view.section.v1") private var section = "home"
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
-    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
+    private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled || !localVisualsVisible}
     @AppStorage("media.playerShortcuts.v1") private var shortcutData=Data()
     @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
     @AppStorage("media.spectrum.style") private var spectrumStyle=1
@@ -8230,7 +8242,7 @@ struct PlayerView: View {
     private var wideSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isWide(spectrumStyle)}
     @OMPState private var showSpectrumPicker=false
     private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
-    private var musicBackdropActive:Bool{state.current?.kind == .music && !browsing}
+    private var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music && !browsing}
     @AppStorage("media.view.expandedPlayer.v1") private var expandedPlayer = false
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     @AppStorage("media.avoidNotch") private var avoidNotch=true
@@ -13043,7 +13055,10 @@ struct PlayerView: View {
         window.backgroundColor=NSColor(dark)
     }
     private var playerLayout: AnyView {
-        let canvas = AnyView(GeometryReader { viewport in
+        // Keep the native video host mounted for playback and PiP/TV.
+        let canvas = AnyView(Group{
+          if localVisualsVisible || isVideo{
+           GeometryReader { viewport in
             let width=viewport.size.width
             // Photos and video are edge-to-edge. The notch inset is for
             // interactive headers/music UI, not the media canvas.
@@ -13060,7 +13075,7 @@ struct PlayerView: View {
                     GeometryReader{geometry in
                         let available=geometry.size.height
                         ZStack{
-                            if state.current != nil{displayPanel.opacity(browsing && !isVideo ? 0:1).allowsHitTesting(!browsing).accessibilityHidden(browsing)}
+                            if state.current != nil && (isVideo || (localVisualsVisible && !browsing)){displayPanel.allowsHitTesting(!browsing).accessibilityHidden(browsing)}
                             if browsing{ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}.transition(isVideo ? .identity:.opacity)}
                         }.frame(width:geometry.size.width,height:available).clipped()
                             .animation(reduceMotion || isVideo ? nil:.easeInOut(duration:0.22),value:browsing)
@@ -13069,8 +13084,11 @@ struct PlayerView: View {
                 if !musicFullscreen{adaptivePlaybackControls(width:width,scale:controlScale).opacity(contentFullscreen ? 0:1).allowsHitTesting(!contentFullscreen).frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()}
                 
             }.frame(width:width,height:height,alignment:.top).padding(.top,safeTop).ompLayoutProbe("viewport").coordinateSpace(name:"ompViewport").clipped()
-        }
-        )
+           }
+          }else{
+            Color.clear.accessibilityHidden(true)
+          }
+        })
         let decorated = AnyView(canvas
         .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
         .ignoresSafeArea(.container,edges:contentFullscreen ? .all:[])
@@ -13127,12 +13145,24 @@ struct PlayerView: View {
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window);updateSpectrumRefreshRate()
             }
+            refreshLocalVisualVisibility(window)
         }.allowsHitTesting(false)))
     }
     private var playerWindowLifecycle: AnyView {
         let initial = AnyView(playerLayout)
         let attached = AnyView(initial
         .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didHideNotification)){_ in refreshLocalVisualVisibility()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didUnhideNotification)){_ in refreshLocalVisualVisibility()}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeOcclusionStateNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMiniaturizeNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didDeminiaturizeNotification)){note in
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
+        }
         .onReceive(NotificationCenter.default.publisher(for:OMPMainWindowReopen.recover)){note in
             guard let window=note.object as? NSWindow,window === playerHostWindow else{return}
             if musicFullscreen{leaveMusicFullscreen()}
@@ -13184,6 +13214,8 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 OMPMainWindowReopen.shared.detach(window)
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){localVisualsVisible=false}
                 state.saveProgress()
                 tvOutput.closeDisplay();tvOutput.stopLAN()
                 pipController.close()
@@ -13194,6 +13226,7 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
+                refreshLocalVisualVisibility(window)
                 if pipActive{pipController.close()}
                 if musicFullscreen{wakeMusicControls()}
                 configureBlendedTitleBar(window)
