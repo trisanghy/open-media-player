@@ -36,6 +36,10 @@ actor OMPSpectrumReader{
     // The old recurrence remains available for A/B or compatibility testing.
     private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
     private var frequencyBasis:[Double]=[]
+    // Same row-major cosine/sine basis; batch all 64 dot products into
+    // one Accelerate operation. Keep the previous path for A/B testing.
+    private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
+    private var dftOutput=Array(repeating:0.0,count:64)
     private var samples=Array(repeating:0.0,count:2048)
     private var channelScratch=Array(repeating:0.0,count:2048)
     // Reuse the exact Double downmix across overlapping Hann windows.
@@ -177,10 +181,27 @@ actor OMPSpectrumReader{
                     bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
                 }
             }
+        }else if !legacyDotProducts{
+            // Each row is the same Double cosine or sine vector as before.
+            // A (64 x 2048) times B (2048 x 1) produces 64 scalar components.
+            // No bin approximation, change of window or analysis cadence.
+            guard frequencyBasis.count==2*count*n,dftOutput.count==2*count else{return zero}
+            samples.withUnsafeBufferPointer{signal in
+                frequencyBasis.withUnsafeBufferPointer{basis in
+                    dftOutput.withUnsafeMutableBufferPointer{result in
+                        if let input=signal.baseAddress,let kernel=basis.baseAddress,let output=result.baseAddress{
+                            vDSP_mmulD(kernel,1,input,1,output,1,vDSP_Length(2*count),1,vDSP_Length(n))
+                        }
+                    }
+                }
+            }
+            for band in 0..<count{
+                let real=dftOutput[2*band],imaginary=dftOutput[2*band+1]
+                let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
+                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+            }
         }else{
-            // Goertzel magnitude equals the magnitude of the DFT at the same
-            // arbitrary frequency. Dot products remove the serial recurrence
-            // while preserving window, precision and all frequency endpoints.
+            // Legacy arbitrary-frequency DFT: independent dot products.
             samples.withUnsafeBufferPointer{signal in
                 frequencyBasis.withUnsafeBufferPointer{basis in
                     guard let input=signal.baseAddress,let kernel=basis.baseAddress else{return}
