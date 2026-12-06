@@ -13,17 +13,19 @@ macOS Apple Silicon · Windows x64 · libVLC
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**Реальные снимки macOS 0.10.0** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+**Реальные снимки приложения — 0.10.0** · Исходный код: `175a5f4e` · [Результаты тестов](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)
 
-Сборка Mac, DMG и тест воспроизведения успешны; Windows собран, но регрессионный тест прерван.
-
-| Медиатека | Видео |
+| Медиатека Mac | Видео Mac |
 |---|---|
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="Медиатека"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="Видео"> |
-| **Музыка** | **Открытие из Finder** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="Музыка"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Открытие из Finder"> |
-| **Настройки** | **Маленькое окно** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="Настройки"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="Маленькое окно"> |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-real.png" width="480" alt="Медиатека Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/playback-real.png" width="480" alt="Видео Mac"> |
+| **Музыка Mac** | **Фото Mac** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-real.png" width="480" alt="Музыка Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/external-open-real.png" width="480" alt="Фото Mac"> |
+| **Настройки Mac** | **Маленькое окно Mac** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/settings-real.png" width="480" alt="Настройки Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-small-real.png" width="480" alt="Маленькое окно Mac"> |
+| **Медиатека Windows** | **Музыка Windows** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-win.png" width="480" alt="Медиатека Windows"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-win.png" width="480" alt="Музыка Windows"> |
+| **Полноэкранная музыка Windows** | **Фото Windows** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-fullscreen-win.png" width="480" alt="Полноэкранная музыка Windows"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/photo-win.png" width="480" alt="Фото Windows"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## Возможности

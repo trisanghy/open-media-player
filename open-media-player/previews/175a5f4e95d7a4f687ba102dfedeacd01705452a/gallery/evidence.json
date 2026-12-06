@@ -1,0 +1,20 @@
+{
+  "source": "175a5f4e95d7a4f687ba102dfedeacd01705452a",
+  "version": "0.10.0",
+  "run": "47593729188",
+  "screenshots": {
+    "external-open-real.png": "ce2d512d53b5a86e609845210685e680b532eb5875bab4d660a4da440bac7a32",
+    "home-real.png": "40434bf744ba78e6c5d0a48889b71649dc563037e826861246345df7e0539696",
+    "home-small-real.png": "adcc59f1b14f6ebd5a946be1950fa293a60ccc9d2b374ff541f775ee078b058c",
+    "home-win.png": "7cdf5c601935b354454825b1393f47b42332603a9cc31c9cf31566fefd96d0b6",
+    "lyrics-editor-win.png": "85bb774b5fcced25c53e9b68caa734eceff967fd46f2fb686a353e6e82a0ea14",
+    "music-fullscreen-win.png": "450a803bfe9518d531945416b84d485eacce366fedb5d7c614a90c3bbf97f3b2",
+    "music-real.png": "948a46216e818149725209f2a9636bf3f1f21f7588e212ffe0b4119e1bfcdcbb",
+    "music-win.png": "b03002c065006884e59e61408afc841c8b63248fc058b984e213e9a28bd8d819",
+    "photo-win.png": "b2e3a1b2fe88d852769ff18577e0f9146ed1df74106e0a0d4fddf22a4cfbf538",
+    "playback-real.png": "10d09aec0b78e105c3668dba3bda1e40f3d63ebbc71aec5ce5c25f3eabb8a304",
+    "playback-return-real.png": "56066a8a65b115b08c96390c730980f9e76dca81940c3132fbfcdee7b1c24e5f",
+    "settings-real.png": "882f10f6881b223f3d1a52cc1621be1e73b55fb250915bdb7d1cde2f99db2e51",
+    "transport-modes-win.png": "fe13696154676dce01c31138097b52007a6072d7879313740b22398e600a2c75"
+  }
+}

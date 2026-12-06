@@ -13,17 +13,19 @@ macOS Apple Silicon · Windows x64 · libVLC
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**macOS 0.10.0 真实截图** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+**真实应用截图 — 0.10.0** · 源代码: `175a5f4e` · [测试结果](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)
 
-Mac 构建、DMG 和播放测试通过；Windows 构建通过，回归测试中断。
-
-| 媒体库 | 视频 |
+| Mac 媒体库 | Mac 视频 |
 |---|---|
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="媒体库"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="视频"> |
-| **音乐** | **从 Finder 打开** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="音乐"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="从 Finder 打开"> |
-| **设置** | **紧凑窗口** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="设置"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="紧凑窗口"> |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-real.png" width="480" alt="Mac 媒体库"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/playback-real.png" width="480" alt="Mac 视频"> |
+| **Mac 音乐** | **Mac 照片** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-real.png" width="480" alt="Mac 音乐"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/external-open-real.png" width="480" alt="Mac 照片"> |
+| **Mac 设置** | **Mac 紧凑窗口** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/settings-real.png" width="480" alt="Mac 设置"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-small-real.png" width="480" alt="Mac 紧凑窗口"> |
+| **Windows 媒体库** | **Windows 音乐** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-win.png" width="480" alt="Windows 媒体库"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-win.png" width="480" alt="Windows 音乐"> |
+| **Windows 全屏音乐** | **Windows 照片** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-fullscreen-win.png" width="480" alt="Windows 全屏音乐"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/photo-win.png" width="480" alt="Windows 照片"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## 功能

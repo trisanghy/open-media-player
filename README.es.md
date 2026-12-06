@@ -13,17 +13,19 @@ Reproductor nativo basado en libVLC con una biblioteca unificada, letras sincron
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**Capturas reales de macOS 0.10.0** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+**Capturas reales — 0.10.0** · Código fuente: `175a5f4e` · [Pruebas](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)
 
-Compilación Mac, DMG y reproducción superados; Windows compiló pero sus pruebas se interrumpieron.
-
-| Biblioteca | Vídeo |
+| Biblioteca Mac | Vídeo Mac |
 |---|---|
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="Biblioteca"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="Vídeo"> |
-| **Música** | **Abrir desde Finder** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="Música"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Abrir desde Finder"> |
-| **Configuración** | **Ventana pequeña** |
-| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="Configuración"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="Ventana pequeña"> |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-real.png" width="480" alt="Biblioteca Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/playback-real.png" width="480" alt="Vídeo Mac"> |
+| **Música Mac** | **Fotos Mac** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-real.png" width="480" alt="Música Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/external-open-real.png" width="480" alt="Fotos Mac"> |
+| **Configuración Mac** | **Ventana pequeña Mac** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/settings-real.png" width="480" alt="Configuración Mac"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-small-real.png" width="480" alt="Ventana pequeña Mac"> |
+| **Biblioteca Windows** | **Música Windows** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/home-win.png" width="480" alt="Biblioteca Windows"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-win.png" width="480" alt="Música Windows"> |
+| **Música a pantalla completa Windows** | **Fotos Windows** |
+| <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/music-fullscreen-win.png" width="480" alt="Música a pantalla completa Windows"> | <img src="open-media-player/previews/175a5f4e95d7a4f687ba102dfedeacd01705452a/gallery/photo-win.png" width="480" alt="Fotos Windows"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## Funciones
