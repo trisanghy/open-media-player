@@ -17,19 +17,19 @@ Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trìn
 ## Ảnh chụp ứng dụng thực tế
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**Ảnh chụp thực tế — 0.10.2** · Mã nguồn: `508e62df` · [Kết quả kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47615011761)
+**Ảnh chụp thực tế — 0.10.2** · Mã nguồn: `abddbed0` · [Kết quả kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47618127076)
 
 | Thư viện Mac | Video Mac |
 |---|---|
-| <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/home-real.png" width="480" alt="Thư viện Mac"> | <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/playback-real.png" width="480" alt="Video Mac"> |
+| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-real.png" width="480" alt="Thư viện Mac"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/playback-real.png" width="480" alt="Video Mac"> |
 | **Nhạc Mac** | **Xem ảnh Mac** |
-| <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/music-real.png" width="480" alt="Nhạc Mac"> | <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/external-open-real.png" width="480" alt="Xem ảnh Mac"> |
+| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-real.png" width="480" alt="Nhạc Mac"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/external-open-real.png" width="480" alt="Xem ảnh Mac"> |
 | **Cài đặt Mac** | **Cửa sổ nhỏ Mac** |
-| <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/settings-real.png" width="480" alt="Cài đặt Mac"> | <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/home-small-real.png" width="480" alt="Cửa sổ nhỏ Mac"> |
+| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/settings-real.png" width="480" alt="Cài đặt Mac"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-small-real.png" width="480" alt="Cửa sổ nhỏ Mac"> |
 | **Thư viện Windows** | **Nhạc Windows** |
-| <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/home-win.png" width="480" alt="Thư viện Windows"> | <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/music-win.png" width="480" alt="Nhạc Windows"> |
+| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-win.png" width="480" alt="Thư viện Windows"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-win.png" width="480" alt="Nhạc Windows"> |
 | **Nhạc toàn màn hình Windows** | **Ảnh Windows** |
-| <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/music-fullscreen-win.png" width="480" alt="Nhạc toàn màn hình Windows"> | <img src="open-media-player/previews/508e62df4f48897c4ee955d520d5362ac3a5048f/gallery/photo-win.png" width="480" alt="Ảnh Windows"> |
+| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-fullscreen-win.png" width="480" alt="Nhạc toàn màn hình Windows"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/photo-win.png" width="480" alt="Ảnh Windows"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## Những điểm khác biệt nổi bật
