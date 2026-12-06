@@ -168,7 +168,7 @@ sealed class MainWindow:Window {
    "Pure Black"=>(Colors.Black,Color.FromRgb(28,28,28),Colors.White,Colors.White),
    "Light Minimal"=>(Color.FromRgb(240,240,240),Colors.White,Color.FromRgb(115,71,191),Color.FromRgb(24,24,30)),
    _=>(Color.FromRgb(22,20,26),Color.FromRgb(38,37,43),Color.FromRgb(161,168,204),Color.FromRgb(235,235,242))};
-  surface.Color=bg;panel.Color=pane;accent.Color=a;ink.Color=fg;accentInk.Color=RelativeLuminance(a)>.179?Colors.Black:Colors.White;musicScrim.Color=prefs.Theme=="Light Minimal"?Color.FromArgb(215,255,255,255):Color.FromArgb(110,0,0,0);fullscreenSurface.Color=Color.FromArgb(238,pane.R,pane.G,pane.B);buttonFill.Color=Blend(pane,a,.10);softAccent.Color=Blend(bg,a,.10);selectionAccent.Color=Blend(pane,a,.19);outline.Color=Blend(pane,a,.19);sidebarFill.Color=Blend(bg,pane,.70);mutedInk.Color=Blend(pane,fg,.65);
+  surface.Color=bg;panel.Color=pane;accent.Color=a;ink.Color=fg;accentInk.Color=RelativeLuminance(a)>.179?Colors.Black:Colors.White;musicScrim.Color=prefs.Theme=="Light Minimal"?Color.FromArgb(130,255,255,255):Color.FromArgb(110,0,0,0);fullscreenSurface.Color=Color.FromArgb(238,pane.R,pane.G,pane.B);buttonFill.Color=Blend(pane,a,.10);softAccent.Color=Blend(bg,a,.10);selectionAccent.Color=Blend(pane,a,.19);outline.Color=Blend(pane,a,.19);sidebarFill.Color=Blend(bg,pane,.70);mutedInk.Color=Blend(pane,fg,.65);
   artworkGradient.StartPoint=new Point(0,0);artworkGradient.EndPoint=new Point(1,1);artworkGradient.GradientStops.Clear();artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.52),0));artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.14),1));
  }
  FrameworkElement Glyph(string name,Brush? brush=null,double size=18,double strokeWidth=1.65){
