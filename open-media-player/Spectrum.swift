@@ -38,6 +38,9 @@ actor OMPSpectrumReader{
     private var frequencyBasis:[Double]=[]
     private var samples=Array(repeating:0.0,count:2048)
     private var channelScratch=Array(repeating:0.0,count:2048)
+    // Reuse the exact Double downmix across overlapping Hann windows.
+    private var cachedMono=Array(repeating:0.0,count:Int(OMPSpectrumReader.readAheadFrames))
+    private var cachedMonoValid=false
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
     func bands(url:URL,time:Double)->[Double]{
@@ -45,7 +48,7 @@ actor OMPSpectrumReader{
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
-            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;cachedStart = -1;cachedFileLength=0
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoValid=false
             if let file{
                 cachedFileLength=file.length
                 pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:Self.readAheadFrames)
@@ -59,7 +62,7 @@ actor OMPSpectrumReader{
         // Reuse contiguous decoded PCM for neighboring spectrum frames. Seeks outside
         // this bounded block refill it; analysis window and display cadence are unchanged.
         if cachedStart<0 || position<cachedStart || position+needed>cachedStart+AVAudioFramePosition(buffer.frameLength){
-            cachedStart = -1
+            cachedStart = -1;cachedMonoValid=false
             file.framePosition=position
             do{try file.read(into:buffer,frameCount:Self.readAheadFrames)}catch{return zero}
             cachedStart=position
@@ -69,26 +72,37 @@ actor OMPSpectrumReader{
         let length=min(n,Int(buffer.frameLength)-offset),channels=max(1,Int(buffer.format.channelCount))
         guard length>0,offset>=0 else{return zero}
         // AVAudioFile's standard processing format is planar Float32.
-        // Convert to Double before summing, exactly as the scalar path did.
-        // Reuse both buffers and apply the original Hann window in place.
+        // Adjacent windows overlap; convert/downmix each decoded block once.
+        // Keep Double conversion before addition and exact binary scaling.
         if buffer.stride==1 && (channels==1 || channels==2){
-            let frameCount=vDSP_Length(length)
-            samples.withUnsafeMutableBufferPointer{signal in
-                guard let output=signal.baseAddress else{return}
-                vDSP_vspdp(pcm[0].advanced(by:offset),1,output,1,frameCount)
-                if channels==2{
-                    channelScratch.withUnsafeMutableBufferPointer{scratch in
-                        guard let right=scratch.baseAddress else{return}
-                        vDSP_vspdp(pcm[1].advanced(by:offset),1,right,1,frameCount)
-                        vDSP_vaddD(output,1,right,1,output,1,frameCount)
+            if !cachedMonoValid{
+                let decoded=Int(buffer.frameLength)
+                cachedMono.withUnsafeMutableBufferPointer{mono in
+                    guard let base=mono.baseAddress else{return}
+                    vDSP_vspdp(pcm[0],1,base,1,vDSP_Length(decoded))
+                    if channels==2{
+                        channelScratch.withUnsafeMutableBufferPointer{scratch in
+                            guard let right=scratch.baseAddress else{return}
+                            var half=0.5
+                            for start in stride(from:0,to:decoded,by:scratch.count){
+                                let count=vDSP_Length(min(scratch.count,decoded-start))
+                                let output=base.advanced(by:start)
+                                vDSP_vspdp(pcm[1].advanced(by:start),1,right,1,count)
+                                vDSP_vaddD(output,1,right,1,output,1,count)
+                                vDSP_vsmulD(output,1,&half,output,1,count)
+                            }
+                        }
                     }
-                    // Division by two is exact binary scaling.
-                    var half=0.5
-                    vDSP_vsmulD(output,1,&half,output,1,frameCount)
                 }
-                Self.window.withUnsafeBufferPointer{window in
-                    if let weights=window.baseAddress{
-                        vDSP_vmulD(output,1,weights,1,output,1,frameCount)
+                cachedMonoValid=true
+            }
+            // The Hann weights still start at zero for every analysis window.
+            cachedMono.withUnsafeBufferPointer{mono in
+                samples.withUnsafeMutableBufferPointer{signal in
+                    Self.window.withUnsafeBufferPointer{window in
+                        if let input=mono.baseAddress,let output=signal.baseAddress,let weights=window.baseAddress{
+                            vDSP_vmulD(input.advanced(by:offset),1,weights,1,output,1,vDSP_Length(length))
+                        }
                     }
                 }
             }
