@@ -313,7 +313,9 @@ enum EnrichmentTools {
         // A different recording may share the text but not the timings.
         return ["trackName":title,"artistName":performer,"plainLyrics":plain,"source":"LRCLIB text only"]
     }
-    static func similarity(_ a:String,_ b:String)->Double {
+    // A positive minimum is only for callers that reject scores below it.
+    // Scores at or above the minimum are still exact.
+    static func similarity(_ a:String,_ b:String,minimum:Double=0)->Double {
         if a==b{return a.isEmpty ? 0:1}
         let x=Array(a.prefix(160)),y=Array(b.prefix(160))
         guard !x.isEmpty,!y.isEmpty else{return 0}
@@ -325,6 +327,7 @@ enum EnrichmentTools {
         while xEnd>start,yEnd>start,x[xEnd-1]==y[yEnd-1]{xEnd-=1;yEnd-=1}
         let width=yEnd-start,height=xEnd-start
         if width==0 || height==0{return 1-Double(max(width,height))/denominator}
+        if minimum>0,1-Double(abs(width-height))/denominator<minimum{return 0}
         var prev=Array(0...width)
         var next=Array(repeating:0,count:width+1)
         for i in 0..<height{
@@ -333,6 +336,9 @@ enum EnrichmentTools {
             for j in 0..<width{
                 next[j+1]=min(min(next[j]+1,prev[j+1]+1),prev[j]+(c==y[start+j] ? 0:1))
             }
+            // Every path to the final cell crosses this row. Its minimum
+            // is a lower bound on the final edit distance.
+            if minimum>0,let rowMinimum=next.min(),1-Double(rowMinimum)/denominator<minimum{return 0}
             swap(&prev,&next)
         }
         return 1-Double(prev[width])/denominator
@@ -367,10 +373,11 @@ enum EnrichmentTools {
         let performer=artistKey(row["artistName"] as? String ?? "")
         let a=artistKey(artist)
         var ts=0.0
+        let minimum=a.isEmpty ? 0.99:0.82
         let containedName=name.count>=7 ? " "+name+" ":nil
         for t in titles{
             let k=songKey(t)
-            let raw=similarity(k,name)
+            let raw=similarity(k,name,minimum:minimum)
             let score:Double
             if let containedName,(" "+k+" ").contains(containedName){score=max(raw,0.91)}
             else{score=raw}
@@ -379,7 +386,7 @@ enum EnrichmentTools {
         }
         // Every accepted branch requires at least this title score. Avoid
         // edit distance and token sorting for impossible candidates.
-        guard ts >= (a.isEmpty ? 0.99:0.82) else{return nil}
+        guard ts>=minimum else{return nil}
         let ars=artistSimilarity(a,performer)
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
