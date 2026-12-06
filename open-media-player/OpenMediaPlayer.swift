@@ -23,6 +23,16 @@ import Darwin
 // the newer @State macro (its plugin is missing in some standalone CLT SDKs).
 private typealias OMPState<Value> = SwiftUI.State<Value>
 
+// These opt-in diagnostics are launch configuration, not live preferences.
+// Avoid rebuilding Foundation's environment dictionary in layout probes
+// and the playback timer; leave PATH and child-process environments live.
+private enum OMPLaunchFlags{
+    static let ci=ProcessInfo.processInfo.environment["CI"]=="true"
+    static let layoutReport=ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"]
+    static let smokeReport=ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"]
+    static let smokeFile=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"]
+}
+
 private enum OMPModuleInstallEvent:Sendable{
     case stage(String)
     case transfer(Int64,Int64,Double)
@@ -495,7 +505,7 @@ private struct OMPAdvancedPhotoMetadata:View{
         let artistKey=EnrichmentTools.artistKey(artist)
         let titleKey=EnrichmentTools.songKey(clean)
         // Unknown performer must not match unrelated recordings by title alone.
-        guard !titleKey.isEmpty,!artistKey.isEmpty,ProcessInfo.processInfo.environment["CI"] != "true" else{return nil}
+        guard !titleKey.isEmpty,!artistKey.isEmpty,!OMPLaunchFlags.ci else{return nil}
         let key="strict-v2|"+titleKey+"|"+artistKey
         if let image=cache.object(forKey:key as NSString){return image}
         if let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
@@ -1105,7 +1115,7 @@ private struct OMPLayoutBounds: PreferenceKey {
 }
 private extension View {
     @ViewBuilder func ompLayoutProbe(_ name:String)->some View {
-        if ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"] != nil{background(GeometryReader{geo in Color.clear.preference(key:OMPLayoutBounds.self,value:[name:geo.frame(in:.named("ompViewport"))])})}else{self}
+        if OMPLaunchFlags.layoutReport != nil{background(GeometryReader{geo in Color.clear.preference(key:OMPLayoutBounds.self,value:[name:geo.frame(in:.named("ompViewport"))])})}else{self}
     }
 }
 private final class OMPPhotoWindowAnchor:NSView{
@@ -1352,7 +1362,7 @@ private struct OMPLayoutTestWindow: NSViewRepresentable {
         private var resized=false
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
-            guard !resized,let window,ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"] != nil else{return}
+            guard !resized,let window,OMPLaunchFlags.layoutReport != nil else{return}
             resized=true
             DispatchQueue.main.async{[weak window] in window?.setContentSize(NSSize(width:840,height:560));window?.center()}
         }
@@ -1523,7 +1533,7 @@ final class PlayerState: ObservableObject {
         let kind = current?.kind
         let visual = !casting && ((kind == .video || kind == .streams) && localVideoDemand && (playing || player.isPlaying || pendingVideo) && !userPausedPlayback || kind == .photos && slideshowRunning)
         let music = keepDisplayAwakeForMusic && (kind == .music && (playing || player.isPlaying) && !userPausedPlayback || kind == .photos && photoMusicPlaying)
-        let desired = !forceRelease && keepDisplayAwake && (visual || music) && ProcessInfo.processInfo.environment["CI"] != "true"
+        let desired = !forceRelease && keepDisplayAwake && (visual || music) && !OMPLaunchFlags.ci
         if desired != displayAssertion.active {
             if !desired || Date().timeIntervalSince(lastAssertionAttempt) >= 3 {
                 lastAssertionAttempt = Date();displayAssertion.update(desired)
@@ -1559,7 +1569,7 @@ final class PlayerState: ObservableObject {
         guard (1...720).contains(minutes) else{return}
         cancelSleepTimer()
         sleepAction = action;sleepResult = "";sleepDeadline = Date().addingTimeInterval(Double(minutes)*60);sleepRemaining = minutes*60
-        if ProcessInfo.processInfo.environment["CI"] != "true" {sleepTimerAssertion.update(true)}
+        if !OMPLaunchFlags.ci {sleepTimerAssertion.update(true)}
         let timer = Timer(timeInterval:1,repeats:true){[weak self] _ in self?.tickSleepTimer()}
         sleepTimer = timer;RunLoop.main.add(timer,forMode:.common)
     }
@@ -1598,9 +1608,9 @@ final class PlayerState: ObservableObject {
     // on an individual media does not by itself exclude that module.
     private(set) var player: VLCMediaPlayer = PlayerState.makePlaybackPlayer()
     private static func makePlaybackPlayer()->VLCMediaPlayer{
-        let instance=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil
+        let instance=OMPLaunchFlags.smokeFile != nil
             ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
-        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"] != nil{
+        if OMPLaunchFlags.smokeFile != nil{
             let logger=VLCConsoleLogger();logger.level = .debug;instance.libraryInstance.loggers=[logger]
         }
         return instance
@@ -1912,7 +1922,7 @@ final class PlayerState: ObservableObject {
         exp(-max(0,now-row.last)/(30*86400))*row.count
     }
     private func noteHabit(_ item:MediaEntry){
-        guard ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL else{return}
+        guard !OMPLaunchFlags.ci,item.url.isFileURL else{return}
         let now=Date().timeIntervalSince1970
         var row=habits[item.id] ?? Habit()
         if now-row.last<30{return}
@@ -2014,7 +2024,7 @@ final class PlayerState: ObservableObject {
         }
     }
     func restorePinnedStartupVideo()->Bool{
-        guard !startupRestored,current==nil,ProcessInfo.processInfo.environment["CI"] != "true",
+        guard !startupRestored,current==nil,!OMPLaunchFlags.ci,
               let item=startupVideo,FileManager.default.fileExists(atPath:item.url.path) else{return false}
         startupRestored=true
         setPlaybackList([item],for:item);enqueue([item]);load(item);pendingResume=nil
@@ -2065,7 +2075,7 @@ final class PlayerState: ObservableObject {
         externalFolderEntries=rows
         setPlaybackList(rows,for:current)
         enqueue(rows)
-        if ProcessInfo.processInfo.environment["CI"]=="true",
+        if OMPLaunchFlags.ci,
            let path=ProcessInfo.processInfo.environment["OMP_EXTERNAL_OPEN_REPORT"]{
             let proof:[String:Any]=["mainThread":Thread.isMainThread,"selected":current.url.lastPathComponent,
                 "entries":rows.map{$0.url.lastPathComponent},"currentPreserved":self.current?.id==current.id]
@@ -2075,7 +2085,7 @@ final class PlayerState: ObservableObject {
         }
     }
     func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
-        guard !startupRestored,ProcessInfo.processInfo.environment["CI"] != "true",current==nil else{return false}
+        guard !startupRestored,!OMPLaunchFlags.ci,current==nil else{return false}
         let candidates:[MediaEntry]
         if source=="last"{
             guard let data=UserDefaults.standard.data(forKey:"media.slideshow.lastPhotos.v1"),
@@ -2095,7 +2105,7 @@ final class PlayerState: ObservableObject {
         return slideshowRunning
     }
     func restoreSession(){
-        guard !startupRestored,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        guard !startupRestored,!OMPLaunchFlags.ci else{return}
         startupRestored=true
         guard reopenLastFile,current==nil,let data=UserDefaults.standard.data(forKey:"media.lastSession"),let item=try? JSONDecoder().decode(MediaEntry.self,from:data),item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path),item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)) else{return}
         let pos=restoreLastPosition ? UserDefaults.standard.double(forKey:"media.lastSessionPosition"):0
@@ -2108,7 +2118,7 @@ final class PlayerState: ObservableObject {
     // Only the position changes during periodic recovery checkpoints.
     private var sessionEntryData:Data?
     func saveSession(){
-        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.kind != .photos,item.url.isFileURL else{return}
+        guard !OMPLaunchFlags.ci,let item=current,item.kind != .photos,item.url.isFileURL else{return}
         if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
         guard let data=sessionEntryData else{return}
         let time=max(0,Double(player.time.intValue)/1000)
@@ -2124,7 +2134,7 @@ final class PlayerState: ObservableObject {
     }
     func saveProgress() {
         saveSession()
-        guard ProcessInfo.processInfo.environment["CI"] != "true", let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
+        guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
         if LibraryTools.resumable(elapsed,duration) { resumePositions[item.id]=elapsed }
         else if elapsed >= duration - 8 {resumePositions.removeValue(forKey:item.id)}
         if resumePositions.count > 500 {resumePositions=resumePositions.filter{key,_ in savedHistory.contains{$0.id==key}}}
@@ -2361,7 +2371,7 @@ final class PlayerState: ObservableObject {
             self.photoHistoryTimer=nil
             self.lastRecordedPhotoID=item.id
             self.history.removeAll{$0.id==item.id};self.history.insert(item,at:0)
-            guard ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL else{return}
+            guard !OMPLaunchFlags.ci,item.url.isFileURL else{return}
             self.noteHabit(item)
             self.savedHistory.removeAll{$0.id==item.id};self.savedHistory.insert(item,at:0)
             self.savedHistory=Array(self.savedHistory.prefix(200))
@@ -2748,7 +2758,7 @@ final class PlayerState: ObservableObject {
     }
     private func scheduleMusicTagWrite(){
         guard embedMusicMetadata,musicTagIdle,musicTagTask==nil,Date()>=nextMusicTagCheck,
-              ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+              !OMPLaunchFlags.ci else{return}
         nextMusicTagCheck=Date().addingTimeInterval(8)
         musicTagTask=Task<Void,Never>{@MainActor [weak self] in
             guard let self else{return}
@@ -2984,7 +2994,7 @@ final class PlayerState: ObservableObject {
         guard current?.kind == .video || current?.kind == .streams else{
             clearBackgroundVideoState();return
         }
-        guard ProcessInfo.processInfo.environment["CI"] != "true",
+        guard !OMPLaunchFlags.ci,
               streamSwitchTarget==nil else{return}
         let now=ProcessInfo.processInfo.systemUptime
         if localVideoDemand{
@@ -3123,7 +3133,7 @@ final class PlayerState: ObservableObject {
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
-        if ProcessInfo.processInfo.environment["CI"] != "true" {
+        if !OMPLaunchFlags.ci {
             // First launch scans only standard user media folders. An explicit
             // empty saved list means the user disabled scanning; never re-enable it.
             if UserDefaults.standard.object(forKey:"media.scanFolders") == nil {
@@ -3143,13 +3153,13 @@ final class PlayerState: ObservableObject {
         history=savedHistory
         rebuildSourceVisibility()
         enqueue(streamSources.flatMap{$0.entries})
-        if folderPaths.isEmpty && ProcessInfo.processInfo.environment["CI"] != "true"{rescan()}
+        if folderPaths.isEmpty && !OMPLaunchFlags.ci{rescan()}
         scanTimer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
-            guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+            guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,!OMPLaunchFlags.ci else{return}
             self.rescan()
         }
         configurePlaybackTimer()
-        if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
+        if !OMPLaunchFlags.ci {systemControls.bind(self);syncSystemControls()}
     }
     deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     private func configurePlaybackTimer(){
@@ -3159,8 +3169,8 @@ final class PlayerState: ObservableObject {
             (current==nil || current?.kind == .music || backgroundVideoAudioOnly) && !pendingVideo &&
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
             pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
-            ProcessInfo.processInfo.environment["CI"] != "true"
-        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !player.isPlaying && !playing && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && ProcessInfo.processInfo.environment["CI"] != "true"
+            !OMPLaunchFlags.ci
+        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !player.isPlaying && !playing && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
         let interval:TimeInterval = quiet ? (player.isPlaying ? 0.75:1.0):(idleVisible ? 0.35:0.15)
         if let timer, timer.isValid,abs(timer.timeInterval-interval)<0.001{return}
         timer?.invalidate()
@@ -3282,7 +3292,7 @@ final class PlayerState: ObservableObject {
             }
         }
         if current?.kind == .video,localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
-        if ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil, !smokeRecorded {
+        if OMPLaunchFlags.smokeReport != nil, !smokeRecorded {
             smokeTicks += 1
             if smokeTicks % 4 == 1 { NSLog("VLC smoke state=%@ time=%f duration=%f playing=%@ video=%@ drawable=%@ track=%d tracks=%@ size=%@", String(describing:state),elapsed,duration,String(playing),String(player.hasVideoOut),String(describing:player.drawable),player.currentVideoTrackIndex,String(describing:player.videoTrackIndexes),NSStringFromSize(player.videoSize)) }
         }
@@ -3327,8 +3337,8 @@ final class PlayerState: ObservableObject {
         let stalled=audioClockStalled(actual)
         let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
-        if !smokeRecorded, ProcessInfo.processInfo.environment["CI"] == "true",
-           let output = ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"],
+        if !smokeRecorded, OMPLaunchFlags.ci,
+           let output = OMPLaunchFlags.smokeReport,
            playing, actual > 0.2, videoOutputReady {
             if smokeSeekBefore == nil {
                 if canSeek,!selectedSubtitle.isEmpty,lyrics.isEmpty {
@@ -3702,7 +3712,7 @@ final class PlayerState: ObservableObject {
         }.value
     }
     func scheduleLibraryMetadata(){
-        guard localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        guard localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,!OMPLaunchFlags.ci else{return}
         nextLibraryMetadataCheck=Date().addingTimeInterval(60)
         let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
         guard !candidates.isEmpty else{return}
@@ -3867,7 +3877,7 @@ final class PlayerState: ObservableObject {
         }
     }
     func syncSystemControls(){
-        if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.update(self)}
+        if !OMPLaunchFlags.ci {systemControls.update(self)}
     }
     func refreshAirPlayArtwork(){systemControls.refreshNowPlaying(self)}
     func switchAirPlayArtworkMode(){systemControls.switchAirPlayArtworkMode(self)}
@@ -4017,7 +4027,7 @@ final class PlayerState: ObservableObject {
         seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
-        softwareDecode = ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
+        softwareDecode = OMPLaunchFlags.smokeReport != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         let leavingFrameSession = !casting && useFrameOutput
@@ -4060,10 +4070,10 @@ final class PlayerState: ObservableObject {
             }
         }
         if item.kind != .photos{
-            if ProcessInfo.processInfo.environment["CI"] != "true",let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+            if !OMPLaunchFlags.ci,let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
             noteHabit(item)
             history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
-            if ProcessInfo.processInfo.environment["CI"] != "true",item.url.isFileURL {
+            if !OMPLaunchFlags.ci,item.url.isFileURL {
                 savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
                 savedHistory=Array(savedHistory.prefix(200))
                 if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
@@ -7354,7 +7364,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         return best
     }
     func restoreLAN(state:PlayerState){
-        guard ProcessInfo.processInfo.environment["CI"] != "true",UserDefaults.standard.bool(forKey:Self.enabledKey),listener==nil else{return}
+        guard !OMPLaunchFlags.ci,UserDefaults.standard.bool(forKey:Self.enabledKey),listener==nil else{return}
         startLAN(state:state)
     }
     func disconnectLAN(){
@@ -9661,7 +9671,7 @@ struct PlayerView: View {
             state.appendSavedPlaylist(id,rows)
         }
     }
-    @OMPState private var showMetadata = ProcessInfo.processInfo.environment["CI"] == "true" && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
+    @OMPState private var showMetadata = OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
     @OMPState private var showSlideshow=false
     @AppStorage("media.slideshow.interval") private var slideshowSeconds=5.0
     @AppStorage("media.slideshow.random") private var slideshowRandom=false
@@ -12958,7 +12968,7 @@ struct PlayerView: View {
         // The native titlebar and header share the full-window backdrop. Do not add a separate tint strip here.
     }
     @MainActor private func restoreStartupContent() async {
-            guard ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+            guard !OMPLaunchFlags.ci else{return}
             if state.externalOpenRevision != 0{revealExternalMedia();return}
             if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
             if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
@@ -13069,7 +13079,7 @@ struct PlayerView: View {
             if reduceMotion{tx.animation=nil;tx.disablesAnimations=true}
         }
         .onPreferenceChange(OMPLayoutBounds.self){frames in
-            guard let path=ProcessInfo.processInfo.environment["OMP_LAYOUT_REPORT"],let viewport=frames["viewport"],viewport.width>0,viewport.height>0 else{return}
+            guard let path=OMPLaunchFlags.layoutReport,let viewport=frames["viewport"],viewport.width>0,viewport.height>0 else{return}
             let required=["header","headerContent","transport","transportContent","timeline"]
             guard required.allSatisfy({frames[$0] != nil}) else{return}
             let encoded=frames.mapValues{r in [Double(r.minX),Double(r.minY),Double(r.width),Double(r.height)]}
@@ -13349,8 +13359,8 @@ struct PlayerView: View {
         }
     }
     @MainActor private func smokeVideoSurfaceRoundTrip() async {
-        guard ProcessInfo.processInfo.environment["CI"]=="true",
-              let report=ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] else{return}
+        guard OMPLaunchFlags.ci,
+              let report=OMPLaunchFlags.smokeReport else{return}
         let trigger=report+".surface-request",result=report+".surface-result"
         for _ in 0..<160{
             if Task.isCancelled{return}
@@ -13403,7 +13413,7 @@ struct PlayerView: View {
             if !valid{break}
         }
         var switchesOK=true
-        if let path=ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"]{
+        if let path=OMPLaunchFlags.smokeFile{
             let original=URL(fileURLWithPath:path)
             let alternate=original.deletingLastPathComponent().appendingPathComponent("fixture-next.mkv")
             for url in [alternate,original,alternate,original]{
@@ -13669,14 +13679,14 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     @StateObject private var player = PlayerState()
     var body: some Scene {
         Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
-            if ProcessInfo.processInfo.environment["CI"] == "true",let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
+            if OMPLaunchFlags.ci,let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
             }
-            if ProcessInfo.processInfo.environment["CI"] == "true",
-               let path = ProcessInfo.processInfo.environment["MEDIA_SMOKE_FILE"], player.current == nil {
+            if OMPLaunchFlags.ci,
+               let path = OMPLaunchFlags.smokeFile, player.current == nil {
                 player.add([URL(fileURLWithPath:path)])
             }
-            if ProcessInfo.processInfo.environment["CI"]=="true",
+            if OMPLaunchFlags.ci,
                let path=ProcessInfo.processInfo.environment["OMP_EXTERNAL_OPEN_FIXTURE"]{
                 await MainActor.run{player.openExternalFiles([URL(fileURLWithPath:path)])}
             }
