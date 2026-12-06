@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v15 — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v16 / Fast Build — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -18,7 +18,9 @@ if [[ "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" == 1 && "$(uname -m)
 work="$(mktemp -d "${TMPDIR:-/tmp}/omp-source.XXXXXXXX")"
 marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
 own_marker=0
+cached_source=""
 cleanup() {
+  if [[ -n "$cached_source" ]]; then rm -rf "$cached_source/open-media-player/dist" "$cached_source/media-player-demo/dist"; fi
   if [[ "$own_marker" == 1 ]]; then rm -f "$marker"; fi
   rm -rf "$work"
   if [[ -n "$lock" ]]; then rmdir "$lock" 2>/dev/null || true; fi
@@ -103,17 +105,38 @@ echo "Using developer tools: $DEVELOPER_DIR"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
 branch=experiment/open-media-player-lab
-# Do not populate even the repository root until source-only exclusions are installed.
-/usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$work/source"
-/usr/bin/git -C "$work/source" sparse-checkout set --no-cone '/LICENSE' '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
+# Install-only cache; try/list keep their previous temporary source behavior.
+# The existing update lock serializes all use of this private cache.
+source_dir="$work/source"
+if [[ "$mode" == install && "${OMP_FAST_BUILD:-1}" == 1 ]]; then
+  umask 077
+  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-v1"
+  mkdir -p "$fast_root"
+  export OMP_FAST_BUILD_CACHE="$fast_root"
+  source_dir="$fast_root/source"
+  if [[ -d "$source_dir/.git" ]]; then
+    test "$(/usr/bin/git -C "$source_dir" remote get-url origin)" = "$repo"
+    echo "CACHE HIT: Git source; fetching only new objects"
+    /usr/bin/git -C "$source_dir" -c protocol.version=2 fetch --filter=blob:none --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+  else
+    test ! -e "$source_dir"
+    /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$work/source-cache-new"
+    mv "$work/source-cache-new" "$source_dir"
+  fi
+  cached_source="$source_dir"
+else
+  unset OMP_FAST_BUILD_CACHE
+  /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$source_dir"
+fi
+/usr/bin/git -C "$source_dir" sparse-checkout set --no-cone '/LICENSE' '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
 anchor=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
-cd "$work/source"
-/usr/bin/git merge-base --is-ancestor "$anchor" HEAD || { echo "Version anchor missing." >&2; exit 1; }
+cd "$source_dir"
+tip="$(/usr/bin/git rev-parse "refs/remotes/origin/$branch")"
+/usr/bin/git merge-base --is-ancestor "$anchor" "$tip" || { echo "Version anchor missing." >&2; exit 1; }
 paths=(open-media-player .github/workflows/open-media-player.yml media-player-demo .github/workflows/open-media-player-demo.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**' ':(exclude)media-player-demo/previews/**' ':(exclude)media-player-demo/previews-local/**' ':(exclude)media-player-demo/dist/**')
 if [[ "$mode" == list ]]; then
-  count="$(/usr/bin/git rev-list --first-parent --full-history --count "$anchor..HEAD" -- "${paths[@]}")"
+  count="$(/usr/bin/git rev-list --first-parent --full-history --count "$anchor..$tip" -- "${paths[@]}")"
   count=$((count+223))
-  tip="$(/usr/bin/git rev-parse HEAD)"
   # Read the explicit version marker at each revision; old history retains 0.9.x.
   emit_version() {
     local hash="$1" legacy="$2" selected
@@ -125,29 +148,34 @@ if [[ "$mode" == list ]]; then
   while IFS= read -r hash; do
     if [[ "$hash" != "$tip" ]]; then emit_version "$hash" "$i"; fi
     i=$((i-1))
-  done < <(/usr/bin/git rev-list --first-parent --full-history --max-count=40 "$anchor..HEAD" -- "${paths[@]}")
+  done < <(/usr/bin/git rev-list --first-parent --full-history --max-count=40 "$anchor..$tip" -- "${paths[@]}")
   exit 0
 fi
 if [[ "$revision" != latest ]]; then
-  /usr/bin/git merge-base --is-ancestor "$anchor" "$revision" && /usr/bin/git merge-base --is-ancestor "$revision" HEAD || { echo "Revision is outside the experimental history." >&2; exit 1; }
+  /usr/bin/git merge-base --is-ancestor "$anchor" "$revision" && /usr/bin/git merge-base --is-ancestor "$revision" "$tip" || { echo "Revision is outside the experimental history." >&2; exit 1; }
   /usr/bin/git checkout --detach "$revision"
 else
-  /usr/bin/git checkout --detach HEAD
+  /usr/bin/git checkout --detach "$tip"
 fi
 
-sha="$(/usr/bin/git -C "$work/source" rev-parse HEAD)"
+sha="$(/usr/bin/git -C "$source_dir" rev-parse HEAD)"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-if [[ -d "$work/source/open-media-player" ]]; then
-  cd "$work/source/open-media-player"
+if [[ -d "$source_dir/open-media-player" ]]; then
+  cd "$source_dir/open-media-player"
 else
-  cd "$work/source/media-player-demo"
+  cd "$source_dir/media-player-demo"
 fi
 test -f build.sh
+if [[ -n "$cached_source" ]]; then rm -rf dist; fi
 test ! -e dist
+# Refuse tracked source modifications in the cache.
+/usr/bin/git diff --quiet HEAD --
 printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
 # The shared build script downloads VLCKit, compiles Swift/Obj-C, signs the bundle.
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
+build_started=$SECONDS
 GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
+echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
 test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
 test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
 app="$PWD/dist/Open Media Player.app"
@@ -166,7 +194,7 @@ if [[ "$mode" == install ]]; then
     [[ ! -L "$destination" && -d "$destination" ]] || { echo "Unexpected destination." >&2; exit 1; }
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$destination/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] || { echo "Different application at destination." >&2; exit 1; }
     /usr/bin/codesign --verify --deep --strict "$destination" || { echo "Installed signature invalid; not replacing." >&2; exit 1; }
-    /usr/bin/codesign -d --extract-certificates "$work/previous-cert-" "$destination" >/dev/null 2>&1 || true
+    /usr/bin/codesign -d --extract-certificates="$work/previous-cert-" "$destination" >/dev/null 2>&1 || true
     if [[ -s "$work/previous-cert-0" ]]; then
       previous_identity="$(/usr/bin/shasum -a 1 "$work/previous-cert-0" | awk '{print toupper($1)}')"
       previous_requirement="$(/usr/bin/codesign -d -r- "$destination" 2>&1 | sed -n 's/^designated => //p')"

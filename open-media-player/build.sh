@@ -23,6 +23,23 @@ xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichmen
 # Fail early with the compiler/SDK information, before downloading VLCKit.
 xcrun swiftc --version
 xcrun --sdk macosx --show-sdk-path
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+fast="${OMP_FAST_BUILD_CACHE:-}"
+if [[ "${CI:-false}" == true || "$BUILD_ARCH" == universal || "${OMP_FAST_BUILD:-1}" != 1 ]]; then fast=""; fi
+if [[ -n "$fast" ]]; then
+  mkdir -p "$fast"
+  # Exactly one compiler generation; SDK/compiler/arch/build flags invalidate it.
+  key="$({ xcrun swiftc --version; xcrun clang --version; printf '%s\n' "$SDK" "$BUILD_ARCH" "${DEVELOPER_DIR:-}"; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh prepare-vlckit.sh FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
+  compiler="$fast/compiler"
+  if [[ ! -f "$compiler/key" || "$(cat "$compiler/key")" != "$key" ]]; then
+    rm -rf "$compiler"
+    mkdir -p "$compiler"
+    printf '%s\n' "$key" > "$compiler/key"
+  fi
+fi
+if [[ -n "$fast" && -f "$compiler/state-probe.ok" ]]; then
+  echo "CACHE HIT: SwiftUI SDK compatibility probe"
+else
 PROBE="$(mktemp -d)"
 cat > "$PROBE/StateProbe.swift" <<'SWIFT'
 import SwiftUI
@@ -41,6 +58,8 @@ if ! xcrun swiftc -swift-version 5 -typecheck "$PROBE/StateProbe.swift"; then
   exit 1
 fi
 rm -rf "$PROBE"
+  if [[ -n "$fast" ]]; then touch "$compiler/state-probe.ok"; fi
+fi
 APP="$PWD/dist/Open Media Player.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # The official archive is verified against the fixed digest recorded by previous CI.
@@ -53,23 +72,82 @@ else
 fi
 ARCHIVE="$(/bin/bash ./prepare-vlckit.sh "$cache_dir")"
 shasum -a 256 "$ARCHIVE" | awk '{print $1}' > dist/VLCKIT-ARCHIVE-SHA256.txt
-tar -xf "$ARCHIVE" -C "$WORK"
-FRAMEWORK="$(find "$WORK" -type d -name VLCKit.framework -print -quit)"
-test -n "$FRAMEWORK"
+digest="$(cat dist/VLCKIT-ARCHIVE-SHA256.txt)"
+FRAMEWORK=""
+if [[ -n "$fast" ]]; then
+  vlc_cache="$fast/vlckit"
+  candidate="$vlc_cache/VLCKit.framework"
+  if [[ -f "$vlc_cache/key" && "$(cat "$vlc_cache/key")" == "$digest:$BUILD_ARCH" ]] &&
+     [[ -f "$candidate/Versions/A/VLCKit" ]] &&
+     lipo "$candidate/Versions/A/VLCKit" -verify_arch "${TARGET_ARCHS[@]}" &&
+     codesign --verify --deep --strict "$candidate" >/dev/null 2>&1; then
+    FRAMEWORK="$candidate"
+    echo "CACHE HIT: extracted and verified VLCKit framework"
+  fi
+fi
+if [[ -z "$FRAMEWORK" ]]; then
+  tar -xf "$ARCHIVE" -C "$WORK"
+  FRAMEWORK="$(find "$WORK" -type d -name VLCKit.framework -print -quit)"
+  test -n "$FRAMEWORK"
+  if [[ -n "$fast" ]]; then
+    rm -rf "$vlc_cache"
+    mkdir -p "$vlc_cache"
+    ditto "$FRAMEWORK" "$candidate"
+    FRAMEWORK="$candidate"
+  fi
+  VLCBIN="$FRAMEWORK/Versions/A/VLCKit"
+  lipo "$VLCBIN" -verify_arch "${TARGET_ARCHS[@]}"
+  if [[ "$BUILD_ARCH" != universal && "$(lipo -archs "$VLCBIN")" != "$BUILD_ARCH" ]]; then
+    lipo "$VLCBIN" -thin "$BUILD_ARCH" -output "$WORK/VLCKit-$BUILD_ARCH"
+    chmod +x "$WORK/VLCKit-$BUILD_ARCH"
+    mv "$WORK/VLCKit-$BUILD_ARCH" "$VLCBIN"
+  fi
+  if [[ -n "$fast" ]]; then
+    codesign --force --deep --sign - "$FRAMEWORK"
+    codesign --verify --deep --strict "$FRAMEWORK"
+    printf '%s\n' "$digest:$BUILD_ARCH" > "$vlc_cache/key"
+  fi
+fi
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
-VLCBIN="$APP/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"
-lipo "$VLCBIN" -verify_arch "${TARGET_ARCHS[@]}"
-if [[ "$BUILD_ARCH" != universal && "$(lipo -archs "$VLCBIN")" != "$BUILD_ARCH" ]]; then
-  lipo "$VLCBIN" -thin "$BUILD_ARCH" -output "$WORK/VLCKit-$BUILD_ARCH"
-  chmod +x "$WORK/VLCKit-$BUILD_ARCH"
-  mv "$WORK/VLCKit-$BUILD_ARCH" "$VLCBIN"
-fi
 rm -rf "$WORK"
 du -sh "$APP"
 df -h .
 # Keep separate objects and Swift executables for each architecture. The
 # same source, deployment target and pinned VLC framework are used for both.
+if [[ -n "$fast" ]]; then
+  # Stable source paths and mtimes are required by Swift's incremental driver.
+  # Keep only one generation of four Swift files and the Objective-C bridge.
+  compile_dir="$compiler/inputs"
+  mkdir -p "$compile_dir"
+  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
+    if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
+  done
+  # The framework and C object paths are stable too.
+  arch="$BUILD_ARCH"
+  target="$arch-apple-macos13.0"
+  if [[ ! -f "$compile_dir/FrameOutput.o" ]]; then
+    (cd "$compile_dir" && xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o FrameOutput.o)
+  else
+    echo "CACHE HIT: FrameOutput.o"
+  fi
+  cat > "$compile_dir/output-map.json" <<'OMP_MAP'
+{
+  "": {"swift-dependencies":"master.swiftdeps"},
+  "MediaLibrary.swift":{"object":"MediaLibrary.o","swift-dependencies":"MediaLibrary.swiftdeps"},
+  "MediaEnrichment.swift":{"object":"MediaEnrichment.o","swift-dependencies":"MediaEnrichment.swiftdeps"},
+  "Localization.swift":{"object":"Localization.o","swift-dependencies":"Localization.swiftdeps"},
+  "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"}
+}
+OMP_MAP
+  echo "FAST BUILD: Swift -O incremental, 2 jobs, $target"
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o OpenMediaPlayer); then
+    rm -rf "$compile_dir"
+    echo "Incremental compile failed; cache invalidated. Existing installed app unchanged." >&2
+    exit 1
+  fi
+  cp "$compile_dir/OpenMediaPlayer" "dist/OpenMediaPlayer-$arch"
+else
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
@@ -77,6 +155,7 @@ for arch in "${TARGET_ARCHS[@]}"; do
   xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
   xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
+fi
 if [[ "$BUILD_ARCH" == universal ]]; then
   lipo -create dist/OpenMediaPlayer-arm64 dist/OpenMediaPlayer-x86_64 -output "$APP/Contents/MacOS/OpenMediaPlayer"
 else
@@ -94,7 +173,9 @@ cp assets/OpenMediaPlayer.icns "$APP/Contents/Resources/OpenMediaPlayer.icns"
 test -s "$APP/Contents/Resources/OpenMediaPlayer.icns"
 cp dist/VLCKIT-ARCHIVE-SHA256.txt "$APP/Contents/Resources/"
 otool -L "$APP/Contents/MacOS/OpenMediaPlayer" | grep VLCKit
-codesign --force --deep --sign - "$APP/Contents/Frameworks/VLCKit.framework"
+if ! codesign --verify --deep --strict "$APP/Contents/Frameworks/VLCKit.framework" >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$APP/Contents/Frameworks/VLCKit.framework"
+fi
 BUILD_VERSION="$APP_VERSION"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

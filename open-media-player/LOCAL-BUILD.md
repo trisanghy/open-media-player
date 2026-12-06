@@ -30,3 +30,6 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 ```
 
 SHA-256 is required. Without a GitHub token, download the ZIP in the browser and enter its path when prompted. No Stable release is installed.
+
+## Fast Build (V17.4)
+Install mode defaults to persistent source-only Git fetch, a verified/thinned VLCKit framework cache, cached Objective-C object and SDK probe, and Swift incremental -O with 2 jobs. All new revisions still compile from source; app resources, bundle SHA, final signing identity and verification are refreshed. CI and try/list mode remain clean. Cache lives in ~/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-v1, is serialized by the install lock, and holds one compiler generation; Git object storage can grow. Set OMP_FAST_BUILD=0 for a clean temporary build. First build populates caches; later timing depends on changed files and Swift dependency invalidation. No measured speedup claimed before hardware testing.
