@@ -2919,7 +2919,7 @@ final class PlayerState: ObservableObject {
         updateDisplayPower()
     }
     private var musicTagIdle:Bool{
-        localPresentationVisible && !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
+        localPresentationVisible && !playing && !player.isPlaying && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
     }
     private func scheduleMusicTagWrite(){
         guard embedMusicMetadata,musicTagIdle,musicTagTask==nil,Date()>=nextMusicTagCheck,
@@ -3327,6 +3327,24 @@ final class PlayerState: ObservableObject {
         if !OMPLaunchFlags.ci {systemControls.bind(self);syncSystemControls()}
     }
     deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    // Local music duration is normally constant after opening. Keep a short
+    // bounded cache of the two native duration queries, not the playback clock.
+    private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
+    private func reportedPlaybackLength(at actual:Double)->Double{
+        let stableMusic=current?.kind == .music && current?.url.isFileURL == true &&
+            playing && !casting && !startupPausePending && pendingResume==nil &&
+            seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil &&
+            actual>0 && lastPlayingLength>0 && actual<lastPlayingLength-5
+        let now=ProcessInfo.processInfo.systemUptime
+        if stableMusic,let sample=musicDurationSample,
+           sample.generation==playbackGeneration,now-sample.uptime<1,
+           sample.length>0{return sample.length}
+        let value=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
+        if stableMusic,value.isFinite,value>0{
+            musicDurationSample=(playbackGeneration,now,value)
+        }else{musicDurationSample=nil}
+        return value
+    }
     private func configurePlaybackTimer(){
         // Never slow the video/stream recovery path, external display, seek,
         // or startup transitions. Background steady-state music needs no UI cadence.
@@ -3335,7 +3353,7 @@ final class PlayerState: ObservableObject {
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
             pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             !OMPLaunchFlags.ci
-        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !player.isPlaying && !playing && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
+        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !playing && !player.isPlaying && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
         let interval:TimeInterval = quiet ? (player.isPlaying ? 0.75:1.0):(idleVisible ? 0.35:0.15)
         if let timer, timer.isValid,abs(timer.timeInterval-interval)<0.001{return}
         timer?.invalidate()
@@ -3381,7 +3399,7 @@ final class PlayerState: ObservableObject {
                 playbackClock.elapsed=shown
             }else{elapsed=shown}
         }
-        let reportedLength=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
+        let reportedLength=reportedPlaybackLength(at:actual)
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
         if duration != length{duration=length}
         let running=player.isPlaying
