@@ -1118,6 +1118,75 @@ private struct OMPNotchViewportProbe:NSViewRepresentable{
     }
     func updateNSView(_ view:OMPNotchViewportAnchor,context:Context){view.report=report;view.publish()}
 }
+// Keep Settings a native sheet (including theme/a11y and nested dialogs).
+// Only intercept clicks on its own dimmed parent, never on another app,
+// the sheet's controls, a separate picker or a nested modal window.
+private struct OMPSettingsDismissMonitor:NSViewRepresentable{
+    @Binding var isPresented:Bool
+    let shortcutRecording:Bool
+    final class Coordinator{
+        weak var anchor:NSView?
+        var monitor:Any?
+        var isPresented:()->Bool={false}
+        var shortcutRecording=false
+        var dismiss:()->Void={}
+        var closing=false
+        func stop(){
+            if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
+        }
+        deinit{stop()}
+        func handle(_ event:NSEvent)->NSEvent?{
+            guard isPresented(),NSApp.isActive,
+                  let sheet=anchor?.window,let parent=sheet.sheetParent,
+                  parent.attachedSheet === sheet,sheet.isVisible,
+                  sheet.attachedSheet==nil,
+                  NSApp.modalWindow==nil || NSApp.modalWindow === sheet else{return event}
+            if event.type == .keyDown{
+                guard !shortcutRecording,event.keyCode==53,
+                      event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
+                      NSApp.keyWindow === sheet || NSApp.keyWindow === parent,
+                      event.window === sheet || event.window === parent || event.window==nil else{return event}
+            }else{
+                guard event.window === parent else{return event}
+                let point=parent.convertPoint(toScreen:event.locationInWindow)
+                guard parent.frame.contains(point),!sheet.frame.contains(point) else{return event}
+            }
+            // Consume the triggering event before closing so the underlying
+            // player never activates a button or exits fullscreen on this click/key.
+            if !closing{
+                closing=true
+                DispatchQueue.main.async{[weak self] in
+                    guard let self,self.isPresented() else{return}
+                    self.dismiss()
+                }
+            }
+            return nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->NSView{
+        let view=NSView(frame:.zero),coordinator=context.coordinator
+        coordinator.anchor=view
+        updateNSView(view,context:context)
+        coordinator.monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.keyDown]){[weak coordinator] event in
+            guard let coordinator else{return event}
+            return coordinator.handle(event)
+        }
+        return view
+    }
+    func updateNSView(_ view:NSView,context:Context){
+        let presented=$isPresented
+        let coordinator=context.coordinator
+        coordinator.isPresented={presented.wrappedValue}
+        coordinator.dismiss={presented.wrappedValue=false}
+        coordinator.shortcutRecording=shortcutRecording
+        if !isPresented{coordinator.closing=false}
+    }
+    static func dismantleNSView(_ view:NSView,coordinator:Coordinator){
+        coordinator.stop()
+        coordinator.anchor=nil
+    }
+}
 private struct OMPPhotoWindowReader:NSViewRepresentable{
     var report:(NSWindow)->Void
     func makeNSView(context:Context)->OMPPhotoWindowAnchor{
@@ -8028,6 +8097,7 @@ private struct OMPKeyBinding:Codable,Equatable{
 private struct OMPShortcutSettings:View{
     @Binding var data:Data
     let vi:Bool
+    var onRecordingChanged:(Bool)->Void={_ in}
     @OMPState private var recording:OMPKeyAction?
     @OMPState private var choosing:OMPKeyAction?
     @OMPState private var monitor:Any?
@@ -8043,6 +8113,7 @@ private struct OMPShortcutSettings:View{
     private func finish(){
         if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
         recording=nil;choosing=nil
+        onRecordingChanged(false)
     }
     private func save(_ action:OMPKeyAction,_ value:OMPKeyBinding){
         if value.reserved{message=tr("Reserved system or exit shortcut.","Phím dành cho hệ thống hoặc thoát.");return}
@@ -8053,6 +8124,7 @@ private struct OMPShortcutSettings:View{
     }
     private func record(_ action:OMPKeyAction){
         finish();recording=action;message=""
+        onRecordingChanged(true)
         weak var window=NSApp.keyWindow
         monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){event in
             guard let window,event.window === window else{return event}
@@ -12436,6 +12508,7 @@ struct PlayerView: View {
         }
     }
     @OMPState private var settingsPage="general"
+    @OMPState private var settingsShortcutRecording=false
     @OMPState private var updater=OMPVersionUpdater()
     private var updateSettings:some View{
         OMPUpdateSettings(updater:updater,accent:accent,installed:installed,beforeUpdate:{state.saveProgress()})
@@ -12527,7 +12600,7 @@ struct PlayerView: View {
                 .onAppear{refreshDebugText()}
                 .onChange(of:state.debugEnabled){_ in refreshDebugText()}
         case "shortcuts":
-            OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi")
+            OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi",onRecordingChanged:{settingsShortcutRecording=$0})
         case "updates":
             Text(I18n.text("Updates")).font(.title2.bold())
             updateSettings
@@ -12720,7 +12793,7 @@ struct PlayerView: View {
                 Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
                 Text(I18n.text("Settings")).font(.title2.bold())
                 Spacer()
-                Button(I18n.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent)
+                Button(I18n.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
             }.padding(18)
             Divider()
             HStack(spacing:0){
@@ -13375,7 +13448,9 @@ struct PlayerView: View {
         AnyView(playerPrimaryPresentation
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false})}
         .sheet(isPresented:$showMetadata) {
-            metadataSheet.environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
+            metadataSheet
+                .background(OMPSettingsDismissMonitor(isPresented:$showMetadata,shortcutRecording:settingsShortcutRecording).frame(width:0,height:0))
+                .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
         }
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet
