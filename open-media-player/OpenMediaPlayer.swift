@@ -2808,6 +2808,7 @@ final class PlayerState: ObservableObject {
     private var suspendedVideo:(generation:UUID,track:Int32,subtitle:Int32)?
     private var videoRestoreGraceUntil:TimeInterval=0
     private var videoRestoreRetryAt:TimeInterval=0
+    private var videoSuspendRetryAt:TimeInterval=0
     private var videoRestoreRetry:(generation:UUID,track:Int32,subtitle:Int32)?
     fileprivate var backgroundVideoAudioOnly:Bool{
         suspendedVideo?.generation==playbackGeneration && player.currentVideoTrackIndex<0
@@ -2817,7 +2818,7 @@ final class PlayerState: ObservableObject {
     }
     private func clearBackgroundVideoState(){
         suspendedVideo=nil;videoRestoreRetry=nil;videoRestoreGraceUntil=0
-        videoRestoreRetryAt=0;hiddenSince=nil
+        videoRestoreRetryAt=0;videoSuspendRetryAt=0;hiddenSince=nil
     }
     private func refreshBackgroundVideo(){
         guard current?.kind == .video || current?.kind == .streams else{
@@ -2827,7 +2828,7 @@ final class PlayerState: ObservableObject {
               streamSwitchTarget==nil else{return}
         let now=ProcessInfo.processInfo.systemUptime
         if localVideoDemand{
-            hiddenSince=nil
+            hiddenSince=nil;videoSuspendRetryAt=0
             if let saved=suspendedVideo{
                 suspendedVideo=nil
                 guard saved.generation==playbackGeneration else{return}
@@ -2838,7 +2839,10 @@ final class PlayerState: ObservableObject {
                 videoRestoreGraceUntil=now+6
                 videoRestoreRetryAt=now+1.2
                 videoRestoreRetry=saved
-                videoOutputDeadline=nil;streamOpeningDeadline=nil
+                // Give the restored video track time to reach a keyframe.
+                // Local-video recovery remains available after the grace period.
+                videoOutputDeadline=current?.kind == .video && player.isPlaying ? Date().addingTimeInterval(8):nil
+                streamOpeningDeadline=nil
                 videoHost?.invalidateSizing()
                 debugEvent("Background audio-only: restoring original video track")
             }else if let saved=videoRestoreRetry{
@@ -2863,10 +2867,17 @@ final class PlayerState: ObservableObject {
               seekTarget==nil,!casting,!videoHostAway,
               player.state == .playing || player.state == .paused,
               player.currentAudioTrackIndex>=0 else{return}
-        if suspendedVideo?.generation==playbackGeneration{return}
         let track=player.currentVideoTrackIndex
         guard track>=0 else{return}
-        suspendedVideo=(playbackGeneration,track,player.currentVideoSubTitleIndex)
+        // Live programs can reselect their video stream. Suppress it again,
+        // but never churn the decoder on every polling tick.
+        guard now>=videoSuspendRetryAt else{return}
+        videoSuspendRetryAt=now+2
+        if let saved=suspendedVideo,saved.generation==playbackGeneration{
+            suspendedVideo=(playbackGeneration,track,saved.subtitle)
+        }else{
+            suspendedVideo=(playbackGeneration,track,player.currentVideoSubTitleIndex)
+        }
         if player.currentVideoSubTitleIndex>=0{player.currentVideoSubTitleIndex = -1}
         player.currentVideoTrackIndex = -1
         videoOutputDeadline=nil;streamOpeningDeadline=nil;videoRestoreGraceUntil=0
