@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-Нативный медиаплеер на libVLC с общей библиотекой, синхронными текстами песен, визуализаторами, жестами, локальными рекомендациями и выводом на телевизор. Версия 0.10.0 проходит проверку; фактический статус публикации — на GitHub Releases. Ниже преимущественно возможности macOS.
+Нативный медиаплеер на libVLC с общей библиотекой, синхронными текстами песен, визуализаторами, жестами, локальными рекомендациями и выводом на телевизор. Версия 0.10.0 прошла CI на macOS ARM64 и Windows x64; перед стабильным выпуском требуется завершить проверку условий распространения библиотек. Ниже преимущественно возможности macOS.
 
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
