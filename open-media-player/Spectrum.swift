@@ -47,6 +47,18 @@ actor OMPSpectrumReader{
     private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
     private let legacyFullBasis=UserDefaults.standard.bool(forKey:"media.spectrumLegacyFullBasis")
     private var dftOutput=Array(repeating:0.0,count:64)
+    // Scratch is actor-owned and never escapes in the returned display array.
+    private var analysisBands=Array(repeating:0.0,count:32)
+    private struct DisplayBin{
+        let left:Int
+        let right:Int
+        let fraction:Double
+    }
+    private static let displayBins:[DisplayBin]=(0..<64).map{index in
+        let position=Double(index)*Double(32-1)/63.0
+        let left=Int(position)
+        return DisplayBin(left:left,right:min(31,left+1),fraction:position-Double(left))
+    }
     private var pairedSamples=Array(repeating:0.0,count:2048)
     private var samples=Array(repeating:0.0,count:2048)
     private var channelScratch=Array(repeating:0.0,count:2048)
@@ -172,9 +184,9 @@ actor OMPSpectrumReader{
         // Analyze 32 logarithmically spaced bands, then reconstruct the 64
         // display positions by linear interpolation in log-frequency space.
         // Keep both frequency endpoints, the PCM window and analysis cadence.
-        var bands=[Double]();bands.reserveCapacity(count)
         if legacyGoertzel{
-            for coeff in coefficientGroups{
+            guard coefficientGroups.count*4==count else{return zero}
+            for (group,coeff) in coefficientGroups.enumerated(){
                 var q1=SIMD4<Double>(repeating:0),q2=q1
                 for x in samples{
                     let input = SIMD4<Double>(repeating:x)
@@ -191,7 +203,7 @@ actor OMPSpectrumReader{
                 let power: SIMD4<Double> = squareSum - cross
                 for lane in 0..<4{
                     let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
-                    bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                    analysisBands[group*4+lane]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
                 }
             }
         }else if !legacyFullBasis && !legacyDotProducts{
@@ -222,7 +234,7 @@ actor OMPSpectrumReader{
             for band in 0..<count{
                 let real=dftOutput[band],imaginary=dftOutput[count+band]
                 let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
-                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                analysisBands[band]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
             }
         }else if !legacyDotProducts{
             // Each row is the same Double cosine or sine vector as before.
@@ -241,10 +253,11 @@ actor OMPSpectrumReader{
             for band in 0..<count{
                 let real=dftOutput[2*band],imaginary=dftOutput[2*band+1]
                 let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
-                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                analysisBands[band]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
             }
         }else{
             // Legacy arbitrary-frequency DFT: independent dot products.
+            guard frequencyBasis.count==2*count*n else{return zero}
             samples.withUnsafeBufferPointer{signal in
                 frequencyBasis.withUnsafeBufferPointer{basis in
                     guard let input=signal.baseAddress,let kernel=basis.baseAddress else{return}
@@ -254,18 +267,17 @@ actor OMPSpectrumReader{
                         vDSP_dotprD(input,1,kernel.advanced(by:start),1,&real,vDSP_Length(n))
                         vDSP_dotprD(input,1,kernel.advanced(by:start+n),1,&imaginary,vDSP_Length(n))
                         let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
-                        bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                        analysisBands[band]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
                     }
                 }
             }
         }
-        guard bands.count==count else{return zero}
-        return (0..<64).map{ index in
-            let position=Double(index)*Double(count-1)/63.0
-            let left=Int(position)
-            let right=min(count-1,left+1)
-            let fraction=position-Double(left)
-            return bands[left]+(bands[right]-bands[left])*fraction
+        // Same 64 output positions and evaluation order. Only this immutable
+        // result crosses the actor boundary; the 32-band scratch stays local.
+        return analysisBands.withUnsafeBufferPointer{bands in
+            Self.displayBins.map{bin in
+                bands[bin.left]+(bands[bin.right]-bands[bin.left])*bin.fraction
+            }
         }
     }
 }
