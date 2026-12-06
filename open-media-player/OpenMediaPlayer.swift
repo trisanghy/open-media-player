@@ -1990,12 +1990,23 @@ final class PlayerState: ObservableObject {
         loadNow(item,sessionPosition:pos,pauseOnOpen:!autoplayRestoredFile)
         saveSession()
     }
+    // The media entry remains immutable between assignments to current.
+    // Only the position changes during periodic recovery checkpoints.
+    private var sessionEntryData:Data?
     func saveSession(){
-        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.kind != .photos,item.url.isFileURL,let data=try? JSONEncoder().encode(item) else{return}
+        guard ProcessInfo.processInfo.environment["CI"] != "true",let item=current,item.kind != .photos,item.url.isFileURL else{return}
+        if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
+        guard let data=sessionEntryData else{return}
         let time=max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
-        UserDefaults.standard.set(data,forKey:"media.lastSession")
-        UserDefaults.standard.set(pos.isFinite ? pos:0,forKey:"media.lastSessionPosition")
+        let defaults=UserDefaults.standard
+        // Compare with persisted data, not just the cache, because pruning
+        // and photo/session transitions may also change these keys.
+        if defaults.data(forKey:"media.lastSession") != data{defaults.set(data,forKey:"media.lastSession")}
+        let position=pos.isFinite ? pos:0
+        if defaults.object(forKey:"media.lastSessionPosition")==nil || defaults.double(forKey:"media.lastSessionPosition") != position{
+            defaults.set(position,forKey:"media.lastSessionPosition")
+        }
     }
     func saveProgress() {
         saveSession()
@@ -2719,7 +2730,10 @@ final class PlayerState: ObservableObject {
     private var scanGeneration = UUID()
     private var remoteTask: Task<Void,Never>?
     @Published var current: MediaEntry?{
-        didSet{if oldValue?.id != current?.id{setMediaViewport(OMPViewportTransform())}}
+        didSet{
+            sessionEntryData=nil
+            if oldValue?.id != current?.id{setMediaViewport(OMPViewportTransform())}
+        }
     }
     @Published var playing = false
     let playbackClock=OMPPlaybackClock()
@@ -3628,7 +3642,10 @@ final class PlayerState: ObservableObject {
             resolvedSongs[item.id]=pair
             UserDefaults.standard.set(resolvedSongs,forKey:"media.resolvedSongs")
         }
-        if current?.id==item.id{trackTitle=pair[0];artist=pair[1]}
+        if current?.id==item.id{
+            if trackTitle != pair[0]{trackTitle=pair[0]}
+            if artist != pair[1]{artist=pair[1]}
+        }
     }
     func songDisplay(_ item:MediaEntry)->String{
         if current?.id==item.id,!trackTitle.isEmpty{return trackTitle}
@@ -3671,9 +3688,11 @@ final class PlayerState: ObservableObject {
         if let data=try? JSONEncoder().encode(automaticLyrics){UserDefaults.standard.set(data,forKey:"media.automaticLyrics.v2")}
     }
     private func applySelectedLyrics(_ selection:OMPSelectedLyric){
-        lyrics=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
-        plainLyrics=selection.result.displayText
-        loadingSongInfo=false
+        let timed=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
+        let plain=selection.result.displayText
+        if lyrics != timed{lyrics=timed}
+        if plainLyrics != plain{plainLyrics=plain}
+        if loadingSongInfo{loadingSongInfo=false}
     }
     func selectManualLyrics(_ item:MediaEntry,result:OMPManualLyric,timed:Bool,resetTiming:Bool=false){
         let selection=OMPSelectedLyric(result:result,timed:timed && result.hasTiming)
@@ -3960,7 +3979,12 @@ final class PlayerState: ObservableObject {
         let id=item.id
         enrichmentTask=Task { @MainActor [weak self] in
             guard let self else{return}
-            defer{if self.current?.id==id,!Task.isCancelled{self.loadingSongInfo=false;self.musicArtworkPending=false}}
+            defer{
+                if self.current?.id==id,!Task.isCancelled{
+                    if self.loadingSongInfo{self.loadingSongInfo=false}
+                    if self.musicArtworkPending{self.musicArtworkPending=false}
+                }
+            }
             let asset=AVURLAsset(url:item.url)
             let warm=item.kind == .music && !manual ? self.warmMusicInfo[id]:nil
             let tags=warm==nil ? ((try? await asset.load(.commonMetadata)) ?? []):[]
