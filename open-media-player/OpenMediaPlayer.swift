@@ -8212,6 +8212,8 @@ private struct OMPMistMetalView:NSViewRepresentable{
         private var appliedRate=0
         private let inFlight=DispatchSemaphore(value:2)
         private let geometryBuffer:MTLBuffer?
+        // Main-run-loop renderer; reuse its upload storage across display ticks.
+        private var uploadLevels=[Float](repeating:0,count:64)
         init(_ parent:OMPMistMetalView){
             resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
             geometryBuffer=parent.resources.device.makeBuffer(length:405*MemoryLayout<Float>.stride,options:.storageModePrivate)
@@ -8246,18 +8248,32 @@ private struct OMPMistMetalView:NSViewRepresentable{
             defer{if !committed{inFlight.signal()}}
             guard let (pass,drawable)=acquire(),let command=resources.queue.makeCommandBuffer() else{return false}
             let now=Date().timeIntervalSinceReferenceDate
-            let values=store.frames.values(at:now)
-            let active=values.count==64 && values.reduce(0,+)/64.0>0.004
+            let frames=store.frames
             let phase=now.truncatingRemainder(dividingBy:600)*0.55
+            // Same Double interpolation and Float conversion as values(at:).
+            // Fuse interpolation, scaling and reductions without temporary arrays.
+            var sum=0.0
+            var mean:Float=0,bass:Float=0
+            let valid=frames.from.count==64 && frames.target.count==64
+            if valid{
+                let t=min(1,max(0,(now-frames.start)/0.065))
+                let eased=t*t*(3-2*t)
+                for i in 0..<64{
+                    let value=frames.from[i]+(frames.target[i]-frames.from[i])*eased
+                    sum+=value
+                    let level=Float(value*0.82)
+                    uploadLevels[i]=level
+                    mean+=level
+                    if i<12{bass+=level}
+                }
+            }
+            let active=valid && sum/64.0>0.004
             var gpuGeometry=false
             if active,let kernel=resources.geometryPipeline,let geometryBuffer,
                let compute=command.makeComputeCommandEncoder(){
-                let levels=values.map{Float($0*0.82)}
-                let mean=levels.reduce(0,+)/64
-                let bass=levels.prefix(12).reduce(0,+)/12
-                var parameters=SIMD4<Float>(mean,bass,Float(phase),0)
+                var parameters=SIMD4<Float>(mean/64,bass/12,Float(phase),0)
                 compute.setComputePipelineState(kernel)
-                levels.withUnsafeBufferPointer{buffer in
+                uploadLevels.withUnsafeBufferPointer{buffer in
                     if let base=buffer.baseAddress{
                         compute.setBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
                     }
@@ -8278,7 +8294,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
                     encoder.setFragmentBuffer(geometryBuffer,offset:0,index:0)
                 }else{
                     // Retain the known CPU geometry path if compute is unavailable.
-                    let levels=values.map{$0*0.82}
+                    let levels=frames.values(at:now).map{$0*0.82}
                     let profile=OMPPremiumSpectrum.energyProfile(levels,80)
                     var heights=[Float]();heights.reserveCapacity(405)
                     for layer in 0..<5{
@@ -8355,9 +8371,11 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             guard bounds.width>0,bounds.height>0 else{return}
             let pixels=convertToBacking(bounds).size
             guard pixels.width>=1,pixels.height>=1 else{return}
+            let scale=window?.backingScaleFactor ?? 1
+            // Do not open a Core Animation transaction for unchanged geometry.
+            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return}
             CATransaction.begin();CATransaction.setDisableActions(true)
             if metal.frame != bounds{metal.frame=bounds}
-            let scale=window?.backingScaleFactor ?? 1
             if metal.contentsScale != scale{metal.contentsScale=scale}
             if metal.drawableSize != pixels{metal.drawableSize=pixels}
             CATransaction.commit()
@@ -8372,6 +8390,13 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         private var appliedRate=0
         private var submitted=false
         private var generation=UUID()
+        private let renderPass:MTLRenderPassDescriptor={
+            let pass=MTLRenderPassDescriptor()
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
+            return pass
+        }()
         init(_ parent:OMPMistDirectMetalView){
             renderer=OMPMistMetalView.Coordinator(OMPMistMetalView(store:parent.store,refreshRate:parent.refreshRate,resources:parent.resources))
             requestedRate=parent.refreshRate;fallback=parent.fallback
@@ -8409,11 +8434,11 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
             guard self.link === link,visible,let host else{return}
             let drawable=update.drawable
-            let pass=MTLRenderPassDescriptor()
+            let pass=renderPass
             pass.colorAttachments[0].texture=drawable.texture
-            pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].storeAction = .store
-            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
+            // The encoder retains its attachment; don't pin the previous
+            // drawable in the reusable descriptor after encoding.
+            defer{pass.colorAttachments[0].texture=nil}
             if renderer.render(size:host.bounds.size,direct:true,acquire:{(pass,drawable)}){submitted=true}
         }
     }
