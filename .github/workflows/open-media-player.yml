@@ -221,6 +221,11 @@ jobs:
           msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PlatformTarget=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
+      - name: Preserve exact .NET runtime pack license notices
+        shell: pwsh
+        run: |
+          python open-media-player/collect-dotnet-runtime-notices.py --publish "$env:RUNNER_TEMP/omp-win" --assets open-media-player/windows/obj/project.assets.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Collect Windows binary and NuGet license evidence
         shell: pwsh
         run: |
