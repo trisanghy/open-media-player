@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-Reproductor nativo basado en libVLC con una biblioteca unificada, letras sincronizadas, visualizadores, gestos, recomendaciones locales y salida a TV. La versión 0.10.0 está en validación; consulta la publicación real en GitHub Releases. Las funciones detalladas corresponden principalmente a macOS.
+Reproductor nativo basado en libVLC con una biblioteca unificada, letras sincronizadas, visualizadores, gestos, recomendaciones locales y salida a TV. La versión 0.10.0 ha superado las pruebas CI de macOS ARM64 y Windows x64; la revisión de redistribución de bibliotecas sigue pendiente antes de publicar Stable. Las funciones detalladas corresponden principalmente a macOS.
 
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
