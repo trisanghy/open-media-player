@@ -4759,7 +4759,14 @@ final class PlayerSystemControls: NSObject {
     private var transitionID=UUID()
     private let normalWidth:CGFloat=28
     private var remoteTargets:[(MPRemoteCommand,Any)]=[]
-    private var nowPlayingKey=""
+    private struct NowPlayingKey:Equatable{
+        let track:String
+        let title:String
+        let artist:String
+        let revision:Int
+        let length:Double
+    }
+    private var nowPlayingKey:NowPlayingKey?
     private var lastNowPlayingTime=0.0
     private var lastNowPlayingRate = -1.0
     private var lastCommandActive:Bool?
@@ -4919,7 +4926,7 @@ final class PlayerSystemControls: NSObject {
         refreshNowPlaying(state)
     }
     func refreshNowPlaying(_ state:PlayerState){
-        nowPlayingKey="";publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
+        nowPlayingKey=nil;publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
         publishedArtwork=nil;artworkRequests=OMPArtworkRequestStats()
         // Invalidate the old artwork identity on an explicit refresh without touching VLC or audio routing.
         routeGeneration=UUID();let generation=UUID();metadataResetGeneration=generation
@@ -4952,8 +4959,8 @@ final class PlayerSystemControls: NSObject {
             lastCommandSeekable=seekable
         }
         guard let item else{
-            if !nowPlayingKey.isEmpty{info.nowPlayingInfo=nil;info.playbackState = .stopped}
-            nowPlayingKey="";lastNowPlayingRate = -1;publishedArtwork=nil;publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
+            if nowPlayingKey != nil{info.nowPlayingInfo=nil;info.playbackState = .stopped}
+            nowPlayingKey=nil;lastNowPlayingRate = -1;publishedArtwork=nil;publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
             return
         }
         let title=state.songDisplay(item)
@@ -4987,7 +4994,7 @@ final class PlayerSystemControls: NSObject {
             }else if trackChanged{lastArtworkSourceSize=""}
             publishedArtworkTrack=item.id;publishedArtworkIdentity=identity;publishedArtworkRevision=revision
         }
-        let key="\(item.id)|\(title)|\(artist)|\(revision)|\(length)"
+        let key=NowPlayingKey(track:item.id,title:title,artist:artist,revision:revision,length:length.isNaN ? -.infinity:length)
         let changed=key != nowPlayingKey
         let uptime=ProcessInfo.processInfo.systemUptime
         let expected=lastNowPlayingTime+max(0,uptime-lastNowPlayingUptime)*max(0,lastNowPlayingRate)
@@ -5190,6 +5197,24 @@ private extension HorizontalAlignment{
     }
     static let ompAlbumSleeveCenter=HorizontalAlignment(OMPAlbumSleeveCenter.self)
 }
+// The record's grooves, tint and center never depend on playback time.
+// Keep the optional animated spectrum outside this equatable subtree.
+private struct OMPRecordSurface:View,Equatable{
+    let size:CGFloat
+    let cover:NSImage?
+    let panel:Color
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.size==rhs.size && lhs.cover === rhs.cover && lhs.panel==rhs.panel
+    }
+    var body:some View{
+        ZStack{
+            Circle().fill(LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing))
+            ForEach(0..<9){i in Circle().strokeBorder(Color.white.opacity(0.045),lineWidth:1).padding(CGFloat(i+2)*size*0.035)}
+            Circle().fill(panel).frame(width:size*0.24,height:size*0.24)
+            Circle().fill(Color(white:0.12)).frame(width:size*0.025,height:size*0.025)
+        }.frame(width:size*0.91,height:size*0.91)
+    }
+}
 private struct OMPAlbumArtwork:View{
     let size:CGFloat
     let cover:NSImage?
@@ -5272,12 +5297,7 @@ private struct OMPAlbumArtwork:View{
     var body:some View{
         if record{
             ZStack(alignment:.leading){
-                ZStack{
-                    Circle().fill(LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing))
-                    ForEach(0..<9){i in Circle().strokeBorder(Color.white.opacity(0.045),lineWidth:1).padding(CGFloat(i+2)*size*0.035)}
-                    Circle().fill(panel).frame(width:size*0.24,height:size*0.24)
-                    Circle().fill(Color(white:0.12)).frame(width:size*0.025,height:size*0.025)
-                }.frame(width:size*0.91,height:size*0.91)
+                OMPRecordSurface(size:size,cover:cover,panel:panel).equatable()
                     .overlay{if let spectrum{spectrum.frame(width:size*1.13,height:size*1.13)}}
                     .offset(x:size*0.20)
                 sleeve.shadow(color:.black.opacity(0.23),radius:10,x:0,y:5)
