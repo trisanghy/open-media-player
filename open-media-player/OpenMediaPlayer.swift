@@ -1813,7 +1813,10 @@ final class PlayerState: ObservableObject {
         }
         do {try process.run()} catch {sleepResult = "Power request failed; playback stopped"}
     }
-    func prepareForTermination() {cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()}
+    func prepareForTermination() {
+        cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()
+        automaticLyricPersistence.sync{}
+    }
 
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
     // on an individual media does not by itself exclude that module.
@@ -4076,11 +4079,26 @@ final class PlayerState: ObservableObject {
         guard let data=UserDefaults.standard.data(forKey:"media.automaticLyrics.v2"),let rows=try? JSONDecoder().decode([String:OMPSelectedLyric].self,from:data) else{return [:]}
         return rows
     }()
+    // Automatic lyrics are a recoverable cache. Keep UI reads immediately
+    // consistent; serialize snapshots in FIFO order off the presentation
+    // thread. Explicitly selected lyrics retain their synchronous saves.
+    private let automaticLyricPersistence=DispatchQueue(label:"org.openprojects.mediaplayer.automaticLyrics",qos:.utility)
     private func storeAutomaticLyrics(_ result:OMPManualLyric,item:MediaEntry,timed:Bool){
         guard selectedLyrics[item.id]==nil else{return}
+        if let existing=automaticLyrics[item.id],existing.timed==timed{
+            let old=existing.result
+            if old.id==result.id && old.title==result.title && old.artist==result.artist &&
+                old.album==result.album && old.duration==result.duration &&
+                old.synced==result.synced && old.plain==result.plain{return}
+        }
         if automaticLyrics.count>=1000,automaticLyrics[item.id]==nil{automaticLyrics.removeValue(forKey:automaticLyrics.keys.sorted().first ?? "")}
         automaticLyrics[item.id]=OMPSelectedLyric(result:result,timed:timed)
-        if let data=try? JSONEncoder().encode(automaticLyrics){UserDefaults.standard.set(data,forKey:"media.automaticLyrics.v2")}
+        let snapshot=automaticLyrics
+        automaticLyricPersistence.async{
+            autoreleasepool{
+                if let data=try? JSONEncoder().encode(snapshot){UserDefaults.standard.set(data,forKey:"media.automaticLyrics.v2")}
+            }
+        }
     }
     private func applySelectedLyrics(_ selection:OMPSelectedLyric){
         let timed=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
