@@ -195,6 +195,7 @@ private enum OMPPhotoMetadataTool {
     }
 }
 private struct OMPAdvancedPhotoMetadata:View{
+    @Binding var isPresented:Bool
     let item:MediaEntry
     let onSaved:()->Void
     @Environment(\.dismiss) private var dismiss
@@ -383,6 +384,7 @@ private struct OMPAdvancedPhotoMetadata:View{
         }.padding(22).frame(width:720)
         .task{if OMPPhotoMetadataTool.executable() != nil{await refresh()}}
         .interactiveDismissDisabled(busy)
+        .ompDismissibleSheet($isPresented,blocked:busy || installing || confirmSave)
         .confirmationDialog(I18n.text("Write changes to the original photo?"),isPresented:$confirmSave){
             Button(I18n.text("Save metadata")){Task{await save()}}
             Button(I18n.text("Cancel"),role:.cancel){}
@@ -1118,17 +1120,19 @@ private struct OMPNotchViewportProbe:NSViewRepresentable{
     }
     func updateNSView(_ view:OMPNotchViewportAnchor,context:Context){view.report=report;view.publish()}
 }
-// Keep Settings a native sheet (including theme/a11y and nested dialogs).
+// Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
 // the sheet's controls, a separate picker or a nested modal window.
-private struct OMPSettingsDismissMonitor:NSViewRepresentable{
+private struct OMPSheetDismissMonitor:NSViewRepresentable{
     @Binding var isPresented:Bool
-    let shortcutRecording:Bool
+    var shortcutRecording:Bool=false
+    var dismissalBlocked:Bool=false
     final class Coordinator{
         weak var anchor:NSView?
         var monitor:Any?
         var isPresented:()->Bool={false}
         var shortcutRecording=false
+        var dismissalBlocked=false
         var dismiss:()->Void={}
         var closing=false
         func stop(){
@@ -1136,7 +1140,7 @@ private struct OMPSettingsDismissMonitor:NSViewRepresentable{
         }
         deinit{stop()}
         func handle(_ event:NSEvent)->NSEvent?{
-            guard isPresented(),NSApp.isActive,
+            guard isPresented(),!dismissalBlocked,NSApp.isActive,
                   let sheet=anchor?.window,let parent=sheet.sheetParent,
                   parent.attachedSheet === sheet,sheet.isVisible,
                   sheet.attachedSheet==nil,
@@ -1156,7 +1160,7 @@ private struct OMPSettingsDismissMonitor:NSViewRepresentable{
             if !closing{
                 closing=true
                 DispatchQueue.main.async{[weak self] in
-                    guard let self,self.isPresented() else{return}
+                    guard let self,self.isPresented(),!self.dismissalBlocked else{return}
                     self.dismiss()
                 }
             }
@@ -1180,11 +1184,17 @@ private struct OMPSettingsDismissMonitor:NSViewRepresentable{
         coordinator.isPresented={presented.wrappedValue}
         coordinator.dismiss={presented.wrappedValue=false}
         coordinator.shortcutRecording=shortcutRecording
-        if !isPresented{coordinator.closing=false}
+        coordinator.dismissalBlocked=dismissalBlocked
+        if !isPresented || dismissalBlocked{coordinator.closing=false}
     }
     static func dismantleNSView(_ view:NSView,coordinator:Coordinator){
         coordinator.stop()
         coordinator.anchor=nil
+    }
+}
+private extension View{
+    func ompDismissibleSheet(_ presented:Binding<Bool>,shortcutRecording:Bool=false,blocked:Bool=false)->some View{
+        background(OMPSheetDismissMonitor(isPresented:presented,shortcutRecording:shortcutRecording,dismissalBlocked:blocked).frame(width:0,height:0))
     }
 }
 private struct OMPPhotoWindowReader:NSViewRepresentable{
@@ -11254,7 +11264,7 @@ struct PlayerView: View {
             ZStack{
                 if showEditMetadata{
                     ZStack{
-                        Color.black.opacity(0.38).contentShape(Rectangle()).onTapGesture{}
+                        Color.black.opacity(0.38).contentShape(Rectangle()).onTapGesture{closeSongEditor()}
                         songEditorDialog
                             .frame(width:min(860,max(1,geometry.size.width-32)),
                                    height:min(620,max(1,geometry.size.height-32)))
@@ -13402,19 +13412,19 @@ struct PlayerView: View {
     // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
     private var playerPrimaryPresentation: AnyView {
         AnyView(AnyView(playerContentLifecycle)
-        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel}
+        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompDismissibleSheet($showAirPlayGuide)}
         .alert(uiLanguage=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(I18n.text("OK"),role:.cancel){}} message:{Text(uiLanguage=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet }
+        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompDismissibleSheet($defaultPrompt) }
         .alert(I18n.text("Default media player"),isPresented:$showDefaultResult) {
             Button(I18n.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel}
-        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet}
+        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompDismissibleSheet($showLyricTypography)}
+        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompDismissibleSheet($showSlideshow)}
         .onChange(of:state.slideshowRunning){running in
             if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
         }
         .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
-        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet}
+        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompDismissibleSheet($showListEditor)}
         .alert(I18n.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(I18n.text("Cancel"),role:.cancel){}
             Button(I18n.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
@@ -13437,8 +13447,9 @@ struct PlayerView: View {
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
+            .ompDismissibleSheet($showEditMedia)
             .sheet(isPresented:$showAdvancedPhotoMetadata){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(item:item,onSaved:{state.refreshEditedPhoto(item)})}
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)})}
             }
         }
         .allowsHitTesting(!showEditMetadata)
@@ -13446,17 +13457,17 @@ struct PlayerView: View {
     }
     var body: some View {
         AnyView(playerPrimaryPresentation
-        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false})}
+        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .sheet(isPresented:$showMetadata) {
             metadataSheet
-                .background(OMPSettingsDismissMonitor(isPresented:$showMetadata,shortcutRecording:settingsShortcutRecording).frame(width:0,height:0))
+                .ompDismissibleSheet($showMetadata,shortcutRecording:settingsShortcutRecording)
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
         }
         .sheet(isPresented:$showSubtitles) {
-            subtitleSheet
+            subtitleSheet.ompDismissibleSheet($showSubtitles)
         }
-        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false})}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440) })
+        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
     }
 }
 // Finder sends open-document Apple Events, not necessarily SwiftUI URL events.
