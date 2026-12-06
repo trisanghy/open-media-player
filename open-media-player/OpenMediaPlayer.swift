@@ -1581,24 +1581,30 @@ private enum OMPPlaybackSessionStore{
     private static let file=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         .appendingPathComponent("OpenMediaPlayer/PlaybackSession-v1.plist")
     private static let fallbackKey="media.lastSessionStorageFallback.v1"
-    private static let lock=NSLock()
+    // All reads, writes and clears share this FIFO. Periodic music checkpoints
+    // need not block SwiftUI; explicit saves wait for earlier writes to finish.
+    private static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.session",qos:.utility)
     private static var lastWritten:Record?
     private static func legacy()->Record{
         let defaults=UserDefaults.standard
         return Record(entry:defaults.data(forKey:"media.lastSession"),position:defaults.double(forKey:"media.lastSessionPosition"))
     }
     static func read()->Record{
-        lock.lock();defer{lock.unlock()}
-        if UserDefaults.standard.bool(forKey:fallbackKey){return legacy()}
-        if let lastWritten{return lastWritten}
-        if let data=try? Data(contentsOf:file),let record=try? PropertyListDecoder().decode(Record.self,from:data){
-            lastWritten=record;return record
+        queue.sync{
+            if UserDefaults.standard.bool(forKey:fallbackKey){return legacy()}
+            if let lastWritten{return lastWritten}
+            if let data=try? Data(contentsOf:file),let record=try? PropertyListDecoder().decode(Record.self,from:data){
+                lastWritten=record;return record
+            }
+            return legacy()
         }
-        return legacy()
     }
-    static func save(_ entry:Data?,position:Double){
+    static func save(_ entry:Data?,position:Double,asynchronously:Bool=false){
         let record=Record(entry:entry,position:position.isFinite ? position:0)
-        lock.lock();defer{lock.unlock()}
+        if asynchronously{queue.async{write(record)}}
+        else{queue.sync{write(record)}}
+    }
+    private static func write(_ record:Record){
         if lastWritten==record{return}
         let defaults=UserDefaults.standard
         do{
@@ -1611,17 +1617,19 @@ private enum OMPPlaybackSessionStore{
             // If Application Support is unavailable, preserve recovery through
             // the old preference keys, and give those keys priority on restart.
             lastWritten=nil
-            if let entry{defaults.set(entry,forKey:"media.lastSession");defaults.set(record.position,forKey:"media.lastSessionPosition")}
+            if let entry=record.entry{defaults.set(entry,forKey:"media.lastSession");defaults.set(record.position,forKey:"media.lastSessionPosition")}
             else{defaults.removeObject(forKey:"media.lastSession");defaults.removeObject(forKey:"media.lastSessionPosition")}
             defaults.set(true,forKey:fallbackKey)
         }
     }
     static func clear(){
         // A tombstone prevents an old legacy entry from being restored.
-        save(nil,position:0)
-        let defaults=UserDefaults.standard
-        defaults.removeObject(forKey:"media.lastSession")
-        defaults.removeObject(forKey:"media.lastSessionPosition")
+        queue.sync{
+            write(Record(entry:nil,position:0))
+            let defaults=UserDefaults.standard
+            defaults.removeObject(forKey:"media.lastSession")
+            defaults.removeObject(forKey:"media.lastSessionPosition")
+        }
     }
 }
 final class PlayerState: ObservableObject {
@@ -2241,16 +2249,16 @@ final class PlayerState: ObservableObject {
     // The media entry remains immutable between assignments to current.
     // Only the position changes during periodic recovery checkpoints.
     private var sessionEntryData:Data?
-    func saveSession(){
+    func saveSession(periodic:Bool=false){
         guard !OMPLaunchFlags.ci,let item=current,item.kind != .photos,item.url.isFileURL else{return}
         if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
         guard let data=sessionEntryData else{return}
         let time=max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
-        OMPPlaybackSessionStore.save(data,position:pos)
+        OMPPlaybackSessionStore.save(data,position:pos,asynchronously:periodic && item.kind == .music)
     }
-    func saveProgress() {
-        saveSession()
+    func saveProgress(periodic:Bool=false) {
+        saveSession(periodic:periodic)
         guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
         if LibraryTools.resumable(elapsed,duration) { resumePositions[item.id]=elapsed }
         else if elapsed >= duration - 8 {resumePositions.removeValue(forKey:item.id)}
@@ -3356,7 +3364,7 @@ final class PlayerState: ObservableObject {
         // Keep crash recovery checkpoints, but avoid frequent preference
         // writes for background music. Explicit pause/close/quit still save.
         let saveInterval:TimeInterval = !localPresentationVisible && (current?.kind == .music || backgroundVideoAudioOnly) ? 10:2
-        if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress()}
+        if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress(periodic:true)}
         if pendingVideo { startVideoIfReady() }
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
