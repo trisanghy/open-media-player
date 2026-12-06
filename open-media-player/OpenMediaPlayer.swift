@@ -11,6 +11,8 @@ import CryptoKit
 import ImageIO
 import ServiceManagement
 import QuartzCore
+import Metal
+import MetalKit
 import IOKit.pwr_mgt
 import Network
 import Darwin
@@ -7927,7 +7929,11 @@ private struct OMPSpectrumView:View{
         if reduceMotion{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
         }else if #available(macOS 14.0,*){
-            OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
+            if style==24,let gpu=OMPMistMetalResources.shared{
+                OMPMistMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu)
+            }else{
+                OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
+            }
         }else{
             TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
                 timeline in
@@ -7999,6 +8005,181 @@ private struct OMPSpectrumFrames{
 private final class OMPSpectrumFrameStore{
     var frames=OMPSpectrumFrames()
 }
+// Experimental Metal path for Soft Mist. The same sampled envelope and
+// five Bezier curves feed one GPU pass instead of rebuilding SwiftUI paths
+// on each display tick. Other presets and unsupported hardware use Canvas.
+@available(macOS 14.0,*)
+private final class OMPMistMetalResources{
+    static let shared:OMPMistMetalResources? = {
+        do{return try OMPMistMetalResources()}
+        catch{NSLog("OMP spectrum Metal unavailable: %@",String(describing:error));return nil}
+    }()
+    let device:MTLDevice
+    let queue:MTLCommandQueue
+    let pipeline:MTLRenderPipelineState
+    private init() throws{
+        guard let gpu=MTLCreateSystemDefaultDevice(),let commands=gpu.makeCommandQueue() else{
+            throw NSError(domain:"OMPMistMetal",code:1)
+        }
+        device=gpu;queue=commands
+        let library=try gpu.makeLibrary(source:Self.shader,options:nil)
+        let descriptor=MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction=library.makeFunction(name:"mistVertex")
+        descriptor.fragmentFunction=library.makeFunction(name:"mistFragment")
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        pipeline=try gpu.makeRenderPipelineState(descriptor:descriptor)
+    }
+    private static let shader="""
+    #include <metal_stdlib>
+    using namespace metal;
+    struct MistVertex { float4 position [[position]]; float2 uv; };
+    vertex MistVertex mistVertex(uint i [[vertex_id]]) {
+        float2 uv=float2(float((i << 1) & 2),float(i & 2));
+        MistVertex v;
+        v.position=float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0);
+        v.uv=uv;
+        return v;
+    }
+    float4 mistOver(float4 dst,float3 rgb,float alpha){
+        return float4(rgb*alpha,alpha)+dst*(1.0-alpha);
+    }
+    fragment float4 mistFragment(MistVertex in [[stage_in]],
+        constant float *heights [[buffer(0)]],
+        constant float2 &size [[buffer(1)]]) {
+        float2 uv=clamp(in.uv,0.0,1.0);
+        float x=uv.x*80.0;
+        uint left=min(uint(x),79u);
+        float fraction=x-float(left);
+        // Match Canvas's cubic x controls (0,.5,.5,1) and y controls (a,a,b,b).
+        float t=fraction;
+        for(uint k=0;k<4;k++){
+            float bx=1.5*t-1.5*t*t+t*t*t;
+            float slope=1.5-3.0*t+3.0*t*t;
+            t=clamp(t-(bx-fraction)/slope,0.0,1.0);
+        }
+        float blend=t*t*(3.0-2.0*t);
+        const float4 colors[5]={
+            float4(0.22,0.39,1.0,0.33),
+            float4(0.19,0.81,1.0,0.46),
+            float4(0.36,0.81,0.68,0.52),
+            float4(0.19,0.81,1.0,0.34),
+            float4(0.22,0.39,1.0,0.23)
+        };
+        float4 result=float4(0.0);
+        for(int layer=4;layer>=0;layer--){
+            uint offset=uint(layer)*81u+left;
+            float a=heights[offset],b=heights[offset+1u];
+            float y=mix(a,b,blend);
+            float dy=(b-a)*6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t);
+            float slope=dy*size.y/max(1.0,size.x);
+            float distance=(uv.y-y)*size.y*rsqrt(1.0+slope*slope);
+            float aa=max(0.001,0.5*fwidth(distance));
+            float fill=smoothstep(-aa,aa,distance);
+            float line=1.0-smoothstep(0.5-aa,0.5+aa,abs(distance));
+            float4 c=colors[layer];
+            result=mistOver(result,c.rgb,c.a*(1.0-uv.y)*fill);
+            result=mistOver(result,c.rgb,c.a*0.9*line);
+        }
+        return result;
+    }
+    """
+}
+
+@available(macOS 14.0,*)
+private struct OMPMistMetalView:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let refreshRate:Int
+    let resources:OMPMistMetalResources
+    final class Host:MTKView{
+        var moved:(()->Void)?
+        override var isOpaque:Bool{false}
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();moved?()}
+    }
+    final class Coordinator:NSObject,MTKViewDelegate{
+        let resources:OMPMistMetalResources
+        var store:OMPSpectrumFrameStore
+        var requestedRate:Int
+        weak var host:Host?
+        var link:CADisplayLink?
+        private var appliedRate=0
+        private let inFlight=DispatchSemaphore(value:2)
+        init(_ parent:OMPMistMetalView){
+            resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
+        }
+        @objc func tick(_ sender:CADisplayLink){
+            guard let host,let window=host.window,!NSApp.isHidden,!window.isMiniaturized,
+                  window.occlusionState.contains(.visible) else{return}
+            host.draw()
+        }
+        func refresh(){
+            guard let host,host.window != nil else{stop();return}
+            if link==nil{link=host.displayLink(target:self,selector:#selector(tick(_:)));appliedRate=0}
+            guard let link,appliedRate != requestedRate else{return}
+            let maximum=Float(max(1,min(120,requestedRate)))
+            link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
+            if appliedRate==0{link.add(to:.main,forMode:.common)}
+            appliedRate=requestedRate
+        }
+        func stop(){link?.invalidate();link=nil;appliedRate=0}
+        func mtkView(_ view:MTKView,drawableSizeWillChange size:CGSize){}
+        func draw(in view:MTKView){
+            guard view.bounds.width>0,view.bounds.height>0 else{return}
+            guard inFlight.wait(timeout:.now()) == .success else{return}
+            var committed=false
+            defer{if !committed{inFlight.signal()}}
+            guard let pass=view.currentRenderPassDescriptor,let drawable=view.currentDrawable,
+                  let command=resources.queue.makeCommandBuffer(),
+                  let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
+            let now=Date().timeIntervalSinceReferenceDate
+            let values=store.frames.values(at:now)
+            if values.count==64,values.reduce(0,+)/64.0>0.004{
+                let levels=values.map{$0*0.82}
+                let profile=OMPPremiumSpectrum.energyProfile(levels,80)
+                let phase=now.truncatingRemainder(dividingBy:600)*0.55
+                var heights=[Float]();heights.reserveCapacity(405)
+                for layer in 0..<5{
+                    let points=OMPPremiumSpectrum.points(CGSize(width:1,height:1),levels,phase,layer,80,1,profile:profile)
+                    heights.append(contentsOf:points.map{Float($0.y)})
+                }
+                var size=SIMD2<Float>(Float(view.bounds.width),Float(view.bounds.height))
+                encoder.setRenderPipelineState(resources.pipeline)
+                heights.withUnsafeBufferPointer{buffer in
+                    if let base=buffer.baseAddress{
+                        encoder.setFragmentBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                    }
+                }
+                encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
+                encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+            }
+            encoder.endEncoding()
+            command.present(drawable)
+            let semaphore=inFlight
+            command.addCompletedHandler{_ in semaphore.signal()}
+            committed=true;command.commit()
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeNSView(context:Context)->Host{
+        let view=Host(frame:.zero,device:resources.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor=MTLClearColorMake(0,0,0,0)
+        view.layer?.isOpaque=false
+        view.layer?.backgroundColor=NSColor.clear.cgColor
+        view.isPaused=true;view.enableSetNeedsDisplay=false
+        let c=context.coordinator
+        c.host=view;view.delegate=c
+        view.moved={[weak c] in c?.refresh()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        let c=context.coordinator
+        c.store=store;c.requestedRate=refreshRate;c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        coordinator.stop();view.moved=nil;view.delegate=nil
+    }
+}
+
 // Native display link follows the NSView's current screen (including ProMotion).
 // The system may lower the actual callback rate for power or thermal reasons.
 @available(macOS 14.0,*)
