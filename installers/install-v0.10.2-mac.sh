@@ -1,9 +1,14 @@
 #!/bin/bash
 # Install the published OMP 0.10.2 Apple Silicon DMG; no build tools required.
 set -euo pipefail
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "Apple Silicon macOS is required (native Terminal)." >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || { echo "macOS is required." >&2; exit 1; }
+host="$(uname -m)"
+if [[ "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then host=arm64; fi
+choice="${1:-auto}"
+case "$choice" in auto) choice="$host";; arm64|x86_64|universal) ;; *) echo "Usage: $0 [auto|arm64|x86_64|universal]" >&2; exit 2;; esac
+case "$host:$choice" in arm64:arm64|arm64:universal|x86_64:x86_64|x86_64:universal) ;; *) echo "Incompatible architecture." >&2; exit 1;; esac
 base=https://github.com/trisanghy/open-media-player/releases/download/v0.10.2
-asset=OpenMediaPlayer-0.10.2-mac-arm64-abddbed0.dmg
+asset="OpenMediaPlayer-0.10.2-mac-$choice-abddbed0.dmg"
 work="$(mktemp -d)"
 mount="$work/mount"
 dest="$HOME/Applications/Open Media Player.app"
@@ -37,6 +42,15 @@ backup="$stage/previous.app"
 new="$stage/Open Media Player.app"
 ditto "$mount/Open Media Player.app" "$new"
 codesign --verify --deep --strict "$new"
+if [[ "$choice" == universal ]]; then
+  for bin in "$new/Contents/MacOS/OpenMediaPlayer" "$new/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"; do
+    info="$(file "$bin")"
+    [[ "$info" == *arm64* && "$info" == *x86_64* ]]
+  done
+else
+  # file is supplied by macOS; avoid requiring Xcode Command Line Tools for lipo.
+  file "$new/Contents/MacOS/OpenMediaPlayer" | grep -q "$host"
+fi
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$new/Contents/Info.plist")" == 0.10.2 ]]
 # Quit the old process before touching its bundle. Do not force-kill a busy app.
 if pgrep -x OpenMediaPlayer >/dev/null; then
