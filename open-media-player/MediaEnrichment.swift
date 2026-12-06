@@ -328,6 +328,33 @@ enum EnrichmentTools {
         let width=yEnd-start,height=xEnd-start
         if width==0 || height==0{return 1-Double(max(width,height))/denominator}
         if minimum>0,1-Double(abs(width-height))/denominator<minimum{return 0}
+        // A candidate that passes the threshold cannot leave this diagonal
+        // band. Keep the original score for every accepted candidate.
+        if minimum>0,minimum<=1{
+            var limit=Int((1-minimum)*denominator)
+            // Match the original floating-point acceptance boundary exactly.
+            while limit>0,1-Double(limit)/denominator<minimum{limit-=1}
+            while limit<Int(denominator),1-Double(limit+1)/denominator>=minimum{limit+=1}
+            let outside=limit+1
+            var prev=(0...width).map{min($0,outside)}
+            var next=Array(repeating:outside,count:width+1)
+            for i in 0..<height{
+                let row=i+1,lower=max(1,row-limit),upper=min(width,row+limit)
+                guard lower<=upper else{return 0}
+                next[0]=min(row,outside)
+                if lower>1{next[lower-1]=outside}
+                var rowMinimum=next[0]
+                let c=x[start+i]
+                for j in lower...upper{
+                    next[j]=min(outside,min(min(next[j-1]+1,prev[j]+1),prev[j-1]+(c==y[start+j-1] ? 0:1)))
+                    rowMinimum=min(rowMinimum,next[j])
+                }
+                if upper<width{next[upper+1]=outside}
+                if rowMinimum>limit{return 0}
+                swap(&prev,&next)
+            }
+            return prev[width]<=limit ? 1-Double(prev[width])/denominator:0
+        }
         var prev=Array(0...width)
         var next=Array(repeating:0,count:width+1)
         for i in 0..<height{
@@ -400,16 +427,45 @@ enum EnrichmentTools {
         let timing=known ? max(0,15-diff*0.5):0
         return ts*60+ars*30+timing+(synced ? 5:0)
     }
+    private struct LyricCandidateScoreKey:Hashable{
+        // Exact UTF-8 bytes, not canonical String equality: metadata repair
+        // and normalization must see the same input as the original scorer.
+        let title:Data
+        let artist:Data
+        let durationBits:UInt64
+        let instrumental:Bool
+        let synced:Bool
+        let plain:Bool
+        init(_ row:[String:Any]){
+            title=Data((row["trackName"] as? String ?? "").utf8)
+            artist=Data((row["artistName"] as? String ?? "").utf8)
+            durationBits=((row["duration"] as? NSNumber)?.doubleValue ?? 0).bitPattern
+            instrumental=row["instrumental"] as? Bool == true
+            synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
+            plain = !(row["plainLyrics"] as? String ?? "").isEmpty
+        }
+    }
     static func findLyrics(title:String,filename:String,artist:String,album:String,duration:Double) async -> [String:Any]? {
         let titles=songTitles(title,filename,artist)
         guard !titles.isEmpty else{return nil}
+        // Search variants frequently return the same recording. Cache only
+        // pure scores for this lookup, including rejected candidates; never
+        // cache or substitute the lyric text or server response.
+        var scores:[LyricCandidateScoreKey:Double]=[:]
+        func rowScore(_ row:[String:Any])->Double?{
+            let key=LyricCandidateScoreKey(row)
+            if let score=scores[key]{return score<0 ? nil:score}
+            let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row)
+            if scores.count<512{scores[key]=score ?? -1}
+            return score
+        }
         let aliases=artistQueries(artist)
         for alias in aliases.prefix(2) {
             var params=[("track_name",titles[0]),("artist_name",alias)]
             if !album.isEmpty{params.append(("album_name",album))}
             if duration.isFinite,duration>=1,duration<=3600{params.append(("duration",String(Int(duration.rounded()))))}
             if let u=url("https://lrclib.net/api/get",params),let row=try? await json(u),
-               lyricScore(titles:titles,artist:artist,duration:duration,row:row) != nil,
+               rowScore(row) != nil,
                !(row["syncedLyrics"] as? String ?? "").isEmpty{return row}
         }
         var queries:[[ (String,String) ]]=[]
@@ -456,7 +512,7 @@ enum EnrichmentTools {
             for row in rows {
                 if Task.isCancelled{return nil}
                 if plainCandidate==nil {plainCandidate=plainFallback(titles:titles,artist:artist,row:row)}
-                guard let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row) else{continue}
+                guard let score=rowScore(row) else{continue}
                 if best == nil || score>best!.1{best=(row,score)}
             }
             if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
