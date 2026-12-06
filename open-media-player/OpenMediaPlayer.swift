@@ -8017,6 +8017,7 @@ private final class OMPMistMetalResources{
     let device:MTLDevice
     let queue:MTLCommandQueue
     let pipeline:MTLRenderPipelineState
+    let geometryPipeline:MTLComputePipelineState?
     private init() throws{
         guard let gpu=MTLCreateSystemDefaultDevice(),let commands=gpu.makeCommandQueue() else{
             throw NSError(domain:"OMPMistMetal",code:1)
@@ -8028,6 +8029,9 @@ private final class OMPMistMetalResources{
         descriptor.fragmentFunction=library.makeFunction(name:"mistFragment")
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline=try gpu.makeRenderPipelineState(descriptor:descriptor)
+        if let kernel=library.makeFunction(name:"mistGeometry"){
+            geometryPipeline=try? gpu.makeComputePipelineState(function:kernel)
+        }else{geometryPipeline=nil}
     }
     private static let shader="""
     #include <metal_stdlib>
@@ -8039,6 +8043,30 @@ private final class OMPMistMetalResources{
         v.position=float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0);
         v.uv=uv;
         return v;
+    }
+    // Each thread computes one x-position shared by the five layers.
+    // This replaces 405 CPU curve samples, without repeating the work per pixel.
+    kernel void mistGeometry(constant float *levels [[buffer(0)]],
+                             constant float4 &parameters [[buffer(1)]],
+                             device float *heights [[buffer(2)]],
+                             uint i [[thread_position_in_grid]]) {
+        if(i>=81u)return;
+        const float pi=3.14159265358979323846f;
+        float x=float(i)/80.0f;
+        float p=x*63.0f;
+        uint left=min(uint(p),63u);
+        uint right=min(left+1u,63u);
+        float value=mix(levels[left],levels[right],p-float(left));
+        float weighted=value*0.48f+parameters.x*0.22f+parameters.y*0.30f;
+        float energy=min(1.0f,pow(max(0.0f,weighted),0.72f)*1.35f)*(0.48f+0.52f*sin(pi*x));
+        for(uint layer=0u;layer<5u;layer++){
+            float k=float(layer);
+            float a=sin(pi*x*(3.2f+k*0.53f)+parameters.z*0.9f+k*1.37f);
+            float b=sin(pi*x*7.0f-parameters.z*0.55f+k*0.7f);
+            float motion=a*0.68f+b*0.32f;
+            float y=0.89f-energy*(0.54f+0.38f*motion)-k*0.025f;
+            heights[layer*81u+i]=clamp(y,0.025f,0.94f);
+        }
     }
     float4 mistOver(float4 dst,float3 rgb,float alpha){
         return float4(rgb*alpha,alpha)+dst*(1.0-alpha);
@@ -8103,8 +8131,10 @@ private struct OMPMistMetalView:NSViewRepresentable{
         var link:CADisplayLink?
         private var appliedRate=0
         private let inFlight=DispatchSemaphore(value:2)
+        private let geometryBuffer:MTLBuffer?
         init(_ parent:OMPMistMetalView){
             resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
+            geometryBuffer=parent.resources.device.makeBuffer(length:405*MemoryLayout<Float>.stride,options:.storageModePrivate)
         }
         @objc func tick(_ sender:CADisplayLink){
             guard let host,let window=host.window,!NSApp.isHidden,!window.isMiniaturized,
@@ -8128,24 +8158,51 @@ private struct OMPMistMetalView:NSViewRepresentable{
             var committed=false
             defer{if !committed{inFlight.signal()}}
             guard let pass=view.currentRenderPassDescriptor,let drawable=view.currentDrawable,
-                  let command=resources.queue.makeCommandBuffer(),
-                  let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
+                  let command=resources.queue.makeCommandBuffer() else{return}
             let now=Date().timeIntervalSinceReferenceDate
             let values=store.frames.values(at:now)
-            if values.count==64,values.reduce(0,+)/64.0>0.004{
-                let levels=values.map{$0*0.82}
-                let profile=OMPPremiumSpectrum.energyProfile(levels,80)
-                let phase=now.truncatingRemainder(dividingBy:600)*0.55
-                var heights=[Float]();heights.reserveCapacity(405)
-                for layer in 0..<5{
-                    let points=OMPPremiumSpectrum.points(CGSize(width:1,height:1),levels,phase,layer,80,1,profile:profile)
-                    heights.append(contentsOf:points.map{Float($0.y)})
+            let active=values.count==64 && values.reduce(0,+)/64.0>0.004
+            let phase=now.truncatingRemainder(dividingBy:600)*0.55
+            var gpuGeometry=false
+            if active,let kernel=resources.geometryPipeline,let geometryBuffer,
+               let compute=command.makeComputeCommandEncoder(){
+                let levels=values.map{Float($0*0.82)}
+                let mean=levels.reduce(0,+)/64
+                let bass=levels.prefix(12).reduce(0,+)/12
+                var parameters=SIMD4<Float>(mean,bass,Float(phase),0)
+                compute.setComputePipelineState(kernel)
+                levels.withUnsafeBufferPointer{buffer in
+                    if let base=buffer.baseAddress{
+                        compute.setBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                    }
                 }
+                compute.setBytes(&parameters,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
+                compute.setBuffer(geometryBuffer,offset:0,index:2)
+                let width=min(64,kernel.maxTotalThreadsPerThreadgroup)
+                compute.dispatchThreadgroups(MTLSize(width:(81+width-1)/width,height:1,depth:1),
+                    threadsPerThreadgroup:MTLSize(width:width,height:1,depth:1))
+                compute.endEncoding()
+                gpuGeometry=true
+            }
+            guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
+            if active{
                 var size=SIMD2<Float>(Float(view.bounds.width),Float(view.bounds.height))
                 encoder.setRenderPipelineState(resources.pipeline)
-                heights.withUnsafeBufferPointer{buffer in
-                    if let base=buffer.baseAddress{
-                        encoder.setFragmentBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                if gpuGeometry,let geometryBuffer{
+                    encoder.setFragmentBuffer(geometryBuffer,offset:0,index:0)
+                }else{
+                    // Retain the known CPU geometry path if compute is unavailable.
+                    let levels=values.map{$0*0.82}
+                    let profile=OMPPremiumSpectrum.energyProfile(levels,80)
+                    var heights=[Float]();heights.reserveCapacity(405)
+                    for layer in 0..<5{
+                        let points=OMPPremiumSpectrum.points(CGSize(width:1,height:1),levels,phase,layer,80,1,profile:profile)
+                        heights.append(contentsOf:points.map{Float($0.y)})
+                    }
+                    heights.withUnsafeBufferPointer{buffer in
+                        if let base=buffer.baseAddress{
+                            encoder.setFragmentBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                        }
                     }
                 }
                 encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
