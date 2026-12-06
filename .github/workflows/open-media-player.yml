@@ -235,10 +235,21 @@ jobs:
           path: ${{ runner.temp }}/omp-license-win/
           if-no-files-found: error
       - name: Run Windows library regression tests
+        timeout-minutes: 3
         shell: pwsh
         run: |
-          $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -ArgumentList '--self-test' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Library tests failed" }
+          $env:OMP_SELF_TEST_LOG = "$env:RUNNER_TEMP/windows-self-test.log"
+          $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -ArgumentList '--self-test' -PassThru
+          try {
+            if (!$p.WaitForExit(90000)) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              throw "Windows library self-test timed out after 90 seconds"
+            }
+            if ($p.ExitCode -ne 0) { throw "Library tests failed with exit code $($p.ExitCode)" }
+            if (!(Test-Path $env:OMP_SELF_TEST_LOG) -or !(Select-String -Path $env:OMP_SELF_TEST_LOG -Pattern 'SELF-TEST PASS' -Quiet)) { throw "Self-test PASS evidence missing" }
+          } finally {
+            if (Test-Path $env:OMP_SELF_TEST_LOG) { Get-Content $env:OMP_SELF_TEST_LOG }
+          }
       - name: Native VLC playback smoke
         shell: pwsh
         run: |
@@ -341,6 +352,7 @@ jobs:
             ${{ runner.temp }}/omp-crash-dumps/*.dmp
             ${{ runner.temp }}/windows-native-events.log
             ${{ runner.temp }}/windows-crash.log
+            ${{ runner.temp }}/windows-self-test.log
             ${{ runner.temp }}/windows-stderr.log
             ${{ runner.temp }}/windows-stdout.log
           if-no-files-found: warn
