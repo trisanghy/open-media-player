@@ -2795,8 +2795,8 @@ final class PlayerState: ObservableObject {
         cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
         let wasCPU=useFrameOutput
         resetPlaybackEngine(replace:true)
-        // Retry once with a fresh CPU session before switching renderer.
-        softwareDecode = (OMPBenchmark.active && benchmarkPreferNativeVideo) ? true : (videoRecoveryAttempts==1 ? wasCPU : !wasCPU)
+        // Switch renderer on the first recovery; retry the fallback once.
+        softwareDecode = videoRecoveryAttempts==1 ? !wasCPU : wasCPU
         useFrameOutput=softwareDecode && frameOutput.attach(player)
         if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
         player.media=makeMedia(item);videoOutputRetryPosition=position
@@ -3795,7 +3795,8 @@ final class PlayerState: ObservableObject {
         trackTitle=item.kind == .streams ? mediaDisplay(item):(savedSong(item.id)?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
         seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
-        softwareDecode = (item.kind == .video && item.url.isFileURL && !casting && !(OMPBenchmark.active && benchmarkPreferNativeVideo)) || ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
+        // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
+        softwareDecode = ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         let leavingFrameSession = !casting && useFrameOutput
@@ -7675,6 +7676,9 @@ private actor OMPSpectrumReader{
     private var file:AVAudioFile?
     private var lastURL:URL?
     private var pcmBuffer:AVAudioPCMBuffer?
+    private var cachedStart:AVAudioFramePosition = -1
+    private var cachedFileLength:AVAudioFramePosition = 0
+    private static let readAheadFrames:AVAudioFrameCount = 16384
     private var coefficientRate:Double=0
     private var coefficients:[Double]=[]
     private var samples=Array(repeating:0.0,count:2048)
@@ -7685,19 +7689,32 @@ private actor OMPSpectrumReader{
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
-            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil
-            if let file{pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(n))}
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;cachedStart = -1;cachedFileLength=0
+            if let file{
+                cachedFileLength=file.length
+                pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:Self.readAheadFrames)
+            }
         }
         guard let file else{return zero}
         let rate=file.processingFormat.sampleRate
-        guard rate>0,file.length>0,let buffer=pcmBuffer else{return zero}
-        file.framePosition=min(max(0,AVAudioFramePosition(time*rate)),max(0,file.length-1))
-        do{try file.read(into:buffer,frameCount:AVAudioFrameCount(n))}catch{return zero}
+        guard rate>0,cachedFileLength>0,let buffer=pcmBuffer else{return zero}
+        let position=min(max(0,AVAudioFramePosition(time*rate)),cachedFileLength-1)
+        let needed=min(AVAudioFramePosition(n),cachedFileLength-position)
+        // Reuse contiguous decoded PCM for neighboring spectrum frames. Seeks outside
+        // this bounded block refill it; analysis window and display cadence are unchanged.
+        if cachedStart<0 || position<cachedStart || position+needed>cachedStart+AVAudioFramePosition(buffer.frameLength){
+            cachedStart = -1
+            file.framePosition=position
+            do{try file.read(into:buffer,frameCount:Self.readAheadFrames)}catch{return zero}
+            cachedStart=position
+        }
         guard let pcm=buffer.floatChannelData,buffer.frameLength>0 else{return zero}
-        let length=Int(buffer.frameLength),channels=max(1,Int(buffer.format.channelCount))
+        let offset=Int(position-cachedStart)
+        let length=min(n,Int(buffer.frameLength)-offset),channels=max(1,Int(buffer.format.channelCount))
+        guard length>0,offset>=0 else{return zero}
         for j in 0..<length{
             var x=0.0
-            for c in 0..<channels{x+=Double(pcm[c][j])}
+            for c in 0..<channels{x+=Double(pcm[c][offset+j])}
             samples[j]=x/Double(channels)*Self.window[j]
         }
         if length<n{for j in length..<n{samples[j]=0}}
