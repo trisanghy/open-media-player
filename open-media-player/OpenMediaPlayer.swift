@@ -2767,7 +2767,7 @@ final class PlayerState: ObservableObject {
     private var videoSurfaceVisible:Bool{
         let view:NSView?=useFrameOutput ? frameOutput:nativeDrawable
         guard let view,let window=view.window else{return false}
-        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible) && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
+        return window.isVisible && !window.isMiniaturized && !view.isHiddenOrHasHiddenAncestor && view.bounds.width>1 && view.bounds.height>1
     }
     private func queueVideoStart(){
         debugEvent("queue video start")
@@ -8953,7 +8953,7 @@ struct PlayerView: View {
     }
     private func togglePiP(){if pipActive{pipController.close(returnToMain:true)}else{enterPiP()}}
     private func maybeAutoPiP(){
-        guard OMPBenchmark.directory==nil else{return}
+        guard !OMPBenchmark.active else{return}
         guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
               let window=playerHostWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
               !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor else{return}
@@ -13653,7 +13653,7 @@ struct PlayerView: View {
         .overlay { songEditorOverlay })
     }
     @MainActor private func runLocalBenchmark() async{
-        guard let directory=OMPBenchmark.directory else{return}
+        guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
         let request=directory.appendingPathComponent("request")
         let response=directory.appendingPathComponent("response.json")
         var selected:MediaEntry?
@@ -13717,7 +13717,10 @@ struct PlayerView: View {
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
                     try? bytes.write(to:response,options:.atomic)
                 }
-                if command=="finish"{return}
+                if command=="finish"{
+                    try? Data().write(to:directory.appendingPathComponent("finished"),options:.atomic)
+                    return
+                }
             }
             try? await Task.sleep(nanoseconds:500_000_000)
         }
@@ -13741,6 +13744,10 @@ struct PlayerView: View {
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
 // Only a launch argument plus an existing private temporary directory enables it.
 private enum OMPBenchmark{
+    static var active:Bool{
+        guard let directory else{return false}
+        return !FileManager.default.fileExists(atPath:directory.appendingPathComponent("finished").path)
+    }
     static let directory:URL?={
         let args=ProcessInfo.processInfo.arguments
         guard let i=args.firstIndex(of:"--omp-benchmark-dir"),i+1<args.count else{return nil}
