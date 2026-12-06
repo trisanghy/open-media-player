@@ -828,6 +828,24 @@ private struct OMPMistMetalView:NSViewRepresentable{
         var link:CADisplayLink?
         private var appliedRate=0
         private let inFlight=DispatchSemaphore(value:2)
+        // The renderer is called only on the main run loop. For the direct
+        // display path, reclaim slots from terminal GPU command-buffer status
+        // instead of dispatching a completion closure and signaling semaphores
+        // for every frame. Keep the old synchronization path for A/B testing.
+        private let pollCompletedFrames = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyCompletionHandlers")
+        private var pendingCommands:[MTLCommandBuffer?]=[nil,nil]
+        private func availableCommandSlot()->Int?{
+            var available:Int?
+            for i in pendingCommands.indices{
+                if let pending=pendingCommands[i]{
+                    let status=pending.status
+                    guard status == .completed || status == .error else{continue}
+                    pendingCommands[i]=nil
+                }
+                if available==nil{available=i}
+            }
+            return available
+        }
         private let geometryBuffer:MTLBuffer?
         // Independent shared uniform slots. Each GPU completion releases only
         // its own slot; callback ordering cannot cause premature reuse.
@@ -882,10 +900,18 @@ private struct OMPMistMetalView:NSViewRepresentable{
         // Both display paths share precisely the same spectrum geometry and shader.
         func render(size:CGSize,direct:Bool,acquire:()->(MTLRenderPassDescriptor,CAMetalDrawable)?)->Bool{
             guard size.width>0,size.height>0 else{return false}
-            guard inFlight.wait(timeout:.now()) == .success else{return false}
+            let polling=direct && pollCompletedFrames
+            let commandSlot:Int?
+            if polling{
+                guard let slot=availableCommandSlot() else{return false}
+                commandSlot=slot
+            }else{
+                guard inFlight.wait(timeout:.now()) == .success else{return false}
+                commandSlot=nil
+            }
             var committed=false
             var uniformSlot:UniformSlot?
-            defer{if !committed{uniformSlot?.available.signal();inFlight.signal()}}
+            defer{if !committed && !polling{uniformSlot?.available.signal();inFlight.signal()}}
             guard let (pass,drawable)=acquire(),let command=resources.queue.makeCommandBuffer() else{return false}
             let now=Date().timeIntervalSinceReferenceDate
             let frames=store.frames
@@ -922,9 +948,15 @@ private struct OMPMistMetalView:NSViewRepresentable{
             // cadence. Opt out independently for visual/performance comparison.
             let strip = active && useStripGeometry ? resources.stripPipeline:nil
             if strip != nil,useSharedUniforms{
-                for candidate in uniformSlots{
-                    if candidate.available.wait(timeout:.now()) == .success{
-                        uniformSlot=candidate;break
+                if let commandSlot{
+                    // A slot is reusable only after its GPU command terminates.
+                    // If allocation was incomplete, use the existing setBytes fallback.
+                    if uniformSlots.indices.contains(commandSlot){uniformSlot=uniformSlots[commandSlot]}
+                }else{
+                    for candidate in uniformSlots{
+                        if candidate.available.wait(timeout:.now()) == .success{
+                            uniformSlot=candidate;break
+                        }
                     }
                 }
                 if let slot=uniformSlot{
@@ -1008,9 +1040,13 @@ private struct OMPMistMetalView:NSViewRepresentable{
             }
             encoder.endEncoding()
             if !direct{command.present(drawable)}
-            let semaphore=inFlight
-            let completedSlot=uniformSlot?.available
-            command.addCompletedHandler{_ in completedSlot?.signal();semaphore.signal()}
+            if let commandSlot{
+                pendingCommands[commandSlot]=command
+            }else{
+                let semaphore=inFlight
+                let completedSlot=uniformSlot?.available
+                command.addCompletedHandler{_ in completedSlot?.signal();semaphore.signal()}
+            }
             committed=true;command.commit()
             // CAMetalDisplayLink supplies the drawable before the callback.
             // Commit rendering before requesting its presentation.
