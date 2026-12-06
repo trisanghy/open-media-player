@@ -244,7 +244,7 @@ sealed class MainWindow:Window {
   // Bind the native video HWND only for video playback; audio never owns it.
   player=new MediaPlayer(engine);player.Volume=(int)volume.Value;
   player.EndReached+=(_,_)=>{long generation=Interlocked.Read(ref playbackGeneration);Dispatcher.BeginInvoke(new Action(()=>{if(generation==Interlocked.Read(ref playbackGeneration)&&!closing&&!userPausedPlayback&&player.State==VLCState.Ended)HandlePlaybackEnd();}));};
-  var root=new Grid{ClipToBounds=true};windowRoot=root;root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(56)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(98)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(22)});Content=root;
+  var root=new Grid{ClipToBounds=true,Background=surface};windowRoot=root;root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(56)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(98)});root.RowDefinitions.Add(new RowDefinition{Height=new GridLength(22)});Content=root;
   var top=new DockPanel{Background=panel,Margin=new Thickness(0,0,0,1)};Grid.SetRow(top,0);root.Children.Add(top);
   var brand=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,16,0),VerticalAlignment=VerticalAlignment.Center};
   brand.Children.Add(new Border{Width=34,Height=34,CornerRadius=new CornerRadius(10),Background=new LinearGradientBrush(Color.FromRgb(65,205,235),accent.Color,45),Child=Glyph("play",Brushes.White,19)});
@@ -395,7 +395,7 @@ sealed class MainWindow:Window {
          var filename=key+"-"+Array.IndexOf(sections,view)+".png";CaptureHome(Path.Combine("theme-audit-win",filename));themeReport.Add(new{theme,view,filename});
         }
         if(library.FirstOrDefault(x=>x.Kind=="Music") is Entry themeSong){
-         PlayNow(themeSong);await Task.Delay(250);UpdateCoverBackdrop();root.UpdateLayout();
+         PlayNow(themeSong);await Task.Delay(250);if(cover.Source==null&&library.FirstOrDefault(x=>x.Kind=="Photos") is Entry fixtureArt)cover.Source=Bitmap(File.ReadAllBytes(fixtureArt.Uri.LocalPath));UpdateCoverBackdrop();root.UpdateLayout();
          var filename=key+"-music-player.png";CaptureHome(Path.Combine("theme-audit-win",filename));themeReport.Add(new{theme,view="Music player",filename});Stop();
         }
         if(library.FirstOrDefault(x=>x.Kind=="Photos") is Entry themePhoto){
@@ -2057,7 +2057,7 @@ sealed class MainWindow:Window {
   var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(visual);
   var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using var output=File.Create(filename);encoder.Save(output);
  }
- bool Dialog(string title,UIElement child){var w=new Window{Title=I18n.T(title),Owner=this,SizeToContent=SizeToContent.WidthAndHeight,MaxHeight=Math.Max(320,SystemParameters.WorkArea.Height-80),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=surface,Foreground=ink};var dock=new DockPanel{Margin=new Thickness(16)};var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);var cancel=B("Cancel",()=>w.DialogResult=false);cancel.IsCancel=true;footer.Children.Add(cancel);var ok=B("OK",()=>w.DialogResult=true);ok.Background=accent;ok.Foreground=accentInk;ok.IsDefault=true;footer.Children.Add(ok);dock.Children.Add(footer);var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=child,Margin=new Thickness(0,0,0,10)};ThinScroll(scroller);dock.Children.Add(scroller);w.Content=dock;
+ bool Dialog(string title,UIElement child){var w=new Window{Title=I18n.T(title),Owner=this,SizeToContent=SizeToContent.WidthAndHeight,MaxHeight=Math.Max(320,SystemParameters.WorkArea.Height-80),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=surface,Foreground=ink};var dock=new DockPanel{Margin=new Thickness(16),Background=surface};var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);var cancel=B("Cancel",()=>w.DialogResult=false);cancel.IsCancel=true;footer.Children.Add(cancel);var ok=B("OK",()=>w.DialogResult=true);ok.Background=accent;ok.Foreground=accentInk;ok.IsDefault=true;footer.Children.Add(ok);dock.Children.Add(footer);var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=child,Margin=new Thickness(0,0,0,10)};ThinScroll(scroller);dock.Children.Add(scroller);w.Content=dock;
   Exception? captureError=null;
   if(Environment.GetEnvironmentVariable("CI")=="true"&&themeAuditDialogPath is string capturePath){
    w.ContentRendered+=(_,_)=>{try{CaptureAuditDialog(w,dock,capturePath);}catch(Exception ex){captureError=ex;}finally{w.DialogResult=false;}};
