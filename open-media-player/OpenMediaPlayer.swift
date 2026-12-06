@@ -13563,7 +13563,17 @@ struct PlayerView: View {
     }
     var body: some View {
         AnyView(playerPrimaryPresentation
-        .task{await runLocalBenchmark()}
+        // Start a process-owned IPC session, not a task that SwiftUI may
+        // cancel when the presentation subtree is replaced or hidden.
+        .onAppear{
+            Task { @MainActor in
+                OMPBenchmark.start{await runLocalBenchmark()}
+            }
+        }
+        .task{
+            // Idempotent fallback if this scene's appearance is delayed.
+            await OMPBenchmark.start{await runLocalBenchmark()}
+        }
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .sheet(isPresented:$showMetadata) {
             metadataSheet
@@ -13580,8 +13590,17 @@ struct PlayerView: View {
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
 // Only a launch argument plus an existing private temporary directory enables it.
 private enum OMPBenchmark{
+    @MainActor private static var session:Task<Void,Never>?
+    @MainActor static func start(_ operation:@escaping @MainActor () async -> Void){
+        guard active,session==nil else{return}
+        NSLog("OMP benchmark IPC session started")
+        session=Task { @MainActor in
+            await operation()
+            session=nil
+        }
+    }
     static var active:Bool{
-        guard let directory else{return false}
+        guard let directory,FileManager.default.fileExists(atPath:directory.path) else{return false}
         return !FileManager.default.fileExists(atPath:directory.appendingPathComponent("finished").path)
     }
     static let directory:URL?={
@@ -13592,7 +13611,10 @@ private enum OMPBenchmark{
               let attr=try? FileManager.default.attributesOfItem(atPath:url.path),
               attr[.type] as? FileAttributeType == .typeDirectory,
               let mode=attr[.posixPermissions] as? NSNumber,mode.intValue & 0o077 == 0,
-              let owner=attr[.ownerAccountID] as? NSNumber,owner.uint32Value==getuid() else{return nil}
+              let owner=attr[.ownerAccountID] as? NSNumber,owner.uint32Value==getuid() else{
+            NSLog("OMP benchmark IPC directory rejected (name, type, mode or owner)")
+            return nil
+        }
         return url
     }()
 }
