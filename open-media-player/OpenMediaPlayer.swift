@@ -565,25 +565,40 @@ private struct OMPManualCover:Identifiable{
 }
 
 private enum OMPSongArt {
-    static func file(_ id:String)->URL {
-        let hash=SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()
-        return FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/SongArtwork",isDirectory:true).appendingPathComponent(hash+".jpg")
+    private static let hexDigits=Array("0123456789abcdef".utf8)
+    private static func filename(_ id:String)->String{
+        // Same SHA-256 filename; avoid 32 Foundation format calls per lookup.
+        var bytes=[UInt8]();bytes.reserveCapacity(68)
+        for byte in SHA256.hash(data:Data(id.utf8)){
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 15)])
+        }
+        bytes.append(contentsOf:[46,106,112,103])
+        return String(decoding:bytes,as:UTF8.self)
     }
-    static func manualFile(_ id:String)->URL{
-        let name=file(id).lastPathComponent
-        return FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/ManualArtwork",isDirectory:true).appendingPathComponent(name)
+    private static func cachedFile(named name:String)->URL{
+        FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/SongArtwork",isDirectory:true).appendingPathComponent(name)
     }
+    private static func manualFile(named name:String)->URL{
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/ManualArtwork",isDirectory:true).appendingPathComponent(name)
+    }
+    static func file(_ id:String)->URL{cachedFile(named:filename(id))}
+    static func manualFile(_ id:String)->URL{manualFile(named:filename(id))}
     static func fallbackFile(_ id:String)->URL{file(id).appendingPathExtension("artist.jpg")}
     static func loadFallback(_ id:String)->NSImage?{NSImage(contentsOf:fallbackFile(id))}
     static func thumbnailURL(_ id:String)->URL?{
-        [manualFile(id),file(id),fallbackFile(id)].first{FileManager.default.fileExists(atPath:$0.path)}
+        let name=filename(id),cached=cachedFile(named:name)
+        return [manualFile(named:name),cached,cached.appendingPathExtension("artist.jpg")].first{FileManager.default.fileExists(atPath:$0.path)}
     }
     static func stamp(_ url:URL)->String{
         let facts=try? url.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
         return url.path+"|"+String(facts?.fileSize ?? 0)+"|"+String(facts?.contentModificationDate?.timeIntervalSince1970 ?? 0)
     }
     static func hasManual(_ id:String)->Bool{FileManager.default.fileExists(atPath:manualFile(id).path)}
-    static func load(_ id:String)->NSImage?{NSImage(contentsOf:manualFile(id)) ?? NSImage(contentsOf:file(id))}
+    static func load(_ id:String)->NSImage?{
+        let name=filename(id)
+        return NSImage(contentsOf:manualFile(named:name)) ?? NSImage(contentsOf:cachedFile(named:name))
+    }
     static func saveManual(_ image:NSImage,_ id:String)throws{
         guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.88]) else{throw CocoaError(.fileWriteUnknown)}
         let url=manualFile(id)
@@ -3686,7 +3701,12 @@ final class PlayerState: ObservableObject {
                 guard await OMPScrollActivity.idle(),!Task.isCancelled,self.onlineMetadata else{return}
                 var hasArtwork=await Self.probeLibraryArtwork(item.id)
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
-                if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {continue}
+                if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
+                    // Completed items share the same bounded recheck interval
+                    // as other attempts; unhide must not decode them all again.
+                    self.metadataAttempts[item.id]=Date()
+                    continue
+                }
                 let asset=AVURLAsset(url:item.url)
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
                 var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
@@ -4518,6 +4538,7 @@ final class PlayerState: ObservableObject {
         var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
         // Resolve exact saved artwork once and reuse its object identity during playback.
         var art=OMPSongArt.load(id)
+        let hadExactArtwork=art != nil
         for tag in tags{
             guard !Task.isCancelled else{return}
             switch tag.commonKey{
@@ -4533,7 +4554,7 @@ final class PlayerState: ObservableObject {
         if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
         artist=EnrichmentTools.preferredArtist(artist)
         if art==nil,let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first{art=NSImage(contentsOf:side)}
-        if let art,OMPSongArt.load(id)==nil,!Task.isCancelled{rememberArtwork(art,item)}
+        if let art,!hadExactArtwork,!Task.isCancelled,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
         art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
         var timed:[TimedLyric]=[],plain=""
         if let selected=selectedLyrics[id]{
