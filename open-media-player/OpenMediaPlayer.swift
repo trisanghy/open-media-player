@@ -8037,6 +8037,7 @@ private struct OMPSpectrumView:View,Equatable{
     @ViewBuilder private var animatedCanvas:some View{
         if reduceMotion{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
+                .mask{Self.edgeMask(style)}
         }else if #available(macOS 14.0,*){
             if style==24,let gpu=OMPMistMetalResources.shared{
                 if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink"){
@@ -8048,6 +8049,7 @@ private struct OMPSpectrumView:View,Equatable{
                 }
             }else{
                 OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
+                    .mask{Self.edgeMask(style)}
             }
         }else{
             TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
@@ -8056,7 +8058,7 @@ private struct OMPSpectrumView:View,Equatable{
                 Canvas{ctx,size in
                     Self.draw(ctx,size,levels:frames.values(at:time),style:style,recordRim:recordRim,phase:time.truncatingRemainder(dividingBy:600))
                 }
-            }
+            }.mask{Self.edgeMask(style)}
         }
     }
     var body:some View{
@@ -8090,8 +8092,9 @@ private struct OMPSpectrumView:View,Equatable{
             }else{
                 // Paused/idle: no FFT task, TimelineView or display link.
                 Canvas{ctx,size in Self.draw(ctx,size,levels:Array(repeating:0.0,count:64),style:style,recordRim:recordRim)}
+                    .mask{Self.edgeMask(style)}
             }
-        }.mask{Self.edgeMask(style)}.accessibilityHidden(true).allowsHitTesting(false)
+        }.accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
@@ -8223,7 +8226,15 @@ private final class OMPMistMetalResources{
             result=mistOver(result,c.rgb,c.a*(1.0-uv.y)*fill);
             result=mistOver(result,c.rgb,c.a*0.9*line);
         }
-        return result;
+        // Same symmetric alpha stops as OMPSpectrumView.edgeMask(24).
+        // Apply to premultiplied RGBA after all five layers are composited.
+        // This removes a separate SwiftUI mask around both native Metal hosts.
+        float edge=min(uv.x,1.0-uv.x);
+        float fade=1.0;
+        if(edge<0.02) fade=mix(0.0,0.16,edge/0.02);
+        else if(edge<0.045) fade=mix(0.16,0.60,(edge-0.02)/0.025);
+        else if(edge<0.085) fade=mix(0.60,1.0,(edge-0.045)/0.04);
+        return result*fade;
     }
     """
 }
