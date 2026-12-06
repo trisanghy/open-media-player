@@ -24,10 +24,32 @@ for framework in ("Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"):
     files = {x.name.lower(): x for x in pack.iterdir() if x.is_file()}
     license_file = next((files[n] for n in ("license.txt", "license", "license.md") if n in files), None)
     notice_file = next((files[n] for n in ("third-party-notices.txt", "thirdpartynotices.txt", "third-party-notices.md") if n in files), None)
-    if license_file is None or notice_file is None:
-        raise SystemExit(f"Runtime pack license or notice missing: {pack}")
     target = a.publish / "licenses" / f"{framework}.Runtime.win-x64-{version}"
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(license_file, target / "LICENSE.txt")
-    shutil.copyfile(notice_file, target / "THIRD-PARTY-NOTICES.txt")
-    print(f"Preserved exact runtime pack notices: {package}/{version}")
+    if license_file is not None:
+        shutil.copyfile(license_file, target / "LICENSE.txt")
+    if notice_file is not None:
+        shutil.copyfile(notice_file, target / "THIRD-PARTY-NOTICES.txt")
+    if license_file is not None and notice_file is not None:
+        print(f"Preserved exact runtime pack notices: {package}/{version}")
+        continue
+    # Desktop runtime packs may omit the root notice files. Preserve exact tagged
+    # upstream WPF and WinForms texts as separate evidence, not a substitute
+    # certification of every native binary in the combined pack.
+    if framework != "Microsoft.WindowsDesktop.App":
+        raise SystemExit(f"Runtime pack license or notice missing: {pack}")
+    source = Path(__file__).resolve().parent / "licenses"
+    for component in ("WPF", "WinForms"):
+        for filename in ("license.txt", "third-party-notices.txt"):
+            f = source / f"dotnet-{component}-{version}-{filename}"
+            if not f.is_file():
+                raise SystemExit(f"Exact tagged source notice missing: {f}")
+            shutil.copyfile(f, target / f.name)
+    (target / "PROVENANCE.txt").write_text(
+        f"Package {package}/{version}; root license present: {license_file is not None}; "
+        f"root notice present: {notice_file is not None}.\n"
+        f"Exact WPF/WinForms upstream source notices, tag v{version}:\n"
+        f"https://github.com/dotnet/wpf/tree/v{version}\n"
+        f"https://github.com/dotnet/winforms/tree/v{version}\n"
+        "Combined runtime binary notice coverage requires separate review.\n", encoding="utf-8")
+    print(f"Preserved exact tagged desktop source notices; combined binary review pending: {package}/{version}")
