@@ -7920,7 +7920,7 @@ private struct OMPSpectrumView:View{
         if reduceMotion{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
         }else if #available(macOS 14.0,*){
-            OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
+            OMPSpectrumIsolatedHost(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
         }else{
             TimelineView(.animation(minimumInterval:1.0/Double(max(1,refreshRate)))){
                 timeline in
@@ -7997,6 +7997,31 @@ private final class OMPSpectrumFrameStore{
 @available(macOS 14.0,*)
 private final class OMPSpectrumDisplayClock:ObservableObject{
     @Published var time=Date().timeIntervalSinceReferenceDate
+}
+// Isolate display-link invalidations from the main player SwiftUI graph.
+// The same Canvas, frame store and display link live in a separate AppKit host.
+// Playback-clock changes in the parent must not replace the hosted root.
+@available(macOS 14.0,*)
+private struct OMPSpectrumIsolatedHost:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let style:Int
+    let recordRim:Bool
+    let refreshRate:Int
+    private var canvas:OMPSpectrumDisplayCanvas{
+        OMPSpectrumDisplayCanvas(store:store,style:style,recordRim:recordRim,refreshRate:refreshRate)
+    }
+    func makeNSView(context:Context)->NSHostingView<OMPSpectrumDisplayCanvas>{
+        let host=NSHostingView(rootView:canvas)
+        // The outer SwiftUI layout owns the spectrum's bounds; the inner
+        // drawing graph must not publish intrinsic sizing on each animation tick.
+        host.sizingOptions=[]
+        return host
+    }
+    func updateNSView(_ host:NSHostingView<OMPSpectrumDisplayCanvas>,context:Context){
+        let old=host.rootView
+        guard old.store !== store || old.style != style || old.recordRim != recordRim || old.refreshRate != refreshRate else{return}
+        host.rootView=canvas
+    }
 }
 @available(macOS 14.0,*)
 private struct OMPSpectrumDisplayCanvas:View{
