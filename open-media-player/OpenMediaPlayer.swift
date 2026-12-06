@@ -1404,8 +1404,44 @@ private struct OMPTransportTimeLabel:View,Equatable{
         Text((remaining ? "-":"")+String(format:"%02d:%02d",seconds/60,seconds%60)).monospacedDigit()
     }
 }
-private struct OMPTransportTimeline:View{
+// Only the slider observes fractional clock ticks. Labels receive distinct
+// integer seconds; the surrounding HStack does not subscribe to the clock.
+private struct OMPTransportClockLabel:View{
+    let clock:OMPPlaybackClock
+    let duration:Double
+    let remaining:Bool
+    @OMPState private var label:OMPTransportTimeLabel
+    init(clock:OMPPlaybackClock,duration:Double,remaining:Bool=false){
+        self.clock=clock;self.duration=duration;self.remaining=remaining
+        _label=OMPState(initialValue:Self.label(clock.elapsed,duration,remaining))
+    }
+    private static func label(_ elapsed:Double,_ duration:Double,_ remaining:Bool)->OMPTransportTimeLabel{
+        OMPTransportTimeLabel(remaining ? max(0,duration-elapsed):elapsed,remaining:remaining)
+    }
+    var body:some View{
+        label.equatable()
+            .onReceive(clock.$elapsed.map{Self.label($0,duration,remaining)}.removeDuplicates()){value in
+                if label != value{label=value}
+            }
+            .onChange(of:duration){_ in
+                let value=Self.label(clock.elapsed,duration,remaining)
+                if label != value{label=value}
+            }
+    }
+}
+private struct OMPTransportClockSlider:View{
     @ObservedObject var clock:OMPPlaybackClock
+    let duration:Double
+    let canSeek:Bool
+    let accent:Color
+    let seek:(Double)->Void
+    var body:some View{
+        Slider(value:Binding(get:{min(clock.elapsed,max(1,duration))},set:seek),in:0...max(1,duration))
+            .tint(accent).disabled(!canSeek)
+    }
+}
+private struct OMPTransportTimeline:View{
+    let clock:OMPPlaybackClock
     let duration:Double
     let canSeek:Bool
     let accent:Color
@@ -1413,10 +1449,9 @@ private struct OMPTransportTimeline:View{
     let seek:(Double)->Void
     var body:some View{
         HStack(spacing:spacing){
-            OMPTransportTimeLabel(clock.elapsed).equatable()
-            Slider(value:Binding(get:{min(clock.elapsed,max(1,duration))},set:seek),in:0...max(1,duration))
-                .tint(accent).disabled(!canSeek)
-            OMPTransportTimeLabel(max(0,duration-clock.elapsed),remaining:true).equatable()
+            OMPTransportClockLabel(clock:clock,duration:duration)
+            OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
+            OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
         }
     }
 }
@@ -8177,14 +8212,15 @@ private struct OMPSpectrumView:View,Equatable{
                         while !Task.isCancelled && state.playing{
                             guard let url=state.current?.url,state.current?.kind == .music else{return}
                             let now=Date().timeIntervalSinceReferenceDate
-                            if state.elapsed != lastElapsed{
-                                lastElapsed=state.elapsed;anchor=now
+                            let elapsed=state.elapsed
+                            if elapsed != lastElapsed{
+                                lastElapsed=elapsed;anchor=now
                             }
                             let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
                             let target=await reader.bands(url:url,time:position)
                             guard !Task.isCancelled,state.playing else{return}
                             let stamp=Date().timeIntervalSinceReferenceDate
-                            frameStore.frames=frameStore.frames.retarget(target,at:stamp)
+                            frameStore.frames.retarget(target,at:stamp)
                             // Native display link already invalidates the canvas at
                             // the screen cadence. Avoid a second 50 Hz state publisher.
                             if reduceMotion{frames=frameStore.frames}
@@ -8215,13 +8251,29 @@ private struct OMPSpectrumFrames{
         let eased=t*t*(3-2*t)
         return zip(from,target).map{pair in pair.0+(pair.1-pair.0)*eased}
     }
-    func retarget(_ samples:[Double],at time:Double)->Self{
-        let current=values(at:time)
-        let next=zip(current,samples).map{pair -> Double in
-            let weight:Double=pair.1>pair.0 ? 0.86:0.58
-            return pair.0+(pair.1-pair.0)*weight
+    mutating func retarget(_ samples:[Double],at time:Double){
+        // The normal 64-band path reuses uniquely owned array storage and
+        // performs the same interpolation and attack/release in one pass.
+        let count=min(from.count,target.count)
+        guard count==samples.count,from.count==target.count else{
+            let current=values(at:time)
+            let next=zip(current,samples).map{pair -> Double in
+                let weight:Double=pair.1>pair.0 ? 0.86:0.58
+                return pair.0+(pair.1-pair.0)*weight
+            }
+            self=Self(from:current,target:next,start:time)
+            return
         }
-        return Self(from:current,target:next,start:time)
+        let t=min(1,max(0,(time-start)/0.065))
+        let eased=t*t*(3-2*t)
+        for i in 0..<count{
+            let current=from[i]+(target[i]-from[i])*eased
+            let sample=samples[i]
+            let weight:Double=sample>current ? 0.86:0.58
+            from[i]=current
+            target[i]=current+(sample-current)*weight
+        }
+        start=time
     }
 }
 // The analysis task and synchronous Canvas consume this main-thread snapshot.
