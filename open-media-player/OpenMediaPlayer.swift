@@ -1144,8 +1144,8 @@ private final class OMPPhotoWindowAnchor:NSView{
 private final class OMPNotchViewportAnchor:NSView{
     var report:((OMPNotchViewportAnchor)->Void)?
     private var reportPending=false
-    // Parent SwiftUI updates can call updateNSView even when the window
-    // geometry is identical. Compare the actual measurement before queuing.
+    // Geometry notifications and native layout drive measurements, rather
+    // than unrelated SwiftUI state publications during playback.
     private var lastReportedOverlap:CGFloat?
     func publish(){
         guard !reportPending,window != nil else{return}
@@ -1165,6 +1165,18 @@ private final class OMPNotchViewportAnchor:NSView{
     override func viewDidMoveToWindow(){
         super.viewDidMoveToWindow()
         lastReportedOverlap=nil
+        publish()
+    }
+    override func layout(){
+        super.layout()
+        publish()
+    }
+    override func viewDidMoveToSuperview(){
+        super.viewDidMoveToSuperview()
+        publish()
+    }
+    override func viewDidChangeBackingProperties(){
+        super.viewDidChangeBackingProperties()
         publish()
     }
     override func setFrameSize(_ size:NSSize){
@@ -1192,7 +1204,12 @@ private struct OMPNotchViewportProbe:NSViewRepresentable{
     func makeNSView(context:Context)->OMPNotchViewportAnchor{
         let view=OMPNotchViewportAnchor(frame:.zero);view.report=report;return view
     }
-    func updateNSView(_ view:OMPNotchViewportAnchor,context:Context){view.report=report;view.publish()}
+    func updateNSView(_ view:OMPNotchViewportAnchor,context:Context){
+        // Frame/layout changes and the existing window move/resize/screen
+        // observers publish geometry. Refresh the callback without measuring
+        // screen coordinates for every unrelated player update.
+        view.report=report
+    }
 }
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
