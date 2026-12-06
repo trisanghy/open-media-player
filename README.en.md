@@ -15,16 +15,29 @@ Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one
 ## Actual application screenshots
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-Most recent archived Mac evidence at the time of writing: **0.9.393**, source `53f6cd2`. These are actual application-window captures, not mockups or 0.10.0 screenshots.
+**Actual macOS 0.10.0 screenshots** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+
+Mac build, DMG and playback checks passed; Windows compiled but its regression test was cancelled.
 
 | Media library | Video playback |
 |---|---|
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" width="480" alt="Real macOS library screenshot"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" width="480" alt="Real macOS video screenshot"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="Media library"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="Video playback"> |
+| **Music** | **Open from Finder** |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="Music"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Open from Finder"> |
 | **Settings** | **Compact window** |
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" width="480" alt="Real macOS settings screenshot"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" width="480" alt="Real compact Mac window"> |
-
-[Latest CI evidence](https://github.com/trisanghy/open-media-player/actions) · [Release screenshots](https://github.com/trisanghy/open-media-player/releases). New captures are labelled 0.10.0 only after the corresponding build and capture succeed.
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="Settings"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="Compact window"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
+
+## What makes Open Media Player different
+
+| Experience | Standout capabilities |
+|---|---|
+| Immersive music | Synced and seekable lyrics, blurred artwork, vinyl presentation and multiple audio visualizers. |
+| Phone-like browsing | Pointer-focused zoom, pinch, rotation, pan and edge paging even while zoomed. |
+| Photo slideshows | Independent background music, paired portraits and adjustable transitions. |
+| Dedicated TV player | Automatic external-display shortcut on Mac; music, cover, lyrics and spectrum layouts. |
+| Lyrics and subtitle tools | LRCLIB, editable timing, LRC/TXT export, AI prompts and local audio-signal analysis. |
+| Smart local library | On-device Bayesian suggestions, accent-insensitive search, thumbnail cache and mixed collections. |
 
 ## 1. Video
 
