@@ -5722,7 +5722,10 @@ private struct OMPMouseSearchField:NSViewRepresentable{
     func updateNSView(_ field:OMPMouseSearchTextField,context:Context){
         context.coordinator.parent=self
         if field.stringValue != text{field.stringValue=text}
-        field.placeholderString=placeholder
+        if field.placeholderString != placeholder{
+            field.placeholderString=placeholder
+            field.setAccessibilityLabel(placeholder)
+        }
     }
     static func dismantleNSView(_ field:OMPMouseSearchTextField,coordinator:Coordinator){coordinator.cleanup();field.endMouseEditing()}
 }
@@ -6036,8 +6039,9 @@ private extension EnvironmentValues{
         set{self[OMPTransportButtonScaleKey.self]=newValue}
     }
 }
-private struct OMPTransportSymbol:View{
+private struct OMPTransportSymbol:View,Equatable{
     let name:String
+    static func ==(lhs:Self,rhs:Self)->Bool{lhs.name==rhs.name}
     @Environment(\.ompTransportButtonScale) private var scale
     var body:some View{
         Group{
@@ -6055,9 +6059,10 @@ private struct OMPTransportSymbol:View{
         }.frame(width:34*scale,height:34*scale).contentShape(Rectangle())
     }
 }
-private struct OMPTransportModeSymbol:View{
+private struct OMPTransportModeSymbol:View,Equatable{
     let name:String
     let active:Bool
+    static func ==(lhs:Self,rhs:Self)->Bool{lhs.name==rhs.name && lhs.active==rhs.active}
     @Environment(\.ompTransportButtonScale) private var scale
     var body:some View{
         Image(systemName:name)
@@ -8111,6 +8116,36 @@ private struct OMPShortcutSettings:View{
 }
 
 private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
+// The transport thumbnail is stable between cover/theme/size changes.
+// Preserve its original transition and avoid retaining a full PlayerView.
+private struct OMPTransportArtwork:View,Equatable{
+    let size:CGFloat
+    let cover:NSImage?
+    let accent:Color
+    let panel:Color
+    let light:Bool
+    let reduceMotion:Bool
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.size==rhs.size && lhs.cover === rhs.cover && lhs.accent==rhs.accent &&
+        lhs.panel==rhs.panel && lhs.light==rhs.light && lhs.reduceMotion==rhs.reduceMotion
+    }
+    var body:some View{
+        ZStack{
+            // Stable background: only artwork content transitions.
+            RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            ZStack{
+                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
+                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(light ? accent:Color.white.opacity(0.9))
+            }.opacity(cover == nil ? 1:0)
+            if let cover=cover{
+                Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
+                    .id(ObjectIdentifier(cover)).transition(.opacity)
+            }
+        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
+            .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:cover.map{ObjectIdentifier($0)})
+    }
+}
 private struct OMPSidebarNavLabel:View,Equatable{
     let text:String
     let symbol:String
@@ -8183,14 +8218,14 @@ struct PlayerView: View {
     }
     @OMPState private var showVideoSizing=false
     private func transportSymbol(_ name:String)->some View{
-        OMPTransportSymbol(name:name)
+        OMPTransportSymbol(name:name).equatable()
     }
     private func transportIcon(_ name:String,_ label:String,action:@escaping()->Void)->some View{
         Button(action:action){transportSymbol(name)}.buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
     }
     private func transportModeIcon(_ name:String,_ label:String,active:Bool,action:@escaping()->Void)->some View{
         Button(action:action){
-            OMPTransportModeSymbol(name:name,active:active)
+            OMPTransportModeSymbol(name:name,active:active).equatable()
                 .foregroundStyle(active ? accent:Color.secondary)
         }.buttonStyle(OMPPressFadeStyle())
             .help(I18n.text(label)).accessibilityLabel(I18n.text(label))
@@ -11685,20 +11720,8 @@ struct PlayerView: View {
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
     }
     private func artwork(_ size:CGFloat)->some View {
-        ZStack{
-            // Stable background: only artwork content transitions.
-            RoundedRectangle(cornerRadius:size*0.09).fill(LinearGradient(colors:[accent.opacity(0.85),panel,accent.opacity(0.42)],startPoint:.topLeading,endPoint:.bottomTrailing))
-            ZStack{
-                Circle().fill(accent.opacity(0.23)).frame(width:size*0.85).blur(radius:size*0.09).offset(x:size*0.32,y:size*0.29)
-                Image(systemName:"music.note").font(.system(size:size*0.35,weight:.medium)).foregroundStyle(themeScheme == .light ? accent:Color.white.opacity(0.9))
-            }.opacity(state.cover == nil ? 1:0)
-            if let cover=state.cover{
-                Image(nsImage:cover).resizable().scaledToFill().frame(width:size,height:size).clipped()
-                    .id(ObjectIdentifier(cover)).transition(.opacity)
-            }
-        }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
-            .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
-            .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:state.cover.map{ObjectIdentifier($0)})
+        OMPTransportArtwork(size:size,cover:state.cover,accent:accent,panel:panel,
+            light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
     }
     private func musicArtwork(_ size:CGFloat)->some View {
         OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id)
