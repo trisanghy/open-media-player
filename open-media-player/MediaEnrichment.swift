@@ -262,12 +262,18 @@ enum EnrichmentTools {
     static func artistSimilarity(_ left:String,_ right:String)->Double{
         let a=artistKey(left),b=artistKey(right)
         guard !a.isEmpty,!b.isEmpty else{return 0}
+        if a==b{return 1}
         let aa=a.split(separator:" ").sorted(),bb=b.split(separator:" ").sorted()
         return aa==bb ? 1:max(similarity(a,b),similarity(aa.joined(separator:" "),bb.joined(separator:" ")))
     }
     static func titleSimilarity(_ titles:[String],_ title:String)->Double{
         let name=songKey(songTitle(title))
-        return titles.map{similarity(songKey(songTitle($0)),name)}.max() ?? 0
+        var best=0.0
+        for title in titles{
+            best=max(best,similarity(songKey(songTitle(title)),name))
+            if best==1{return best}
+        }
+        return best
     }
     static func durationCompatible(_ local:Double,_ remote:Double,title:Double,artist:Double)->Bool{
         guard local.isFinite,remote.isFinite,local>0,remote>0 else{return false}
@@ -308,21 +314,28 @@ enum EnrichmentTools {
         return ["trackName":title,"artistName":performer,"plainLyrics":plain,"source":"LRCLIB text only"]
     }
     static func similarity(_ a:String,_ b:String)->Double {
+        if a==b{return a.isEmpty ? 0:1}
         let x=Array(a.prefix(160)),y=Array(b.prefix(160))
-        if x==y{return x.isEmpty ? 0:1}
         guard !x.isEmpty,!y.isEmpty else{return 0}
-        // Exact Levenshtein recurrence, with two reusable rows rather than
-        // allocating and growing a new array for each input character.
-        var prev=Array(0...y.count)
-        var next=Array(repeating:0,count:y.count+1)
-        for (i,c) in x.enumerated() {
+        let denominator=Double(max(x.count,y.count))
+        // Common ends contribute zero edit distance. Strip them only after
+        // the original 160-grapheme limit, and keep the original denominator.
+        var start=0,xEnd=x.count,yEnd=y.count
+        while start<min(xEnd,yEnd),x[start]==y[start]{start+=1}
+        while xEnd>start,yEnd>start,x[xEnd-1]==y[yEnd-1]{xEnd-=1;yEnd-=1}
+        let width=yEnd-start,height=xEnd-start
+        if width==0 || height==0{return 1-Double(max(width,height))/denominator}
+        var prev=Array(0...width)
+        var next=Array(repeating:0,count:width+1)
+        for i in 0..<height{
             next[0]=i+1
-            for (j,d) in y.enumerated(){
-                next[j+1]=min(min(next[j]+1,prev[j+1]+1),prev[j]+(c==d ? 0:1))
+            let c=x[start+i]
+            for j in 0..<width{
+                next[j+1]=min(min(next[j]+1,prev[j+1]+1),prev[j]+(c==y[start+j] ? 0:1))
             }
             swap(&prev,&next)
         }
-        return 1-Double(prev[y.count])/Double(max(x.count,y.count))
+        return 1-Double(prev[width])/denominator
     }
     static func songTitles(_ title:String,_ filename:String,_ artist:String)->[String] {
         var out:[String]=[]
@@ -353,13 +366,17 @@ enum EnrichmentTools {
         let name=songKey(songTitle(row["trackName"] as? String ?? ""))
         let performer=artistKey(row["artistName"] as? String ?? "")
         let a=artistKey(artist)
-        let scores=titles.map{t -> Double in
+        var ts=0.0
+        let containedName=name.count>=7 ? " "+name+" ":nil
+        for t in titles{
             let k=songKey(t)
             let raw=similarity(k,name)
-            if name.count>=7,(" "+k+" ").contains(" "+name+" "){return max(raw,0.91)}
-            return raw
+            let score:Double
+            if let containedName,(" "+k+" ").contains(containedName){score=max(raw,0.91)}
+            else{score=raw}
+            ts=max(ts,score)
+            if ts==1{break}
         }
-        let ts=scores.max() ?? 0
         // Every accepted branch requires at least this title score. Avoid
         // edit distance and token sorting for impossible candidates.
         guard ts >= (a.isEmpty ? 0.99:0.82) else{return nil}
