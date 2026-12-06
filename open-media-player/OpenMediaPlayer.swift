@@ -6825,10 +6825,14 @@ private struct OMPLyricEdgeBlur: ViewModifier {
         if #available(macOS 14.0, *),enabled {
             content.visualEffect { effect, proxy in
                 let frame=proxy.frame(in:.named("ompTimedLyricsViewport"))
-                // Center-based distance limits blur to the outermost visible line.
+                // Eager lyric rows outside the clipped scroll viewport do not
+                // need an offscreen blur pass. Keep a generous halo (over five
+                // maximum blur radii) so approaching glyphs retain the same effect.
+                let halo:CGFloat=16
+                let nearViewport=frame.maxY >= -halo && frame.minY <= viewportHeight+halo
                 let distance=min(frame.midY,viewportHeight-frame.midY)
                 let fadeDepth=min(lineHeight,max(1,viewportHeight*0.22))
-                let amount=max(0,min(1,1-distance/fadeDepth))
+                let amount=nearViewport ? max(0,min(1,1-distance/fadeDepth)):0
                 return effect.blur(radius:amount*3)
             }
         }else{content}
