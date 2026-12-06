@@ -283,9 +283,9 @@ enum EnrichmentTools {
     }
     static func plainFallback(titles:[String],artist:String,row:[String:Any])->[String:Any]? {
         let title=row["trackName"] as? String ?? "", performer=row["artistName"] as? String ?? ""
-        guard artistSimilarity(artist,performer)>=0.75,
-              titleSimilarity(titles,title)>=0.93,
-              row["instrumental"] as? Bool != true else{return nil}
+        guard row["instrumental"] as? Bool != true,
+              artistSimilarity(artist,performer)>=0.75,
+              titleSimilarity(titles,title)>=0.93 else{return nil}
         var plain=row["plainLyrics"] as? String ?? ""
         if plain.isEmpty {plain=lrc(row["syncedLyrics"] as? String ?? "").map(\.text).joined(separator:"\n")}
         guard !plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return nil}
@@ -296,11 +296,16 @@ enum EnrichmentTools {
         let x=Array(a.prefix(160)),y=Array(b.prefix(160))
         if x==y{return x.isEmpty ? 0:1}
         guard !x.isEmpty,!y.isEmpty else{return 0}
+        // Exact Levenshtein recurrence, with two reusable rows rather than
+        // allocating and growing a new array for each input character.
         var prev=Array(0...y.count)
+        var next=Array(repeating:0,count:y.count+1)
         for (i,c) in x.enumerated() {
-            var next=[i+1]
-            for (j,d) in y.enumerated(){next.append(min(min(next[j]+1,prev[j+1]+1),prev[j]+(c==d ? 0:1)))}
-            prev=next
+            next[0]=i+1
+            for (j,d) in y.enumerated(){
+                next[j+1]=min(min(next[j]+1,prev[j+1]+1),prev[j]+(c==d ? 0:1))
+            }
+            swap(&prev,&next)
         }
         return 1-Double(prev[y.count])/Double(max(x.count,y.count))
     }
@@ -327,6 +332,9 @@ enum EnrichmentTools {
         return [name,performer]
     }
     static func lyricScore(titles:[String],artist:String,duration:Double,row:[String:Any])->Double? {
+        let synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
+        let plain = !(row["plainLyrics"] as? String ?? "").isEmpty
+        guard row["instrumental"] as? Bool != true, synced || plain else{return nil}
         let name=songKey(songTitle(row["trackName"] as? String ?? ""))
         let performer=artistKey(row["artistName"] as? String ?? "")
         let a=artistKey(artist)
@@ -340,9 +348,6 @@ enum EnrichmentTools {
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
         let diff=known ? abs(actual-duration):0
-        let synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
-        let plain = !(row["plainLyrics"] as? String ?? "").isEmpty
-        guard row["instrumental"] as? Bool != true, synced || plain else{return nil}
         if a.isEmpty{guard ts>=0.99,known,diff<=4 else{return nil}}
         else{
             guard (ts>=0.82 && ars>=0.65) || (ts>=0.93 && ars>=0.55) else{return nil}
@@ -406,6 +411,7 @@ enum EnrichmentTools {
             guard let u=url("https://lrclib.net/api/search",params),let bytes=try? await request(u),
                   let rows=(try? JSONSerialization.jsonObject(with:bytes)) as? [[String:Any]] else{continue}
             for row in rows {
+                if Task.isCancelled{return nil}
                 if plainCandidate==nil {plainCandidate=plainFallback(titles:titles,artist:artist,row:row)}
                 guard let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row) else{continue}
                 if best == nil || score>best!.1{best=(row,score)}
