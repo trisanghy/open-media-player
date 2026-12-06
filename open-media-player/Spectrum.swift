@@ -37,6 +37,7 @@ actor OMPSpectrumReader{
     private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
     private var frequencyBasis:[Double]=[]
     private var samples=Array(repeating:0.0,count:2048)
+    private var channelScratch=Array(repeating:0.0,count:2048)
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
     func bands(url:URL,time:Double)->[Double]{
@@ -67,10 +68,39 @@ actor OMPSpectrumReader{
         let offset=Int(position-cachedStart)
         let length=min(n,Int(buffer.frameLength)-offset),channels=max(1,Int(buffer.format.channelCount))
         guard length>0,offset>=0 else{return zero}
-        for j in 0..<length{
-            var x=0.0
-            for c in 0..<channels{x+=Double(pcm[c][offset+j])}
-            samples[j]=x/Double(channels)*Self.window[j]
+        // AVAudioFile's standard processing format is planar Float32.
+        // Convert to Double before summing, exactly as the scalar path did.
+        // Reuse both buffers and apply the original Hann window in place.
+        if buffer.stride==1 && (channels==1 || channels==2){
+            let frameCount=vDSP_Length(length)
+            samples.withUnsafeMutableBufferPointer{signal in
+                guard let output=signal.baseAddress else{return}
+                vDSP_vspdp(pcm[0].advanced(by:offset),1,output,1,frameCount)
+                if channels==2{
+                    channelScratch.withUnsafeMutableBufferPointer{scratch in
+                        guard let right=scratch.baseAddress else{return}
+                        vDSP_vspdp(pcm[1].advanced(by:offset),1,right,1,frameCount)
+                        vDSP_vaddD(output,1,right,1,output,1,frameCount)
+                    }
+                    // Division by two is exact binary scaling.
+                    var half=0.5
+                    vDSP_vsmulD(output,1,&half,output,1,frameCount)
+                }
+                Self.window.withUnsafeBufferPointer{window in
+                    if let weights=window.baseAddress{
+                        vDSP_vmulD(output,1,weights,1,output,1,frameCount)
+                    }
+                }
+            }
+        }else{
+            // Preserve the scalar multichannel fallback, respecting the
+            // frame stride for interleaved processing formats.
+            let step=buffer.stride
+            for j in 0..<length{
+                var x=0.0
+                for c in 0..<channels{x+=Double(pcm[c][(offset+j)*step])}
+                samples[j]=x/Double(channels)*Self.window[j]
+            }
         }
         if length<n{for j in length..<n{samples[j]=0}}
         // Same logarithmic Goertzel analysis, with immutable coefficients
