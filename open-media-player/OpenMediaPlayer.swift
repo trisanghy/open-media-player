@@ -1371,6 +1371,15 @@ fileprivate struct OMPSharedMediaViewport:Equatable{
         return value
     }
 }
+// Keep steady playback time independent of the full player view graph.
+final class OMPPlaybackClock:ObservableObject{
+    @Published var elapsed:Double=0
+}
+private struct OMPPlaybackClockReader<Content:View>:View{
+    @ObservedObject var clock:OMPPlaybackClock
+    @ViewBuilder var content:(Double)->Content
+    var body:some View{content(clock.elapsed)}
+}
 final class PlayerState: ObservableObject {
     @Published fileprivate var sharedMediaViewport=OMPSharedMediaViewport()
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
@@ -2712,7 +2721,16 @@ final class PlayerState: ObservableObject {
         didSet{if oldValue?.id != current?.id{setMediaViewport(OMPViewportTransform())}}
     }
     @Published var playing = false
-    @Published var elapsed: Double = 0
+    let playbackClock=OMPPlaybackClock()
+    var elapsed:Double{
+        get{playbackClock.elapsed}
+        set{
+            // Explicit seeks, loads and non-music playback retain the previous
+            // full-state invalidation behavior.
+            objectWillChange.send()
+            playbackClock.elapsed=newValue
+        }
+    }
     @Published var duration: Double = 0
     @Published var volume: Double = UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(volume,forKey:"media.volume");applyVolume() } }
     @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }
@@ -3049,7 +3067,11 @@ final class PlayerState: ObservableObject {
         }else if let target=seekTarget{
             if fadePhase != 1 && (abs(actual-target)<(current?.kind == .music ? 0.15:0.6) || Date()>=seekDeadline){seekTarget=nil}else{shown=target}
         }
-        if abs(elapsed-shown)>0.015{elapsed=shown}
+        if abs(elapsed-shown)>0.015{
+            if current?.kind == .music && playing && seekTarget==nil && pausedMusicSeek==nil{
+                playbackClock.elapsed=shown
+            }else{elapsed=shown}
+        }
         let reportedLength=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
         if duration != length{duration=length}
@@ -6621,7 +6643,7 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
 private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     @ObservedObject var state:PlayerState
     let typography:OMPLyricTypography
-    let active:Int?
+    let timeOffset:Double
     let canSeek:Bool
     let fullscreen:Bool
     let accent:Color
@@ -6650,8 +6672,10 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
             if !state.lyrics.isEmpty{
-                OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
-                    .id(state.current?.id)
+                OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
+                    OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:EnrichmentTools.activeLine(state.lyrics,elapsed+state.lyricOffset+timeOffset),canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
+                        .id(state.current?.id)
+                }
             }else if !state.plainLyrics.isEmpty{
                 ScrollView(.vertical,showsIndicators:!fullscreen){
                     Text(state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
@@ -6748,7 +6772,7 @@ private struct OMPTVPresentation:View{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
                     } lyrics:{
-                        OMPMusicLyricsContent(state:state,typography:typography,active:EnrichmentTools.activeLine(state.lyrics,state.elapsed+state.lyricOffset+output.offset),canSeek:false,fullscreen:true,accent:palette.accent){
+                        OMPMusicLyricsContent(state:state,typography:typography,timeOffset:output.offset,canSeek:false,fullscreen:true,accent:palette.accent){
                             Spacer(minLength:0)
                             VStack(spacing:12){
                                 Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(palette.accent.opacity(0.75))
@@ -6758,11 +6782,13 @@ private struct OMPTVPresentation:View{
                         }
                     }
                     .overlay(alignment:.bottom){
-                        GeometryReader{bar in
-                            let fraction=state.duration.isFinite && state.duration>0 && state.elapsed.isFinite ? min(1,max(0,state.elapsed/state.duration)):0
-                            ZStack(alignment:.leading){
-                                Capsule().fill(Color.white.opacity(0.22))
-                                Capsule().fill(Color.white.opacity(0.92)).frame(width:bar.size.width*CGFloat(fraction))
+                        OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
+                            GeometryReader{bar in
+                                let fraction=state.duration.isFinite && state.duration>0 && elapsed.isFinite ? min(1,max(0,elapsed/state.duration)):0
+                                ZStack(alignment:.leading){
+                                    Capsule().fill(Color.white.opacity(0.22))
+                                    Capsule().fill(Color.white.opacity(0.92)).frame(width:bar.size.width*CGFloat(fraction))
+                                }
                             }
                         }.frame(height:4).padding(.horizontal,18).padding(.bottom,12)
                             .allowsHitTesting(false).accessibilityHidden(true)
@@ -9353,10 +9379,12 @@ struct PlayerView: View {
     private var fullscreenToolbar:some View{
         let buttonScale=fullscreenToolbarScale(photo:false)
         return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*18){
-            HStack(spacing:8){
-                Text(time(state.elapsed)).monospacedDigit()
-                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
-                Text("-"+time(max(0,state.duration-state.elapsed))).monospacedDigit()
+            OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
+                HStack(spacing:8){
+                    Text(time(elapsed)).monospacedDigit()
+                    Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
+                    Text("-"+time(max(0,state.duration-elapsed))).monospacedDigit()
+                }
             }.font(.caption).foregroundStyle(.white)
             HStack(spacing:6){
                 transportIcon("backward.end.fill","Previous",action:state.previous)
@@ -12380,7 +12408,7 @@ struct PlayerView: View {
         .disabled(!canExportLyrics)
     }
     private var lyricsCard:some View {
-        OMPMusicLyricsContent(state:state,typography:lyricTypography,active:state.activeLyric,canSeek:state.canSeek,fullscreen:musicFullscreen,accent:accent){
+        OMPMusicLyricsContent(state:state,typography:lyricTypography,timeOffset:0,canSeek:state.canSeek,fullscreen:musicFullscreen,accent:accent){
                 Spacer(minLength:0)
                 VStack(spacing:12){
                     Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(accent.opacity(0.75))
@@ -13016,10 +13044,12 @@ struct PlayerView: View {
                             Text(photoPositionLabel).monospacedDigit()
                         }.frame(height:20)
                     }else{
-                        HStack(spacing:6){
-                            Text(time(state.elapsed)).monospacedDigit()
-                            Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
-                            Text("-"+time(max(0,state.duration-state.elapsed))).monospacedDigit()
+                        OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
+                            HStack(spacing:6){
+                                Text(time(elapsed)).monospacedDigit()
+                                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
+                                Text("-"+time(max(0,state.duration-elapsed))).monospacedDigit()
+                            }
                         }
                     }
                 }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
