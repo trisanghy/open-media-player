@@ -12,9 +12,11 @@ First-party code that the project owner has the right to license is made availab
 | VideoLAN.LibVLC.Windows | 3.0.24 | LGPL-2.1-or-later; individual modules vary | https://www.nuget.org/packages/VideoLAN.LibVLC.Windows/3.0.24 |
 | TagLibSharp | 2.3.0 | LGPL-2.1-only (NuGet declaration) | https://www.nuget.org/packages/TagLibSharp/2.3.0 |
 | NAudio and subpackages | 2.2.1 | MIT | https://github.com/naudio/NAudio/blob/v2.2.1/license.txt |
+| SharpDX / SharpDX.DXGI / SharpDX.Direct3D11 | 4.2.0 | MIT; exact upstream copyright retained | https://github.com/sharpdx/SharpDX/blob/v4.2.0/License.txt |
+| Microsoft.WindowsAppSDK | 1.5.240627000 | Package-specific license.txt and NOTICE.txt; verify redistribution terms and retain notices | https://www.nuget.org/packages/Microsoft.WindowsAppSDK/1.5.240627000 |
 | .NET 8 / WPF runtime | resolved at publish | MIT upstream code; runtime-specific third-party notices and redistributable terms must be retained | https://github.com/dotnet/wpf and https://github.com/dotnet/runtime |
 
-Full license texts: [LGPL 2.1](licenses/LGPL-2.1.txt), [NAudio MIT](licenses/NAudio-2.2.1.txt), [GPL 3](../LICENSE). Preserve original copyrights and all package-specific notices. For TagLibSharp, comply with its LGPL shared-library terms, including replacement/relinking and debugging rights; do not relabel it GPL-3.0. Check actual integration before redistribution.
+Full license texts: [LGPL 2.1](licenses/LGPL-2.1.txt), [NAudio MIT](licenses/NAudio-2.2.1.txt), [SharpDX MIT](licenses/SharpDX-4.2.0-MIT.txt), [GPL 3](../LICENSE). Preserve original copyrights and all package-specific notices. For TagLibSharp, comply with its LGPL shared-library terms, including replacement/relinking and debugging rights; do not relabel it GPL-3.0. Check actual integration before redistribution.
 
 ## Exact macOS upstream
 Official VLCKit package: https://download.videolan.org/pub/cocoapods/prod/VLCKit-3.7.3-319ed2c0-79128878.tar.xz
