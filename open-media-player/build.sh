@@ -2,7 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 test "$(uname -s)" = Darwin
-test "$(uname -m)" = arm64
+HOST_ARCH="$(uname -m)"
+BUILD_ARCH="${OMP_BUILD_ARCH:-$HOST_ARCH}"
+case "$HOST_ARCH" in arm64|x86_64) ;; *) echo "Unsupported macOS host" >&2; exit 1;; esac
+case "$BUILD_ARCH" in arm64|x86_64) TARGET_ARCHS=("$BUILD_ARCH");; universal) TARGET_ARCHS=(arm64 x86_64);; *) echo "Invalid OMP_BUILD_ARCH" >&2; exit 2;; esac
 mkdir -p dist
 SOURCE_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -56,19 +59,31 @@ test -n "$FRAMEWORK"
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
 VLCBIN="$APP/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"
-lipo "$VLCBIN" -verify_arch arm64
-if [[ "$(lipo -archs "$VLCBIN")" != arm64 ]]; then
-  lipo "$VLCBIN" -thin arm64 -output "$WORK/VLCKit-arm64"
-  chmod +x "$WORK/VLCKit-arm64"
-  mv "$WORK/VLCKit-arm64" "$VLCBIN"
+lipo "$VLCBIN" -verify_arch "${TARGET_ARCHS[@]}"
+if [[ "$BUILD_ARCH" != universal && "$(lipo -archs "$VLCBIN")" != "$BUILD_ARCH" ]]; then
+  lipo "$VLCBIN" -thin "$BUILD_ARCH" -output "$WORK/VLCKit-$BUILD_ARCH"
+  chmod +x "$WORK/VLCKit-$BUILD_ARCH"
+  mv "$WORK/VLCKit-$BUILD_ARCH" "$VLCBIN"
 fi
 rm -rf "$WORK"
 du -sh "$APP"
 df -h .
-echo "LOCAL COMPILE: Objective-C frame renderer"
-xcrun clang -fobjc-arc -O2 -c FrameOutput.m -o dist/FrameOutput.o
-echo "LOCAL COMPILE: Swift application executable"
-xcrun swiftc -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h dist/FrameOutput.o -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o "$APP/Contents/MacOS/OpenMediaPlayer"
+# Keep separate objects and Swift executables for each architecture. The
+# same source, deployment target and pinned VLC framework are used for both.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+for arch in "${TARGET_ARCHS[@]}"; do
+  target="$arch-apple-macos13.0"
+  echo "LOCAL COMPILE: $target"
+  xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
+  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
+done
+if [[ "$BUILD_ARCH" == universal ]]; then
+  lipo -create dist/OpenMediaPlayer-arm64 dist/OpenMediaPlayer-x86_64 -output "$APP/Contents/MacOS/OpenMediaPlayer"
+else
+  cp "dist/OpenMediaPlayer-$BUILD_ARCH" "$APP/Contents/MacOS/OpenMediaPlayer"
+fi
+chmod +x "$APP/Contents/MacOS/OpenMediaPlayer"
+lipo "$APP/Contents/MacOS/OpenMediaPlayer" -verify_arch "${TARGET_ARCHS[@]}"
 cp THIRD_PARTY.md "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/licenses"
 cp ../LICENSE "$APP/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
@@ -112,8 +127,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
-file "$APP/Contents/MacOS/OpenMediaPlayer" | grep arm64
+file "$APP/Contents/MacOS/OpenMediaPlayer"
+lipo "$APP/Contents/MacOS/OpenMediaPlayer" -verify_arch "${TARGET_ARCHS[@]}"
 # Preserve the signed native app independently of disk image staging.
 if [[ "${OMP_SKIP_DMG:-0}" == 1 ]]; then echo "Local APP ready; DMG creation skipped."; exit 0; fi
 # Use the same mount, signature and checksum validation as the local-test assembler.
-bash package-dmg.sh "$APP" "$PWD/dist/OpenMediaPlayer-mac-arm64.dmg"
+bash package-dmg.sh "$APP" "$PWD/dist/OpenMediaPlayer-mac-$BUILD_ARCH.dmg"
