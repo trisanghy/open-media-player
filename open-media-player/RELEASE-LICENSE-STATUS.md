@@ -6,7 +6,7 @@ This document is a work-in-progress status record, not the completed RELEASE-LIC
 - [x] Declared macOS and Windows direct runtime dependency inventory, upstream references and common license texts.
 - [x] Exact NAudio copyright and MIT notice.
 - [x] Build configuration copies notices and texts into new Mac app and Windows publish output.
-- [ ] Test the new packaging on both native targets; verify installed license files.
+- [x] CI verified required license files in macOS app and Windows publish tree (run 47593729188).
 - [ ] Resolve and archive exact transitive NuGet and runtime licenses and notices; inspect every VLC module and build flag.
 - [ ] Match shipped native VLC/VLCKit binaries to full corresponding source and compilation/configuration materials; establish a compliant method of making these available to recipients.
 - [ ] Verify LGPL replacement/relinking rights, GPL/LGPL compatibility, runtime redistribution terms, codec restrictions and asset provenance.
@@ -28,3 +28,9 @@ Do not claim a stable release or bypass the existing parity and redistribution g
 10. Binary evidence: collect-license-evidence.py inventories shipped files, SHA-256, NuGet metadata and available notices. It is evidence only, not approval. Corresponding source, module obligations, relinking and native package checks remain unresolved.
 
 The source changes above are not a full ten-cycle build audit of every branch. Stable release remains gated.
+
+## Successful native verification — 2026-12-06
+
+Tested source: 175a5f4e95d7a4f687ba102dfedeacd01705452a. [CI run 47593729188](https://github.com/trisanghy/open-media-player/actions/runs/47593729188) passed macOS, Windows, localization, parity and screenshot archival. The successful Windows build uses explicit x64 Platform/PlatformTarget and self-contained Windows App SDK. The Windows self-test and actual VLC playback smoke passed.
+
+Downloaded and inspected both license evidence archives: [macOS](https://github.com/trisanghy/open-media-player/actions/runs/47593729188/artifacts/15963639857) (77 published-tree entries), [Windows](https://github.com/trisanghy/open-media-player/actions/runs/47593729188/artifacts/15964460022) (1,152 published-tree entries, 119 NuGet package records). Windows records include Microsoft.WindowsAppSDK 1.5.240627000 (license file), SharpDX 4.2.0, NAudio subpackages and native VLC modules. Some records lack license declarations or individual notice files. Shipped binary component license/corresponding-source and asset review remains incomplete. Artifact evidence is not a completed redistribution approval. No Stable tag or main promotion is authorized by this document alone.
