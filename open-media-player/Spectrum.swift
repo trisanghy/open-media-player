@@ -217,8 +217,9 @@ struct OMPSpectrumView:View,Equatable{
     let songID:String?
     let active:Bool
     @OMPState private var frames=OMPSpectrumFrames()
-    @OMPState private var frameStore=OMPSpectrumFrameStore()
-    @OMPState private var reader=OMPSpectrumReader()
+    // StateObject's autoclosure creates the store only for a mounted identity.
+    // Ordinary parent body updates must not allocate a new PCM reader/buffers.
+    @StateObject private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var mistLegacyFallback=false
     init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil){
         self.state=state;self.style=style;self.reduceMotion=reduceMotion
@@ -386,6 +387,7 @@ struct OMPSpectrumView:View,Equatable{
                 animatedCanvas
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                         frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
+                        let reader=frameStore.reader
                         var lastElapsed = -1.0
                         var anchor=Date().timeIntervalSinceReferenceDate
                         while !Task.isCancelled && state.playing{
@@ -411,7 +413,7 @@ struct OMPSpectrumView:View,Equatable{
                     }
             }else{
                 // Paused/idle: no FFT task, TimelineView or display link.
-                Canvas{ctx,size in Self.draw(ctx,size,levels:Array(repeating:0.0,count:64),style:style,recordRim:recordRim)}
+                Canvas{ctx,size in Self.draw(ctx,size,levels:OMPSpectrumFrames.zero,style:style,recordRim:recordRim)}
                     .mask{Self.edgeMask(style)}
             }
         }.accessibilityHidden(true).allowsHitTesting(false)
@@ -422,8 +424,9 @@ struct OMPSpectrumView:View,Equatable{
 // Canvas itself is not animatable; withAnimation around an array cannot
 // interpolate its paths. Keep continuity even when a decode arrives late.
 private struct OMPSpectrumFrames{
-    var from=Array(repeating:0.0,count:64)
-    var target=Array(repeating:0.0,count:64)
+    static let zero=Array(repeating:0.0,count:64)
+    var from=OMPSpectrumFrames.zero
+    var target=OMPSpectrumFrames.zero
     var start=0.0
     func values(at time:Double)->[Double]{
         let t=min(1,max(0,(time-start)/0.065))
@@ -456,8 +459,10 @@ private struct OMPSpectrumFrames{
     }
 }
 // The analysis task and synchronous Canvas consume this main-thread snapshot.
-private final class OMPSpectrumFrameStore{
+private final class OMPSpectrumFrameStore:ObservableObject{
+    // Intentionally not @Published: rendering samples the snapshot directly.
     var frames=OMPSpectrumFrames()
+    lazy var reader=OMPSpectrumReader()
 }
 // Experimental Metal path for Soft Mist. The same sampled envelope and
 // five Bezier curves feed one GPU pass instead of rebuilding SwiftUI paths
