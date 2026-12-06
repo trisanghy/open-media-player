@@ -2579,8 +2579,19 @@ final class PlayerState: ObservableObject {
     private var musicTagTask:Task<Void,Never>?
     private var nextMusicTagCheck=Date.distantPast
     private var musicTagAttempts=[String:String]()
+    private var localPresentationVisible=true
+    private var nextLibraryMetadataCheck=Date.distantPast
+    fileprivate func setLocalPresentationVisible(_ visible:Bool){
+        guard localPresentationVisible != visible else{return}
+        localPresentationVisible=visible
+        if !visible{
+            libraryMetadataTask?.cancel()
+        }else{
+            nextLibraryMetadataCheck=Date.distantPast
+        }
+    }
     private var musicTagIdle:Bool{
-        !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
+        localPresentationVisible && !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
     }
     private func scheduleMusicTagWrite(){
         guard embedMusicMetadata,musicTagIdle,musicTagTask==nil,Date()>=nextMusicTagCheck,
@@ -2865,7 +2876,7 @@ final class PlayerState: ObservableObject {
         enqueue(streamSources.flatMap{$0.entries})
         if folderPaths.isEmpty && ProcessInfo.processInfo.environment["CI"] != "true"{rescan()}
         scanTimer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
-            guard let self,self.autoRefresh,!self.scanning,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+            guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
             self.rescan()
         }
         let playbackTimer=Timer(timeInterval:0.15,repeats:true){[weak self] _ in self?.refresh()}
@@ -2877,6 +2888,11 @@ final class PlayerState: ObservableObject {
         guard streamSwitchTarget==nil else{return}
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
+        // Resume deferred bulk enrichment only while the local UI is visible.
+        if localPresentationVisible,onlineMetadata,libraryMetadataTask==nil,Date()>=nextLibraryMetadataCheck{
+            nextLibraryMetadataCheck=Date().addingTimeInterval(60)
+            scheduleLibraryMetadata()
+        }
         guard current != nil else{return}
         if current?.kind == .photos{
             refreshPhotoMusic()
@@ -3376,7 +3392,8 @@ final class PlayerState: ObservableObject {
         if current?.id==item.id,cover==nil{cover=image;musicArtworkPending=false}
     }
     func scheduleLibraryMetadata(){
-        guard onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        guard localPresentationVisible,onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
+        nextLibraryMetadataCheck=Date().addingTimeInterval(60)
         let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
         guard !candidates.isEmpty else{return}
         libraryMetadataTask=Task { @MainActor [weak self] in
@@ -4337,6 +4354,8 @@ final class PlayerSystemControls: NSObject {
     private var items:[NSStatusItem]=[]
     private var lastTrackID:String?
     private var lastIcons:[String]=[]
+    private var lastControlLanguage=""
+    private var lastControlActive:Bool?
     private var titleVisible=false
     private var transitionID=UUID()
     private let normalWidth:CGFloat=28
@@ -4674,16 +4693,23 @@ final class PlayerSystemControls: NSObject {
         let icons=["backward.end.fill",audioPlaying ? "pause.fill":"play.fill","forward.end.fill"]
         let labels=["Previous","Play / Pause","Next"]
         if !titleVisible{
-            if icons != lastIcons{
+            let language=I18n.language
+            let changedLanguage=lastControlLanguage != language
+            let changedIcons=icons != lastIcons
+            if changedIcons || changedLanguage{
                 for (i,item) in items.enumerated(){
                     let image=NSImage(systemSymbolName:icons[i],accessibilityDescription:I18n.text(labels[i]));image?.isTemplate=true
                     item.button?.image=image
                 }
                 lastIcons=icons
             }
-            for (i,item) in items.enumerated(){
-                item.button?.toolTip=I18n.text(labels[i]);item.button?.setAccessibilityLabel(I18n.text(labels[i]))
-                item.button?.isEnabled=active
+            if changedIcons || changedLanguage || lastControlActive != active{
+                for (i,item) in items.enumerated(){
+                    let label=I18n.text(labels[i])
+                    item.button?.toolTip=label;item.button?.setAccessibilityLabel(label)
+                    item.button?.isEnabled=active
+                }
+                lastControlLanguage=language;lastControlActive=active
             }
         }
         let song=photoMode ? state.photoMusic:(state.current?.kind == .music ? state.current:nil)
@@ -6827,6 +6853,9 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     }
     private weak var displayState:PlayerState?
     private var spectrumTask:Task<Void,Never>?
+    private var spectrumGeneration=UUID()
+    private var lastSpectrumRequest = -Double.infinity
+    private var spectrumTrackID:String?
     private var levels=[Double](repeating:0,count:64)
     func openDisplay(state:PlayerState,screen:NSScreen){
         closeDisplay()
@@ -6933,21 +6962,46 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
                 DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in if let self,!self.audioRequests.contains(id){self.finish(id)}}
             }
             server.start(queue:.main)
-            spectrumTask=Task{@MainActor [weak self,weak state] in
-                let reader=OMPSpectrumReader()
-                while !Task.isCancelled{
-                    guard let self,let state else{return}
-                    if state.playing,state.current?.kind == .music,let url=state.current?.url{
-                        let values=await reader.bands(url:url,time:max(0,state.elapsed))
-                        if !Task.isCancelled{self.levels=values.map{$0.isFinite ? min(1,max(0,$0)):0}}
-                    }else{self.levels=Array(repeating:0,count:64)}
-                    try? await Task.sleep(nanoseconds:50_000_000)
-                }
-            }
         }catch{stopLAN();status=error.localizedDescription}
     }
+    // A paired receiver polling /state renews a short lease. An enabled
+    // LAN listener alone must not decode PCM or wake the CPU 20 times/second.
+    private func requestReceiverSpectrum(_ state:PlayerState){
+        guard state.playing,let item=state.current,item.kind == .music,item.url.isFileURL else{
+            spectrumGeneration=UUID();spectrumTask?.cancel();spectrumTask=nil
+            spectrumTrackID=nil;levels=Array(repeating:0,count:64)
+            return
+        }
+        lastSpectrumRequest=ProcessInfo.processInfo.systemUptime
+        if spectrumTrackID != item.id{
+            spectrumTrackID=item.id;levels=Array(repeating:0,count:64)
+            spectrumGeneration=UUID();spectrumTask?.cancel();spectrumTask=nil
+        }
+        guard spectrumTask==nil else{return}
+        let generation=UUID();spectrumGeneration=generation
+        spectrumTask=Task{@MainActor [weak self,weak state] in
+            let reader=OMPSpectrumReader()
+            defer{
+                if let self,self.spectrumGeneration==generation{
+                    self.spectrumTask=nil;self.spectrumTrackID=nil
+                    self.levels=Array(repeating:0,count:64)
+                }
+            }
+            while !Task.isCancelled{
+                guard let self,let state,self.spectrumGeneration==generation,
+                      ProcessInfo.processInfo.systemUptime-self.lastSpectrumRequest<2,
+                      state.playing,let item=state.current,item.kind == .music,
+                      item.id==self.spectrumTrackID else{return}
+                let values=await reader.bands(url:item.url,time:max(0,state.elapsed))
+                guard !Task.isCancelled,self.spectrumGeneration==generation,state.current?.id==item.id else{return}
+                self.levels=values.map{$0.isFinite ? min(1,max(0,$0)):0}
+                try? await Task.sleep(nanoseconds:50_000_000)
+            }
+        }
+    }
     func stopLAN(){
-        spectrumTask?.cancel();spectrumTask=nil
+        spectrumGeneration=UUID();spectrumTask?.cancel();spectrumTask=nil
+        spectrumTrackID=nil;lastSpectrumRequest = -Double.infinity
         listener?.cancel();listener=nil
         for connection in connections.values{connection.cancel()}
         connections.removeAll();audioRequests.removeAll();audioTrackID="";audioKey="";address="";code="";token="";status="";state=nil
@@ -7096,6 +7150,7 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             reply(coverData);return
         }
         guard path=="/state" else{reply("Not found","404 Not Found");return}
+        requestReceiverSpectrum(state)
         let music=state.current?.kind == .music
         let rows=music ? Array(state.lyrics.prefix(2000)):[]
         let source=audioSource(state)
@@ -8226,6 +8281,7 @@ struct PlayerView: View {
         guard localVisualsVisible != visible else{return}
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){localVisualsVisible=visible}
+        state.setLocalPresentationVisible(visible)
     }
     @OMPState private var fileFacts=OMPFileFacts()
     @ObservedObject var state: PlayerState
@@ -13216,6 +13272,7 @@ struct PlayerView: View {
                 OMPMainWindowReopen.shared.detach(window)
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
                 withTransaction(tx){localVisualsVisible=false}
+                state.setLocalPresentationVisible(false)
                 state.saveProgress()
                 tvOutput.closeDisplay();tvOutput.stopLAN()
                 pipController.close()
