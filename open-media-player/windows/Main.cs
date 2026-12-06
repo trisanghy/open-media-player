@@ -20,14 +20,26 @@ using WImage=System.Windows.Controls.Image;
 namespace OpenMediaPlayer;
 static class Program {
  [STAThread] static void Main(string[] args){
-  if(args.Contains("--self-test")){Test();return;}
+  if(args.Contains("--self-test")){
+   // A WinExe has no reliable console; never let a test exception escape into
+   // Windows Error Reporting (which can leave a headless CI process waiting).
+   string? report=Environment.GetEnvironmentVariable("OMP_SELF_TEST_LOG");
+   void Trace(string message){
+    try{Console.WriteLine(message);}catch{}
+    if(!string.IsNullOrWhiteSpace(report))try{File.AppendAllText(report,DateTime.UtcNow.ToString("O")+" "+message+Environment.NewLine);}catch{}
+   }
+   try{Trace("SELF-TEST START");Test(Trace);Trace("SELF-TEST PASS");Environment.Exit(0);}
+   catch(Exception ex){Trace("SELF-TEST FAIL: "+ex);Environment.Exit(1);}
+   return;
+  }
   string log=Environment.GetEnvironmentVariable("OMP_CRASH_LOG")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","crash.log");
   void Report(object? error){try{Directory.CreateDirectory(Path.GetDirectoryName(log)!);File.AppendAllText(log,DateTime.UtcNow.ToString("O")+" "+error+Environment.NewLine);}catch{}}
   AppDomain.CurrentDomain.UnhandledException+=(_,e)=>Report(e.ExceptionObject);
   try{Core.Initialize();var app=new Application();app.DispatcherUnhandledException+=(_,e)=>Report(e.Exception);app.Run(new MainWindow(args));}catch(Exception ex){Report(ex);throw;}
  }
- static void Test(){
+ static void Test(Action<string> trace){
   var root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());Directory.CreateDirectory(root);
+  trace("library fixtures and external selections");
   try{foreach(var f in new[]{"a.mkv","b.mp3","c.jpg","d.m3u","ignore.txt"})File.WriteAllText(Path.Combine(root,f),"");
    if(Library.Scan(new[]{root,root}).Count!=4)throw new Exception("Scanner");
     var externalSelection=Library.ExternalFiles(new[]{Path.Combine(root,"c.jpg"),Path.Combine(root,"ignore.txt"),Path.Combine(root,"c.jpg")});
@@ -37,11 +49,13 @@ static class Program {
     if(!externalSiblings.Select(e=>e.Name).SequenceEqual(new[]{"a.mkv","b.mp3","c.jpg"}))throw new Exception("External folder: immediate media only");
     if(Library.ExternalSiblings(Library.ExternalFiles(new[]{Path.Combine(root,"d.m3u")})).Count!=0)throw new Exception("No implicit playlist import");
     Directory.Delete(externalNested.FullName,true);
+   trace("playlist and HLS parsing");
    var playlist=Library.Parse("#EXTM3U\n#EXTINF:-1 group-title=\"News\",VTV\nhttps://example.com/live\nhttps://example.com/live\na.mkv",new Uri(Path.Combine(root,"d.m3u")));
    if(playlist.Count!=2||playlist[0].Group!="News"||!playlist[1].Uri.IsFile)throw new Exception("M3U");
    if(!Library.Hls("#EXTM3U\n#EXT-X-TARGETDURATION:6"))throw new Exception("HLS");
    var endpoint=new Uri("https://example.com/get");
    if(Library.Parse("<html>Login required</html>",endpoint).Count!=0||Library.Parse("{\"error\":\"unauthorized\"}",endpoint).Count!=0||Library.Parse("#EXTM3U\n#EXTINF:-1,Test\nrelative.ts",endpoint).Count!=1||Library.Parse("https://example.com/live",endpoint).Count!=1)throw new Exception("Remote IPTV playlist validation");
+   trace("lyric parsing, export and credit");
    var lyrics=Library.Lrc("[offset:500]\n[00:01.50][00:03.00]Test");if(lyrics.Count!=2||lyrics[0].Seconds!=2)throw new Exception("Lyrics");
    if(Library.ExportLyrics(lyrics,"",true,.5)!="[00:01.50]Test\n[00:03.00]Test"||Library.ExportLyrics(lyrics,"",false)!="Test\nTest"||Library.ExportLyrics(Array.Empty<Lyric>(),"Plain words",false)!="Plain words")throw new Exception("Lyrics export");
    var credited=Library.CreditedLyrics("Plain words",false);
@@ -49,6 +63,7 @@ static class Program {
    var finalLrc=Library.CreditedLyrics("[00:01.50]Test",true,10);
    if(finalLrc!="[00:01.50]Test\n[00:05.00]Shared via Open Media Player by trisanghy\n[00:09.00]\n"||Library.CreditedLyrics(finalLrc,true,10)!=finalLrc||Library.WithoutExportCredit(finalLrc)!="[00:01.50]Test\n[00:09.00]")throw new Exception("Timed credit and final blank");
    var shortOutro=Library.CreditedLyrics("[00:06.00]Final words\n[00:07.50]",true,10);if(Library.CreditedLyrics(shortOutro,true,10)!=shortOutro)throw new Exception("Short outro credit idempotence");
+   trace("lyric lookup and import");
    var variants=LyricsLookup.ManualQueries("Hy Vong","Tang Nhat Tue","hy vong tang nhat tue;Hy Vong");
    if(!variants.Any(q=>q.Contains("q=hy%20vong%20tang%20nhat%20tue"))||!variants.Any(q=>q.Contains("track_name=Hy%20Vong")&&q.Contains("artist_name=Tang%20Nhat%20Tue")))throw new Exception("Multi-query lyric search");
    var exactLyric=new ManualLyric("2","Hy Vong","Tang Nhat Tue","",181,"[00:01.00]test","");var otherLyric=new ManualLyric("1","Hy Vong","Other Artist","",181,"","test");
@@ -56,6 +71,7 @@ static class Program {
    var localCredit=MainWindow.ParseImportedLyrics(finalLrc,"Test","Artist",10);
    if(localCredit==null||Library.Lrc(localCredit.Synced).Count!=3||Library.Lrc(localCredit.Synced)[1].Text!=Library.ExportCredit||Library.Lrc(localCredit.Synced)[2].Text!="")throw new Exception("Manual import must preserve credit and blank cue");
    var imported=MainWindow.ParseImportedLyrics("1\n00:00:02,500 --> 00:00:04,000\nTest","Test","Artist",10);if(imported==null||!imported.HasTiming||Library.Lrc(imported.Synced)[0].Seconds!=2.5)throw new Exception("Manual SRT to LRC");
+   trace("title, fuzzy search and ranking");
    if(Library.TitleYear(new Uri(Path.Combine(root,"Example.Movie.2022.1080p.mkv"))).Title!="Example Movie")throw new Exception("Title");
    if(!Library.Matches("Điện ảnh Việt Nam","dien anh viet")||!Library.Resumable(15,60)||Library.Resumable(58,60))throw new Exception("Search/resume");
    if(!Library.Matches("Những bức tranh màu","nbtm")||!Library.Matches("01_Những-bức tranh màu.mp3","N B T M")||!Library.Matches("Đường về nhà","dvn")||!Library.Matches("Những bức tranh màu","nhung buc")||Library.Matches("Những bức tranh màu","ntm")||Library.MatchRank("Những bức tranh màu","nbtx")!=1)throw new Exception("Word-initial search");
@@ -65,6 +81,7 @@ static class Program {
     var titles=LyricsLookup.Titles("Chua Bao Gio","Chua Bao Gio_Official Audio","Trung Quan Idol");
     if(LyricsLookup.Score(titles,"Trung Quan Idol",245,sample.RootElement)==null||LyricsLookup.Score(titles,"Other Artist",245,sample.RootElement)!=null||LyricsLookup.Score(titles,"Trung Quan Idol",390,sample.RootElement)!=null)throw new Exception("Lyrics ranking");
    }
+   trace("collection and playback policy");
    var song=Entry.From(new Uri(Path.Combine(root,"b.mp3")));var another=Entry.From(new Uri(Path.Combine(root,"another.mp3")));
    var photo=Entry.From(new Uri(Path.Combine(root,"c.jpg")));
    var mixed=new[]{song,photo,another};if(Library.NextEntry(mixed,song,RepeatMode.Off,true,true)!=photo||Library.NextEntry(mixed,song,RepeatMode.Off,true)!=another||Library.CollectionFiles(mixed,new[]{photo.Location,song.Location,photo.Location},new[]{song}).Single()!=photo)throw new Exception("Mixed collection policy");
@@ -77,6 +94,7 @@ static class Program {
    var candidates=Library.ShuffleCandidates(Library.Scan(new[]{root}).Concat(new[]{another,another}),song);
    if(candidates.Count!=1||candidates[0].Location!=another.Location||Library.ShuffleCandidates(Library.Scan(new[]{root}),song).Count!=0)throw new Exception("Shuffle category isolation");
    if(LyricsLookup.Repair("Ä‘á»«ng BuÃ´ng Tay Anh")!="đừng Buông Tay Anh"||LyricsLookup.Repair("Chưa Bao Giờ")!="Chưa Bao Giờ")throw new Exception("Metadata encoding");
+   trace("folder exclusion and media classification");
    var blocked=Path.Combine(root,"excluded");var nested=Path.Combine(blocked,"deep");var sibling=Path.Combine(root,"excluded-other");
    foreach(var dir in new[]{nested,sibling}){Directory.CreateDirectory(dir);File.WriteAllText(Path.Combine(dir,"song.mp3"),"");}
    if(Library.Scan(new[]{root}).Count!=6)throw new Exception("Recursive scan");
@@ -88,6 +106,7 @@ static class Program {
    var source=new StreamSource(new Uri(listFile).AbsoluteUri,playlist);
    var restoredSource=JsonSerializer.Deserialize<StreamSource>(JsonSerializer.Serialize(source));
    if(restoredSource==null||restoredSource.Location!=source.Location||!restoredSource.Entries.SequenceEqual(playlist))throw new Exception("IPTV source persistence");
+   trace("rotation snap");
    var snap=new QuarterTurnSnap();if(snap.Step(80,6)!=90||snap.Step(90,5)!=90||snap.Step(90,5)!=90||snap.Step(90,4)!=91)throw new Exception("Rotation snap");
    Console.WriteLine("Windows library regression PASS");
   }finally{Directory.Delete(root,true);}
