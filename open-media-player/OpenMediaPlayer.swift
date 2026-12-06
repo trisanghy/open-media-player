@@ -1119,17 +1119,29 @@ private final class OMPPhotoWindowAnchor:NSView{
 private final class OMPNotchViewportAnchor:NSView{
     var report:((OMPNotchViewportAnchor)->Void)?
     private var reportPending=false
+    // Parent SwiftUI updates can call updateNSView even when the window
+    // geometry is identical. Compare the actual measurement before queuing.
+    private var lastReportedOverlap:CGFloat?
     func publish(){
-        guard !reportPending else{return}
+        guard !reportPending,window != nil else{return}
+        let value=overlap()
+        if let previous=lastReportedOverlap,previous==value{return}
         reportPending=true
         DispatchQueue.main.async{[weak self] in
             guard let self else{return}
             self.reportPending=false
             guard self.window != nil else{return}
+            let value=self.overlap()
+            guard self.lastReportedOverlap != value else{return}
+            self.lastReportedOverlap=value
             self.report?(self)
         }
     }
-    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();publish()}
+    override func viewDidMoveToWindow(){
+        super.viewDidMoveToWindow()
+        lastReportedOverlap=nil
+        publish()
+    }
     override func setFrameSize(_ size:NSSize){
         let previous=frame.size
         super.setFrameSize(size)
@@ -8099,6 +8111,23 @@ private struct OMPShortcutSettings:View{
 }
 
 private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
+private struct OMPSidebarNavLabel:View,Equatable{
+    let text:String
+    let symbol:String
+    let selected:Bool
+    let hovered:Bool
+    let accent:Color
+    let reduceMotion:Bool
+    var body:some View{
+        Label(text,systemImage:symbol)
+            .lineLimit(1)
+            .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:36,alignment:.leading)
+            .background(selected ? accent.opacity(0.19):(hovered ? accent.opacity(0.09):Color.clear),in:RoundedRectangle(cornerRadius:8))
+            .animation(reduceMotion ? nil:.easeOut(duration:0.16),value:selected)
+            .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:hovered)
+            .contentShape(Rectangle())
+    }
+}
 struct PlayerView: View {
     @OMPState private var localVisualsVisible=true
     // Only suspend the main window. External media surfaces are independent.
@@ -10709,14 +10738,11 @@ struct PlayerView: View {
         }
     }
     func nav(_ value:String,_ label:String,_ symbol:String)->some View {
+        // Keep the action on PlayerView so it always sees the current library
+        // context. Only the expensive, immutable label subtree is equatable.
         Button { changeSection(value) } label: {
-            Label(I18n.text(label),systemImage:symbol)
-                .lineLimit(1)
-                .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:36,alignment:.leading)
-                .background(section==value ? accent.opacity(0.19):(hoveredNav==value ? accent.opacity(0.09):Color.clear),in:RoundedRectangle(cornerRadius:8))
-                .animation(reduceMotion ? nil:.easeOut(duration:0.16),value:section==value)
-                .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:hoveredNav==value)
-                .contentShape(Rectangle())
+            OMPSidebarNavLabel(text:I18n.text(label),symbol:symbol,selected:section==value,
+                hovered:hoveredNav==value,accent:accent,reduceMotion:reduceMotion).equatable()
         }.buttonStyle(OMPPressFadeStyle()).onHover{hoveredNav=$0 ? value:nil}
     }
     func time(_ value: Double) -> String {
