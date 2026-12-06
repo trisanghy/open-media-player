@@ -224,7 +224,7 @@ jobs:
       - name: Collect Windows binary and NuGet license evidence
         shell: pwsh
         run: |
-          foreach ($file in @("OpenMediaPlayer-GPL-3.0.txt","LibVLCSharp-3.9.3-LICENSE.txt","TagLibSharp-2.3.0-COPYING.txt","NAudio-2.2.1.txt")) {
+          foreach ($file in @("OpenMediaPlayer-GPL-3.0.txt","LibVLCSharp-3.9.3-LICENSE.txt","TagLibSharp-2.3.0-COPYING.txt","NAudio-2.2.1.txt","SharpDX-4.2.0-MIT.txt","Microsoft.WindowsAppSDK-1.5.240627000-LICENSE.txt","Microsoft.WindowsAppSDK-1.5.240627000-NOTICE.txt")) {
             if (!(Test-Path "$env:RUNNER_TEMP/omp-win/licenses/$file")) { throw "Missing packaged license: $file" }
           }
           python open-media-player/collect-license-evidence.py --publish "$env:RUNNER_TEMP/omp-win" --assets open-media-player/windows/obj/project.assets.json --output "$env:RUNNER_TEMP/omp-license-win"
