@@ -2589,6 +2589,8 @@ final class PlayerState: ObservableObject {
         }else{
             nextLibraryMetadataCheck=Date.distantPast
         }
+        configurePlaybackTimer()
+        if visible{refresh()}
     }
     private var musicTagIdle:Bool{
         localPresentationVisible && !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
@@ -2879,12 +2881,27 @@ final class PlayerState: ObservableObject {
             guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
             self.rescan()
         }
-        let playbackTimer=Timer(timeInterval:0.15,repeats:true){[weak self] _ in self?.refresh()}
-        timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
+        configurePlaybackTimer()
         if ProcessInfo.processInfo.environment["CI"] != "true" {systemControls.bind(self);syncSystemControls()}
     }
     deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    private func configurePlaybackTimer(){
+        // Never slow the video/stream recovery path, external display, seek,
+        // or startup transitions. Background steady-state music needs no UI cadence.
+        let quiet = !localPresentationVisible && !casting && tvPresentationWindow==nil &&
+            (current==nil || current?.kind == .music) && !pendingVideo &&
+            !startupPausePending && pendingResume==nil && seekTarget==nil &&
+            pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
+            ProcessInfo.processInfo.environment["CI"] != "true"
+        let interval:TimeInterval = quiet ? (player.isPlaying ? 0.5:1.0):0.15
+        if let timer, timer.isValid,abs(timer.timeInterval-interval)<0.001{return}
+        timer?.invalidate()
+        let playbackTimer=Timer(timeInterval:interval,repeats:true){[weak self] _ in self?.refresh()}
+        playbackTimer.tolerance=quiet ? interval*0.10:0
+        timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
+    }
     private func refresh() {
+        defer{configurePlaybackTimer()}
         guard streamSwitchTarget==nil else{return}
         defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
@@ -10491,6 +10508,8 @@ struct PlayerView: View {
     @OMPState private var showAdvancedPhotoMetadata=false
     @OMPState private var mediaDisplayTitle=""
     @OMPState private var showingTrackList=false
+    @OMPState private var trackListFlipInFlight=false
+    @OMPState private var trackListFlipGeneration=UUID()
     @OMPState private var manualTitle = ""
     @OMPState private var manualArtist = ""
     @OMPState private var lyricResults:[OMPManualLyric]=[]
@@ -11814,7 +11833,22 @@ struct PlayerView: View {
         if item.url.isFileURL{separator();add("Delete file from device"){state.trashSong(item)}}
         return menu
     }
-    private func toggleTrackList(){showingTrackList.toggle()}
+    private func toggleTrackList(){
+        let generation=UUID();trackListFlipGeneration=generation
+        if reduceMotion{trackListFlipInFlight=false;showingTrackList.toggle();return}
+        // Mount the hidden face only for the brief flip animation, not
+        // throughout every playback-clock update.
+        trackListFlipInFlight=true
+        DispatchQueue.main.async{
+            guard trackListFlipGeneration==generation else{return}
+            showingTrackList.toggle()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.42){
+                guard trackListFlipGeneration==generation else{return}
+                var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                withTransaction(tx){trackListFlipInFlight=false}
+            }
+        }
+    }
     private var trackListPanel:some View{
         VStack(alignment:.leading,spacing:8){
             HStack{Text(I18n.text("Playlist")).font(.headline);Text(String(state.musicPlaybackList.count)).font(.caption).foregroundStyle(.secondary);Spacer();icon("music.note","Back to artwork",action:toggleTrackList)}
@@ -11977,7 +12011,10 @@ struct PlayerView: View {
                         }
                     }.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:true))
                         .allowsHitTesting(!showingTrackList)
-                    trackListPanel.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
+                    Group{
+                        if showingTrackList || trackListFlipInFlight{trackListPanel}
+                        else{Color.clear.accessibilityHidden(true)}
+                    }.modifier(OMPMusicFlip(angle:showingTrackList ? 180:0,enabled:!reduceMotion,front:false))
                         .allowsHitTesting(showingTrackList)
                 }.animation(reduceMotion ? nil:.timingCurve(0.32,0.05,0.25,1,duration:0.36),value:showingTrackList)
             } lyrics:{
