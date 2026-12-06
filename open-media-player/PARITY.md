@@ -1,4 +1,14 @@
 # Cross-platform parity gate
+
+## 0.10.0 release candidate — CI evidence
+
+- Tested source: [cb6a98b3](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066), [CI run 47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527).
+- macOS ARM64 native build, verified DMG, home/compact GUI, VLC playback and localization checks passed.
+- Windows x64 self-contained build passed; library regression was cancelled and VLC/UI playback smoke was skipped. No Windows release artifact or complete Windows screenshot set was produced by that run.
+- The localization gate passed. English/Vietnamese catalogs are complete; the six additional selectable languages are Beta with English fallback.
+- All eight READMEs now link to the actual Mac 0.10.0 screenshot archive. Windows evidence must be captured from a passing native run.
+- Stable publication and main promotion require a passing full parity gate and the documented project/third-party redistribution review. No license or review is inferred from the user's release request.
+
 | Feature | macOS | Windows |
 |---|---|---|
 | Native VLC backend | implemented; playback smoke pending | implemented; build/smoke pending |
