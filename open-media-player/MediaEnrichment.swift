@@ -506,12 +506,29 @@ enum EnrichmentTools {
         if let body{req.httpMethod="POST";req.httpBody=body}
         let (bytes,response)=try await URLSession.shared.bytes(for:req)
         guard let http=response as? HTTPURLResponse,(200...299).contains(http.statusCode),response.url?.scheme=="https" else{throw URLError(.badServerResponse)}
+        // Keep streaming and the strict byte cap, but append whole blocks
+        // instead of entering Foundation Data for every individual byte.
+        try Task.checkCancellation()
         var data=Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard data.count<limit else{throw CocoaError(.fileReadTooLarge)}
-            data.append(byte)
+        let expected=response.expectedContentLength
+        if expected>0,expected<=Int64(limit){
+            data.reserveCapacity(Int(min(expected,65536)))
         }
+        let chunkSize=4096
+        var chunk=[UInt8]();chunk.reserveCapacity(chunkSize)
+        var remaining=limit
+        for try await byte in bytes {
+            guard remaining>0 else{throw CocoaError(.fileReadTooLarge)}
+            remaining-=1
+            chunk.append(byte)
+            if chunk.count==chunkSize{
+                try Task.checkCancellation()
+                data.append(contentsOf:chunk)
+                chunk.removeAll(keepingCapacity:true)
+            }
+        }
+        try Task.checkCancellation()
+        if !chunk.isEmpty{data.append(contentsOf:chunk)}
         return data
     }
     static func json(_ url:URL,headers:[String:String]=[:],body:Data?=nil,timeout:TimeInterval=20) async throws -> [String:Any] {
