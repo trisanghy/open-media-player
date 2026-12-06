@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.1 (candidato a lanzamiento)**: corrige el tema claro y el contraste de controles y ajustes; añade capturas reales de cinco temas. Stable requiere superar CI y la revisión de redistribución.
+**0.10.2 (candidato a lanzamiento)**: corrige el tema claro y el contraste de controles y ajustes; añade capturas reales de cinco temas. Stable requiere superar CI y la revisión de redistribución.
 
 **Música, vídeo, fotos e IPTV en una sola aplicación.**
 
@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.2](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 Reproductor nativo basado en libVLC con una biblioteca unificada, letras sincronizadas, visualizadores, gestos, recomendaciones locales y salida a TV. La versión 0.10.0 ha superado las pruebas CI de macOS ARM64 y Windows x64; la revisión de redistribución de bibliotecas sigue pendiente antes de publicar Stable. Las funciones detalladas corresponden principalmente a macOS.
 
