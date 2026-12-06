@@ -10,7 +10,7 @@
 
 Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trình chiếu và IPTV/HLS với một thư viện media thống nhất. Dựa trên libVLC, ứng dụng hướng đến khả năng tương thích codec rộng của VLC, đồng thời tập trung vào trải nghiệm quản lý nội dung, lời nhạc đồng bộ, hiệu ứng trực quan, điều khiển bằng cử chỉ và trình phát màn hình ngoài. Không cần mở bốn ứng dụng khác nhau để thưởng thức thư viện của mình.
 
-**0.10.0** là phiên bản mục tiêu đang được kiểm thử. Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
+**0.10.0** đã vượt qua CI trên macOS ARM64 và Windows x64 ([kết quả](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)). Đang chờ hoàn tất rà soát quyền phân phối thư viện để phát hành Stable. Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
 
 ## Ảnh chụp ứng dụng thực tế
 
