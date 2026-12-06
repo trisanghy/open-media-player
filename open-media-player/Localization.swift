@@ -20,17 +20,55 @@ enum I18n {
         for (i,arg) in args.enumerated(){value=value.replacingOccurrences(of:"{\(i)}",with:arg)}
         return value
     }
-    static func message(_ source:String)->String {
-        if let direct=catalog.strings[language]?[source]{return direct}
-        let dict=(catalog.strings["en"] ?? [:]).merging(catalog.strings[language] ?? [:]){_,translated in translated}
-        for key in dict.keys.sorted(by:{$0.count>$1.count}) {
-            if key.hasSuffix(" "),source.hasPrefix(key){return (dict[key] ?? key)+source.dropFirst(key.count)}
-            if key.contains("{0}") {
-                let parts=key.components(separatedBy:"{0}")
-                if parts.count==2,!parts[1].contains("{1}"),source.hasPrefix(parts[0]),source.hasSuffix(parts[1]),source.count>=parts[0].count+parts[1].count {
-                    return (dict[key] ?? key).replacingOccurrences(of:"{0}",with:String(source.dropFirst(parts[0].count).dropLast(parts[1].count)))
+    // The catalog is immutable for the lifetime of the process. Compile only
+    // rules that can actually match dynamic messages, once per language.
+    private struct MessageRule {
+        let prefix: String
+        let suffix: String?
+        let prefixLength: Int
+        let suffixLength: Int
+        let translation: String
+
+        func match(_ source: String) -> String? {
+            guard source.hasPrefix(prefix) else { return nil }
+            guard let suffix = suffix else {
+                return translation + source.dropFirst(prefixLength)
+            }
+            guard source.hasSuffix(suffix),
+                  source.count >= prefixLength + suffixLength else { return nil }
+            let argument = String(source.dropFirst(prefixLength).dropLast(suffixLength))
+            return translation.replacingOccurrences(of:"{0}",with:argument)
+        }
+    }
+    private static let messageRules: [String:[MessageRule]] = {
+        let languages = Set(catalog.enabled + ["en"])
+        return Dictionary(uniqueKeysWithValues: languages.map { language in
+            let dict = (catalog.strings["en"] ?? [:]).merging(catalog.strings[language] ?? [:]) { _,translated in translated }
+            let candidates = dict.keys.filter { $0.hasSuffix(" ") || $0.contains("{0}") }
+                .map { (key:$0, length:$0.count) }
+                .sorted { $0.length > $1.length }
+            var rules: [MessageRule] = []
+            for candidate in candidates {
+                let key = candidate.key
+                let translation = dict[key] ?? key
+                if key.hasSuffix(" ") {
+                    rules.append(MessageRule(prefix:key,suffix:nil,prefixLength:candidate.length,suffixLength:0,translation:translation))
+                }
+                if key.contains("{0}") {
+                    let parts = key.components(separatedBy:"{0}")
+                    if parts.count == 2, !parts[1].contains("{1}") {
+                        rules.append(MessageRule(prefix:parts[0],suffix:parts[1],prefixLength:parts[0].count,suffixLength:parts[1].count,translation:translation))
+                    }
                 }
             }
+            return (language,rules)
+        })
+    }()
+    static func message(_ source:String)->String {
+        let selected = language
+        if let direct = catalog.strings[selected]?[source] { return direct }
+        for rule in messageRules[selected] ?? [] {
+            if let result = rule.match(source) { return result }
         }
         return source
     }
