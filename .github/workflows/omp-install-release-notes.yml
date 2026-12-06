@@ -1,0 +1,67 @@
+name: Update Stable 0.10.2 installation instructions
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/omp-install-release-notes.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify installer syntax
+        run: |
+          bash -n installers/install-v0.10.2-mac.sh
+          pwsh -NoProfile -Command '$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) "installers/install-v0.10.2-windows.ps1"),[ref]$t,[ref]$e); if($e.Count){$e | Format-List; exit 1}'
+      - name: Append quick-install commands to existing published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view v0.10.2 --json isDraft,isPrerelease,assets > /tmp/omp-release.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('/tmp/omp-release.json'))
+          assert not r['isDraft'] and not r['isPrerelease']
+          assets={a['name'] for a in r['assets']}
+          assert {'OpenMediaPlayer-0.10.2-mac-arm64-abddbed0.dmg','OpenMediaPlayer-0.10.2-windows-x64.zip','SHA256SUMS.txt'} <= assets
+          PY
+          gh release view v0.10.2 --json body --jq .body > /tmp/omp-old-notes.md
+          cat > /tmp/omp-quick-install.md <<'OMP_NOTES'
+          <!-- OMP_STABLE_INSTALL_BEGIN -->
+          ## Cài đặt tự động / Quick install
+          
+          Tải bộ cài Stable 0.10.2 đã phát hành, xác minh SHA-256, cài đặt/cập nhật và mở ứng dụng. Không cần build từ mã nguồn. / Downloads the published Stable binaries, verifies SHA-256, installs or updates, and launches the app.
+          
+          ### macOS Apple Silicon (M1–M series) — Terminal
+          
+          ```bash
+          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/f1ff7261ffca0bccf47b0592c6059095c785445b/installers/install-v0.10.2-mac.sh" -o "$p"; /bin/bash "$p"'
+          ```
+          
+          Mặc định cài vào `~/Applications`, hoặc cập nhật bản đã có trong `/Applications` nếu có quyền ghi. Không cần Xcode. Bản Mac ký ad-hoc, chưa notarize; nếu macOS yêu cầu, xác nhận mở ứng dụng theo giao diện hệ thống.
+          
+          ### Windows x64 — PowerShell
+          
+          ```powershell
+          & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/f1ff7261ffca0bccf47b0592c6059095c785445b/installers/install-v0.10.2-windows.ps1').Content))
+          ```
+          
+          Cài vào `%LOCALAPPDATA%\Programs\Open Media Player`, tạo shortcut Desktop. Không cần quyền admin hoặc .NET cài riêng. / Per-user installation with a desktop shortcut; no separate .NET installation required.
+          
+          Các trình cài tự đóng ứng dụng cũ nếu có thể, giữ thư viện và cài đặt người dùng, dọn tệp tải tạm. Nếu ứng dụng chưa thoát hoặc thư mục không ghi được, hãy đóng app hoặc kiểm tra quyền và chạy lại. / Existing user data is preserved; no system security settings are disabled.
+          
+          <!-- OMP_STABLE_INSTALL_END -->
+          OMP_NOTES
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          old=Path('/tmp/omp-old-notes.md').read_text()
+          old=re.sub(r'<!-- OMP_STABLE_INSTALL_BEGIN -->.*?<!-- OMP_STABLE_INSTALL_END -->','',old,flags=re.S)
+          new=Path('/tmp/omp-quick-install.md').read_text()
+          Path('/tmp/omp-notes.md').write_text(old.rstrip()+'\n\n'+new.rstrip()+'\n')
+          PY
+          gh release edit v0.10.2 --notes-file /tmp/omp-notes.md
+          gh release view v0.10.2 --json body --jq .body | grep -F '<!-- OMP_STABLE_INSTALL_BEGIN -->'
