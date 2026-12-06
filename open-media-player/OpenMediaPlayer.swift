@@ -13774,7 +13774,8 @@ struct PlayerView: View {
         var selectedKind=""
         var nextCandidate:[String:Int]=[:]
         var benchmarkVideo:MediaEntry?
-        while !Task.isCancelled{
+        var benchmarkCandidateCount=0
+        while !Task.isCancelled && OMPBenchmark.active{
             if let data=try? Data(contentsOf:request),data.count<=128,
                let raw=String(data:data,encoding:.utf8){
                 try? FileManager.default.removeItem(at:request)
@@ -13784,12 +13785,17 @@ struct PlayerView: View {
                 case "music","video","video_native","iptv":
                     state.benchmarkPreferNativeVideo=command=="video_native"
                     let kind:MediaKind=command=="music" ? .music:(command=="iptv" ? .streams:.video)
-                    let rows=kind == .streams ? state.enabledStreamSources.flatMap{$0.entries} : state.library+state.items+state.history
-                    let candidates=rows.filter{item in
+                    var rows=kind == .streams ? state.enabledStreamSources.flatMap{$0.entries} : state.library+state.items+state.history+state.savedHistory
+                    if kind != .streams{
+                        for playlist in state.savedPlaylists{rows.append(contentsOf:playlist.entries)}
+                        if let current=state.current{rows.append(current)}
+                    }
+                    let candidates=OMPPlaylistTools.unique(rows).filter{item in
                         item.kind==kind && state.isVisibleInLibrary(item) &&
                         (kind == .streams || (item.url.isFileURL && FileManager.default.fileExists(atPath:item.url.path)))
                     }
                     let choices=command=="video_native" ? (benchmarkVideo.map{[$0]} ?? []) : candidates
+                    benchmarkCandidateCount=choices.count
                     if !choices.isEmpty{
                         let index=nextCandidate[command,default:0] % choices.count
                         nextCandidate[command]=index+1
@@ -13820,6 +13826,10 @@ struct PlayerView: View {
                 let size=video ? state.player.videoSize:.zero
                 let payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
+                    "libraryCount":state.library.count,"itemCount":state.items.count,
+                    "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
+                    "streamSourceCount":state.streamSources.count,"scanning":state.scanning,
+                    "candidateCount":benchmarkCandidateCount,
                     "matched":selected != nil && selected?.id==state.current?.id,
                     "kind":state.current?.kind.rawValue ?? "none",
                     "playing":state.player.isPlaying,"elapsed":state.elapsed.isFinite ? state.elapsed:0,
