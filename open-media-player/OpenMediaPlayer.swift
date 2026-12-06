@@ -746,11 +746,26 @@ private struct OMPLibraryHover<Content:View>:View{
         }
     }
 }
+// Artwork discovered for another track must not invalidate the entire
+// player. A mounted consumer receives only changes for its own media ID.
+private enum OMPArtworkChanges{
+    static let changed=PassthroughSubject<String,Never>()
+}
+private struct OMPArtworkRevisionReader<Content:View>:View{
+    let id:String
+    @ViewBuilder var content:()->Content
+    @OMPState private var revision:UInt64=0
+    var body:some View{
+        let _=revision
+        content().onReceive(OMPArtworkChanges.changed.filter{$0==id}){_ in revision &+= 1}
+    }
+}
 private struct OMPMediaThumbnail:View {
     let item:MediaEntry
     let accent:Color
     let online:Bool
     var revision:Int=0
+    @OMPState private var artworkEvent:UInt64=0
     @OMPState private var image:NSImage?
     @OMPState private var duration:Double?
     private static let cache:NSCache<NSString,NSImage>={
@@ -800,7 +815,8 @@ private struct OMPMediaThumbnail:View {
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-        }.task(id:item.id+"|"+String(revision)){
+        }.onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
+        .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
             if loadedID != item.id{loadedID=item.id;image=Self.cached(item.id);duration=nil}
             else if let cached=Self.cached(item.id){image=cached}
             let result=await Self.prepare(item)
@@ -1003,10 +1019,12 @@ private struct OMPPhotoMusicPicker:View{
                             Button{toggle(row.id)}label:{
                                 HStack(spacing:10){
                                     Image(systemName:checked ? "checkmark.circle.fill":"circle").foregroundStyle(checked ? accent:Color.secondary).font(.system(size:17))
-                                    ZStack{
-                                        RoundedRectangle(cornerRadius:6).fill(Color.secondary.opacity(0.15))
-                                        if let art=OMPMediaThumbnail.cached(row.id){Image(nsImage:art).resizable().scaledToFill()}
-                                        else{Image(systemName:row.entry.kind.icon).foregroundStyle(.secondary)}
+                                    OMPArtworkRevisionReader(id:row.id){
+                                        ZStack{
+                                            RoundedRectangle(cornerRadius:6).fill(Color.secondary.opacity(0.15))
+                                            if let art=OMPMediaThumbnail.cached(row.id){Image(nsImage:art).resizable().scaledToFill()}
+                                            else{Image(systemName:row.entry.kind.icon).foregroundStyle(.secondary)}
+                                        }
                                     }.frame(width:38,height:38).clipShape(RoundedRectangle(cornerRadius:6))
                                     VStack(alignment:.leading,spacing:3){
                                         Text(row.title).font(.system(size:13,weight:.medium)).lineLimit(1)
@@ -2853,7 +2871,14 @@ final class PlayerState: ObservableObject {
     @Published var quickControls = UserDefaults.standard.bool(forKey:"media.quickControls") {
         didSet { UserDefaults.standard.set(quickControls,forKey:"media.quickControls");syncSystemControls() }
     }
-    @Published private var artRevisions:[String:Int]=[:]
+    private var artRevisions:[String:Int]=[:]
+    // Keep the original broad notification for explicit edits and file
+    // invalidation. Automatic artwork for unrelated songs is targeted.
+    private func bumpArtworkRevision(_ id:String,notifyPlayer:Bool=true){
+        if notifyPlayer{objectWillChange.send()}
+        artRevisions[id,default:0]+=1
+        if !notifyPlayer{OMPArtworkChanges.changed.send(id)}
+    }
     private var libraryMetadataTask:Task<Void,Never>?
     @Published var embedMusicMetadata=UserDefaults.standard.bool(forKey:"media.embedMusicMetadata.v1"){didSet{
         UserDefaults.standard.set(embedMusicMetadata,forKey:"media.embedMusicMetadata.v1")
@@ -3639,7 +3664,7 @@ final class PlayerState: ObservableObject {
                     guard await OMPScrollActivity.idle(),let self,self.scanGeneration==generation else{return}
                     let changed=self.library != found || self.indexedFacts != facts
                     if changed{
-                        for (id,old) in self.indexedFacts where facts[id] != old{OMPMediaThumbnail.invalidate(id);self.artRevisions[id,default:0]+=1}
+                        for (id,old) in self.indexedFacts where facts[id] != old{OMPMediaThumbnail.invalidate(id);self.bumpArtworkRevision(id)}
                         self.indexedFacts=facts;self.library=found
                     }
                     self.pruneMissingLocal(missing)
@@ -3719,7 +3744,7 @@ final class PlayerState: ObservableObject {
         photoDecodeCache.removeObject(forKey:item.id as NSString)
         photoNativeCache.removeObject(forKey:item.id as NSString)
         OMPMediaThumbnail.invalidate(item.id)
-        artRevisions[item.id,default:0]+=1
+        bumpArtworkRevision(item.id)
         if current?.id==item.id{load(item)}
         rescan()
     }
@@ -3809,14 +3834,14 @@ final class PlayerState: ObservableObject {
     @MainActor private func rememberArtwork(_ image:NSImage,_ item:MediaEntry){
         guard !OMPSongArt.hasManual(item.id) else{return}
         OMPSongArt.save(image,item.id);OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
-        artRevisions[item.id,default:0]+=1
         if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
+        bumpArtworkRevision(item.id,notifyPlayer:current?.id==item.id || photoMusic?.id==item.id)
         if current?.id==item.id{if cover !== image{cover=image};musicArtworkPending=false}
     }
     @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry)throws{
         try OMPSongArt.saveManual(image,item.id)
         OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
-        artRevisions[item.id,default:0]+=1
+        bumpArtworkRevision(item.id)
         if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
         if current?.id==item.id{cover=image}
     }
@@ -3825,7 +3850,7 @@ final class PlayerState: ObservableObject {
         guard OMPSongArt.load(item.id)==nil else{return}
         OMPSongArt.saveFallback(image,item.id)
         OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
-        artRevisions[item.id,default:0]+=1
+        bumpArtworkRevision(item.id,notifyPlayer:current?.id==item.id || photoMusic?.id==item.id)
         if current?.id==item.id,cover==nil{cover=image;musicArtworkPending=false}
     }
     // Return only a Bool across actors. Bulk cache probes must not decode
@@ -9407,8 +9432,9 @@ struct PlayerView: View {
                         .offset(x:swipeFraction*geo.size.width)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let item=swipePreview,!reduceMotion{
-                    OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
-                        .id(item.id)
+                    OMPArtworkRevisionReader(id:item.id){
+                        OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
+                    }.id(item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
                         .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
                         .allowsHitTesting(false).accessibilityHidden(true)
