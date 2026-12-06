@@ -7765,10 +7765,18 @@ private actor OMPSpectrumReader{
         for coeff in coefficientGroups{
             var q1=SIMD4<Double>(repeating:0),q2=q1
             for x in samples{
-                let q=SIMD4<Double>(repeating:x)+coeff*q1-q2
+                let input = SIMD4<Double>(repeating:x)
+                let product: SIMD4<Double> = coeff * q1
+                let sum: SIMD4<Double> = input + product
+                let q: SIMD4<Double> = sum - q2
                 q2=q1;q1=q
             }
-            let power=q1*q1+q2*q2-coeff*q1*q2
+            let firstSquare: SIMD4<Double> = q1 * q1
+            let secondSquare: SIMD4<Double> = q2 * q2
+            let squareSum: SIMD4<Double> = firstSquare + secondSquare
+            let crossLeft: SIMD4<Double> = coeff * q1
+            let cross: SIMD4<Double> = crossLeft * q2
+            let power: SIMD4<Double> = squareSum - cross
             for lane in 0..<4{
                 let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
                 bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
@@ -8150,9 +8158,22 @@ private enum OMPPremiumSpectrum{
         soft.stroke(path,with:paint,lineWidth:width*3.5)
         ctx.stroke(path,with:paint,style:StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
     }
-    static func points(_ size:CGSize,_ levels:[Double],_ phase:Double,_ layer:Int,_ count:Int=96,_ mode:Int=0)->[CGPoint]{
+    // The energy envelope is independent of the animated layer and phase.
+    // Share it across layered presets rather than repeating interpolation/pow.
+    static func energyProfile(_ levels:[Double],_ count:Int)->[Double]{
         let mean=levels.reduce(0,+)/Double(levels.count)
         let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
+        return (0...count).map{i in
+            let x=Double(i)/Double(count)
+            let value=level(levels,x)
+            let edge=0.48+0.52*sin(Double.pi*x)
+            let weighted=value*0.48+mean*0.22+bass*0.30
+            let shaped=pow(max(0.0,weighted),0.72)*1.35
+            return min(1.0,shaped)*edge
+        }
+    }
+    static func points(_ size:CGSize,_ levels:[Double],_ phase:Double,_ layer:Int,_ count:Int=96,_ mode:Int=0,profile:[Double]?=nil)->[CGPoint]{
+        let energyValues=profile ?? energyProfile(levels,count)
         let h=Double(size.height)
         let w=Double(size.width)
         let k=Double(layer)
@@ -8160,17 +8181,13 @@ private enum OMPPremiumSpectrum{
         result.reserveCapacity(count+1)
         for i in 0...count {
             let x:Double=Double(i)/Double(count)
-            let value:Double=level(levels,x)
             let angle:Double=Double.pi*x
-            let edge:Double=0.48+0.52*sin(angle)
             let frequency:Double=3.2+k*0.53
             let phaseA:Double=phase*0.9+k*1.37
             let phaseB:Double = -phase*0.55+k*0.7
             let waveA:Double=sin(angle*frequency+phaseA)
             let waveB:Double=sin(angle*7.0+phaseB)
-            let weighted:Double=value*0.48+mean*0.22+bass*0.30
-            let shaped:Double=pow(max(0.0,weighted),0.72)*1.35
-            let energy:Double=min(1.0,shaped)*edge
+            let energy:Double=energyValues[i]
             let motion:Double=waveA*0.68+waveB*0.32
             let y:Double
             if mode==1{
@@ -8205,8 +8222,9 @@ private enum OMPPremiumSpectrum{
     static func liquid(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
         let palette=[violet,cyan,mint,green,amber,pink,violet]
         let base=size.height*0.88
+        let profile=energyProfile(levels,112)
         for layer in (0..<4).reversed(){
-            let pts=points(size,levels,phase,layer,112,1)
+            let pts=points(size,levels,phase,layer,112,1,profile:profile)
             let surface=polygon(pts,base:base)
             let alpha=0.11+Double(3-layer)*0.055
             var halo=ctx
@@ -8270,8 +8288,9 @@ private enum OMPPremiumSpectrum{
     static func ribbon(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double,mintMode:Bool){
         let palette=mintMode ? [Color.white,mint,Color.white,mint]:[blue,cyan,violet,pink,amber,cyan]
         let bass=levels.prefix(12).reduce(0,+)/Double(min(12,levels.count))
+        let profile=energyProfile(levels,112)
         for layer in 0..<3{
-            let main=points(size,levels,phase,layer,112)
+            let main=points(size,levels,phase,layer,112,profile:profile)
             let spread=size.height*CGFloat(0.09+bass*0.16)
             var mesh=Path()
             var upper:[CGPoint]=[],lower:[CGPoint]=[]
@@ -8300,8 +8319,9 @@ private enum OMPPremiumSpectrum{
     }
     static func stars(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
         let palette=[blue,cyan,Color.white,cyan,blue]
+        let profile=energyProfile(levels,100)
         for layer in 0..<6{
-            let pts=points(size,levels,phase,layer,100)
+            let pts=points(size,levels,phase,layer,100,profile:profile)
             var dots=Path()
             for (i,p) in pts.enumerated(){
                 let energy=level(levels,Double(i)/100)
@@ -8321,8 +8341,9 @@ private enum OMPPremiumSpectrum{
     }
     static func mist(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double],_ phase:Double){
         let colors=[blue.opacity(0.33),cyan.opacity(0.46),mint.opacity(0.52),cyan.opacity(0.34),blue.opacity(0.23)]
+        let profile=energyProfile(levels,80)
         for layer in (0..<5).reversed(){
-            let pts=points(size,levels,phase*0.55,layer,80,1)
+            let pts=points(size,levels,phase*0.55,layer,80,1,profile:profile)
             let edge=curve(pts)
             var path=edge
             if let first=pts.first,let last=pts.last{
