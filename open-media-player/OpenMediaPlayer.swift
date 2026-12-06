@@ -8198,6 +8198,7 @@ private final class OMPMistMetalResources{
     let queue:MTLCommandQueue
     let pipeline:MTLRenderPipelineState
     let geometryPipeline:MTLComputePipelineState?
+    let stripPipeline:MTLRenderPipelineState?
     private init() throws{
         guard let gpu=MTLCreateSystemDefaultDevice(),let commands=gpu.makeCommandQueue() else{
             throw NSError(domain:"OMPMistMetal",code:1)
@@ -8212,6 +8213,16 @@ private final class OMPMistMetalResources{
         if let kernel=library.makeFunction(name:"mistGeometry"){
             geometryPipeline=try? gpu.makeComputePipelineState(function:kernel)
         }else{geometryPipeline=nil}
+        // Independent compilation: a driver rejecting the experimental shader
+        // must not disable the existing compute/fragment or Canvas fallback.
+        if let stripLibrary=try? gpu.makeLibrary(source:Self.shader+Self.stripShader,options:nil),
+           let vertex=stripLibrary.makeFunction(name:"mistStripVertex"),
+           let fragment=stripLibrary.makeFunction(name:"mistStripFragment"){
+            let strip=MTLRenderPipelineDescriptor()
+            strip.vertexFunction=vertex;strip.fragmentFunction=fragment
+            strip.colorAttachments[0].pixelFormat = .bgra8Unorm
+            stripPipeline=try? gpu.makeRenderPipelineState(descriptor:strip)
+        }else{stripPipeline=nil}
     }
     private static let shader="""
     #include <metal_stdlib>
@@ -8299,6 +8310,100 @@ private final class OMPMistMetalResources{
         return result*fade;
     }
     """
+    private static let stripShader="""
+
+    // One quad per cubic interval. Vertex processing evaluates the identical
+    // envelope at both endpoints; flat varyings carry them to the fragment.
+    // This removes the separate compute encoder and geometry-buffer dependency.
+    struct MistStripVertex {
+        float4 position [[position]];
+        float2 uv;
+        uint segment [[flat]];
+        float4 leftHeights [[flat]];
+        float4 rightHeights [[flat]];
+        float2 last [[flat]];
+    };
+    float mistStripHeight(constant float *levels,float4 parameters,uint i,uint layer){
+        const float pi=3.14159265358979323846f;
+        float x=float(i)/80.0f;
+        float p=x*63.0f;
+        uint left=min(uint(p),63u);
+        uint right=min(left+1u,63u);
+        float value=mix(levels[left],levels[right],p-float(left));
+        float weighted=value*0.48f+parameters.x*0.22f+parameters.y*0.30f;
+        float energy=min(1.0f,pow(max(0.0f,weighted),0.72f)*1.35f)*(0.48f+0.52f*sin(pi*x));
+        float k=float(layer);
+        float a=sin(pi*x*(3.2f+k*0.53f)+parameters.z*0.9f+k*1.37f);
+        float b=sin(pi*x*7.0f-parameters.z*0.55f+k*0.7f);
+        float motion=a*0.68f+b*0.32f;
+        float y=0.89f-energy*(0.54f+0.38f*motion)-k*0.025f;
+        return clamp(y,0.025f,0.94f);
+    }
+    vertex MistStripVertex mistStripVertex(uint id [[vertex_id]],
+        constant float *levels [[buffer(0)]],
+        constant float4 &parameters [[buffer(1)]]){
+        uint segment=id/6u;
+        uint corner=id%6u;
+        const uint xs[6]={0u,1u,0u,0u,1u,1u};
+        const uint ys[6]={0u,0u,1u,1u,0u,1u};
+        float2 uv=float2(float(segment+xs[corner])/80.0f,float(ys[corner]));
+        MistStripVertex v;
+        v.position=float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0);
+        v.uv=uv;v.segment=segment;
+        for(uint k=0u;k<4u;k++){
+            v.leftHeights[k]=mistStripHeight(levels,parameters,segment,k);
+            v.rightHeights[k]=mistStripHeight(levels,parameters,segment+1u,k);
+        }
+        v.last=float2(mistStripHeight(levels,parameters,segment,4u),mistStripHeight(levels,parameters,segment+1u,4u));
+        return v;
+    }
+
+    fragment float4 mistStripFragment(MistStripVertex in [[stage_in]],
+        constant float2 &size [[buffer(1)]]) {
+        float2 uv=clamp(in.uv,0.0,1.0);
+        float x=uv.x*80.0;
+        float fraction=clamp(x-float(in.segment),0.0,1.0);
+        // Match Canvas's cubic x controls (0,.5,.5,1) and y controls (a,a,b,b).
+        float t=fraction;
+        for(uint k=0;k<4;k++){
+            float bx=1.5*t-1.5*t*t+t*t*t;
+            float slope=1.5-3.0*t+3.0*t*t;
+            t=clamp(t-(bx-fraction)/slope,0.0,1.0);
+        }
+        float blend=t*t*(3.0-2.0*t);
+        const float4 colors[5]={
+            float4(0.22,0.39,1.0,0.33),
+            float4(0.19,0.81,1.0,0.46),
+            float4(0.36,0.81,0.68,0.52),
+            float4(0.19,0.81,1.0,0.34),
+            float4(0.22,0.39,1.0,0.23)
+        };
+        float4 result=float4(0.0);
+        for(int layer=4;layer>=0;layer--){
+            float a=layer==4 ? in.last.x:in.leftHeights[layer];
+            float b=layer==4 ? in.last.y:in.rightHeights[layer];
+            float y=mix(a,b,blend);
+            float dy=(b-a)*6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t);
+            float slope=dy*size.y/max(1.0,size.x);
+            float distance=(uv.y-y)*size.y*rsqrt(1.0+slope*slope);
+            float aa=max(0.001,0.5*fwidth(distance));
+            float fill=smoothstep(-aa,aa,distance);
+            float line=1.0-smoothstep(0.5-aa,0.5+aa,abs(distance));
+            float4 c=colors[layer];
+            result=mistOver(result,c.rgb,c.a*(1.0-uv.y)*fill);
+            result=mistOver(result,c.rgb,c.a*0.9*line);
+        }
+        // Same symmetric alpha stops as OMPSpectrumView.edgeMask(24).
+        // Apply to premultiplied RGBA after all five layers are composited.
+        // This removes a separate SwiftUI mask around both native Metal hosts.
+        float edge=min(uv.x,1.0-uv.x);
+        float fade=1.0;
+        if(edge<0.02) fade=mix(0.0,0.16,edge/0.02);
+        else if(edge<0.045) fade=mix(0.16,0.60,(edge-0.02)/0.025);
+        else if(edge<0.085) fade=mix(0.60,1.0,(edge-0.045)/0.04);
+        return result*fade;
+    }
+    """
 }
 
 @available(macOS 14.0,*)
@@ -8322,6 +8427,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
         private let geometryBuffer:MTLBuffer?
         // Main-run-loop renderer; reuse its upload storage across display ticks.
         private var uploadLevels=[Float](repeating:0,count:64)
+        private let useStripGeometry = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyGeometry")
         init(_ parent:OMPMistMetalView){
             resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
             geometryBuffer=parent.resources.device.makeBuffer(length:405*MemoryLayout<Float>.stride,options:.storageModePrivate)
@@ -8376,8 +8482,11 @@ private struct OMPMistMetalView:NSViewRepresentable{
                 }
             }
             let active=valid && sum/64.0>0.004
+            // The new pipeline preserves full drawable resolution and display
+            // cadence. Opt out independently for visual/performance comparison.
+            let strip = active && useStripGeometry ? resources.stripPipeline:nil
             var gpuGeometry=false
-            if active,let kernel=resources.geometryPipeline,let geometryBuffer,
+            if active,strip==nil,let kernel=resources.geometryPipeline,let geometryBuffer,
                let compute=command.makeComputeCommandEncoder(){
                 var parameters=SIMD4<Float>(mean/64,bass/12,Float(phase),0)
                 compute.setComputePipelineState(kernel)
@@ -8397,8 +8506,21 @@ private struct OMPMistMetalView:NSViewRepresentable{
             guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return false}
             if active{
                 var size=SIMD2<Float>(Float(size.width),Float(size.height))
-                encoder.setRenderPipelineState(resources.pipeline)
-                if gpuGeometry,let geometryBuffer{
+                if let strip{
+                    encoder.setRenderPipelineState(strip)
+                    var parameters=SIMD4<Float>(mean/64,bass/12,Float(phase),0)
+                    uploadLevels.withUnsafeBufferPointer{buffer in
+                        if let base=buffer.baseAddress{
+                            encoder.setVertexBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                        }
+                    }
+                    encoder.setVertexBytes(&parameters,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
+                }else{
+                    encoder.setRenderPipelineState(resources.pipeline)
+                }
+                if strip != nil{
+                    // Geometry is carried in the per-interval vertex varyings.
+                }else if gpuGeometry,let geometryBuffer{
                     encoder.setFragmentBuffer(geometryBuffer,offset:0,index:0)
                 }else{
                     // Retain the known CPU geometry path if compute is unavailable.
@@ -8416,7 +8538,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
                     }
                 }
                 encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
-                encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+                encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:strip == nil ? 3:480)
             }
             encoder.endEncoding()
             if !direct{command.present(drawable)}
