@@ -36,6 +36,9 @@ actor OMPSpectrumReader{
     private var cachedStart:AVAudioFramePosition = -1
     private var cachedFileLength:AVAudioFramePosition = 0
     private static let readAheadFrames:AVAudioFrameCount = 16384
+    // Keep the random-access decoder path available for A/B and codecs
+    // that need it. Normal sequential reads need not seek on every refill.
+    private let legacyPCMRefill=UserDefaults.standard.bool(forKey:"media.spectrumLegacyPCMRefill")
     private var coefficientRate:Double=0
     private var coefficientGroups:[SIMD4<Double>]=[]
     // Exact arbitrary-frequency DFT basis, cached once per sample rate.
@@ -86,10 +89,32 @@ actor OMPSpectrumReader{
         // Reuse contiguous decoded PCM for neighboring spectrum frames. Seeks outside
         // this bounded block refill it; analysis window and display cadence are unchanged.
         if cachedStart<0 || position<cachedStart || position+needed>cachedStart+AVAudioFramePosition(buffer.frameLength){
+            let priorEnd=cachedStart+AVAudioFramePosition(buffer.frameLength)
+            let capacity=AVAudioFramePosition(Self.readAheadFrames)
+            // If the requested window lies in the next sequential block,
+            // preserve decoder continuity (especially for compressed audio).
+            // Backward seeks, overlapping tails and distant jumps still
+            // use the original random-access refill.
+            let sequential = !legacyPCMRefill && cachedStart>=0 &&
+                position>=priorEnd && position+needed<=priorEnd+capacity &&
+                file.framePosition==priorEnd
             cachedStart = -1;cachedMonoValid=false
-            file.framePosition=position
-            do{try file.read(into:buffer,frameCount:Self.readAheadFrames)}catch{return zero}
-            cachedStart=position
+            var start=sequential ? priorEnd:position
+            do{
+                if !sequential{file.framePosition=position}
+                try file.read(into:buffer,frameCount:Self.readAheadFrames)
+                // A short read must not truncate a window that would have
+                // been fully available through the original seek path.
+                if sequential && position+needed>start+AVAudioFramePosition(buffer.frameLength){
+                    start=position;file.framePosition=position
+                    try file.read(into:buffer,frameCount:Self.readAheadFrames)
+                }
+            }catch{
+                guard sequential else{return zero}
+                start=position;file.framePosition=position
+                do{try file.read(into:buffer,frameCount:Self.readAheadFrames)}catch{return zero}
+            }
+            cachedStart=start
         }
         guard let pcm=buffer.floatChannelData,buffer.frameLength>0 else{return zero}
         let offset=Int(position-cachedStart)
