@@ -12830,7 +12830,8 @@ struct PlayerView: View {
                 icon("gearshape","Settings"){showMetadata=true}
             }
             icon("sidebar.left","Toggle library"){sidebar.toggle()}
-        }.padding(.horizontal,12).ompLayoutProbe("headerContent").frame(maxWidth:.infinity,maxHeight:.infinity).background(panel.opacity(musicBackdropActive ? 0.30:1))
+        }.padding(.horizontal,12).ompLayoutProbe("headerContent").frame(maxWidth:.infinity,maxHeight:.infinity)
+        // The native titlebar and header share the full-window backdrop. Do not add a separate tint strip here.
     }
     @MainActor private func restoreStartupContent() async {
             guard ProcessInfo.processInfo.environment["CI"] != "true" else{return}
@@ -12877,6 +12878,7 @@ struct PlayerView: View {
         window.styleMask.insert(.fullSizeContentView)
         window.titlebarAppearsTransparent=true
         window.titlebarSeparatorStyle = .none
+        window.backgroundColor=NSColor(dark)
     }
     private var playerLayout: AnyView {
         let canvas = AnyView(GeometryReader { viewport in
@@ -13032,13 +13034,17 @@ struct PlayerView: View {
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 if pipActive{pipController.close()}
                 if musicFullscreen{wakeMusicControls()}
+                configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window)
             }
         }
         )
         return AnyView(closingEvents
         .frame(minWidth:820,minHeight:540)
-        .background(dark).preferredColorScheme(themeScheme)
+        .background{dark.ignoresSafeArea()}.preferredColorScheme(themeScheme)
+        // Suppress SwiftUI's own toolbar material while preserving native title and window buttons.
+        .toolbarBackground(.hidden,for:.windowToolbar)
+        .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
             if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
