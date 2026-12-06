@@ -6563,6 +6563,50 @@ private struct OMPActiveLyricReader<Content:View>:View{
             .onChange(of:lines){_ in update(EnrichmentTools.activeLine(lines,clock.elapsed+offset))}
     }
 }
+// Keep the eager, stable lyric geometry but isolate each row's view graph.
+// Only the old/new active rows need a new label on an ordinary lyric tick.
+private struct OMPTimedLyricRow:View,Equatable{
+    let songID:String
+    let index:Int
+    let text:String
+    let typography:OMPLyricTypography
+    let selected:Bool
+    let canSeek:Bool
+    let reduceMotion:Bool
+    let blurEnabled:Bool
+    let viewportHeight:CGFloat
+    let helpText:String
+    let seek:(Int)->Void
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.songID==rhs.songID && lhs.index==rhs.index && lhs.text==rhs.text &&
+        lhs.typography==rhs.typography && lhs.selected==rhs.selected &&
+        lhs.canSeek==rhs.canSeek && lhs.reduceMotion==rhs.reduceMotion &&
+        lhs.blurEnabled==rhs.blurEnabled && lhs.viewportHeight==rhs.viewportHeight &&
+        lhs.helpText==rhs.helpText
+    }
+    private var label:some View{
+        let verticalPadding:CGFloat=5+CGFloat(typography.spacing)*2/3
+        let opacity:Double=selected ? 1:0.48
+        return Text(text)
+            .font(typography.font)
+            .multilineTextAlignment(typography.textAlignment)
+            .lineSpacing(CGFloat(typography.spacing))
+            .fixedSize(horizontal:false,vertical:true)
+            .padding(.horizontal,10)
+            .padding(.vertical,verticalPadding)
+            .frame(maxWidth:.infinity,alignment:typography.alignment)
+            .foregroundStyle(Color.primary)
+            .opacity(opacity)
+            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:selected)
+            .contentShape(Rectangle())
+    }
+    var body:some View{
+        Button{seek(index)}label:{label}
+            .buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
+            .help(helpText)
+            .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
+    }
+}
 private struct OMPTimedLyricsView: View, Equatable {
     let typography:OMPLyricTypography
     let songID:String
@@ -6579,31 +6623,13 @@ private struct OMPTimedLyricsView: View, Equatable {
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
     }
-    // Keep each row's generic view expression small for standalone CLT Swift.
-    private func lyricLabel(_ index:Int,selected:Bool)->some View{
-        let verticalPadding:CGFloat=5+CGFloat(typography.spacing)*2/3
-        let opacity:Double=selected ? 1:0.48
-        let label=Text(lines[index].text)
-            .font(typography.font)
-            .multilineTextAlignment(typography.textAlignment)
-            .lineSpacing(CGFloat(typography.spacing))
-        return label.fixedSize(horizontal:false,vertical:true)
-            .padding(.horizontal,10)
-            .padding(.vertical,verticalPadding)
-            .frame(maxWidth:.infinity,alignment:typography.alignment)
-            .foregroundStyle(Color.primary)
-            .opacity(opacity)
-            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:selected)
-            .contentShape(Rectangle())
-    }
     private func lyricRow(_ index:Int,viewportHeight:CGFloat)->some View{
         let selected=active==index
         let blurEnabled=canSeek && !reduceMotion && !selected && !typographySettling
-        let button=Button{seek(index)}label:{lyricLabel(index,selected:selected)}
-            .buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
-        return button.id(index)
-            .help(I18n.text("Seek to lyric"))
-            .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
+        return OMPTimedLyricRow(songID:songID,index:index,text:lines[index].text,
+            typography:typography,selected:selected,canSeek:canSeek,reduceMotion:reduceMotion,
+            blurEnabled:blurEnabled,viewportHeight:viewportHeight,helpText:I18n.text("Seek to lyric"),seek:seek)
+            .equatable().id(index)
     }
     var body:some View {
         GeometryReader{geo in
