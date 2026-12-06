@@ -158,8 +158,8 @@ Thư viện, gợi ý cục bộ và thiết lập lưu trên máy. Nếu bật/
 
 [Changelog](CHANGELOG.md) · [Quy trình phát triển](DEVELOPMENT.md) · [Thư viện bên thứ ba](open-media-player/THIRD_PARTY.md) · [Kiểm thử CI](https://github.com/trisanghy/open-media-player/actions) · [Góp ý](https://github.com/trisanghy/open-media-player/issues).
 
-Mã nguồn công khai; điều kiện giấy phép dự án và phân phối thành phần bên thứ ba cần được xác minh trước khi phát hành gói chính thức. Kiểm tra build Mac/Windows, playback, UI, bản dịch và checksum trước khi quảng bá Stable. Không đồng nhất kiểm thử tự động với kiểm thử mọi thiết bị.
+Kiểm tra build Mac/Windows, playback, UI, bản dịch và checksum trước khi công bố Stable.
 
 ## Giấy phép mã nguồn mở
 
-Mã nguồn do chủ dự án có quyền cấp phép: [GPL-3.0-or-later](LICENSE). Các thư viện bên thứ ba giữ nguyên giấy phép riêng; xem [bảng kê phiên bản, bản quyền và giấy phép](open-media-player/THIRD_PARTY.md). Bản build mới được cấu hình đóng gói toàn văn GPL/LGPL và giấy phép NAudio. Hồ sơ kiểm toán đầy đủ cho binary đang được hoàn thiện; không đồng nghĩa đã đủ điều kiện Stable.
+Mã nguồn dự án: [GPL-3.0-or-later](LICENSE). Giấy phép và bản quyền thư viện bên thứ ba: [Thông báo chung](open-media-player/THIRD_PARTY.md).
