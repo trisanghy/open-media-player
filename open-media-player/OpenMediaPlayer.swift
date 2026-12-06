@@ -6916,20 +6916,21 @@ private struct OMPTimedLyricsView: View, Equatable {
     let canSeek:Bool
     let hideScroller:Bool
     let accent:Color
+    let language:String
     let seek:(Int)->Void
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     @OMPState private var typographySettling=false
     static func ==(lhs:Self,rhs:Self)->Bool {
-        lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
+        lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography && lhs.language==rhs.language
     }
-    private func lyricRow(_ index:Int,viewportHeight:CGFloat)->some View{
+    private func lyricRow(_ index:Int,viewportHeight:CGFloat,helpText:String)->some View{
         let selected=active==index
         let blurEnabled=canSeek && !reduceMotion && !selected && !typographySettling
         return OMPTimedLyricRow(songID:songID,index:index,text:lines[index].text,
             typography:typography,selected:selected,canSeek:canSeek,reduceMotion:reduceMotion,
-            blurEnabled:blurEnabled,viewportHeight:viewportHeight,helpText:I18n.text("Seek to lyric"),seek:seek)
+            blurEnabled:blurEnabled,viewportHeight:viewportHeight,helpText:helpText,seek:seek)
             .equatable().id(index)
     }
     var body:some View {
@@ -6938,9 +6939,10 @@ private struct OMPTimedLyricsView: View, Equatable {
                 ScrollView(.vertical,showsIndicators:!hideScroller){
                     // Lyrics are a short document; stable eager layout avoids
                     // estimated lazy row heights jumping while scrollTo animates.
+                    let helpText=I18n.text("Seek to lyric")
                     VStack(alignment:.leading,spacing:3){
                         ForEach(lines.indices,id:\.self){i in
-                            lyricRow(i,viewportHeight:geo.size.height)
+                            lyricRow(i,viewportHeight:geo.size.height,helpText:helpText)
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
@@ -7151,6 +7153,43 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
             }
     }
 }
+// Isolate the resolved lyric document from unrelated PlayerState updates.
+// Only explicit document inputs or its own playback-clock subscription
+// should rebuild the timed lyric reader; keep empty-state actions live.
+private struct OMPResolvedLyricsContent:View,Equatable{
+    let clock:OMPPlaybackClock
+    let songID:String?
+    let lines:[TimedLyric]
+    let plainLyrics:String
+    let offset:Double
+    let typography:OMPLyricTypography
+    let canSeek:Bool
+    let fullscreen:Bool
+    let accent:Color
+    let language:String
+    let seek:(Int)->Void
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.clock === rhs.clock && lhs.songID==rhs.songID &&
+        lhs.lines==rhs.lines && lhs.plainLyrics==rhs.plainLyrics &&
+        lhs.offset==rhs.offset && lhs.typography==rhs.typography &&
+        lhs.canSeek==rhs.canSeek && lhs.fullscreen==rhs.fullscreen &&
+        lhs.accent==rhs.accent && lhs.language==rhs.language
+    }
+    var body:some View{
+        if !lines.isEmpty{
+            OMPActiveLyricReader(clock:clock,lines:lines,offset:offset){active in
+                OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,language:language,seek:canSeek ? seek:{_ in}).equatable()
+            }.id(songID)
+        }else{
+            ScrollView(.vertical,showsIndicators:!fullscreen){
+                Text(plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
+                    .multilineTextAlignment(typography.textAlignment).fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:typography.alignment).foregroundStyle(.secondary)
+                    .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!fullscreen)
+            }.modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
+        }
+    }
+}
 private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     let clock:OMPPlaybackClock
     let songID:String?
@@ -7188,17 +7227,10 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     }
     private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
-            if !lines.isEmpty{
-                OMPActiveLyricReader(clock:clock,lines:lines,offset:lyricOffset+timeOffset){active in
-                    OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? seek:{_ in}).equatable()
-                }.id(songID)
-            }else if !plainLyrics.isEmpty{
-                ScrollView(.vertical,showsIndicators:!fullscreen){
-                    Text(plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
-                        .multilineTextAlignment(typography.textAlignment).fixedSize(horizontal:false,vertical:true)
-                        .frame(maxWidth:.infinity,alignment:typography.alignment).foregroundStyle(.secondary)
-                        .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!fullscreen)
-                }.modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
+            if !lines.isEmpty || !plainLyrics.isEmpty{
+                OMPResolvedLyricsContent(clock:clock,songID:songID,lines:lines,plainLyrics:plainLyrics,
+                    offset:lyricOffset+timeOffset,typography:typography,canSeek:canSeek,fullscreen:fullscreen,
+                    accent:accent,language:I18n.language,seek:seek).equatable()
             }else if loadingSongInfo{
                 Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
             }else{empty()}
