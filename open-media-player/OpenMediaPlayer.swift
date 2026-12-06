@@ -1604,17 +1604,82 @@ private struct OMPTransportClockSlider:View{
             .tint(accent).disabled(!canSeek)
     }
 }
+// Native windowed music slider: keep fractional clock updates inside
+// AppKit instead of scheduling a SwiftUI graph transaction every tick.
+// The original SwiftUI Slider remains available for A/B comparison.
+private struct OMPNativeMusicClockSlider:NSViewRepresentable{
+    let clock:OMPPlaybackClock
+    let duration:Double
+    let canSeek:Bool
+    let accent:Color
+    let seek:(Double)->Void
+    @Environment(\.isEnabled) private var enabled
+    final class Coordinator:NSObject{
+        weak var slider:NSSlider?
+        weak var clock:OMPPlaybackClock?
+        var subscription:AnyCancellable?
+        var seek:((Double)->Void)?
+        func bind(_ clock:OMPPlaybackClock){
+            if self.clock === clock{return}
+            subscription?.cancel()
+            self.clock=clock
+            subscription=clock.$elapsed.sink{[weak self] elapsed in
+                self?.display(elapsed)
+            }
+        }
+        func display(_ elapsed:Double){
+            guard let slider else{return}
+            let value=max(slider.minValue,min(slider.maxValue,elapsed.isFinite ? elapsed:0))
+            if slider.doubleValue != value{slider.doubleValue=value}
+        }
+        @objc func changed(_ sender:NSSlider){
+            guard sender.isEnabled else{return}
+            seek?(sender.doubleValue)
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->NSSlider{
+        let slider=NSSlider(value:0,minValue:0,maxValue:1,target:context.coordinator,action:#selector(Coordinator.changed(_:)))
+        slider.isContinuous=true
+        slider.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        slider.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        context.coordinator.slider=slider
+        return slider
+    }
+    func updateNSView(_ slider:NSSlider,context:Context){
+        let c=context.coordinator
+        c.seek=seek
+        let maximum=max(1,duration.isFinite ? duration:1)
+        if slider.maxValue != maximum{slider.maxValue=maximum}
+        let active=canSeek && enabled
+        if slider.isEnabled != active{slider.isEnabled=active}
+        let tint=NSColor(accent)
+        if slider.trackFillColor != tint{slider.trackFillColor=tint}
+        c.bind(clock);c.display(clock.elapsed)
+    }
+    static func dismantleNSView(_ slider:NSSlider,coordinator:Coordinator){
+        coordinator.subscription?.cancel();coordinator.subscription=nil
+        coordinator.clock=nil;coordinator.seek=nil;coordinator.slider=nil
+        slider.target=nil;slider.action=nil
+    }
+}
 private struct OMPTransportTimeline:View{
     let clock:OMPPlaybackClock
     let duration:Double
     let canSeek:Bool
     let accent:Color
     let spacing:CGFloat
+    var nativeSlider=false
     let seek:(Double)->Void
     var body:some View{
         HStack(spacing:spacing){
             OMPTransportClockLabel(clock:clock,duration:duration)
-            OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
+            if nativeSlider{
+                OMPNativeMusicClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
+                    .frame(maxWidth:.infinity)
+            }else{
+                OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
+            }
             OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
         }
     }
@@ -1627,13 +1692,15 @@ private struct OMPWindowedTransportTimeline:View,Equatable{
     let duration:Double
     let canSeek:Bool
     let accent:Color
+    let music:Bool
+    private static let legacySlider=UserDefaults.standard.bool(forKey:"media.transport.legacyMusicSlider")
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.state === rhs.state && lhs.duration==rhs.duration &&
-        lhs.canSeek==rhs.canSeek && lhs.accent==rhs.accent
+        lhs.canSeek==rhs.canSeek && lhs.accent==rhs.accent && lhs.music==rhs.music
     }
     var body:some View{
         OMPTransportTimeline(clock:state.playbackClock,duration:duration,
-            canSeek:canSeek,accent:accent,spacing:6,seek:state.seek)
+            canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music && !Self.legacySlider,seek:state.seek)
     }
 }
 // Countdown ticks are independent of the player graph, just like playback time.
@@ -12958,7 +13025,7 @@ struct PlayerView: View {
                             Text(photoPositionLabel).monospacedDigit()
                         }.frame(height:20)
                     }else{
-                        OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent).equatable()
+                        OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent,music:state.current?.kind == .music).equatable()
                     }
                 }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
             }.frame(maxWidth:.infinity)
