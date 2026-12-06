@@ -3630,17 +3630,26 @@ final class PlayerState: ObservableObject {
         artRevisions[item.id,default:0]+=1
         if current?.id==item.id,cover==nil{cover=image;musicArtworkPending=false}
     }
+    // Return only a Bool across actors. Bulk cache probes must not decode
+    // artwork on the presentation actor; preserve the exact load test.
+    private static func probeLibraryArtwork(_ id:String) async -> Bool{
+        await Task.detached(priority:.utility){
+            autoreleasepool{OMPSongArt.load(id) != nil}
+        }.value
+    }
     func scheduleLibraryMetadata(){
         guard localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,ProcessInfo.processInfo.environment["CI"] != "true" else{return}
         nextLibraryMetadataCheck=Date().addingTimeInterval(60)
         let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
         guard !candidates.isEmpty else{return}
-        libraryMetadataTask=Task { @MainActor [weak self] in
+        libraryMetadataTask=Task(priority:.utility) { @MainActor [weak self] in
             guard let self else{return}
             defer{self.libraryMetadataTask=nil}
             for item in candidates {
                 guard await OMPScrollActivity.idle(),!Task.isCancelled,self.onlineMetadata else{return}
-                if OMPSongArt.load(item.id) != nil && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {continue}
+                var hasArtwork=await Self.probeLibraryArtwork(item.id)
+                guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
+                if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {continue}
                 let asset=AVURLAsset(url:item.url)
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
                 var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
@@ -3649,17 +3658,20 @@ final class PlayerState: ObservableObject {
                     if tag.commonKey == .commonKeyTitle,let value=try? await tag.load(.stringValue),!value.isEmpty{title=value}
                     if tag.commonKey == .commonKeyArtist{artist=(try? await tag.load(.stringValue)) ?? ""}
                     if tag.commonKey == .commonKeyAlbumName{album=(try? await tag.load(.stringValue)) ?? ""}
-                    if tag.commonKey == .commonKeyArtwork,let data=try? await tag.load(.dataValue){embedded=NSImage(data:data)}
+                    if !hasArtwork,tag.commonKey == .commonKeyArtwork,let data=try? await tag.load(.dataValue){embedded=NSImage(data:data)}
                 }
                 guard !Task.isCancelled,self.onlineMetadata else{return}
                 title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist)
                 if let saved=self.savedSong(item.id),saved.count==2{title=saved[0];artist=saved[1]}
                 let duration=(try? await asset.load(.duration))?.seconds ?? 0
-                if OMPSongArt.load(item.id)==nil {
+                guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
+                if !hasArtwork {
                     if let embedded{self.rememberArtwork(embedded,item)}
                     else if let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first,let image=NSImage(contentsOf:side){self.rememberArtwork(image,item)}
                     else if let art=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtwork(art,item)}}
+                    hasArtwork=await Self.probeLibraryArtwork(item.id)
                 }
+                guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
                 if self.metadataOverrides[item.id]==nil,self.resolvedSongs[item.id]==nil {
                     if let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
                        let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),!Task.isCancelled,self.onlineMetadata{
@@ -3676,11 +3688,12 @@ final class PlayerState: ObservableObject {
                         self.storeAutomaticLyrics(result,item:item,timed:true)
                     }else if !result.plain.isEmpty{self.storeAutomaticLyrics(result,item:item,timed:false)}
                 }
-                if OMPSongArt.load(item.id)==nil,!Task.isCancelled,self.onlineMetadata{
+                if !hasArtwork,!Task.isCancelled,self.onlineMetadata{
                     if let embedded{self.rememberArtwork(embedded,item)}
                     else if let art=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtwork(art,item)}}
+                    hasArtwork=await Self.probeLibraryArtwork(item.id)
                 }
-                if OMPSongArt.load(item.id)==nil,!Task.isCancelled,self.onlineMetadata,let image=await OMPCoverLookup.artistFallback(artist),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtistArtwork(image,item)}}
+                if !hasArtwork,!Task.isCancelled,self.localPresentationVisible,self.onlineMetadata,let image=await OMPCoverLookup.artistFallback(artist),!Task.isCancelled,self.onlineMetadata{if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberArtistArtwork(image,item)}}
                 guard !Task.isCancelled else{return}
                 self.metadataAttempts[item.id]=Date()
                 try? await Task.sleep(nanoseconds:1_500_000_000)
