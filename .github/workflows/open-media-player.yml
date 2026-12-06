@@ -47,6 +47,17 @@ jobs:
       - name: Build native ARM64 preview (no release)
         id: native_build
         run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
+      - name: Collect macOS binary license evidence
+        run: |
+          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
+          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/VLCKit-3.7.3-COPYING.txt"
+          python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-license-mac"
+      - name: Upload macOS license evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMP-license-evidence-mac-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-license-mac/
+          if-no-files-found: error
       - name: Create and verify full macOS DMG
         id: dmg
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -209,6 +220,20 @@ jobs:
           msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /restore /t:Publish /p:Configuration=Release /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
+      - name: Collect Windows binary and NuGet license evidence
+        shell: pwsh
+        run: |
+          foreach ($file in @("OpenMediaPlayer-GPL-3.0.txt","LibVLCSharp-3.9.3-LICENSE.txt","TagLibSharp-2.3.0-COPYING.txt","NAudio-2.2.1.txt")) {
+            if (!(Test-Path "$env:RUNNER_TEMP/omp-win/licenses/$file")) { throw "Missing packaged license: $file" }
+          }
+          python open-media-player/collect-license-evidence.py --publish "$env:RUNNER_TEMP/omp-win" --assets open-media-player/windows/obj/project.assets.json --output "$env:RUNNER_TEMP/omp-license-win"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows license evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMP-license-evidence-win-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-license-win/
+          if-no-files-found: error
       - name: Run Windows library regression tests
         shell: pwsh
         run: |
