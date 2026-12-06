@@ -710,12 +710,25 @@ private struct OMPMistMetalView:NSViewRepresentable{
         private var appliedRate=0
         private let inFlight=DispatchSemaphore(value:2)
         private let geometryBuffer:MTLBuffer?
+        // Independent shared uniform slots. Each GPU completion releases only
+        // its own slot; callback ordering cannot cause premature reuse.
+        private final class UniformSlot{
+            let buffer:MTLBuffer
+            let available=DispatchSemaphore(value:1)
+            init(_ buffer:MTLBuffer){self.buffer=buffer}
+        }
+        private let uniformSlots:[UniformSlot]
+        private let useSharedUniforms = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyUniforms")
         // Main-run-loop renderer; reuse its upload storage across display ticks.
         private var uploadLevels=[Float](repeating:0,count:64)
         private let useStripGeometry = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyGeometry")
         init(_ parent:OMPMistMetalView){
             resources=parent.resources;store=parent.store;requestedRate=parent.refreshRate
             geometryBuffer=parent.resources.device.makeBuffer(length:405*MemoryLayout<Float>.stride,options:.storageModePrivate)
+            // 256-byte-aligned offsets support Metal constant-buffer bindings.
+            uniformSlots=(0..<2).compactMap{_ in
+                parent.resources.device.makeBuffer(length:768,options:.storageModeShared).map{UniformSlot($0)}
+            }
         }
         @objc func tick(_ sender:CADisplayLink){
             guard let host,let window=host.window,!NSApp.isHidden,!window.isMiniaturized,
@@ -744,7 +757,8 @@ private struct OMPMistMetalView:NSViewRepresentable{
             guard size.width>0,size.height>0 else{return false}
             guard inFlight.wait(timeout:.now()) == .success else{return false}
             var committed=false
-            defer{if !committed{inFlight.signal()}}
+            var uniformSlot:UniformSlot?
+            defer{if !committed{uniformSlot?.available.signal();inFlight.signal()}}
             guard let (pass,drawable)=acquire(),let command=resources.queue.makeCommandBuffer() else{return false}
             let now=Date().timeIntervalSinceReferenceDate
             let frames=store.frames
@@ -770,6 +784,23 @@ private struct OMPMistMetalView:NSViewRepresentable{
             // The new pipeline preserves full drawable resolution and display
             // cadence. Opt out independently for visual/performance comparison.
             let strip = active && useStripGeometry ? resources.stripPipeline:nil
+            if strip != nil,useSharedUniforms{
+                for candidate in uniformSlots{
+                    if candidate.available.wait(timeout:.now()) == .success{
+                        uniformSlot=candidate;break
+                    }
+                }
+                if let slot=uniformSlot{
+                    let destination=slot.buffer.contents()
+                    uploadLevels.withUnsafeBufferPointer{buffer in
+                        if let base=buffer.baseAddress{
+                            destination.copyMemory(from:UnsafeRawPointer(base),byteCount:64*MemoryLayout<Float>.stride)
+                        }
+                    }
+                    destination.advanced(by:256).storeBytes(of:SIMD4<Float>(mean/64,bass/12,Float(phase),0),as:SIMD4<Float>.self)
+                    destination.advanced(by:512).storeBytes(of:SIMD2<Float>(Float(size.width),Float(size.height)),as:SIMD2<Float>.self)
+                }
+            }
             var gpuGeometry=false
             if active,strip==nil,let kernel=resources.geometryPipeline,let geometryBuffer,
                let compute=command.makeComputeCommandEncoder(){
@@ -793,13 +824,18 @@ private struct OMPMistMetalView:NSViewRepresentable{
                 var size=SIMD2<Float>(Float(size.width),Float(size.height))
                 if let strip{
                     encoder.setRenderPipelineState(strip)
-                    var parameters=SIMD4<Float>(mean/64,bass/12,Float(phase),0)
-                    uploadLevels.withUnsafeBufferPointer{buffer in
-                        if let base=buffer.baseAddress{
-                            encoder.setVertexBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                    if let slot=uniformSlot{
+                        encoder.setVertexBuffer(slot.buffer,offset:0,index:0)
+                        encoder.setVertexBuffer(slot.buffer,offset:256,index:1)
+                    }else{
+                        var parameters=SIMD4<Float>(mean/64,bass/12,Float(phase),0)
+                        uploadLevels.withUnsafeBufferPointer{buffer in
+                            if let base=buffer.baseAddress{
+                                encoder.setVertexBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                            }
                         }
+                        encoder.setVertexBytes(&parameters,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
                     }
-                    encoder.setVertexBytes(&parameters,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
                 }else{
                     encoder.setRenderPipelineState(resources.pipeline)
                 }
@@ -822,7 +858,11 @@ private struct OMPMistMetalView:NSViewRepresentable{
                         }
                     }
                 }
-                encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
+                if let slot=uniformSlot{
+                    encoder.setFragmentBuffer(slot.buffer,offset:512,index:1)
+                }else{
+                    encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
+                }
                 if strip != nil{
                     encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:80)
                 }else{
@@ -832,7 +872,8 @@ private struct OMPMistMetalView:NSViewRepresentable{
             encoder.endEncoding()
             if !direct{command.present(drawable)}
             let semaphore=inFlight
-            command.addCompletedHandler{_ in semaphore.signal()}
+            let completedSlot=uniformSlot?.available
+            command.addCompletedHandler{_ in completedSlot?.signal();semaphore.signal()}
             committed=true;command.commit()
             // CAMetalDisplayLink supplies the drawable before the callback.
             // Commit rendering before requesting its presentation.
