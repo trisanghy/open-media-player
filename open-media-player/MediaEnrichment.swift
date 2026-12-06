@@ -216,7 +216,19 @@ enum EnrichmentTools {
         return folded.replacingOccurrences(of:#"[^\p{L}\p{N}]+"#,with:" ",options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
     }
+    // Cache only pure filename normalization. User overrides and online
+    // metadata remain authoritative in PlayerState and are never cached here.
+    private static let songTitleCache:NSCache<NSString,NSString>={
+        let cache=NSCache<NSString,NSString>();cache.countLimit=8192;cache.totalCostLimit=4*1024*1024;return cache
+    }()
     static func songTitle(_ value:String)->String {
+        let key=value as NSString
+        if let cached=songTitleCache.object(forKey:key){return cached as String}
+        let title=normalizedSongTitle(value)
+        songTitleCache.setObject(title as NSString,forKey:key,cost:(value.utf8.count+title.utf8.count)*2+128)
+        return title
+    }
+    private static func normalizedSongTitle(_ value:String)->String {
         var s=repairMetadata(value).replacingOccurrences(of:#"(?i)\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|alac|ape)$"#,with:"",options:.regularExpression)
         s=s.replacingOccurrences(of:"_",with:" ").replacingOccurrences(of:".",with:" ")
         s=s.replacingOccurrences(of:#"^\s*\d{1,3}\s*[-._ ]+\s*"#,with:"",options:.regularExpression)
