@@ -628,14 +628,62 @@ private enum OMPSongArt {
         let name=filename(id)
         return NSImage(contentsOf:manualFile(named:name)) ?? NSImage(contentsOf:cachedFile(named:name))
     }
+    // Cache only a successful validation, not the NSImage itself or a miss.
+    // The fingerprint includes filesystem identity so atomic replacements
+    // invalidate the result even when size and modification time match.
+    private struct ArtworkFingerprint:Equatable{
+        let device:UInt64
+        let inode:UInt64
+        let size:UInt64
+        let modified:Date
+        let created:Date
+        init?(_ attributes:[FileAttributeKey:Any]){
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let device=attributes[.systemNumber] as? NSNumber,
+                  let inode=attributes[.systemFileNumber] as? NSNumber,
+                  let size=attributes[.size] as? NSNumber,
+                  let modified=attributes[.modificationDate] as? Date,
+                  let created=attributes[.creationDate] as? Date else{return nil}
+            self.device=device.uint64Value;self.inode=inode.uint64Value
+            self.size=size.uint64Value;self.modified=modified;self.created=created
+        }
+    }
+    private final class ArtworkValidation{
+        let fingerprint:ArtworkFingerprint
+        init(_ fingerprint:ArtworkFingerprint){self.fingerprint=fingerprint}
+    }
+    private static let artworkValidations:NSCache<NSURL,ArtworkValidation>={
+        let cache=NSCache<NSURL,ArtworkValidation>()
+        cache.countLimit=512
+        return cache
+    }()
+    private static let legacyArtworkProbe=UserDefaults.standard.bool(forKey:"media.artwork.legacyValidation")
     static func hasLoadableArtwork(_ id:String)->Bool{
         let name=filename(id)
         let manager=FileManager.default
-        // Missing exact covers are common during bulk enrichment. Skip
-        // AppKit image construction for absent paths; still validate present
-        // files with the original NSImage initializer, in the same order.
+        // Preserve manual-before-cached ordering and the same NSImage
+        // validation on first access, changed files, and unstatable paths.
         for url in [manualFile(named:name),cachedFile(named:name)]{
-            if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
+            if legacyArtworkProbe{
+                if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
+                continue
+            }
+            let key=url as NSURL
+            guard let attributes=try? manager.attributesOfItem(atPath:url.path),
+                  let fingerprint=ArtworkFingerprint(attributes) else{
+                artworkValidations.removeObject(forKey:key)
+                if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
+                continue
+            }
+            if artworkValidations.object(forKey:key)?.fingerprint==fingerprint{return true}
+            artworkValidations.removeObject(forKey:key)
+            guard NSImage(contentsOf:url) != nil else{continue}
+            // Do not cache a validation if the file was replaced during it.
+            if let after=try? manager.attributesOfItem(atPath:url.path),
+               ArtworkFingerprint(after)==fingerprint{
+                artworkValidations.setObject(ArtworkValidation(fingerprint),forKey:key)
+            }
+            return true
         }
         return false
     }
@@ -3971,7 +4019,8 @@ final class PlayerState: ObservableObject {
     func scheduleLibraryMetadata(){
         guard localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,!OMPLaunchFlags.ci else{return}
         nextLibraryMetadataCheck=Date().addingTimeInterval(60)
-        let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{Date().timeIntervalSince($0)>3600} ?? true)}
+        let checkTime=Date()
+        let candidates=library.filter{item in item.kind == .music && item.url.isFileURL && (metadataAttempts[item.id].map{checkTime.timeIntervalSince($0)>3600} ?? true)}
         guard !candidates.isEmpty else{return}
         libraryMetadataTask=Task(priority:.utility) { @MainActor [weak self] in
             guard let self else{return}
