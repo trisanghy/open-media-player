@@ -26,6 +26,23 @@ jobs:
         with:
           ref: abddbed0d0c419b3181120d59e30f250571e601c
           path: source
+      - name: Preflight actual Apple toolchain before compiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf 'int main(void) { return 0; }\n' > "$work/test.c"
+          xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 "$work/test.c" -o "$work/test"
+          lipo "$work/test" -verify_arch arm64 x86_64
+          lipo "$work/test" -thin x86_64 -output "$work/intel"
+          test "$(lipo -archs "$work/intel")" = x86_64
+          codesign --force --sign - "$work/test"
+          codesign --verify --strict --all-architectures "$work/test"
+          "$work/test"
+          bash -n tools/open-media-player/build.sh
+          bash -n tools/open-media-player/package-dmg.sh
+          bash -n tools/installers/install-v0.10.2-mac.sh
       - name: Build both native slices from the published source
         shell: bash
         run: |
@@ -57,7 +74,7 @@ jobs:
           GITHUB_SHA="$OMP_RELEASE_SHA" OMP_BUILD_ARCH=universal OMP_SKIP_DMG=1 bash source/open-media-player/build.sh
           app="source/open-media-player/dist/Open Media Player.app"
           for bin in "$app/Contents/MacOS/OpenMediaPlayer" "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"; do
-            lipo -verify_arch arm64 x86_64 "$bin"
+            lipo "$bin" -verify_arch arm64 x86_64
             lipo -info "$bin"
           done
           codesign --verify --deep --strict --all-architectures "$app"
@@ -105,8 +122,8 @@ jobs:
           trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
           ditto "$mount/Open Media Player.app" "open-media-player/dist/Open Media Player.app"
           app="open-media-player/dist/Open Media Player.app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/OpenMediaPlayer"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"
+          lipo "$app/Contents/MacOS/OpenMediaPlayer" -verify_arch arm64 x86_64
+          lipo "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --all-architectures "$app"
       - name: Test the exact Universal binary on Intel
         run: |
@@ -190,8 +207,6 @@ jobs:
               lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
           pathlib.Path("upload/SHA256SUMS.txt").write_text("\n".join(lines)+"\n")
           PY
-          gh release upload v0.10.2 "upload/$OMP_UNIVERSAL" "upload/$OMP_INTEL" upload/OMP-0.10.2-universal-evidence.zip upload/OMP-0.10.2-intel-evidence.zip --clobber
-          gh release upload v0.10.2 upload/SHA256SUMS.txt --clobber
           gh release view v0.10.2 --json body --jq .body > old-notes.md
           python3 - <<'PY'
           from pathlib import Path
@@ -200,7 +215,7 @@ jobs:
           old=old.replace("macOS Apple Silicon (M1–M series) — Terminal","macOS Apple Silicon / Intel — Terminal (auto-detect)")
           old=old.replace("f1ff7261ffca0bccf47b0592c6059095c785445b/installers/install-v0.10.2-mac.sh","75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh")
           old=re.sub(r"<!-- OMP_MAC_ARCH_BEGIN -->.*?<!-- OMP_MAC_ARCH_END -->","",old,flags=re.S)
-          extra="""<!-- OMP_MAC_ARCH_BEGIN -->
+          extra=r"""<!-- OMP_MAC_ARCH_BEGIN -->
           ## macOS — 3 lựa chọn / Three builds
 
           - **Apple Silicon (arm64):** bộ cài nhỏ nhất cho M-series; unchanged original release.
@@ -217,5 +232,14 @@ jobs:
           <!-- OMP_MAC_ARCH_END -->"""
           Path("new-notes.md").write_text(old.rstrip()+"\n\n"+extra+"\n")
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, subprocess
+          text=Path("new-notes.md").read_text()
+          for command in re.findall(r"```bash\n(.*?)\n```", text, re.S):
+              subprocess.run(["bash","-n"],input=command,text=True,check=True)
+          PY
+          gh release upload v0.10.2 "upload/$OMP_UNIVERSAL" "upload/$OMP_INTEL" upload/OMP-0.10.2-universal-evidence.zip upload/OMP-0.10.2-intel-evidence.zip --clobber
+          gh release upload v0.10.2 upload/SHA256SUMS.txt --clobber
           gh release edit v0.10.2 --notes-file new-notes.md
           gh release view v0.10.2 --json assets --jq '.assets[].name'
