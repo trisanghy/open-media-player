@@ -2,11 +2,11 @@
 <p align="center"><strong>Listen your way. Watch everything in one app.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.1 (release candidate)** — fixes light-mode playback and settings contrast, action icons, local source installation and native screenshots across five themes. Stable publication remains gated by CI and redistribution review.
+**0.10.2 (release candidate)** — fixes light-mode playback and settings contrast, action icons, local source installation and native screenshots across five themes. Stable publication remains gated by CI and redistribution review.
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![Version target](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![Version target](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 [**Releases**](https://github.com/trisanghy/open-media-player/releases) · [Builds & tests](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues) · [More Open Projects](https://trisanghy.github.io/)
 
