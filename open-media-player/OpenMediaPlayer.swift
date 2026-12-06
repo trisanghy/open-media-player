@@ -7839,6 +7839,7 @@ private struct OMPSpectrumView:View,Equatable{
     @OMPState private var frames=OMPSpectrumFrames()
     @OMPState private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var reader=OMPSpectrumReader()
+    @OMPState private var mistLegacyFallback=false
     init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60){
         self.state=state;self.style=style;self.reduceMotion=reduceMotion
         self.recordRim=recordRim;self.refreshRate=refreshRate
@@ -7977,7 +7978,13 @@ private struct OMPSpectrumView:View,Equatable{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
         }else if #available(macOS 14.0,*){
             if style==24,let gpu=OMPMistMetalResources.shared{
-                OMPMistMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu)
+                if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink"){
+                    OMPMistMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu)
+                }else{
+                    OMPMistDirectMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu){
+                        mistLegacyFallback=true
+                    }
+                }
             }else{
                 OMPSpectrumDisplayCanvas(store:frameStore,style:style,recordRim:recordRim,refreshRate:refreshRate)
             }
@@ -8200,12 +8207,18 @@ private struct OMPMistMetalView:NSViewRepresentable{
         func stop(){link?.invalidate();link=nil;appliedRate=0}
         func mtkView(_ view:MTKView,drawableSizeWillChange size:CGSize){}
         func draw(in view:MTKView){
-            guard view.bounds.width>0,view.bounds.height>0 else{return}
-            guard inFlight.wait(timeout:.now()) == .success else{return}
+            _ = render(size:view.bounds.size,direct:false){
+                guard let pass=view.currentRenderPassDescriptor,let drawable=view.currentDrawable else{return nil}
+                return (pass,drawable)
+            }
+        }
+        // Both display paths share precisely the same spectrum geometry and shader.
+        func render(size:CGSize,direct:Bool,acquire:()->(MTLRenderPassDescriptor,CAMetalDrawable)?)->Bool{
+            guard size.width>0,size.height>0 else{return false}
+            guard inFlight.wait(timeout:.now()) == .success else{return false}
             var committed=false
             defer{if !committed{inFlight.signal()}}
-            guard let pass=view.currentRenderPassDescriptor,let drawable=view.currentDrawable,
-                  let command=resources.queue.makeCommandBuffer() else{return}
+            guard let (pass,drawable)=acquire(),let command=resources.queue.makeCommandBuffer() else{return false}
             let now=Date().timeIntervalSinceReferenceDate
             let values=store.frames.values(at:now)
             let active=values.count==64 && values.reduce(0,+)/64.0>0.004
@@ -8231,9 +8244,9 @@ private struct OMPMistMetalView:NSViewRepresentable{
                 compute.endEncoding()
                 gpuGeometry=true
             }
-            guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
+            guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return false}
             if active{
-                var size=SIMD2<Float>(Float(view.bounds.width),Float(view.bounds.height))
+                var size=SIMD2<Float>(Float(size.width),Float(size.height))
                 encoder.setRenderPipelineState(resources.pipeline)
                 if gpuGeometry,let geometryBuffer{
                     encoder.setFragmentBuffer(geometryBuffer,offset:0,index:0)
@@ -8256,10 +8269,14 @@ private struct OMPMistMetalView:NSViewRepresentable{
                 encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
             }
             encoder.endEncoding()
-            command.present(drawable)
+            if !direct{command.present(drawable)}
             let semaphore=inFlight
             command.addCompletedHandler{_ in semaphore.signal()}
             committed=true;command.commit()
+            // CAMetalDisplayLink supplies the drawable before the callback.
+            // Commit rendering before requesting its presentation.
+            if direct{drawable.present()}
+            return true
         }
     }
     func makeCoordinator()->Coordinator{Coordinator(self)}
@@ -8281,6 +8298,113 @@ private struct OMPMistMetalView:NSViewRepresentable{
     }
     static func dismantleNSView(_ view:Host,coordinator:Coordinator){
         coordinator.stop();view.moved=nil;view.delegate=nil
+    }
+}
+
+// Use the drawable provided by Core Animation, rather than synchronously
+// acquiring one from MTKView on the UI thread. Keep the legacy path above
+// available for startup failure or an explicit user-defaults opt-out.
+@available(macOS 14.0,*)
+private struct OMPMistDirectMetalView:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let refreshRate:Int
+    let resources:OMPMistMetalResources
+    let fallback:()->Void
+    final class Host:NSView{
+        let metal=CAMetalLayer()
+        var changed:(()->Void)?
+        init(device:MTLDevice){
+            super.init(frame:.zero)
+            metal.device=device;metal.pixelFormat = .bgra8Unorm
+            metal.isOpaque=false;metal.backgroundColor=NSColor.clear.cgColor
+            metal.framebufferOnly=true
+            layer=metal;wantsLayer=true
+        }
+        required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+        override var isOpaque:Bool{false}
+        override func layout(){super.layout();syncSize();changed?()}
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
+        override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
+        func syncSize(){
+            guard bounds.width>0,bounds.height>0 else{return}
+            let pixels=convertToBacking(bounds).size
+            guard pixels.width>=1,pixels.height>=1 else{return}
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            if metal.frame != bounds{metal.frame=bounds}
+            let scale=window?.backingScaleFactor ?? 1
+            if metal.contentsScale != scale{metal.contentsScale=scale}
+            if metal.drawableSize != pixels{metal.drawableSize=pixels}
+            CATransaction.commit()
+        }
+    }
+    final class Coordinator:NSObject,CAMetalDisplayLinkDelegate{
+        let renderer:OMPMistMetalView.Coordinator
+        weak var host:Host?
+        var link:CAMetalDisplayLink?
+        var requestedRate:Int
+        var fallback:()->Void
+        private var appliedRate=0
+        private var submitted=false
+        private var generation=UUID()
+        init(_ parent:OMPMistDirectMetalView){
+            renderer=OMPMistMetalView.Coordinator(OMPMistMetalView(store:parent.store,refreshRate:parent.refreshRate,resources:parent.resources))
+            requestedRate=parent.refreshRate;fallback=parent.fallback
+        }
+        private var visible:Bool{
+            guard let host,let window=host.window else{return false}
+            return !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        }
+        func refresh(){
+            guard let host,host.window != nil else{stop();return}
+            guard host.bounds.width>0,host.bounds.height>0 else{return}
+            if link==nil{
+                let next=CAMetalDisplayLink(metalLayer:host.metal)
+                next.delegate=self
+                next.preferredFrameLatency=2
+                link=next;appliedRate=0;submitted=false
+            }
+            guard let link,appliedRate != requestedRate else{return}
+            let maximum=Float(max(1,min(120,requestedRate)))
+            link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
+            if appliedRate==0{
+                link.add(to:.main,forMode:.common)
+                generation=UUID();checkStartup(generation)
+            }
+            appliedRate=requestedRate
+        }
+        private func checkStartup(_ token:UUID){
+            DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in
+                guard let self,self.generation==token,self.link != nil,!self.submitted else{return}
+                if self.visible{self.stop();self.fallback()}
+                else{self.checkStartup(token)}
+            }
+        }
+        func stop(){link?.invalidate();link=nil;appliedRate=0;generation=UUID()}
+        func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
+            guard self.link === link,visible,let host else{return}
+            let drawable=update.drawable
+            let pass=MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture=drawable.texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
+            if renderer.render(size:host.bounds.size,direct:true,acquire:{(pass,drawable)}){submitted=true}
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeNSView(context:Context)->Host{
+        let view=Host(device:resources.device)
+        let c=context.coordinator
+        c.host=view;view.changed={[weak c] in c?.refresh()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        let c=context.coordinator
+        c.renderer.store=store;c.requestedRate=refreshRate;c.fallback=fallback
+        view.syncSize();c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        coordinator.stop();view.changed=nil
     }
 }
 
