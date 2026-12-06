@@ -2,11 +2,11 @@
 <p align="center"><strong>Nghe theo cách của bạn. Xem mọi thứ trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.1 (ứng viên phát hành)** — sửa giao diện sáng khi phát nhạc, tăng tương phản các nút, cập nhật trình cài đặt và kiểm thử ảnh thật trên 5 theme. Chưa công bố Stable; cần CI và hồ sơ quyền phân phối đạt yêu cầu.
+**0.10.2 (ứng viên phát hành)** — sửa giao diện sáng khi phát nhạc, tăng tương phản các nút, cập nhật trình cài đặt và kiểm thử ảnh thật trên 5 theme. Chưa công bố Stable; cần CI và hồ sơ quyền phân phối đạt yêu cầu.
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![Version target](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![Version target](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 [**Tải bản phát hành**](https://github.com/trisanghy/open-media-player/releases) · [Kiểm tra build](https://github.com/trisanghy/open-media-player/actions) · [Nhật ký thay đổi](CHANGELOG.md) · [Báo lỗi](https://github.com/trisanghy/open-media-player/issues) · [Các dự án khác](https://trisanghy.github.io/)
 
