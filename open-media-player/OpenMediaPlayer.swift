@@ -5132,6 +5132,10 @@ final class PlayerSystemControls: NSObject {
     private var lastNowPlayingRate = -1.0
     private var lastCommandActive:Bool?
     private var lastCommandSeekable:Bool?
+    // Only the remote command capability probe is cached; the actual seek
+    // action, local controls and explicit route refreshes still query VLC.
+    private var steadySeekability:(track:String,length:Double,uptime:Double,value:Bool)?
+    private let legacySeekabilityPolling=UserDefaults.standard.bool(forKey:"media.nowPlaying.legacySeekabilityPolling")
     private var lastArtworkLookupUptime = -Double.infinity
     private var publishedArtwork:MPMediaItemArtwork?
     private var publishedArtworkTrack=""
@@ -5349,7 +5353,21 @@ final class PlayerSystemControls: NSObject {
             }
             lastCommandActive=active
         }
-        let seekable=active && !photos && state.canSeek
+        let uptime=ProcessInfo.processInfo.systemUptime
+        let seekable:Bool
+        if !legacySeekabilityPolling,!force,!photos,let item,item.kind == .music,
+           item.url.isFileURL,sample?.running==true{
+            if let cached=steadySeekability,cached.track==item.id,cached.length==state.duration,
+               uptime-cached.uptime<1{
+                seekable=cached.value
+            }else{
+                seekable=state.canSeek
+                steadySeekability=(item.id,state.duration,uptime,seekable)
+            }
+        }else{
+            steadySeekability=nil
+            seekable=active && !photos && state.canSeek
+        }
         if force || lastCommandSeekable != seekable{
             MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled=seekable
             lastCommandSeekable=seekable
@@ -5375,7 +5393,7 @@ final class PlayerSystemControls: NSObject {
         let identity=liveImage.map{ObjectIdentifier($0)}
         let trackChanged=publishedArtworkTrack != item.id
         let artworkKeyChanged=trackChanged || publishedArtworkIdentity != identity || publishedArtworkRevision != revision
-        let artworkUptime=ProcessInfo.processInfo.systemUptime
+        let artworkUptime=uptime
         // Avoid disk cache probes and image decoding on every playback tick.
         // Missing artwork may appear asynchronously; retry at a bounded rate.
         let shouldLookup=force || artworkKeyChanged || (publishedArtwork==nil && artworkUptime-lastArtworkLookupUptime>=5)
@@ -5397,7 +5415,6 @@ final class PlayerSystemControls: NSObject {
         }
         let key=NowPlayingKey(track:item.id,title:title,artist:artist,revision:revision,length:length.isNaN ? -.infinity:length)
         let changed=key != nowPlayingKey
-        let uptime=ProcessInfo.processInfo.systemUptime
         let expected=lastNowPlayingTime+max(0,uptime-lastNowPlayingUptime)*max(0,lastNowPlayingRate)
         // Now Playing extrapolates elapsed time itself. Re-publish for a
         // real seek, rate/metadata change or a new route, not every second.
