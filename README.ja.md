@@ -74,4 +74,6 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 Mac は Apple Silicon と開発ツールが必要。Windows Lab は検証済みアーティファクトを使用し、ログインが必要な場合があります。Stable ではありません。再生は libVLC、環境、形式に依存します。
 
-[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
+
+プロジェクトのソース：[GPL-3.0-or-later](LICENSE)。[第三者ライセンスと著作権](open-media-player/THIRD_PARTY.md)。
