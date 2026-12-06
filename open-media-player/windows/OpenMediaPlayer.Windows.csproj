@@ -3,4 +3,9 @@
   <ItemGroup><PackageReference Include="LibVLCSharp.WPF" Version="3.9.3"/><PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24"/><PackageReference Include="TagLibSharp" Version="2.3.0"/><PackageReference Include="NAudio" Version="2.2.1"/></ItemGroup>
 <ItemGroup><None Include="..\localization\catalog.json" Link="catalog.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/></ItemGroup>
 <ItemGroup><Resource Include="..\assets\OpenMediaPlayer.ico" Link="OpenMediaPlayer.ico"/></ItemGroup>
+<ItemGroup>
+  <None Include="..\..\LICENSE" Link="licenses\OpenMediaPlayer-GPL-3.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <None Include="..\THIRD_PARTY.md" Link="THIRD_PARTY.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <None Include="..\licenses\*.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+</ItemGroup>
 </Project>
