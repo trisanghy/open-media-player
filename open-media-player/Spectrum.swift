@@ -852,12 +852,18 @@ private struct OMPMistMetalView:NSViewRepresentable{
         private final class UniformSlot{
             let buffer:MTLBuffer
             let available=DispatchSemaphore(value:1)
+            // These values describe only this slot's last uploaded bytes.
+            // A slot is never modified while its command is in flight.
+            var levelsRevision:UInt64?
+            var lastSize:SIMD2<Float>?
             init(_ buffer:MTLBuffer){self.buffer=buffer}
         }
         private let uniformSlots:[UniformSlot]
         private let useSharedUniforms = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyUniforms")
         // Main-run-loop renderer; reuse its upload storage across display ticks.
         private var uploadLevels=[Float](repeating:0,count:64)
+        private var uploadRevision:UInt64=0
+        private let reuseUniformBytes = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyUniformUploads")
         // At the end of the 65 ms interpolation the amplitude uniforms are
         // identical until the next analysis frame. Phase still advances on
         // every display tick, including while amplitudes are settled.
@@ -928,6 +934,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
                     sum=settledSum;mean=settledMean;bass=settledBass
                 }else{
                     settledStart=nil
+                    uploadRevision &+= 1
                     let eased=t*t*(3-2*t)
                     for i in 0..<64{
                         let value=frames.from[i]+(frames.target[i]-frames.from[i])*eased
@@ -961,13 +968,23 @@ private struct OMPMistMetalView:NSViewRepresentable{
                 }
                 if let slot=uniformSlot{
                     let destination=slot.buffer.contents()
-                    uploadLevels.withUnsafeBufferPointer{buffer in
-                        if let base=buffer.baseAddress{
-                            destination.copyMemory(from:UnsafeRawPointer(base),byteCount:64*MemoryLayout<Float>.stride)
+                    // Reuse identical settled amplitudes and viewport bytes
+                    // in each available slot. Phase is still written on every
+                    // rendered frame, with the original interpolation math.
+                    if !reuseUniformBytes || slot.levelsRevision != uploadRevision{
+                        uploadLevels.withUnsafeBufferPointer{buffer in
+                            if let base=buffer.baseAddress{
+                                destination.copyMemory(from:UnsafeRawPointer(base),byteCount:64*MemoryLayout<Float>.stride)
+                            }
                         }
+                        slot.levelsRevision=uploadRevision
                     }
                     destination.advanced(by:256).storeBytes(of:SIMD4<Float>(mean/64,bass/12,Float(phase),0),as:SIMD4<Float>.self)
-                    destination.advanced(by:512).storeBytes(of:SIMD2<Float>(Float(size.width),Float(size.height)),as:SIMD2<Float>.self)
+                    let dimensions=SIMD2<Float>(Float(size.width),Float(size.height))
+                    if !reuseUniformBytes || slot.lastSize != dimensions{
+                        destination.advanced(by:512).storeBytes(of:dimensions,as:SIMD2<Float>.self)
+                        slot.lastSize=dimensions
+                    }
                 }
             }
             var gpuGeometry=false
