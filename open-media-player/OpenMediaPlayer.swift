@@ -6641,7 +6641,11 @@ private struct OMPMusicLayoutMetrics {
     }
 }
 private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
-    @ObservedObject var state:PlayerState
+    // The presentation roots already observe PlayerState. Pass explicit playback
+    // inputs rather than subscribing the layout to unrelated publications.
+    let state:PlayerState
+    let songID:String?
+    let playing:Bool
     let metrics:OMPMusicLayoutMetrics
     let reduceMotion:Bool
     let refreshRate:Int
@@ -6651,7 +6655,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
         let m=metrics
         ZStack(alignment:.bottom){
             if m.wide{
-                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
+                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
                     .frame(width:m.size.width,height:m.visualHeight*1.32)
                     .padding(.bottom,m.spectrumBottom)
                     .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
@@ -6660,7 +6664,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
             HStack(spacing:16){
                 artwork().frame(maxWidth:.infinity,maxHeight:.infinity).clipped().padding(.bottom,m.musicInset)
                 if !m.showCard && m.smallSpectrum{
-                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
+                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
                         .frame(width:max(100,m.size.width*0.32),height:m.compact ? 38:64)
                          .transition(reduceMotion ? .identity:.opacity)
                 }
@@ -6668,7 +6672,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                     VStack(spacing:8){
                         lyrics().frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
                         if m.smallSpectrum{
-                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
+                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
                                 .frame(height:m.compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)
                         }
                     }.frame(width:m.lyricWidth).frame(maxHeight:.infinity).clipped()
@@ -6683,7 +6687,9 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
     }
 }
 private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
-    @ObservedObject var state:PlayerState
+    let songID:String?
+    let title:String
+    let artist:String
     let compact:Bool
     let coverSize:CGFloat
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -6692,8 +6698,6 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     @ViewBuilder var actions:()->Actions
     @OMPState private var metadataOpacity:Double=1
     var body:some View{
-        let title=state.trackTitle.isEmpty ? state.current?.name ?? I18n.text("Ready to play.") : state.trackTitle
-        let artist=state.artist.isEmpty ? " ":state.artist
         let reduceMotion=systemReduceMotion || !effectsEnabled
         VStack(alignment:.ompAlbumSleeveCenter,spacing:compact ? 6:12){
             artwork()
@@ -6707,7 +6711,7 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
                 .opacity(metadataOpacity).animation(nil,value:artist)
             actions()
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .task(id:(state.current?.id ?? "")+"|"+String(reduceMotion)){
+            .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
                 withTransaction(tx){metadataOpacity=reduceMotion ? 1:0.76}
                 guard !reduceMotion else{return}
@@ -6718,7 +6722,13 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     }
 }
 private struct OMPMusicLyricsContent<EmptyContent:View>:View{
-    @ObservedObject var state:PlayerState
+    let clock:OMPPlaybackClock
+    let songID:String?
+    let lines:[TimedLyric]
+    let plainLyrics:String
+    let lyricOffset:Double
+    let loadingSongInfo:Bool
+    let seek:(Int)->Void
     let typography:OMPLyricTypography
     let timeOffset:Double
     let canSeek:Bool
@@ -6729,7 +6739,7 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var presentationKey:String{
-        (state.current?.id ?? "") + "|" + (!state.lyrics.isEmpty ? "timed":!state.plainLyrics.isEmpty ? "plain":"unavailable")
+        (songID ?? "") + "|" + (!lines.isEmpty ? "timed":!plainLyrics.isEmpty ? "plain":"unavailable")
     }
     @OMPState private var lyricOpacity:Double=1
     var body:some View{
@@ -6748,18 +6758,18 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
     }
     private var lyricContent:some View{
         VStack(alignment:.leading,spacing:10){
-            if !state.lyrics.isEmpty{
-                OMPActiveLyricReader(clock:state.playbackClock,lines:state.lyrics,offset:state.lyricOffset+timeOffset){active in
-                    OMPTimedLyricsView(typography:typography,songID:state.current?.id ?? "",lines:state.lyrics,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? state.seekLyric:{_ in}).equatable()
-                }.id(state.current?.id)
-            }else if !state.plainLyrics.isEmpty{
+            if !lines.isEmpty{
+                OMPActiveLyricReader(clock:clock,lines:lines,offset:lyricOffset+timeOffset){active in
+                    OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,seek:canSeek ? seek:{_ in}).equatable()
+                }.id(songID)
+            }else if !plainLyrics.isEmpty{
                 ScrollView(.vertical,showsIndicators:!fullscreen){
-                    Text(state.plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
+                    Text(plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
                         .multilineTextAlignment(typography.textAlignment).fixedSize(horizontal:false,vertical:true)
                         .frame(maxWidth:.infinity,alignment:typography.alignment).foregroundStyle(.secondary)
                         .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!fullscreen)
                 }.modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
-            }else if state.loadingSongInfo{
+            }else if loadingSongInfo{
                 Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
             }else{empty()}
         }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -6841,14 +6851,14 @@ private struct OMPTVPresentation:View{
                 Color.black
                 if state.current?.kind == .music{
                     OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
-                    OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
-                        OMPMusicArtworkColumn(state:state,compact:m.compact,coverSize:m.artSize){
+                    OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
+                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
                             OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
                     } lyrics:{
-                        OMPMusicLyricsContent(state:state,typography:typography,timeOffset:output.offset,canSeek:false,fullscreen:true,accent:palette.accent){
+                        OMPMusicLyricsContent(clock:state.playbackClock,songID:state.current?.id,lines:state.lyrics,plainLyrics:state.plainLyrics,lyricOffset:state.lyricOffset,loadingSongInfo:state.loadingSongInfo,seek:state.seekLyric,typography:typography,timeOffset:output.offset,canSeek:false,fullscreen:true,accent:palette.accent){
                             Spacer(minLength:0)
                             VStack(spacing:12){
                                 Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(palette.accent.opacity(0.75))
@@ -7953,11 +7963,11 @@ private struct OMPSpectrumView:View,Equatable{
     @OMPState private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var reader=OMPSpectrumReader()
     @OMPState private var mistLegacyFallback=false
-    init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60){
+    init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil){
         self.state=state;self.style=style;self.reduceMotion=reduceMotion
         self.recordRim=recordRim;self.refreshRate=refreshRate
-        songID=state.current?.kind == .music ? state.current?.id:nil
-        active=state.playing && songID != nil
+        if let snapshot{songID=snapshot.0;active=snapshot.1 && snapshot.0 != nil}
+        else{songID=state.current?.kind == .music ? state.current?.id:nil;active=state.playing && songID != nil}
     }
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.state === rhs.state && lhs.style==rhs.style &&
@@ -12690,7 +12700,7 @@ struct PlayerView: View {
         .disabled(!canExportLyrics)
     }
     private var lyricsCard:some View {
-        OMPMusicLyricsContent(state:state,typography:lyricTypography,timeOffset:0,canSeek:state.canSeek,fullscreen:musicFullscreen,accent:accent){
+        OMPMusicLyricsContent(clock:state.playbackClock,songID:state.current?.id,lines:state.lyrics,plainLyrics:state.plainLyrics,lyricOffset:state.lyricOffset,loadingSongInfo:state.loadingSongInfo,seek:state.seekLyric,typography:lyricTypography,timeOffset:0,canSeek:state.canSeek,fullscreen:musicFullscreen,accent:accent){
                 Spacer(minLength:0)
                 VStack(spacing:12){
                     Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(accent.opacity(0.75))
@@ -12766,10 +12776,10 @@ struct PlayerView: View {
     private func playingPanel()->some View {
         GeometryReader{geo in
             let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:spectrumEnabled,spectrumStyle:spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
-            OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
+            OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
-                        OMPMusicArtworkColumn(state:state,compact:m.compact,coverSize:m.artSize){
+                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
                             musicArtwork(m.artSize).contextMenu{if let item=state.current{songMenu(item)}}
                         } actions:{
                             trackActions.scaleEffect(m.actionScale).frame(height:40*m.actionScale)
