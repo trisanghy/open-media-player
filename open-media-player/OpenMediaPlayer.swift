@@ -13658,6 +13658,7 @@ struct PlayerView: View {
         let response=directory.appendingPathComponent("response.json")
         var selected:MediaEntry?
         var selectedKind=""
+        var nextCandidate:[String:Int]=[:]
         while !Task.isCancelled{
             if let data=try? Data(contentsOf:request),data.count<=128,
                let raw=String(data:data,encoding:.utf8){
@@ -13672,7 +13673,10 @@ struct PlayerView: View {
                         item.kind==kind && state.isVisibleInLibrary(item) &&
                         (kind == .streams || (item.url.isFileURL && FileManager.default.fileExists(atPath:item.url.path)))
                     }
-                    if let item=candidates.first{
+                    if !candidates.isEmpty{
+                        let index=nextCandidate[command,default:0] % candidates.count
+                        nextCandidate[command]=index+1
+                        let item=candidates[index]
                         selected=item;selectedKind=command
                         NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                         NSApp.activate(ignoringOtherApps:true)
