@@ -573,14 +573,13 @@ private final class OMPMistMetalResources{
         float y=0.89f-energy*(0.54f+0.38f*motion)-k*0.025f;
         return clamp(y,0.025f,0.94f);
     }
-    vertex MistStripVertex mistStripVertex(uint id [[vertex_id]],
+    // One four-vertex triangle strip per instance. Both triangles retain
+    // the original winding, diagonal and flat per-segment curve varyings.
+    vertex MistStripVertex mistStripVertex(uint corner [[vertex_id]],
+        uint segment [[instance_id]],
         constant float *levels [[buffer(0)]],
         constant float4 &parameters [[buffer(1)]]){
-        uint segment=id/6u;
-        uint corner=id%6u;
-        const uint xs[6]={0u,1u,0u,0u,1u,1u};
-        const uint ys[6]={0u,0u,1u,1u,0u,1u};
-        float2 uv=float2(float(segment+xs[corner])/80.0f,float(ys[corner]));
+        float2 uv=float2(float(segment+(corner & 1u))/80.0f,float(corner >> 1u));
         MistStripVertex v;
         v.position=float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0);
         v.uv=uv;v.segment=segment;
@@ -775,7 +774,11 @@ private struct OMPMistMetalView:NSViewRepresentable{
                     }
                 }
                 encoder.setFragmentBytes(&size,length:MemoryLayout<SIMD2<Float>>.stride,index:1)
-                encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:strip == nil ? 3:480)
+                if strip != nil{
+                    encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:80)
+                }else{
+                    encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+                }
             }
             encoder.endEncoding()
             if !direct{command.present(drawable)}
