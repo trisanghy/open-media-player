@@ -8,7 +8,8 @@ guard args.count==4,let src=CGImageSourceCreateWithURL(URL(fileURLWithPath:args[
       let image=CGImageSourceCreateImageAtIndex(src,0,nil),image.width>=300,image.height>=160 else{
     fputs("Invalid or undersized native window capture\n",stderr);exit(2)
 }
-let w=380,h=250
+// Preserve native text pixels; downscaling to 380x250 erases thin glyph strokes.
+let w=image.width,h=image.height
 var pixels=[UInt8](repeating:0,count:w*h*4)
 let ok=pixels.withUnsafeMutableBytes{buf -> Bool in
     guard let context=CGContext(data:buf.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
@@ -36,7 +37,15 @@ if args[3].hasPrefix("settings-"){
     // Broad interior regions cover unselected nav labels and page content.
     // They deliberately exclude the outline, selected icon, and outside shadow.
     let light=args[2]=="Light Minimal"
-    for (name,v,minText) in [("sidebar",samples(0.075,0.245,0.13,0.87),0.004),("content",samples(0.36,0.93,0.13,0.87),0.0015)]{
+    // screencapture includes the parent window with its centered settings sheet.
+    // Three independent label bands prevent a single selected accent from masking
+    // invisible text in the remaining navigation. Thresholds verified on the
+    // 45 native CI settings captures and the original white-on-white regression.
+    for (name,v,minText) in [
+        ("sidebar-top",samples(0.105,0.24,0.23,0.43),0.004),
+        ("sidebar-middle",samples(0.105,0.24,0.43,0.63),0.004),
+        ("sidebar-bottom",samples(0.105,0.24,0.63,0.84),0.004),
+        ("content",samples(0.34,0.91,0.18,0.90),0.0015)]{
         let foreground=v.filter{light ? $0<0.29:$0>0.70}.count
         let background=v.filter{light ? $0>0.76:$0<0.40}.count
         let ratio=Double(foreground)/Double(max(1,v.count))
