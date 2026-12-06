@@ -1496,6 +1496,44 @@ private struct OMPTransportTimeline:View{
 final class OMPSleepCountdown:ObservableObject{
     @Published var remaining:Int=0
 }
+// Keep per-second countdown invalidations within a small tooltip modifier.
+// The control and its action do not depend on the remaining seconds.
+private struct OMPSleepTimerHelp:ViewModifier{
+    @ObservedObject var clock:OMPSleepCountdown
+    let label:String
+    func body(content:Content)->some View{
+        let seconds=max(0,min(clock.remaining,999999))
+        content.help(label+" · "+String(format:"%02d:%02d",seconds/60,seconds%60))
+    }
+}
+private struct OMPSleepTimerControl:View{
+    let clock:OMPSleepCountdown
+    let active:Bool
+    let accent:Color
+    let label:String
+    let action:()->Void
+    private var control:some View{
+        Button(action:action){
+            ZStack(alignment:.topTrailing){
+                OMPTransportSymbol(name:"timer").equatable()
+                if active{Circle().fill(accent).frame(width:6,height:6).offset(x:-3,y:3)}
+            }.foregroundStyle(active ? accent:Color.primary)
+        }.buttonStyle(OMPPressFadeStyle()).accessibilityLabel(label)
+    }
+    var body:some View{
+        if active{control.modifier(OMPSleepTimerHelp(clock:clock,label:label))}
+        else{control.help(label)}
+    }
+}
+private struct OMPSleepTimerTimeLabel:View,Equatable{
+    let seconds:Int
+    let accent:Color
+    var body:some View{
+        let value=max(0,min(seconds,999999))
+        Text(String(format:"%02d:%02d",value/60,value%60))
+            .font(.system(size:30,weight:.semibold,design:.monospaced)).foregroundStyle(accent)
+    }
+}
 private struct OMPSleepCountdownReader<Content:View>:View{
     @ObservedObject var clock:OMPSleepCountdown
     @ViewBuilder var content:(Int)->Content
@@ -8283,27 +8321,19 @@ struct PlayerView: View {
     }
     private func sleepTimerButton(location:Int=0)->some View {
         let active = state.sleepDeadline != nil
-        return OMPSleepCountdownReader(clock:state.sleepCountdown){remaining in
-            Button {
-                if location == 1 {wakeFullscreen()} else if location == 2 {wakePhotoControls()} else {wakeMusicControls()}
-                if !active {selectedSleepAction = .stop}
-                showSleepTimer.toggle()
-                if showSleepTimer {state.refreshSystemDisplayAssertion()}
-            } label: {
-                ZStack(alignment:.topTrailing){
-                    transportSymbol("timer")
-                    if active {Circle().fill(accent).frame(width:6,height:6).offset(x:-3,y:3)}
-                }.foregroundStyle(active ? accent:Color.primary)
-            }.buttonStyle(OMPPressFadeStyle())
-                .help(active ? sleepLabel("Sleep timer","Hẹn giờ tắt")+" · "+time(Double(remaining)):sleepLabel("Sleep timer","Hẹn giờ tắt"))
-                .accessibilityLabel(sleepLabel("Sleep timer","Hẹn giờ tắt"))
+        return OMPSleepTimerControl(clock:state.sleepCountdown,active:active,accent:accent,
+            label:sleepLabel("Sleep timer","Hẹn giờ tắt")){
+            if location == 1 {wakeFullscreen()} else if location == 2 {wakePhotoControls()} else {wakeMusicControls()}
+            if !active {selectedSleepAction = .stop}
+            showSleepTimer.toggle()
+            if showSleepTimer {state.refreshSystemDisplayAssertion()}
         }
             .popover(isPresented:Binding(get:{showSleepTimer && (location == 1 ? videoFullscreen:location == 2 ? photoFullscreen:(!contentFullscreen || musicFullscreen))},set:{if !$0{showSleepTimer=false}}),arrowEdge:.bottom){
                 VStack(alignment:.leading,spacing:12){
                     HStack{Label(sleepLabel("Sleep timer","Hẹn giờ tắt"),systemImage:"timer").font(.headline);Spacer()}
                     if state.sleepDeadline != nil {
-                        OMPSleepCountdownReader(clock:state.sleepCountdown){remaining in
-                            Text(time(Double(remaining))).font(.system(size:30,weight:.semibold,design:.monospaced)).foregroundStyle(accent)
+                        OMPSleepCountdownReader(clock:state.sleepCountdown){[accent=accent] remaining in
+                            OMPSleepTimerTimeLabel(seconds:remaining,accent:accent).equatable()
                         }
                         Text(sleepActionLabel(state.sleepAction)).font(.caption)
                         Button(sleepLabel("Cancel timer","Hủy hẹn giờ")){state.cancelSleepTimer()}
