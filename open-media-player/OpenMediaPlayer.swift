@@ -7708,7 +7708,7 @@ private actor OMPSpectrumReader{
     private var cachedFileLength:AVAudioFramePosition = 0
     private static let readAheadFrames:AVAudioFrameCount = 16384
     private var coefficientRate:Double=0
-    private var coefficients:[Double]=[]
+    private var coefficientGroups:[SIMD4<Double>]=[]
     private var samples=Array(repeating:0.0,count:2048)
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
@@ -7748,20 +7748,33 @@ private actor OMPSpectrumReader{
         if length<n{for j in length..<n{samples[j]=0}}
         // Same logarithmic Goertzel analysis, with immutable coefficients
         // reused at the same sample rate and no repeated PCM array allocation.
-        if coefficientRate != rate || coefficients.count != count{
+        if coefficientRate != rate || coefficientGroups.count != count/4{
             let upper=min(16000.0,rate*0.45)
-            coefficients=(0..<count).map{i in
+            let coefficients=(0..<count).map{i in
                 let hz=45*pow(upper/45,Double(i)/Double(count-1))
                 return 2*cos(2*Double.pi*hz/rate)
             }
+            coefficientGroups=stride(from:0,to:count,by:4).map{
+                SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
+            }
             coefficientRate=rate
         }
-        return coefficients.map{coeff in
-            var q1=0.0,q2=0.0
-            for x in samples{let q=x+coeff*q1-q2;q2=q1;q1=q}
-            let amplitude=sqrt(max(0,q1*q1+q2*q2-coeff*q1*q2))*4/Double(n)
-            return min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
+        // Evaluate independent Goertzel recurrences in parallel. Preserve each
+        // band's frequencies, operation order, window, normalization and cadence.
+        var bands=[Double]();bands.reserveCapacity(count)
+        for coeff in coefficientGroups{
+            var q1=SIMD4<Double>(repeating:0),q2=q1
+            for x in samples{
+                let q=SIMD4<Double>(repeating:x)+coeff*q1-q2
+                q2=q1;q1=q
+            }
+            let power=q1*q1+q2*q2-coeff*q1*q2
+            for lane in 0..<4{
+                let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
+                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+            }
         }
+        return bands
     }
 }
 private struct OMPSpectrumView:View{
@@ -8310,11 +8323,17 @@ private enum OMPPremiumSpectrum{
         let colors=[blue.opacity(0.33),cyan.opacity(0.46),mint.opacity(0.52),cyan.opacity(0.34),blue.opacity(0.23)]
         for layer in (0..<5).reversed(){
             let pts=points(size,levels,phase*0.55,layer,80,1)
-            let path=polygon(pts,base:size.height)
+            let edge=curve(pts)
+            var path=edge
+            if let first=pts.first,let last=pts.last{
+                path.addLine(to:CGPoint(x:last.x,y:size.height))
+                path.addLine(to:CGPoint(x:first.x,y:size.height))
+                path.closeSubpath()
+            }
             let c=colors[layer]
             let paint=GraphicsContext.Shading.linearGradient(Gradient(colors:[c,.clear]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height))
             ctx.fill(path,with:paint)
-            ctx.stroke(curve(pts),with:.color(c.opacity(0.9)),lineWidth:1)
+            ctx.stroke(edge,with:.color(c.opacity(0.9)),lineWidth:1)
         }
     }
     static func bars(_ ctx:GraphicsContext,_ size:CGSize,_ levels:[Double]){
