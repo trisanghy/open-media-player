@@ -15,19 +15,19 @@ libVLC 기반의 네이티브 미디어 플레이어로 동기화 가사, 스펙
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**실제 앱 스크린샷 — 0.10.2** · 소스: `abddbed0` · [테스트 결과](https://github.com/trisanghy/open-media-player/actions/runs/47618127076)
+**실제 앱 스크린샷 — 0.10.2** · 소스: `0b65335e` · [테스트 결과](https://github.com/trisanghy/open-media-player/actions/runs/47627176081)
 
 | Mac 라이브러리 | Mac 동영상 |
 |---|---|
-| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-real.png" width="480" alt="Mac 라이브러리"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/playback-real.png" width="480" alt="Mac 동영상"> |
+| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-real.png" width="480" alt="Mac 라이브러리"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/playback-real.png" width="480" alt="Mac 동영상"> |
 | **Mac 음악** | **Mac 사진** |
-| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-real.png" width="480" alt="Mac 음악"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/external-open-real.png" width="480" alt="Mac 사진"> |
+| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-real.png" width="480" alt="Mac 음악"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/external-open-real.png" width="480" alt="Mac 사진"> |
 | **Mac 설정** | **Mac 작은 창** |
-| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/settings-real.png" width="480" alt="Mac 설정"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-small-real.png" width="480" alt="Mac 작은 창"> |
+| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/settings-real.png" width="480" alt="Mac 설정"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-small-real.png" width="480" alt="Mac 작은 창"> |
 | **Windows 라이브러리** | **Windows 음악** |
-| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/home-win.png" width="480" alt="Windows 라이브러리"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-win.png" width="480" alt="Windows 음악"> |
+| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-win.png" width="480" alt="Windows 라이브러리"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-win.png" width="480" alt="Windows 음악"> |
 | **Windows 전체 화면 음악** | **Windows 사진** |
-| <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/music-fullscreen-win.png" width="480" alt="Windows 전체 화면 음악"> | <img src="open-media-player/previews/abddbed0d0c419b3181120d59e30f250571e601c/gallery/photo-win.png" width="480" alt="Windows 사진"> |
+| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-fullscreen-win.png" width="480" alt="Windows 전체 화면 음악"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/photo-win.png" width="480" alt="Windows 사진"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## 기능
