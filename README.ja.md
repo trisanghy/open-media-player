@@ -1,12 +1,14 @@
 # Open Media Player
 
+**0.10.1（リリース候補）**：ライトテーマ、再生操作と設定のコントラストを修正し、5テーマの実画面テストを追加。正式公開には CI と再配布条件の確認が必要です。
+
 **音楽、動画、写真、IPTV をひとつのアプリで。**
 
 macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 libVLC を基盤としたネイティブプレーヤーです。同期歌詞、オーディオビジュアライザー、ジェスチャー、ローカル推薦、外部画面を統合します。0.10.0 は macOS ARM64 と Windows x64 の CI に合格しました。Stable 公開前にライブラリの再配布条件の確認が必要です。以下は主に macOS の機能です。
 
