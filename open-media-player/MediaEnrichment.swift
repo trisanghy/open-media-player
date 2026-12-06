@@ -283,6 +283,21 @@ enum EnrichmentTools {
         }
         return best
     }
+    // The query side of automatic lyric matching is invariant across every
+    // candidate and every search variant. Preserve the two distinct title
+    // normalization paths (scoring and plain-text identity).
+    private struct PreparedLyricQuery{
+        let scoreTitles:[String]
+        let identityTitles:[String]
+        let artist:String
+        let duration:Double
+        init(titles:[String],artist:String,duration:Double){
+            scoreTitles=titles.map{EnrichmentTools.songKey($0)}
+            identityTitles=titles.map{EnrichmentTools.songKey(EnrichmentTools.songTitle($0))}
+            self.artist=EnrichmentTools.artistKey(artist)
+            self.duration=duration
+        }
+    }
     static func durationCompatible(_ local:Double,_ remote:Double,title:Double,artist:Double)->Bool{
         guard local.isFinite,remote.isFinite,local>0,remote>0 else{return false}
         let diff=abs(local-remote)
@@ -410,10 +425,13 @@ enum EnrichmentTools {
         return [name,performer]
     }
     static func lyricScore(titles:[String],artist:String,duration:Double,row:[String:Any])->Double? {
+        lyricScore(query:PreparedLyricQuery(titles:titles,artist:artist,duration:duration),row:row)
+    }
+    private static func lyricScore(query:PreparedLyricQuery,row:[String:Any])->Double? {
         let synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
         let plain = !(row["plainLyrics"] as? String ?? "").isEmpty
         guard row["instrumental"] as? Bool != true, synced || plain else{return nil}
-        let a=artistKey(artist)
+        let a=query.artist,duration=query.duration
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
         let diff=known ? abs(actual-duration):0
@@ -425,8 +443,7 @@ enum EnrichmentTools {
         var ts=0.0
         let minimum=a.isEmpty ? 0.99:0.82
         let containedName=name.count>=7 ? " "+name+" ":nil
-        for t in titles{
-            let k=songKey(t)
+        for k in query.scoreTitles{
             let raw=similarity(k,name,minimum:minimum)
             let score:Double
             if let containedName,(" "+k+" ").contains(containedName){score=max(raw,0.91)}
@@ -469,6 +486,7 @@ enum EnrichmentTools {
     static func findLyrics(title:String,filename:String,artist:String,album:String,duration:Double) async -> [String:Any]? {
         let titles=songTitles(title,filename,artist)
         guard !titles.isEmpty else{return nil}
+        let query=PreparedLyricQuery(titles:titles,artist:artist,duration:duration)
         // Search variants frequently return the same recording. Cache only
         // pure scores for this lookup, including rejected candidates; never
         // cache or substitute the lyric text or server response.
@@ -478,7 +496,7 @@ enum EnrichmentTools {
         var plainIdentities:[LyricCandidateScoreKey:Bool]=[:]
         func rowScore(_ row:[String:Any],key:LyricCandidateScoreKey)->Double?{
             if let score=scores[key]{return score<0 ? nil:score}
-            let score=lyricScore(titles:titles,artist:artist,duration:duration,row:row)
+            let score=lyricScore(query:query,row:row)
             if scores.count<512{scores[key]=score ?? -1}
             return score
         }
@@ -542,7 +560,14 @@ enum EnrichmentTools {
                     let matches:Bool
                     if let cached=plainIdentities[key]{matches=cached}
                     else{
-                        matches=plainFallbackIdentityMatches(titles:titles,artist:artist,row:row)
+                        // Keep the original artist normalization and threshold.
+                        // The identity title keys were prepared once per lookup.
+                        let performer=row["artistName"] as? String ?? ""
+                        if row["instrumental"] as? Bool != true,
+                           artistSimilarity(artist,performer,minimum:0.75)>=0.75{
+                            let name=songKey(songTitle(row["trackName"] as? String ?? ""))
+                            matches=query.identityTitles.contains{similarity($0,name,minimum:0.93)>=0.93}
+                        }else{matches=false}
                         if plainIdentities.count<512{plainIdentities[key]=matches}
                     }
                     if matches{plainCandidate=plainFallbackText(row)}
