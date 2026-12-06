@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.1 (version candidate)** : corrections du thème clair et du contraste des commandes, captures réelles des cinq thèmes. La publication Stable reste soumise à CI et à la vérification des droits de redistribution.
+**0.10.2 (version candidate)** : corrections du thème clair et du contraste des commandes, captures réelles des cinq thèmes. La publication Stable reste soumise à CI et à la vérification des droits de redistribution.
 
 **Musique, vidéos, photos et IPTV dans une seule application.**
 
@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [🇻🇳 Tiếng Việt](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![0.10.0](https://img.shields.io/badge/version-0.10.1-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![0.10.2](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 Lecteur natif basé sur libVLC avec médiathèque unifiée, paroles synchronisées, visualiseurs, gestes, recommandations locales et sortie TV. La version 0.10.0 a réussi les tests CI sur macOS ARM64 et Windows x64 ; la vérification des droits de redistribution reste nécessaire avant la publication Stable. Les fonctions décrites concernent principalement macOS.
 
