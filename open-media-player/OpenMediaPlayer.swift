@@ -10691,7 +10691,9 @@ struct PlayerView: View {
                     }.padding(12).frame(maxWidth:.infinity,alignment:.leading).ompThinScrollIndicator()
             }.frame(maxHeight:.infinity)
             Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
-        }.frame(width:218).frame(maxHeight:.infinity).background(panel.opacity(musicBackdropActive ? 0.30:0.70)).clipped()
+        }.frame(width:218).frame(maxHeight:.infinity)
+            // Let the blurred cover show through the navigation while music plays.
+            .background(panel.opacity(musicBackdropActive ? (themeScheme == .light ? 0.12:0.20):0.70)).clipped()
     }
 
     private func mediaListRow(_ item: MediaEntry) -> some View {
