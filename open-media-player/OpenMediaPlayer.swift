@@ -1390,6 +1390,36 @@ private struct OMPPlaybackClockReader<Content:View>:View{
     @ViewBuilder var content:(Double)->Content
     var body:some View{content(clock.elapsed)}
 }
+// Transport ticks must not retain the large PlayerView value or recreate its
+// control builders. The slider still consumes every original clock update;
+// text changes only when the formatted integer second changes.
+private struct OMPTransportTimeLabel:View,Equatable{
+    let seconds:Int
+    let remaining:Bool
+    init(_ value:Double,remaining:Bool=false){
+        seconds=Int(max(0,min(value.isFinite ? value:0,999999)))
+        self.remaining=remaining
+    }
+    var body:some View{
+        Text((remaining ? "-":"")+String(format:"%02d:%02d",seconds/60,seconds%60)).monospacedDigit()
+    }
+}
+private struct OMPTransportTimeline:View{
+    @ObservedObject var clock:OMPPlaybackClock
+    let duration:Double
+    let canSeek:Bool
+    let accent:Color
+    let spacing:CGFloat
+    let seek:(Double)->Void
+    var body:some View{
+        HStack(spacing:spacing){
+            OMPTransportTimeLabel(clock.elapsed).equatable()
+            Slider(value:Binding(get:{min(clock.elapsed,max(1,duration))},set:seek),in:0...max(1,duration))
+                .tint(accent).disabled(!canSeek)
+            OMPTransportTimeLabel(max(0,duration-clock.elapsed),remaining:true).equatable()
+        }
+    }
+}
 // Countdown ticks are independent of the player graph, just like playback time.
 final class OMPSleepCountdown:ObservableObject{
     @Published var remaining:Int=0
@@ -9793,13 +9823,8 @@ struct PlayerView: View {
     private var fullscreenToolbar:some View{
         let buttonScale=fullscreenToolbarScale(photo:false)
         return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*18){
-            OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
-                HStack(spacing:8){
-                    Text(time(elapsed)).monospacedDigit()
-                    Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{wakeFullscreen();state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
-                    Text("-"+time(max(0,state.duration-elapsed))).monospacedDigit()
-                }
-            }.font(.caption).foregroundStyle(.white)
+            OMPTransportTimeline(clock:state.playbackClock,duration:state.duration,canSeek:state.canSeek,accent:accent,spacing:8,seek:{wakeFullscreen();state.seek($0)})
+                .font(.caption).foregroundStyle(.white)
             HStack(spacing:6){
                 transportIcon("backward.end.fill","Previous",action:state.previous)
                 transportIcon(state.playing ? "pause.fill":"play.fill","Play / Pause",action:state.toggle)
@@ -13458,13 +13483,7 @@ struct PlayerView: View {
                             Text(photoPositionLabel).monospacedDigit()
                         }.frame(height:20)
                     }else{
-                        OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
-                            HStack(spacing:6){
-                                Text(time(elapsed)).monospacedDigit()
-                                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration)).tint(accent).disabled(!state.canSeek)
-                                Text("-"+time(max(0,state.duration-elapsed))).monospacedDigit()
-                            }
-                        }
+                        OMPTransportTimeline(clock:state.playbackClock,duration:state.duration,canSeek:state.canSeek,accent:accent,spacing:6,seek:state.seek)
                     }
                 }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
             }.frame(maxWidth:.infinity)
