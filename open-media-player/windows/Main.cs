@@ -381,7 +381,36 @@ sealed class MainWindow:Window {
        }finally{prefs.DisableEffects=previousEffects;shuffle=previousShuffle;prefs.RepeatMode=previousRepeat;RefreshShuffleButtons();RefreshRepeatButtons();}
        Console.WriteLine("SMOKE: transport stop");Stop();ChangeSection("Home");Console.WriteLine("SMOKE: song editor");EditSong(sampleSong);Console.WriteLine("SMOKE: song editor completed");
       }else throw new Exception("Music fixture missing");
-      var originalTheme=prefs.Theme;try{prefs.Theme="Midnight Blue";ApplyTheme();Render();root.UpdateLayout();CaptureHome("home-win-midnight.png");}finally{prefs.Theme=originalTheme;ApplyTheme();Render();}
+      var originalTheme=prefs.Theme;
+      var themeDir=Path.Combine(Path.GetDirectoryName(layoutPath)!,"theme-audit-win");Directory.CreateDirectory(themeDir);
+      var themeReport=new List<object>();
+      try{
+       foreach(var theme in new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}){
+        prefs.Theme=theme;ApplyTheme();
+        string key=theme.ToLowerInvariant().Replace(' ','-');
+        double a=RelativeLuminance(accent.Color),fg=RelativeLuminance(accentInk.Color);
+        if((Math.Max(a,fg)+.05)/(Math.Min(a,fg)+.05)<4.5)throw new Exception("Accent contrast regression: "+theme);
+        foreach(var view in sections.Where(x=>x!="Now playing")){
+         ChangeSection(view);await Dispatcher.InvokeAsync(()=>root.UpdateLayout(),DispatcherPriority.ApplicationIdle);
+         var filename=key+"-"+Array.IndexOf(sections,view)+".png";CaptureHome(Path.Combine("theme-audit-win",filename));themeReport.Add(new{theme,view,filename});
+        }
+        if(library.FirstOrDefault(x=>x.Kind=="Music") is Entry themeSong){
+         PlayNow(themeSong);await Task.Delay(250);UpdateCoverBackdrop();root.UpdateLayout();
+         var filename=key+"-music-player.png";CaptureHome(Path.Combine("theme-audit-win",filename));themeReport.Add(new{theme,view="Music player",filename});Stop();
+        }
+        if(library.FirstOrDefault(x=>x.Kind=="Photos") is Entry themePhoto){
+         PlayNow(themePhoto);root.UpdateLayout();
+         var filename=key+"-photo-player.png";CaptureHome(Path.Combine("theme-audit-win",filename));themeReport.Add(new{theme,view="Photo player",filename});Stop();
+        }
+        ChangeSection("Home");
+        var settingsFile=key+"-settings.png";themeAuditDialogPath=Path.Combine(themeDir,settingsFile);
+        try{Settings();if(!File.Exists(themeAuditDialogPath))throw new Exception("Settings screenshot not captured: "+theme);}
+        finally{themeAuditDialogPath=null;}
+        themeReport.Add(new{theme,view="Settings",filename=settingsFile});
+       }
+       File.WriteAllText(Path.Combine(themeDir,"report.json"),JsonSerializer.Serialize(themeReport));
+       prefs.Theme="Midnight Blue";ApplyTheme();ChangeSection("Home");root.UpdateLayout();CaptureHome("home-win-midnight.png");
+      }finally{themeAuditDialogPath=null;prefs.Theme=originalTheme;ApplyTheme();ChangeSection("Home");}
       Width=MinWidth;Height=MinHeight;await Task.Delay(250);root.UpdateLayout();
       var rects=new Dictionary<string,double[]>();
       void Probe(string name,FrameworkElement el){var bounds=el.TransformToVisual(root).TransformBounds(new Rect(0,0,el.ActualWidth,el.ActualHeight));rects[name]=new[]{bounds.X,bounds.Y,bounds.Width,bounds.Height};}
@@ -2021,7 +2050,19 @@ sealed class MainWindow:Window {
     if(cover.Source==null&&!token.IsCancellationRequested){var art=await OnlineCover.Find(title,artist,e.Name,token);if(!token.IsCancellationRequested&&current?.Location==e.Location&&art!=null){cover.Source=art;SongArtwork.Save(e.Location,art);UpdateVisibleSong(e,art);}}
    }else if(prefs.Online&&tmdb.Length>0&&cover.Source==null){var (movie,year)=Library.TitleYear(e.Uri);var q=new List<(string,string)>{("query",movie),("include_adult","false")};if(year!=null)q.Add(("year",year));using var data=await Providers.Json(Providers.Query("https://api.themoviedb.org/3/search/movie",q.ToArray()),token,new(){{"Authorization","Bearer "+tmdb}});var row=data.RootElement.GetProperty("results").EnumerateArray().FirstOrDefault(x=>x.Text("title").Equals(movie,StringComparison.OrdinalIgnoreCase));if(row.ValueKind!=JsonValueKind.Undefined&&row.Text("poster_path").StartsWith('/')){var art=await Providers.Bytes("https://image.tmdb.org/t/p/w500"+row.Text("poster_path"),token);if(!token.IsCancellationRequested)cover.Source=Bitmap(art);}}
   }catch(Exception ex){if(!token.IsCancellationRequested)status.Text=I18n.T("Metadata: ")+ex.Message;}}
- bool Dialog(string title,UIElement child){var w=new Window{Title=I18n.T(title),Owner=this,SizeToContent=SizeToContent.WidthAndHeight,MaxHeight=Math.Max(320,SystemParameters.WorkArea.Height-80),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=surface,Foreground=ink};var dock=new DockPanel{Margin=new Thickness(16)};var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);var cancel=B("Cancel",()=>w.DialogResult=false);cancel.IsCancel=true;footer.Children.Add(cancel);var ok=B("OK",()=>w.DialogResult=true);ok.Background=accent;ok.Foreground=accentInk;ok.IsDefault=true;footer.Children.Add(ok);dock.Children.Add(footer);var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=child,Margin=new Thickness(0,0,0,10)};ThinScroll(scroller);dock.Children.Add(scroller);w.Content=dock;return w.ShowDialog()==true;}
+ string? themeAuditDialogPath;
+ void CaptureAuditDialog(Window w,FrameworkElement visual,string filename){
+  w.UpdateLayout();visual.UpdateLayout();int width=(int)Math.Ceiling(visual.ActualWidth),height=(int)Math.Ceiling(visual.ActualHeight);
+  if(width<200||height<100)throw new Exception("Dialog layout invalid");
+  var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(visual);
+  var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using var output=File.Create(filename);encoder.Save(output);
+ }
+ bool Dialog(string title,UIElement child){var w=new Window{Title=I18n.T(title),Owner=this,SizeToContent=SizeToContent.WidthAndHeight,MaxHeight=Math.Max(320,SystemParameters.WorkArea.Height-80),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=surface,Foreground=ink};var dock=new DockPanel{Margin=new Thickness(16)};var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(footer,Dock.Bottom);var cancel=B("Cancel",()=>w.DialogResult=false);cancel.IsCancel=true;footer.Children.Add(cancel);var ok=B("OK",()=>w.DialogResult=true);ok.Background=accent;ok.Foreground=accentInk;ok.IsDefault=true;footer.Children.Add(ok);dock.Children.Add(footer);var scroller=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=child,Margin=new Thickness(0,0,0,10)};ThinScroll(scroller);dock.Children.Add(scroller);w.Content=dock;
+  Exception? captureError=null;
+  if(Environment.GetEnvironmentVariable("CI")=="true"&&themeAuditDialogPath is string capturePath){
+   w.ContentRendered+=(_,_)=>{try{CaptureAuditDialog(w,dock,capturePath);}catch(Exception ex){captureError=ex;}finally{w.DialogResult=false;}};
+  }
+  bool accepted=w.ShowDialog()==true;if(captureError!=null)throw new Exception("Settings visual capture failed",captureError);return accepted;}
  bool IsTemporaryPreview(){
   var path=Environment.ProcessPath??"";
   return path.StartsWith(Path.GetTempPath(),StringComparison.OrdinalIgnoreCase);
