@@ -1385,7 +1385,7 @@ final class PlayerState: ObservableObject {
     private var lastAssertionAttempt = Date.distantPast
     private func updateDisplayPower(forceRelease: Bool = false) {
         let kind = current?.kind
-        let visual = !casting && ((kind == .video || kind == .streams) && (playing || player.isPlaying || pendingVideo) && !userPausedPlayback || kind == .photos && slideshowRunning)
+        let visual = !casting && ((kind == .video || kind == .streams) && localVideoDemand && (playing || player.isPlaying || pendingVideo) && !userPausedPlayback || kind == .photos && slideshowRunning)
         let music = keepDisplayAwakeForMusic && (kind == .music && (playing || player.isPlaying) && !userPausedPlayback || kind == .photos && photoMusicPlaying)
         let desired = !forceRelease && keepDisplayAwake && (visual || music) && ProcessInfo.processInfo.environment["CI"] != "true"
         if desired != displayAssertion.active {
@@ -1473,6 +1473,7 @@ final class PlayerState: ObservableObject {
     // Do not register a new frame generation against that reused native session.
     private func resetPlaybackEngine(replace:Bool){
         resetEndDetection()
+        clearBackgroundVideoState()
         let old=player
         old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
         if replace{
@@ -2590,8 +2591,10 @@ final class PlayerState: ObservableObject {
         }else{
             nextLibraryMetadataCheck=Date.distantPast
         }
+        refreshBackgroundVideo()
         configurePlaybackTimer()
         if visible{refresh()}
+        updateDisplayPower()
     }
     private var musicTagIdle:Bool{
         localPresentationVisible && !player.isPlaying && !playing && !pendingVideo && !startupPausePending && !casting && !slideshowRunning && !OMPScrollActivity.busy
@@ -2799,6 +2802,76 @@ final class PlayerState: ObservableObject {
         player.media=makeMedia(item);videoOutputRetryPosition=position
         queueVideoStart()
     }
+    // Preserve the existing VLC session and its selected tracks. Disabling the
+    // video elementary stream releases its decoding/output work without a seek.
+    private var hiddenSince:TimeInterval?
+    private var suspendedVideo:(generation:UUID,track:Int32,subtitle:Int32)?
+    private var videoRestoreGraceUntil:TimeInterval=0
+    private var videoRestoreRetryAt:TimeInterval=0
+    private var videoRestoreRetry:(generation:UUID,track:Int32,subtitle:Int32)?
+    fileprivate var backgroundVideoAudioOnly:Bool{
+        suspendedVideo?.generation==playbackGeneration && player.currentVideoTrackIndex<0
+    }
+    private var localVideoDemand:Bool{
+        localPresentationVisible || casting || videoHostAway || tvPresentationWindow != nil
+    }
+    private func clearBackgroundVideoState(){
+        suspendedVideo=nil;videoRestoreRetry=nil;videoRestoreGraceUntil=0
+        videoRestoreRetryAt=0;hiddenSince=nil
+    }
+    private func refreshBackgroundVideo(){
+        guard current?.kind == .video || current?.kind == .streams else{
+            clearBackgroundVideoState();return
+        }
+        guard ProcessInfo.processInfo.environment["CI"] != "true",
+              streamSwitchTarget==nil else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        if localVideoDemand{
+            hiddenSince=nil
+            if let saved=suspendedVideo{
+                suspendedVideo=nil
+                guard saved.generation==playbackGeneration else{return}
+                // Native and software callback renderers stay attached.
+                // Re-enable the original ES, not a fresh media session.
+                player.currentVideoTrackIndex=saved.track
+                if saved.subtitle>=0{player.currentVideoSubTitleIndex=saved.subtitle}
+                videoRestoreGraceUntil=now+6
+                videoRestoreRetryAt=now+1.2
+                videoRestoreRetry=saved
+                videoOutputDeadline=nil;streamOpeningDeadline=nil
+                videoHost?.invalidateSizing()
+                debugEvent("Background audio-only: restoring original video track")
+            }else if let saved=videoRestoreRetry{
+                if saved.generation != playbackGeneration{videoRestoreRetry=nil}
+                else if player.currentVideoTrackIndex==saved.track && videoOutputReady{
+                    videoRestoreRetry=nil
+                }else if now>=videoRestoreRetryAt,player.isPlaying{
+                    // Bounded retry only if libVLC has not accepted the track.
+                    // Do not stop, seek or cycle a functioning decoder.
+                    if player.currentVideoTrackIndex<0{player.currentVideoTrackIndex=saved.track}
+                    if saved.subtitle>=0 && player.currentVideoSubTitleIndex<0{player.currentVideoSubTitleIndex=saved.subtitle}
+                    videoRestoreRetry=nil
+                }
+            }
+            return
+        }
+        videoRestoreRetry=nil
+        if hiddenSince==nil{hiddenSince=now}
+        // Debounce Spaces, window moves, and Auto-PiP handoff.
+        guard now-(hiddenSince ?? now)>=0.85,
+              !pendingVideo,!startupPausePending,pendingResume==nil,
+              seekTarget==nil,!casting,!videoHostAway,
+              player.state == .playing || player.state == .paused,
+              player.currentAudioTrackIndex>=0 else{return}
+        if suspendedVideo?.generation==playbackGeneration{return}
+        let track=player.currentVideoTrackIndex
+        guard track>=0 else{return}
+        suspendedVideo=(playbackGeneration,track,player.currentVideoSubTitleIndex)
+        if player.currentVideoSubTitleIndex>=0{player.currentVideoSubTitleIndex = -1}
+        player.currentVideoTrackIndex = -1
+        videoOutputDeadline=nil;streamOpeningDeadline=nil;videoRestoreGraceUntil=0
+        debugEvent("Background audio-only: disabled video track")
+    }
     private var softwareDecode = false
     @Published private(set) var useFrameOutput = false
     let frameOutput = OMPFrameView(frame:.zero)
@@ -2822,6 +2895,7 @@ final class PlayerState: ObservableObject {
         nativeDrawable=host.native
         host.syncVideoSurface()
         if moved{host.invalidateSizing()}
+        if localVideoDemand,suspendedVideo != nil{refreshBackgroundVideo()}
         if useFrameOutput{startVideoIfReady();return}
         if moved{
             // libVLC's macOS output can retain the former NSWindow even though
@@ -2838,7 +2912,8 @@ final class PlayerState: ObservableObject {
                 // Recreate only the native video output. Keep the audio decoder,
                 // playback position, subtitles and current media untouched.
                 let track=self.player.currentVideoTrackIndex
-                if track>=0,self.player.isPlaying{
+                if track>=0,self.player.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
+                   ProcessInfo.processInfo.systemUptime>=self.videoRestoreGraceUntil{
                     self.player.currentVideoTrackIndex = -1
                     self.player.currentVideoTrackIndex = track
                 }
@@ -2889,8 +2964,8 @@ final class PlayerState: ObservableObject {
     private func configurePlaybackTimer(){
         // Never slow the video/stream recovery path, external display, seek,
         // or startup transitions. Background steady-state music needs no UI cadence.
-        let quiet = !localPresentationVisible && !casting && tvPresentationWindow==nil &&
-            (current==nil || current?.kind == .music) && !pendingVideo &&
+        let quiet = !localPresentationVisible && !casting && !videoHostAway && tvPresentationWindow==nil &&
+            (current==nil || current?.kind == .music || backgroundVideoAudioOnly) && !pendingVideo &&
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
             pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             ProcessInfo.processInfo.environment["CI"] != "true"
@@ -2912,6 +2987,7 @@ final class PlayerState: ObservableObject {
             scheduleLibraryMetadata()
         }
         guard current != nil else{return}
+        refreshBackgroundVideo()
         if current?.kind == .photos{
             refreshPhotoMusic()
             if castPhotoMode{updateCastConnection(running:castPhotoPlayer.isPlaying,failed:castPhotoPlayer.state == .error,photo:true)}
@@ -2962,13 +3038,14 @@ final class PlayerState: ObservableObject {
             updateCastConnection(running:running,failed:player.state == .error,photo:false)
             if !casting{return} // local player was reloaded; do not reuse remote clock state
         }
-        if !casting,!pendingVideo,useFrameOutput,running,!userPausedPlayback,videoSurfaceVisible,
+        let videoRecoveryAllowed=localVideoDemand && suspendedVideo==nil && ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil
+        if videoRecoveryAllowed,!casting,!pendingVideo,useFrameOutput,running,!userPausedPlayback,videoSurfaceVisible,
            frameOutput.frameCount==0,let started=videoStartedAt,Date().timeIntervalSince(started)>1.25,
            let item=current,item.kind == .video,item.url.isFileURL,player.hasVideoOut{
             debugEvent("VLC vout exists but no CPU frames; restarting session")
             recoverLocalVideo(item);return
         }
-        if casting{videoOutputDeadline=nil}
+        if casting || !localVideoDemand || suspendedVideo != nil{videoOutputDeadline=nil}
         else if !pendingVideo && videoOutputReady && running {
             videoOutputDeadline = nil
             if let position = videoOutputRetryPosition, playing, player.isSeekable, duration > 0 {
@@ -2977,17 +3054,17 @@ final class PlayerState: ObservableObject {
             }
         } else if let deadline=videoOutputDeadline,Date()>=deadline,!userPausedPlayback,
                   let item=current,item.kind == .video,item.url.isFileURL {
-            if videoSurfaceVisible || pendingVideo{
+            if videoRecoveryAllowed && (videoSurfaceVisible || pendingVideo){
                 recoverLocalVideo(item)
                 return
             }
             // A minimized or temporarily detached surface is not a decoder failure.
             videoOutputDeadline=Date().addingTimeInterval(5)
         }
-        if playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
+        if localVideoDemand,suspendedVideo==nil,playing,current?.kind == .video,selectedSubtitle.isEmpty,let local=localSubtitles.first,!autoSubtitleAttempted{autoSubtitleAttempted=true;attachSubtitle(local)}
         let state = player.state
         if let item=current,item.kind == .streams,!casting,!userPausedPlayback,!pendingVideo{
-            if state == .playing && videoOutputReady{
+            if state == .playing && (videoOutputReady || backgroundVideoAudioOnly){
                 streamOpeningDeadline=nil;streamStartupTimedOut=false
             }else if let deadline=streamOpeningDeadline,Date()>=deadline{
                 streamOpeningDeadline=nil
@@ -3001,7 +3078,7 @@ final class PlayerState: ObservableObject {
                 debugEvent("IPTV startup timeout; manual retry available")
             }
         }
-        if state == .playing || state == .paused{applySubtitleTiming()}
+        if localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
         if ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil, !smokeRecorded {
             smokeTicks += 1
             if smokeTicks % 4 == 1 { NSLog("VLC smoke state=%@ time=%f duration=%f playing=%@ video=%@ drawable=%@ track=%d tracks=%@ size=%@", String(describing:state),elapsed,duration,String(playing),String(player.hasVideoOut),String(describing:player.drawable),player.currentVideoTrackIndex,String(describing:player.videoTrackIndexes),NSStringFromSize(player.videoSize)) }
@@ -3785,7 +3862,10 @@ final class PlayerState: ObservableObject {
         // Software callbacks do not require a native drawable to start decoding.
         // Allow a short grace period for SwiftUI to attach the visible surface.
         if !videoSurfaceVisible{
-            guard useFrameOutput,let since=videoPendingSince,Date().timeIntervalSince(since)>1 else{return}
+            // A hidden local window keeps its drawable. Let the next queued
+            // item start normally, then suspend the picture once audio exists.
+            guard (!localVideoDemand && nativeDrawable != nil) ||
+                  (useFrameOutput && (videoPendingSince.map{Date().timeIntervalSince($0)>1} ?? false)) else{return}
         }
         if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()
@@ -4372,7 +4452,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -13710,6 +13790,8 @@ struct PlayerView: View {
                     "visible":w?.occlusionState.contains(.visible) ?? false,
                     "videoOutput":video && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
+                    "audioOnlyBackground":state.backgroundVideoAudioOnly,
+                    "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
                     "recoveryCount":state.debugRecoveryCount,
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
