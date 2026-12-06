@@ -260,17 +260,25 @@ enum EnrichmentTools {
     // Cover identity is title + performer. Duration may differ due to silence,
     // a local edit or encoding; unlike synced lyrics, artwork has no time axis.
     static func artistSimilarity(_ left:String,_ right:String)->Double{
+        artistSimilarity(left,right,minimum:0)
+    }
+    // Only threshold-based callers use this overload. Preserve exact
+    // accepted scores, including the original order-independent comparison.
+    private static func artistSimilarity(_ left:String,_ right:String,minimum:Double)->Double{
         let a=artistKey(left),b=artistKey(right)
         guard !a.isEmpty,!b.isEmpty else{return 0}
         if a==b{return 1}
         let aa=a.split(separator:" ").sorted(),bb=b.split(separator:" ").sorted()
-        return aa==bb ? 1:max(similarity(a,b),similarity(aa.joined(separator:" "),bb.joined(separator:" ")))
+        return aa==bb ? 1:max(similarity(a,b,minimum:minimum),similarity(aa.joined(separator:" "),bb.joined(separator:" "),minimum:minimum))
     }
     static func titleSimilarity(_ titles:[String],_ title:String)->Double{
+        titleSimilarity(titles,title,minimum:0)
+    }
+    private static func titleSimilarity(_ titles:[String],_ title:String,minimum:Double)->Double{
         let name=songKey(songTitle(title))
         var best=0.0
         for title in titles{
-            best=max(best,similarity(songKey(songTitle(title)),name))
+            best=max(best,similarity(songKey(songTitle(title)),name,minimum:minimum))
             if best==1{return best}
         }
         return best
@@ -281,7 +289,9 @@ enum EnrichmentTools {
         return diff<=15 || (title>=0.90 && artist>=0.75 && diff<=25)
     }
     static func artworkScore(titles:Set<String>,artist:String,title:String,performer:String)->Double?{
-        let ts=titleSimilarity(Array(titles),title),ars=artistSimilarity(artist,performer)
+        let ts=titleSimilarity(Array(titles),title,minimum:0.93)
+        guard ts>=0.93 else{return nil}
+        let ars=artistSimilarity(artist,performer,minimum:0.92)
         // Prefer a missing cover over artwork belonging to a different performer.
         guard ts>=0.93,ars>=0.92 else{return nil}
         return ts*70+ars*30
@@ -305,8 +315,8 @@ enum EnrichmentTools {
     static func plainFallback(titles:[String],artist:String,row:[String:Any])->[String:Any]? {
         let title=row["trackName"] as? String ?? "", performer=row["artistName"] as? String ?? ""
         guard row["instrumental"] as? Bool != true,
-              artistSimilarity(artist,performer)>=0.75,
-              titleSimilarity(titles,title)>=0.93 else{return nil}
+              artistSimilarity(artist,performer,minimum:0.75)>=0.75,
+              titleSimilarity(titles,title,minimum:0.93)>=0.93 else{return nil}
         var plain=row["plainLyrics"] as? String ?? ""
         if plain.isEmpty {plain=lrc(row["syncedLyrics"] as? String ?? "").map(\.text).joined(separator:"\n")}
         guard !plain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return nil}
@@ -388,7 +398,7 @@ enum EnrichmentTools {
         guard !name.isEmpty,!performer.isEmpty,songTitles(title,filename,artist).contains(where:{songKey($0)==songKey(name)}) else{return nil}
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
-        guard artist.isEmpty ? (known && abs(duration-actual)<=4) : artistSimilarity(artist,performer)>=0.92 else{return nil}
+        guard artist.isEmpty ? (known && abs(duration-actual)<=4) : artistSimilarity(artist,performer,minimum:0.92)>=0.92 else{return nil}
         guard !known || abs(duration-actual)<=25 else{return nil}
         return [name,performer]
     }
@@ -396,9 +406,15 @@ enum EnrichmentTools {
         let synced = !(row["syncedLyrics"] as? String ?? "").isEmpty
         let plain = !(row["plainLyrics"] as? String ?? "").isEmpty
         guard row["instrumental"] as? Bool != true, synced || plain else{return nil}
-        let name=songKey(songTitle(row["trackName"] as? String ?? ""))
-        let performer=artistKey(row["artistName"] as? String ?? "")
         let a=artistKey(artist)
+        let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
+        let known=duration.isFinite && duration>0 && actual>0
+        let diff=known ? abs(actual-duration):0
+        // No timed candidate can pass beyond these existing limits.
+        // Reject before normalizing the candidate or computing edit distance.
+        if a.isEmpty{guard known,diff<=4 else{return nil}}
+        else if known{guard diff<=25 else{return nil}}
+        let name=songKey(songTitle(row["trackName"] as? String ?? ""))
         var ts=0.0
         let minimum=a.isEmpty ? 0.99:0.82
         let containedName=name.count>=7 ? " "+name+" ":nil
@@ -414,10 +430,8 @@ enum EnrichmentTools {
         // Every accepted branch requires at least this title score. Avoid
         // edit distance and token sorting for impossible candidates.
         guard ts>=minimum else{return nil}
-        let ars=artistSimilarity(a,performer)
-        let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
-        let known=duration.isFinite && duration>0 && actual>0
-        let diff=known ? abs(actual-duration):0
+        let performer=artistKey(row["artistName"] as? String ?? "")
+        let ars=artistSimilarity(a,performer,minimum:a.isEmpty ? 0:0.55)
         if a.isEmpty{guard ts>=0.99,known,diff<=4 else{return nil}}
         else{
             guard (ts>=0.82 && ars>=0.65) || (ts>=0.93 && ars>=0.55) else{return nil}
@@ -489,7 +503,7 @@ enum EnrichmentTools {
                     guard let t=r["title"] as? String,similarity(songKey(t),songKey(titles[0]))>=0.82 else{continue}
                     let credits=r["artist-credit"] as? [[String:Any]] ?? []
                     let a=credits.compactMap{$0["name"] as? String}.joined(separator:" ")
-                    if artistSimilarity(a,artist)>=0.65{add([("track_name",t),("artist_name",a)])}
+                    if artistSimilarity(a,artist,minimum:0.65)>=0.65{add([("track_name",t),("artist_name",a)])}
                 }
             }
         }
@@ -517,7 +531,7 @@ enum EnrichmentTools {
             }
             if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
                songKey(b.0["trackName"] as? String ?? "")==songKey(titles[0]),
-               artistSimilarity(b.0["artistName"] as? String ?? "",artist)>=0.92{return b.0}
+               artistSimilarity(b.0["artistName"] as? String ?? "",artist,minimum:0.92)>=0.92{return b.0}
         }
         if let result=best?.0{return result}
         if let result=plainCandidate{return result}
