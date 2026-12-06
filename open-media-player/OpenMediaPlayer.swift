@@ -1114,8 +1114,16 @@ private final class OMPNotchViewportAnchor:NSView{
         }
     }
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();publish()}
-    override func setFrameSize(_ size:NSSize){super.setFrameSize(size);publish()}
-    override func setFrameOrigin(_ point:NSPoint){super.setFrameOrigin(point);publish()}
+    override func setFrameSize(_ size:NSSize){
+        let previous=frame.size
+        super.setFrameSize(size)
+        if frame.size != previous{publish()}
+    }
+    override func setFrameOrigin(_ point:NSPoint){
+        let previous=frame.origin
+        super.setFrameOrigin(point)
+        if frame.origin != previous{publish()}
+    }
     override func hitTest(_ point:NSPoint)->NSView?{nil}
     func overlap()->CGFloat{
         guard let window,let screen=window.screen,bounds.height>0 else{return 0}
@@ -6475,7 +6483,6 @@ private struct OMPTimedLyricsView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
-    @OMPState private var hover:Int?
     @OMPState private var typographySettling=false
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography
@@ -6502,7 +6509,7 @@ private struct OMPTimedLyricsView: View, Equatable {
         let blurEnabled=canSeek && !reduceMotion && !selected && !typographySettling
         let button=Button{seek(index)}label:{lyricLabel(index,selected:selected)}
             .buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
-        return button.onHover{hover=$0 ? index:nil}.id(index)
+        return button.id(index)
             .help(I18n.text("Seek to lyric"))
             .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
     }
@@ -6819,7 +6826,7 @@ private struct OMPTVPresentation:View{
             ZStack{
                 Color.black
                 if state.current?.kind == .music{
-                    OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
+                    OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
                     OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(state:state,compact:m.compact,coverSize:m.artSize){
                             OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
@@ -7578,11 +7585,15 @@ setInterval(poll,140);requestAnimationFrame(frame);
 """#
 }
 
-private struct OMPCoverBackdrop:View{
+private struct OMPCoverBackdrop:View,Equatable{
     let cover:NSImage?
     let songID:String?
     let reduceMotion:Bool
     var light=false
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.cover === rhs.cover && lhs.songID==rhs.songID &&
+            lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light
+    }
     @OMPState private var retained:NSImage?
     @OMPState private var incoming:NSImage?
     @OMPState private var incomingOpacity:Double=0
@@ -9061,7 +9072,8 @@ struct PlayerView: View {
     private func updateSpectrumRefreshRate(){
         let screen=musicFullscreenWindow?.screen ?? playerHostWindow?.screen ?? NSScreen.main
         let rate=screen?.maximumFramesPerSecond ?? 60
-        spectrumRefreshRate=max(1,min(120,rate>0 ? rate:60))
+        let next=max(1,min(120,rate>0 ? rate:60))
+        if spectrumRefreshRate != next{spectrumRefreshRate=next}
     }
     @OMPState private var showVideoSizing=false
     private func transportSymbol(_ name:String)->some View{
@@ -13927,7 +13939,7 @@ struct PlayerView: View {
         // extends underneath the title and traffic-light buttons.
         .background{
             if musicBackdropActive{
-                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light)
+                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light).equatable()
                     .ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
