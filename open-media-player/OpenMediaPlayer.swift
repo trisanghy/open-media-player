@@ -3212,14 +3212,16 @@ final class PlayerState: ObservableObject {
             updateCastConnection(running:running,failed:player.state == .error,photo:false)
             if !casting{return} // local player was reloaded; do not reuse remote clock state
         }
-        let videoRecoveryAllowed=localVideoDemand && suspendedVideo==nil && ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil
+        let videoKind=current?.kind == .video || current?.kind == .streams
+        let videoRecoveryAllowed=videoKind && localVideoDemand && suspendedVideo==nil && ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil
         if videoRecoveryAllowed,!casting,!pendingVideo,useFrameOutput,running,!userPausedPlayback,videoSurfaceVisible,
            frameOutput.frameCount==0,let started=videoStartedAt,Date().timeIntervalSince(started)>1.25,
            let item=current,item.kind == .video,item.url.isFileURL,player.hasVideoOut{
             debugEvent("VLC vout exists but no CPU frames; restarting session")
             recoverLocalVideo(item);return
         }
-        if casting || !localVideoDemand || suspendedVideo != nil{videoOutputDeadline=nil}
+        // Audio-only media has no local video output to query on every clock tick.
+        if !videoKind || casting || !localVideoDemand || suspendedVideo != nil{videoOutputDeadline=nil}
         else if !pendingVideo && videoOutputReady && running {
             videoOutputDeadline = nil
             if let position = videoOutputRetryPosition, playing, player.isSeekable, duration > 0 {
@@ -3252,7 +3254,7 @@ final class PlayerState: ObservableObject {
                 debugEvent("IPTV startup timeout; manual retry available")
             }
         }
-        if localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
+        if current?.kind == .video,localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
         if ProcessInfo.processInfo.environment["MEDIA_SMOKE_REPORT"] != nil, !smokeRecorded {
             smokeTicks += 1
             if smokeTicks % 4 == 1 { NSLog("VLC smoke state=%@ time=%f duration=%f playing=%@ video=%@ drawable=%@ track=%d tracks=%@ size=%@", String(describing:state),elapsed,duration,String(playing),String(player.hasVideoOut),String(describing:player.drawable),player.currentVideoTrackIndex,String(describing:player.videoTrackIndexes),NSStringFromSize(player.videoSize)) }
@@ -3707,21 +3709,31 @@ final class PlayerState: ObservableObject {
                     hasArtwork=await Self.probeLibraryArtwork(item.id)
                 }
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
+                // Reuse an identical successful lyric query within this item.
+                // If canonical metadata changed, keep the original second lookup.
+                var previousLyricRow:[String:Any]?
+                let lookupTitle=title,lookupArtist=artist
                 if self.metadataOverrides[item.id]==nil,self.resolvedSongs[item.id]==nil {
-                    if let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
+                    previousLyricRow=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration)
+                    if let row=previousLyricRow,
                        let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),!Task.isCancelled,self.onlineMetadata{
                         title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
                     }
                 }
                 if self.embedMusicMetadata,self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
-                   let row=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration),
-                   EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row) != nil,
-                   let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata,self.embedMusicMetadata{
-                    let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
-                    let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
-                    if result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars){
-                        self.storeAutomaticLyrics(result,item:item,timed:true)
-                    }else if !result.plain.isEmpty{self.storeAutomaticLyrics(result,item:item,timed:false)}
+                   !Task.isCancelled,self.onlineMetadata{
+                    let lyricRow:[String:Any]?
+                    if title==lookupTitle,artist==lookupArtist,let previousLyricRow{lyricRow=previousLyricRow}
+                    else{lyricRow=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration)}
+                    if let row=lyricRow,
+                       EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row) != nil,
+                       let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata,self.embedMusicMetadata{
+                        let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
+                        let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
+                        if result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars){
+                            self.storeAutomaticLyrics(result,item:item,timed:true)
+                        }else if !result.plain.isEmpty{self.storeAutomaticLyrics(result,item:item,timed:false)}
+                    }
                 }
                 if !hasArtwork,!Task.isCancelled,self.onlineMetadata{
                     if let embedded{self.rememberArtwork(embedded,item)}
