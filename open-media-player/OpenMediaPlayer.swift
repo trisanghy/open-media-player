@@ -1166,6 +1166,20 @@ private extension View {
         if OMPLaunchFlags.layoutReport != nil{background(GeometryReader{geo in Color.clear.preference(key:OMPLayoutBounds.self,value:[name:geo.frame(in:.named("ompViewport"))])})}else{self}
     }
 }
+// Do not install a preference observer in the ordinary playback graph.
+private extension View{
+    @ViewBuilder func ompLayoutReport()->some View{
+        if let path=OMPLaunchFlags.layoutReport{
+            onPreferenceChange(OMPLayoutBounds.self){frames in
+                guard let viewport=frames["viewport"],viewport.width>0,viewport.height>0 else{return}
+                let required=["header","headerContent","transport","transportContent","timeline"]
+                guard required.allSatisfy({frames[$0] != nil}) else{return}
+                let encoded=frames.mapValues{r in [Double(r.minX),Double(r.minY),Double(r.width),Double(r.height)]}
+                if let bytes=try? JSONSerialization.data(withJSONObject:encoded,options:.prettyPrinted){try? bytes.write(to:URL(fileURLWithPath:path),options:.atomic)}
+            }
+        }else{self}
+    }
+}
 private final class OMPPhotoWindowAnchor:NSView{
     var report:((NSWindow)->Void)?
     override func viewDidMoveToWindow(){
@@ -1555,6 +1569,23 @@ private struct OMPTransportTimeline:View{
             OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
             OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
         }
+    }
+}
+// The windowed transport has a stable seek target (the same PlayerState).
+// Isolate its clock subscribers from unrelated parent graph publications.
+// The fullscreen transport keeps its separate wake-on-seek action.
+private struct OMPWindowedTransportTimeline:View,Equatable{
+    let state:PlayerState
+    let duration:Double
+    let canSeek:Bool
+    let accent:Color
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.state === rhs.state && lhs.duration==rhs.duration &&
+        lhs.canSeek==rhs.canSeek && lhs.accent==rhs.accent
+    }
+    var body:some View{
+        OMPTransportTimeline(clock:state.playbackClock,duration:duration,
+            canSeek:canSeek,accent:accent,spacing:6,seek:state.seek)
     }
 }
 // Countdown ticks are independent of the player graph, just like playback time.
@@ -12720,7 +12751,7 @@ struct PlayerView: View {
                             Text(photoPositionLabel).monospacedDigit()
                         }.frame(height:20)
                     }else{
-                        OMPTransportTimeline(clock:state.playbackClock,duration:state.duration,canSeek:state.canSeek,accent:accent,spacing:6,seek:state.seek)
+                        OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent).equatable()
                     }
                 }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
             }.frame(maxWidth:.infinity)
@@ -13406,13 +13437,7 @@ struct PlayerView: View {
         .transaction{tx in
             if reduceMotion{tx.animation=nil;tx.disablesAnimations=true}
         }
-        .onPreferenceChange(OMPLayoutBounds.self){frames in
-            guard let path=OMPLaunchFlags.layoutReport,let viewport=frames["viewport"],viewport.width>0,viewport.height>0 else{return}
-            let required=["header","headerContent","transport","transportContent","timeline"]
-            guard required.allSatisfy({frames[$0] != nil}) else{return}
-            let encoded=frames.mapValues{r in [Double(r.minX),Double(r.minY),Double(r.width),Double(r.height)]}
-            if let bytes=try? JSONSerialization.data(withJSONObject:encoded,options:.prettyPrinted){try? bytes.write(to:URL(fileURLWithPath:path),options:.atomic)}
-        }
+        .ompLayoutReport()
         )
         return AnyView(decorated
         .overlay{
@@ -13436,7 +13461,11 @@ struct PlayerView: View {
                 }
             }
         }
-        .background(OMPLayoutTestWindow().allowsHitTesting(false))
+        .background{
+            if OMPLaunchFlags.layoutReport != nil{
+                OMPLayoutTestWindow().allowsHitTesting(false)
+            }
+        }
         .background(OMPPhotoWindowReader{window in
             if playerHostWindow !== window{
                 playerHostWindow=window;OMPMainWindowReopen.shared.attach(window);nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
