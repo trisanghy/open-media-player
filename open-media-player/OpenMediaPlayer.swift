@@ -13098,7 +13098,87 @@ struct PlayerView: View {
         }
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()}
         .task { await restoreStartupContent() }
-        .task { await smokeVideoSurfaceRoundTrip() })
+        .task { await smokeVideoSurfaceRoundTrip() }
+        .task { await visualThemeAudit() })
+    }
+    // CI-only real-window visual matrix. Local synthetic media only; never active
+    // in a normal launch. A request is acknowledged after the actual window/sheet exists.
+    @MainActor private func visualThemeAudit() async {
+        let env=ProcessInfo.processInfo.environment
+        guard env["CI"]=="true",let path=env["OMP_VISUAL_AUDIT_DIR"] else{return}
+        let dir=URL(fileURLWithPath:path,isDirectory:true)
+        let request=dir.appendingPathComponent("request.json")
+        let reply=dir.appendingPathComponent("reply.json")
+        let allowedThemes=["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"]
+        let pages=["general","appearance","playback","shortcuts","slideshow","metadata","subtitles","updates","debug"]
+        var previous=""
+        state.onlineMetadata=false
+        while !Task.isCancelled{
+            guard let bytes=try? Data(contentsOf:request),
+                  let command=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:String],
+                  let id=command["id"],id != previous,
+                  let chosen=command["theme"],allowedThemes.contains(chosen),
+                  let screen=command["screen"] else{
+                try? await Task.sleep(nanoseconds:120_000_000);continue
+            }
+            previous=id
+            if screen=="finish"{return}
+            // Close previous presentation before opening another; no actions that
+            // launch external services or alter real files are invoked.
+            showMetadata=false;showFolders=false;showStreamSources=false
+            showSubtitles=false;showSlideshow=false;showURL=false
+            showLyricTypography=false;showEditMetadata=false;showAirPlayGuide=false
+            try? await Task.sleep(nanoseconds:350_000_000)
+            theme=chosen
+            var sheet=false
+            let needsMusic=screen=="music-player" || screen=="song-editor" ||
+                screen=="lyric-type" || screen.hasPrefix("settings-")
+            let kind:MediaKind?=needsMusic ? .music:(screen=="photo-player" ? .photos:(screen=="video-player" || screen=="subtitle-sheet" ? .video:nil))
+            if let kind{
+                if state.current?.kind != kind{
+                    if let item=state.library.first(where:{$0.kind==kind}){
+                        state.select(item,context:state.library.filter{$0.kind==kind})
+                    }
+                }
+                changeSection("queue")
+                try? await Task.sleep(nanoseconds:500_000_000)
+            }
+            if screen.hasPrefix("settings-"){
+                let page=String(screen.dropFirst("settings-".count))
+                if pages.contains(page){settingsPage=page;showMetadata=true;sheet=true}
+            }else{
+                switch screen{
+                case "source-sheet":showFolders=true;sheet=true
+                case "url-sheet":showURL=true;sheet=true
+                case "slideshow-sheet":showSlideshow=true;sheet=true
+                case "subtitle-sheet":showSubtitles=true;sheet=true
+                case "lyric-type":showLyricTypography=true;sheet=true
+                case "airplay-guide":guideAudio=true;guideOpenSettings=false;showAirPlayGuide=true;sheet=true
+                case "song-editor":openSongEditor()
+                case "list-home":gridView=false;changeSection("home")
+                case "music-player","photo-player","video-player":break
+                default:
+                    if sections.contains(screen){gridView=true;changeSection(screen)}
+                }
+            }
+            var target:NSWindow?
+            for _ in 0..<50{
+                if let main=playerHostWindow ?? NSApp.mainWindow,main.isVisible{
+                    if sheet{
+                        if let attached=main.attachedSheet,attached.isVisible{target=attached;break}
+                    }else if main.attachedSheet==nil{target=main;break}
+                }
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+            try? await Task.sleep(nanoseconds:500_000_000)
+            let result:[String:Any]=["id":id,"theme":chosen,"screen":screen,
+                "window":target?.windowNumber ?? 0,"sheet":sheet,
+                "currentKind":state.current?.kind.rawValue ?? "",
+                "appearance":target?.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua])?.rawValue ?? "unknown"]
+            if let data=try? JSONSerialization.data(withJSONObject:result){
+                try? data.write(to:reply,options:.atomic)
+            }
+        }
     }
     @MainActor private func smokeVideoSurfaceRoundTrip() async {
         guard ProcessInfo.processInfo.environment["CI"]=="true",
