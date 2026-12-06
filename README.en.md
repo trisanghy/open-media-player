@@ -10,7 +10,7 @@
 
 Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one native desktop library. Built on libVLC, it targets VLC-class codec coverage while extending the everyday experience with synced lyrics, visualizers, local recommendations, gesture navigation, media collections and an external-screen player.
 
-**0.10.0** is the version under validation. Only a published release that passes the release gates is Stable. Most detailed features below describe macOS; see [platform parity](open-media-player/PARITY.md) for Windows limitations.
+**0.10.0** passed macOS ARM64 and Windows x64 CI ([results](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)); binary redistribution review remains pending before Stable publication. Only a published release that passes the release gates is Stable. Most detailed features below describe macOS; see [platform parity](open-media-player/PARITY.md) for Windows limitations.
 
 ## Actual application screenshots
 
