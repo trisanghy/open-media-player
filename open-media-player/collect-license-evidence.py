@@ -26,7 +26,7 @@ def notice(f):
     # Packaged notices are often named after their component, e.g. VLCKit-3.7.3-COPYING.txt.
     if any(part.lower() in ("license", "licenses", "licences", "notices") for part in f.parts[:-1]):
         return True
-    return bool(re.search(r"(?:^|[._ -])(licen[cs]e[s]?|copying|copyright|notice[s]?|third[-_ ]?party)(?:$|[._ -])", f.name, re.I))
+    return bool(re.match(r"^(licen[cs]e|copying|copyright|notice|third[-_ ]?party)", f.name, re.I) or re.search(r"(?:^|[._ -])(licen[cs]e[s]?|copying|copyright|notice[s]?|third[-_ ]?party)(?:$|[._ -])", f.name, re.I))
 def clean(s):
     return re.sub(r"[^A-Za-z0-9._-]", "_", s)
 files = []
@@ -48,16 +48,18 @@ if a.assets:
         if not rel: continue
         candidates = [P(base)/rel for base in data.get("packageFolders",{})]
         folder = next((x for x in candidates if x.is_dir()),None)
-        item = {"id_version":key,"path":rel,"resolved":folder is not None,"sha512":lib.get("sha512"),"license":None,"license_type":None,"notice_files":[]}
+        item = {"id_version":key,"path":rel,"resolved":folder is not None,"sha512":lib.get("sha512"),"license":None,"license_type":None,"legacy_license_url":None,"notice_files":[]}
         if folder:
             for spec in folder.glob("*.nuspec"):
                 try:
                     doc = ET.parse(spec).getroot()
                     for elem in doc.iter():
-                        if elem.tag.rsplit("}",1)[-1] == "license":
+                        tag = elem.tag.rsplit("}",1)[-1]
+                        if tag == "license":
                             item["license"] = elem.text
                             item["license_type"] = elem.attrib.get("type")
-                            break
+                        elif tag == "licenseUrl":
+                            item["legacy_license_url"] = elem.text
                 except ET.ParseError: pass
                 break
             for f in sorted(folder.rglob("*")):
