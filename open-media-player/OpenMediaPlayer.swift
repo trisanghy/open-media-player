@@ -3094,7 +3094,11 @@ final class PlayerState: ObservableObject {
     @Published var duration: Double = 0
     @Published var volume: Double = UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(volume,forKey:"media.volume");applyVolume() } }
     @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }
-    @Published var status = "Ready to play"
+    // Diagnostic/status text has no SwiftUI or Combine consumers. VLC may
+    // alternate playing/buffering while the audio clock advances normally;
+    // do not invalidate the entire player graph for those internal strings.
+    // Actual playback, loading and recovery flags remain published.
+    var status = "Ready to play"
     private var timer: Timer?
     private var previousState: VLCMediaPlayerState?
     private var smokeRecorded = false
