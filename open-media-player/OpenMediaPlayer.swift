@@ -2931,7 +2931,10 @@ final class PlayerState: ObservableObject {
                 startupPausePending=false;startupPauseIssued=false;userPausedPlayback=true;applyVolume()
             }
         }
-        if Date().timeIntervalSince(lastSaved)>=2,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress()}
+        // Keep crash recovery checkpoints, but avoid frequent preference
+        // writes for background music. Explicit pause/close/quit still save.
+        let saveInterval:TimeInterval = !localPresentationVisible && current?.kind == .music ? 10:2
+        if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress()}
         if pendingVideo { startVideoIfReady() }
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
@@ -4363,6 +4366,9 @@ final class PlayerSystemControls: NSObject {
     private var nowPlayingKey=""
     private var lastNowPlayingTime=0.0
     private var lastNowPlayingRate = -1.0
+    private var lastCommandActive:Bool?
+    private var lastCommandSeekable:Bool?
+    private var lastArtworkLookupUptime = -Double.infinity
     private var publishedArtwork:MPMediaItemArtwork?
     private var publishedArtworkTrack=""
     private var publishedArtworkIdentity:ObjectIdentifier?
@@ -4536,8 +4542,19 @@ final class PlayerSystemControls: NSObject {
         let center=MPRemoteCommandCenter.shared()
         let info=MPNowPlayingInfoCenter.default()
         let active=item != nil
-        for command in [center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.nextTrackCommand,center.previousTrackCommand,center.stopCommand]{command.isEnabled=active}
-        center.changePlaybackPositionCommand.isEnabled=active && !photos && state.canSeek
+        // These setters may cross into MediaRemote even for identical values.
+        // Update capabilities only when changed, or after an explicit refresh.
+        if force || lastCommandActive != active{
+            for command in [center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.nextTrackCommand,center.previousTrackCommand,center.stopCommand]{
+                command.isEnabled=active
+            }
+            lastCommandActive=active
+        }
+        let seekable=active && !photos && state.canSeek
+        if force || lastCommandSeekable != seekable{
+            center.changePlaybackPositionCommand.isEnabled=seekable
+            lastCommandSeekable=seekable
+        }
         guard let item else{
             if !nowPlayingKey.isEmpty{info.nowPlayingInfo=nil;info.playbackState = .stopped}
             nowPlayingKey="";lastNowPlayingRate = -1;publishedArtwork=nil;publishedArtworkTrack="";publishedArtworkIdentity=nil;publishedArtworkRevision = -1
@@ -4551,10 +4568,16 @@ final class PlayerSystemControls: NSObject {
         let revision=state.artworkRevision(item.id)
         // Use the current cover first, then the matching cached cover if enrichment is still loading.
         let liveImage=photos ? nil:state.cover
-        let image=liveImage ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)
         let identity=liveImage.map{ObjectIdentifier($0)}
         let trackChanged=publishedArtworkTrack != item.id
-        let artworkChanged=trackChanged || publishedArtworkIdentity != identity || publishedArtworkRevision != revision || (publishedArtwork==nil && image != nil)
+        let artworkKeyChanged=trackChanged || publishedArtworkIdentity != identity || publishedArtworkRevision != revision
+        let artworkUptime=ProcessInfo.processInfo.systemUptime
+        // Avoid disk cache probes and image decoding on every playback tick.
+        // Missing artwork may appear asynchronously; retry at a bounded rate.
+        let shouldLookup=force || artworkKeyChanged || (publishedArtwork==nil && artworkUptime-lastArtworkLookupUptime>=5)
+        let image=shouldLookup ? (liveImage ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil
+        if shouldLookup{lastArtworkLookupUptime=artworkUptime}
+        let artworkChanged=artworkKeyChanged || (publishedArtwork==nil && image != nil)
         if artworkChanged{
             if trackChanged{publishedArtwork=nil}
             if let image{
@@ -7532,10 +7555,14 @@ private actor OMPSpectrumReader{
     private var file:AVAudioFile?
     private var lastURL:URL?
     private var pcmBuffer:AVAudioPCMBuffer?
+    private var coefficientRate:Double=0
+    private var coefficients:[Double]=[]
+    private var samples=Array(repeating:0.0,count:2048)
+    private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
     func bands(url:URL,time:Double)->[Double]{
         let count=64,n=2048
-        let zero=Array(repeating:0.0,count:count)
+        let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
             lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil
@@ -7548,17 +7575,23 @@ private actor OMPSpectrumReader{
         do{try file.read(into:buffer,frameCount:AVAudioFrameCount(n))}catch{return zero}
         guard let pcm=buffer.floatChannelData,buffer.frameLength>0 else{return zero}
         let length=Int(buffer.frameLength),channels=max(1,Int(buffer.format.channelCount))
-        var samples=Array(repeating:0.0,count:n)
         for j in 0..<length{
             var x=0.0
             for c in 0..<channels{x+=Double(pcm[c][j])}
             samples[j]=x/Double(channels)*Self.window[j]
         }
-        // Logarithmic Goertzel bands, normalized against PCM full scale.
-        let upper=min(16000.0,rate*0.45)
-        return (0..<count).map{i in
-            let hz=45*pow(upper/45,Double(i)/Double(count-1))
-            let coeff=2*cos(2*Double.pi*hz/rate)
+        if length<n{for j in length..<n{samples[j]=0}}
+        // Same logarithmic Goertzel analysis, with immutable coefficients
+        // reused at the same sample rate and no repeated PCM array allocation.
+        if coefficientRate != rate || coefficients.count != count{
+            let upper=min(16000.0,rate*0.45)
+            coefficients=(0..<count).map{i in
+                let hz=45*pow(upper/45,Double(i)/Double(count-1))
+                return 2*cos(2*Double.pi*hz/rate)
+            }
+            coefficientRate=rate
+        }
+        return coefficients.map{coeff in
             var q1=0.0,q2=0.0
             for x in samples{let q=x+coeff*q1-q2;q2=q1;q1=q}
             let amplitude=sqrt(max(0,q1*q1+q2*q2-coeff*q1*q2))*4/Double(n)
