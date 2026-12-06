@@ -3424,7 +3424,8 @@ final class PlayerState: ObservableObject {
     private func refresh() {
         defer{configurePlaybackTimer()}
         guard streamSwitchTarget==nil else{return}
-        defer { syncSystemControls();updateDisplayPower();sampleVideoDebug() }
+        var nowPlayingSample:(time:Double,running:Bool)?
+        defer { syncSystemControls(sample:nowPlayingSample);updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
         // Resume deferred bulk enrichment only while the local UI is visible.
         if localPresentationVisible,current?.kind != .video,current?.kind != .streams,onlineMetadata,libraryMetadataTask==nil,Date()>=nextLibraryMetadataCheck{
@@ -3607,6 +3608,14 @@ final class PlayerState: ObservableObject {
         if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF){
             debugEvent("EOF detected source="+(ended ? "terminal-state":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
             handlePlaybackEnd()
+        }else if localMusic,running,playing,state == .playing || state == .buffering,
+                  !startupPausePending,!userPausedPlayback,!endHandled,!pendingVideo,
+                  seekTarget==nil,pausedMusicSeek==nil,pendingResume==nil,pendingTrack==nil,
+                  castResume==nil,fadePhase==0,actual>0,length>0,actual<length-5,
+                  actual.isFinite,Date()>=audioSeekUntil{
+            // Only a completed, steady local music tick may share its
+            // native clock sample. EOF/seek/recovery paths query afresh.
+            nowPlayingSample=(actual,running)
         }
     }
     private func handlePlaybackEnd(){
@@ -4139,8 +4148,8 @@ final class PlayerState: ObservableObject {
             lyrics=[];plainLyrics="";enrich(item,manual:true)
         }
     }
-    func syncSystemControls(){
-        if !OMPLaunchFlags.ci {systemControls.update(self)}
+    func syncSystemControls(sample:(time:Double,running:Bool)?=nil){
+        if !OMPLaunchFlags.ci {systemControls.update(self,sample:sample)}
     }
     func refreshAirPlayArtwork(){systemControls.refreshNowPlaying(self)}
     func switchAirPlayArtworkMode(){systemControls.switchAirPlayArtworkMode(self)}
@@ -5199,7 +5208,7 @@ final class PlayerSystemControls: NSObject {
             if let state{self.scheduleRouteRefresh(state)}
         }
     }
-    private func updateNowPlaying(_ state:PlayerState,force:Bool=false){
+    private func updateNowPlaying(_ state:PlayerState,force:Bool=false,sample:(time:Double,running:Bool)?=nil){
         guard !resettingNowPlaying else{return}
         let photos=state.current?.kind == .photos
         let item=photos ? state.photoMusic:state.current
@@ -5228,8 +5237,10 @@ final class PlayerSystemControls: NSObject {
         }
         let title=state.songDisplay(item)
         let artist=state.songArtist(item)
-        let rate=(photos ? state.photoMusicPlaying:state.player.isPlaying) ? Double(state.speed):0
-        let time=max(0,Double(state.player.time.intValue)/1000)
+        // Explicit/forced publications and non-music paths retain live reads.
+        let shared = !force && !photos && item.kind == .music ? sample:nil
+        let rate=(photos ? state.photoMusicPlaying:(shared?.running ?? state.player.isPlaying)) ? Double(state.speed):0
+        let time=shared?.time ?? max(0,Double(state.player.time.intValue)/1000)
         let length=photos ? max(0,Double(state.player.media?.length.intValue ?? 0)/1000):state.duration
         let revision=state.artworkRevision(item.id)
         // Use the current cover first, then the matching cached cover if enrichment is still loading.
@@ -5373,9 +5384,9 @@ final class PlayerSystemControls: NSObject {
         if immediate{restore()}
         else{fade([center],to:0,duration:0.14,completion:restore)}
     }
-    func update(_ state:PlayerState){
+    func update(_ state:PlayerState,sample:(time:Double,running:Bool)?=nil){
         checkOutputRoute(state)
-        updateNowPlaying(state)
+        updateNowPlaying(state,sample:sample)
         let photoMode=state.current?.kind == .photos
         let active=state.current != nil && (!photoMode || state.photoMusic != nil)
         let audioPlaying=photoMode ? state.photoMusicPlaying:state.playing
@@ -5387,18 +5398,18 @@ final class PlayerSystemControls: NSObject {
             let changedLanguage=lastControlLanguage != language
             let playbackIcon=audioPlaying ? "pause.fill":"play.fill"
             let changedIcons=lastIcons.count != 3 || lastIcons[1] != playbackIcon
-            let labels=["Previous","Play / Pause","Next"]
-            if changedIcons || changedLanguage{
-                let icons=["backward.end.fill",playbackIcon,"forward.end.fill"]
-                for (i,item) in items.enumerated(){
-                    let image=NSImage(systemSymbolName:icons[i],accessibilityDescription:I18n.text(labels[i]));image?.isTemplate=true
-                    item.button?.image=image
-                }
-                lastIcons=icons
-            }
             if changedIcons || changedLanguage || lastControlActive != active{
+                let labels=["Previous","Play / Pause","Next"].map{I18n.text($0)}
+                if changedIcons || changedLanguage{
+                    let icons=["backward.end.fill",playbackIcon,"forward.end.fill"]
+                    for (i,item) in items.enumerated(){
+                        let image=NSImage(systemSymbolName:icons[i],accessibilityDescription:labels[i]);image?.isTemplate=true
+                        item.button?.image=image
+                    }
+                    lastIcons=icons
+                }
                 for (i,item) in items.enumerated(){
-                    let label=I18n.text(labels[i])
+                    let label=labels[i]
                     item.button?.toolTip=label;item.button?.setAccessibilityLabel(label)
                     item.button?.isEnabled=active
                 }
