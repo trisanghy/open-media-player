@@ -24,6 +24,12 @@ actor OMPSpectrumReader{
         cache.totalCostLimit=4*1024*1024
         return cache
     }()
+    private static let centeredBasisCache:NSCache<NSNumber,OMPSpectrumFrequencyBasis>={
+        let cache=NSCache<NSNumber,OMPSpectrumFrequencyBasis>()
+        cache.countLimit=4
+        cache.totalCostLimit=2*1024*1024
+        return cache
+    }()
     private var file:AVAudioFile?
     private var lastURL:URL?
     private var pcmBuffer:AVAudioPCMBuffer?
@@ -39,7 +45,9 @@ actor OMPSpectrumReader{
     // Same row-major cosine/sine basis; batch all 64 dot products into
     // one Accelerate operation. Keep the previous path for A/B testing.
     private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
+    private let legacyFullBasis=UserDefaults.standard.bool(forKey:"media.spectrumLegacyFullBasis")
     private var dftOutput=Array(repeating:0.0,count:64)
+    private var pairedSamples=Array(repeating:0.0,count:2048)
     private var samples=Array(repeating:0.0,count:2048)
     private var channelScratch=Array(repeating:0.0,count:2048)
     // Reuse the exact Double downmix across overlapping Hann windows.
@@ -135,22 +143,27 @@ actor OMPSpectrumReader{
                     SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
                 }
             }else{
-                // The sample rate uniquely determines this fixed 32 x 2048
-                // basis. A new reader can reuse its immutable backing array.
+                // Center the DFT phase at the middle of the window. Mirrored
+                // samples share cosine and have opposite sine coefficients.
+                // A global phase rotation leaves every magnitude unchanged.
+                let centered = !legacyFullBasis && !legacyDotProducts
+                let cache=centered ? Self.centeredBasisCache:Self.basisCache
                 let key=NSNumber(value:rate)
-                if let cached=Self.basisCache.object(forKey:key){
+                if let cached=cache.object(forKey:key){
                     frequencyBasis=cached.values
                 }else{
-                    var basis=[Double](repeating:0,count:2*count*n)
+                    let width=centered ? n/2:n
+                    var basis=[Double](repeating:0,count:2*count*width)
                     for (band,angle) in angles.enumerated(){
-                        let start=2*band*n
-                        for j in 0..<n{
-                            let phase=angle*Double(j)
-                            basis[start+j]=cos(phase)
-                            basis[start+n+j]=sin(phase)
+                        let realStart=centered ? band*width:2*band*width
+                        let imagStart=centered ? (count+band)*width:realStart+width
+                        for j in 0..<width{
+                            let phase=angle*(Double(j)-(centered ? Double(n-1)/2:0))
+                            basis[realStart+j]=cos(phase)
+                            basis[imagStart+j]=sin(phase)
                         }
                     }
-                    Self.basisCache.setObject(OMPSpectrumFrequencyBasis(basis),forKey:key,cost:basis.count*MemoryLayout<Double>.stride)
+                    cache.setObject(OMPSpectrumFrequencyBasis(basis),forKey:key,cost:basis.count*MemoryLayout<Double>.stride)
                     frequencyBasis=basis
                 }
             }
@@ -180,6 +193,36 @@ actor OMPSpectrumReader{
                     let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
                     bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
                 }
+            }
+        }else if !legacyFullBasis && !legacyDotProducts{
+            // Pair the already-windowed samples, including zero padding at EOF.
+            // Real = sum(pair) * cosine; imaginary = difference(pair) * sine.
+            let half=n/2
+            guard frequencyBasis.count==2*count*half,pairedSamples.count==n,dftOutput.count==2*count else{return zero}
+            samples.withUnsafeBufferPointer{signal in
+                pairedSamples.withUnsafeMutableBufferPointer{pairs in
+                    guard let input=signal.baseAddress,let output=pairs.baseAddress else{return}
+                    for j in 0..<half{
+                        let left=input[j],right=input[n-1-j]
+                        output[j]=left+right
+                        output[half+j]=left-right
+                    }
+                }
+            }
+            pairedSamples.withUnsafeBufferPointer{pairs in
+                frequencyBasis.withUnsafeBufferPointer{basis in
+                    dftOutput.withUnsafeMutableBufferPointer{result in
+                        if let input=pairs.baseAddress,let kernel=basis.baseAddress,let output=result.baseAddress{
+                            vDSP_mmulD(kernel,1,input,1,output,1,vDSP_Length(count),1,vDSP_Length(half))
+                            vDSP_mmulD(kernel.advanced(by:count*half),1,input.advanced(by:half),1,output.advanced(by:count),1,vDSP_Length(count),1,vDSP_Length(half))
+                        }
+                    }
+                }
+            }
+            for band in 0..<count{
+                let real=dftOutput[band],imaginary=dftOutput[count+band]
+                let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
+                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
             }
         }else if !legacyDotProducts{
             // Each row is the same Double cosine or sine vector as before.
