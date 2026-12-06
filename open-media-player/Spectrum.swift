@@ -464,9 +464,10 @@ struct OMPSpectrumView:View,Equatable{
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                         frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
                         let reader=frameStore.reader
-                        // A/B experiment: halve the analysis rate, not the display
-                        // refresh rate. Preserve the original 20 ms mode as opt-in.
-                        let sampleInterval:Double=UserDefaults.standard.bool(forKey:"media.spectrumLegacy20msSampling") ? 0.020:0.040
+                        // A/B experiment: 100 ms analysis, unchanged display refresh.
+                        // Preserve both earlier sampling intervals as opt-in controls.
+                        let defaults=UserDefaults.standard
+                        let sampleInterval:Double=defaults.bool(forKey:"media.spectrumLegacy20msSampling") ? 0.020:(defaults.bool(forKey:"media.spectrumLegacy40msSampling") ? 0.040:0.100)
                         var lastElapsed = -1.0
                         var anchor=Date().timeIntervalSinceReferenceDate
                         while !Task.isCancelled && state.playing{
