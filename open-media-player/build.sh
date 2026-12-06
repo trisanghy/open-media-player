@@ -13,12 +13,12 @@ APP_VERSION="$(/bin/bash ./version.sh "$SOURCE_SHA")"
 echo "Building Open Media Player $APP_VERSION ($SOURCE_SHA)"
 # Parse first-party Swift sources before extracting dependencies.
 # Catch compact enum comparisons that the Swift parser can accept but type checking rejects.
-if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift; then
+if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift; then
   echo "ERROR: Swift enum comparisons require spaces around == or !=." >&2
   exit 1
 fi
 echo "Checking Swift source syntax..."
-xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift
+xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift
 
 # Fail early with the compiler/SDK information, before downloading VLCKit.
 xcrun swiftc --version
@@ -117,10 +117,10 @@ df -h .
 # same source, deployment target and pinned VLC framework are used for both.
 if [[ -n "$fast" ]]; then
   # Stable source paths and mtimes are required by Swift's incremental driver.
-  # Keep only one generation of four Swift files and the Objective-C bridge.
+  # Keep only one generation of five Swift files and the Objective-C bridge.
   compile_dir="$compiler/inputs"
   mkdir -p "$compile_dir"
-  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
+  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
     if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
   done
   # The framework and C object paths are stable too.
@@ -137,15 +137,18 @@ if [[ -n "$fast" ]]; then
   "MediaLibrary.swift":{"object":"MediaLibrary.o","swift-dependencies":"MediaLibrary.swiftdeps"},
   "MediaEnrichment.swift":{"object":"MediaEnrichment.o","swift-dependencies":"MediaEnrichment.swiftdeps"},
   "Localization.swift":{"object":"Localization.o","swift-dependencies":"Localization.swiftdeps"},
+  "Spectrum.swift":{"object":"Spectrum.o","swift-dependencies":"Spectrum.swiftdeps"},
   "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"}
 }
 OMP_MAP
   echo "FAST BUILD: Swift -O incremental, 2 jobs, $target"
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o OpenMediaPlayer); then
+  swift_started=$SECONDS
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer); then
     rm -rf "$compile_dir"
     echo "Incremental compile failed; cache invalidated. Existing installed app unchanged." >&2
     exit 1
   fi
+  echo "BUILD_TIMING swift_compile_seconds=$((SECONDS-swift_started))"
   cp "$compile_dir/OpenMediaPlayer" "dist/OpenMediaPlayer-$arch"
 else
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
@@ -153,7 +156,7 @@ for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
   echo "LOCAL COMPILE: $target"
   xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
-  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
+  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
 if [[ "$BUILD_ARCH" == universal ]]; then
