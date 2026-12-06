@@ -92,6 +92,20 @@ jobs:
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
         continue-on-error: true
         run: bash open-media-player/capture.sh playback
+      - name: Capture and verify actual macOS theme matrix
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python3 open-media-player/capture-theme-audit.py
+      - name: Upload native Mac theme screenshots and contrast report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMP-theme-audit-mac-${{ github.sha }}
+          path: |
+            open-media-player/dist/theme-audit/*.png
+            open-media-player/dist/theme-audit/report.json
+            open-media-player/dist/theme-audit/app.log
+          if-no-files-found: warn
       - name: Package first-party app for local assembly
         id: local_package
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -289,7 +303,7 @@ jobs:
           } catch { Write-Warning "Could not configure native dump: $_" }
           $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/windows-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/windows-stderr.log"
           try {
-            for ($i=0; $i -lt 45; $i++) { if (Test-Path $env:MEDIA_SMOKE_REPORT) { break }; if ($p.HasExited) { foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) { $path=Join-Path $env:RUNNER_TEMP $log; if (Test-Path $path) { Get-Content $path } }; throw "Application exited: $($p.ExitCode)" }; Start-Sleep -Seconds 1 }
+            for ($i=0; $i -lt 240; $i++) { if (Test-Path $env:MEDIA_SMOKE_REPORT) { break }; if ($p.HasExited) { foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) { $path=Join-Path $env:RUNNER_TEMP $log; if (Test-Path $path) { Get-Content $path } }; throw "Application exited: $($p.ExitCode)" }; Start-Sleep -Seconds 1 }
             if (!(Test-Path $env:MEDIA_SMOKE_REPORT)) {
               foreach ($log in @("windows-crash.log","windows-stderr.log","windows-stdout.log")) {
                 $path=Join-Path $env:RUNNER_TEMP $log
@@ -303,6 +317,12 @@ jobs:
             foreach ($name in @("compactSpectrum","lyricsToggle","fullscreenSpectrum","toolbarHideRestore","fullscreenRestore")) { if (!$musicUi.$name) { throw "Music GUI regression: $name" } }
             $transportUi = Get-Content "$env:RUNNER_TEMP/transport-ui-win.json" -Raw | ConvertFrom-Json
             foreach ($name in @("next","previous","pause","resume","modeAppearance")) { if (!$transportUi.$name) { throw "Transport regression: $name" } }
+            $themeReport = @(Get-Content "$env:RUNNER_TEMP/theme-audit-win/report.json" -Raw | ConvertFrom-Json)
+            if ($themeReport.Count -ne 55) { throw "Incomplete Windows native theme matrix: $($themeReport.Count)" }
+            foreach ($shot in $themeReport) {
+              $path = Join-Path "$env:RUNNER_TEMP/theme-audit-win" $shot.filename
+              if (!(Test-Path $path) -or (Get-Item $path).Length -lt 2048) { throw "Missing native theme capture: $path" }
+            }
             $layout = Get-Content $env:OMP_LAYOUT_REPORT -Raw | ConvertFrom-Json
             $v = $layout.viewport
             foreach ($name in @("header","transport","timeline","status")) { $r = $layout.$name; if ($r.Count -ne 4 -or $r[2] -le 0 -or $r[3] -le 0 -or $r[0] -lt -1 -or $r[1] -lt -1 -or ($r[0]+$r[2]) -gt ($v[2]+1) -or ($r[1]+$r[3]) -gt ($v[3]+1)) { throw "Window layout clipped: $name" } }
@@ -347,6 +367,7 @@ jobs:
             ${{ runner.temp }}/layout-win.png
             ${{ runner.temp }}/home-win.png
             ${{ runner.temp }}/home-win-midnight.png
+            ${{ runner.temp }}/theme-audit-win/
             ${{ runner.temp }}/lyrics-editor-win.png
             ${{ runner.temp }}/music-win.png
             ${{ runner.temp }}/music-fullscreen-win.png
@@ -411,6 +432,10 @@ jobs:
         with:
           name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-test-evidence-${{ env.OMP_SHORT_SHA }}
           path: ${{ runner.temp }}/omp-evidence/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-theme-audit-mac-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-evidence/theme-mac
       - name: Publish screenshot gallery from the exact tested build
         id: archive
         env:
@@ -430,6 +455,16 @@ jobs:
             test -s "$EVIDENCE/windows/$f"
             cp "$EVIDENCE/windows/$f" "$gallery/"
           done
+          for f in light-minimal-settings-appearance.png light-minimal-music-player.png pure-black-settings-appearance.png; do
+            test -s "$EVIDENCE/theme-mac/$f"
+            cp "$EVIDENCE/theme-mac/$f" "$gallery/mac-$f"
+          done
+          for f in light-minimal-settings.png light-minimal-music-player.png pure-black-settings.png; do
+            test -s "$EVIDENCE/windows/theme-audit-win/$f"
+            cp "$EVIDENCE/windows/theme-audit-win/$f" "$gallery/win-$f"
+          done
+          cp "$EVIDENCE/theme-mac/report.json" "$gallery/mac-theme-report.json"
+          cp "$EVIDENCE/windows/theme-audit-win/report.json" "$gallery/win-theme-report.json"
           python3 - <<'PY'
           import os, re, pathlib, json, hashlib
           sha, version = os.environ['GITHUB_SHA'], os.environ['OMP_VERSION']
