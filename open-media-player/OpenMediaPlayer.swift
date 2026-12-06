@@ -7682,6 +7682,41 @@ private struct OMPSpectrumDisplayBridge:NSViewRepresentable{
     }
 }
 
+// A spectrum tile must accept the first click even when the transient
+// AppKit popover has not yet become key. Keep the native control's identity
+// stable while playback clock updates redraw its SwiftUI preview.
+private final class OMPSpectrumFirstClickButton:NSButton{
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+}
+private struct OMPSpectrumTileHitTarget:NSViewRepresentable{
+    let label:String
+    let selected:Bool
+    let select:()->Void
+    final class Coordinator:NSObject{
+        var select:()->Void
+        init(select:@escaping ()->Void){self.select=select}
+        @objc func clicked(_ sender:NSButton){select()}
+    }
+    func makeCoordinator()->Coordinator{Coordinator(select:select)}
+    func makeNSView(context:Context)->OMPSpectrumFirstClickButton{
+        let button=OMPSpectrumFirstClickButton(frame:.zero)
+        button.title=""
+        button.isBordered=false
+        button.isTransparent=true
+        button.setButtonType(.momentaryPushIn)
+        button.target=context.coordinator
+        button.action=#selector(Coordinator.clicked(_:))
+        button.sendAction(on:.leftMouseUp)
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(selected ? 1:0)
+        return button
+    }
+    func updateNSView(_ button:OMPSpectrumFirstClickButton,context:Context){
+        context.coordinator.select=select
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(selected ? 1:0)
+    }
+}
 private struct OMPSpectrumPreview:View{
     let style:Int
     static let levels:[Double]=(0..<64).map{i in
@@ -9088,7 +9123,7 @@ struct PlayerView: View {
         }
     }
     private var viewportModalOpen:Bool{
-        showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
+        showSpectrumPicker || showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
     }
     private func resetMediaViewport(){rotationSession.reset();zoomAnchorSession.reset();mediaViewport=OMPViewportTransform()}
     // The pointer must refer to a real point of the transformed media, not
@@ -11682,6 +11717,19 @@ struct PlayerView: View {
 
         }
     }
+    private func selectSpectrumFromPicker(_ index:Int){
+        guard showSpectrumPicker,OMPSpectrumView.names.indices.contains(index) else{return}
+        // Close the presentation before switching radial/wide layouts. Otherwise
+        // changing its anchor while the first mouse-up is being delivered can
+        // invalidate the popover's selection transaction.
+        showSpectrumPicker=false
+        wakeMusicControls()
+        DispatchQueue.main.async{
+            spectrumStyle=index
+            spectrumEnabled=true
+            wakeMusicControls()
+        }
+    }
     private var spectrumPicker:some View{
         VStack(alignment:.leading,spacing:12){
             HStack{
@@ -11692,18 +11740,18 @@ struct PlayerView: View {
             ScrollView{
                 LazyVGrid(columns:[GridItem(.flexible(),spacing:9),GridItem(.flexible(),spacing:9)],spacing:9){
                     ForEach([1,0]+Array(2..<OMPSpectrumView.names.count),id:\.self){i in
-                        Button{
-                            spectrumStyle=i;spectrumEnabled=true;showSpectrumPicker=false
-                        }label:{
-                            VStack(spacing:6){
-                                OMPSpectrumPreview(style:i).frame(height:64).padding(.horizontal,8)
-                                Text("\(i+1). "+I18n.text(OMPSpectrumView.names[i])).font(.caption).lineLimit(1)
-                            }.padding(8).frame(maxWidth:.infinity)
-                                .background(spectrumStyle==i ? accent.opacity(0.22):Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
-                                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(spectrumStyle==i ? accent:Color.clear,lineWidth:1.5))
-                                .overlay(alignment:.topTrailing){if spectrumStyle==i{Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(accent).padding(6)}}
-                                .contentShape(Rectangle())
-                        }.buttonStyle(OMPPressFadeStyle())
+                        let name="\(i+1). "+I18n.text(OMPSpectrumView.names[i])
+                        VStack(spacing:6){
+                            OMPSpectrumPreview(style:i).frame(height:64).padding(.horizontal,8)
+                            Text(name).font(.caption).lineLimit(1)
+                        }.padding(8).frame(maxWidth:.infinity)
+                            .background(spectrumStyle==i ? accent.opacity(0.22):Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
+                            .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(spectrumStyle==i ? accent:Color.clear,lineWidth:1.5))
+                            .overlay(alignment:.topTrailing){if spectrumStyle==i{Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(accent).padding(6)}}
+                            .accessibilityHidden(true)
+                            .overlay{
+                                OMPSpectrumTileHitTarget(label:name,selected:spectrumStyle==i){selectSpectrumFromPicker(i)}
+                            }
                     }
                 }.padding(2)
             }.ompThinScrollIndicator()
