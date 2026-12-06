@@ -620,6 +620,10 @@ private final class OMPMistMetalResources{
             t=clamp(t-(bx-fraction)/slope,0.0,1.0);
         }
         float blend=t*t*(3.0-2.0*t);
+        // Both cubic derivatives and the viewport scale are common to all
+        // five curves. Compute their factor once per fragment.
+        float slopeFactor=6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t)*size.y/max(1.0,size.x);
+        float fillOpacity=1.0-uv.y;
         const float4 colors[5]={
             float4(0.22,0.39,1.0,0.33),
             float4(0.19,0.81,1.0,0.46),
@@ -632,15 +636,18 @@ private final class OMPMistMetalResources{
             uint offset=uint(layer)*81u+left;
             float a=heights[offset],b=heights[offset+1u];
             float y=mix(a,b,blend);
-            float dy=(b-a)*6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t);
-            float slope=dy*size.y/max(1.0,size.x);
+            float slope=(b-a)*slopeFactor;
             float distance=(uv.y-y)*size.y*rsqrt(1.0+slope*slope);
             float aa=max(0.001,0.5*fwidth(distance));
             float fill=smoothstep(-aa,aa,distance);
             float line=1.0-smoothstep(0.5-aa,0.5+aa,abs(distance));
             float4 c=colors[layer];
-            result=mistOver(result,c.rgb,c.a*(1.0-uv.y)*fill);
-            result=mistOver(result,c.rgb,c.a*0.9*line);
+            // Consecutive source-over operations with identical RGB can
+            // be composed into one alpha: line + fill * (1 - line).
+            float fillAlpha=c.a*fillOpacity*fill;
+            float lineAlpha=c.a*0.9*line;
+            float alpha=lineAlpha+fillAlpha*(1.0-lineAlpha);
+            result=mistOver(result,c.rgb,alpha);
         }
         // Same symmetric alpha stops as OMPSpectrumView.edgeMask(24).
         // Apply to premultiplied RGBA after all five layers are composited.
@@ -720,6 +727,10 @@ private final class OMPMistMetalResources{
             t=clamp(t-(bx-fraction)/slope,0.0,1.0);
         }
         float blend=t*t*(3.0-2.0*t);
+        // Both cubic derivatives and the viewport scale are common to all
+        // five curves. Compute their factor once per fragment.
+        float slopeFactor=6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t)*size.y/max(1.0,size.x);
+        float fillOpacity=1.0-uv.y;
         const float4 colors[5]={
             float4(0.22,0.39,1.0,0.33),
             float4(0.19,0.81,1.0,0.46),
@@ -732,15 +743,18 @@ private final class OMPMistMetalResources{
             float a=layer==4 ? in.last.x:in.leftHeights[layer];
             float b=layer==4 ? in.last.y:in.rightHeights[layer];
             float y=mix(a,b,blend);
-            float dy=(b-a)*6.0*t*(1.0-t)*80.0/(1.5-3.0*t+3.0*t*t);
-            float slope=dy*size.y/max(1.0,size.x);
+            float slope=(b-a)*slopeFactor;
             float distance=(uv.y-y)*size.y*rsqrt(1.0+slope*slope);
             float aa=max(0.001,0.5*fwidth(distance));
             float fill=smoothstep(-aa,aa,distance);
             float line=1.0-smoothstep(0.5-aa,0.5+aa,abs(distance));
             float4 c=colors[layer];
-            result=mistOver(result,c.rgb,c.a*(1.0-uv.y)*fill);
-            result=mistOver(result,c.rgb,c.a*0.9*line);
+            // Consecutive source-over operations with identical RGB can
+            // be composed into one alpha: line + fill * (1 - line).
+            float fillAlpha=c.a*fillOpacity*fill;
+            float lineAlpha=c.a*0.9*line;
+            float alpha=lineAlpha+fillAlpha*(1.0-lineAlpha);
+            result=mistOver(result,c.rgb,alpha);
         }
         // Same symmetric alpha stops as OMPSpectrumView.edgeMask(24).
         // Apply to premultiplied RGBA after all five layers are composited.
