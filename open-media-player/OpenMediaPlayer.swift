@@ -5,6 +5,7 @@ import CoreFoundation
 import VLCKit
 import UniformTypeIdentifiers
 import AVFoundation
+import Accelerate
 import MediaPlayer
 import CoreAudio
 import QuickLookThumbnailing
@@ -7816,6 +7817,10 @@ private actor OMPSpectrumReader{
     private static let readAheadFrames:AVAudioFrameCount = 16384
     private var coefficientRate:Double=0
     private var coefficientGroups:[SIMD4<Double>]=[]
+    // Exact arbitrary-frequency DFT basis, cached once per sample rate.
+    // The old recurrence remains available for A/B or compatibility testing.
+    private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
+    private var frequencyBasis:[Double]=[]
     private var samples=Array(repeating:0.0,count:2048)
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
@@ -7855,14 +7860,28 @@ private actor OMPSpectrumReader{
         if length<n{for j in length..<n{samples[j]=0}}
         // Same logarithmic Goertzel analysis, with immutable coefficients
         // reused at the same sample rate and no repeated PCM array allocation.
-        if coefficientRate != rate || coefficientGroups.count != count/4{
+        if coefficientRate != rate{
             let upper=min(16000.0,rate*0.45)
-            let coefficients=(0..<count).map{i in
+            let angles=(0..<count).map{i in
                 let hz=45*pow(upper/45,Double(i)/Double(count-1))
-                return 2*cos(2*Double.pi*hz/rate)
+                return 2*Double.pi*hz/rate
             }
-            coefficientGroups=stride(from:0,to:count,by:4).map{
-                SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
+            if legacyGoertzel{
+                let coefficients=angles.map{2*cos($0)}
+                coefficientGroups=stride(from:0,to:count,by:4).map{
+                    SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
+                }
+            }else{
+                var basis=[Double](repeating:0,count:2*count*n)
+                for (band,angle) in angles.enumerated(){
+                    let start=2*band*n
+                    for j in 0..<n{
+                        let phase=angle*Double(j)
+                        basis[start+j]=cos(phase)
+                        basis[start+n+j]=sin(phase)
+                    }
+                }
+                frequencyBasis=basis
             }
             coefficientRate=rate
         }
@@ -7870,26 +7889,46 @@ private actor OMPSpectrumReader{
         // display positions by linear interpolation in log-frequency space.
         // Keep both frequency endpoints, the PCM window and analysis cadence.
         var bands=[Double]();bands.reserveCapacity(count)
-        for coeff in coefficientGroups{
-            var q1=SIMD4<Double>(repeating:0),q2=q1
-            for x in samples{
-                let input = SIMD4<Double>(repeating:x)
-                let product: SIMD4<Double> = coeff * q1
-                let sum: SIMD4<Double> = input + product
-                let q: SIMD4<Double> = sum - q2
-                q2=q1;q1=q
+        if legacyGoertzel{
+            for coeff in coefficientGroups{
+                var q1=SIMD4<Double>(repeating:0),q2=q1
+                for x in samples{
+                    let input = SIMD4<Double>(repeating:x)
+                    let product: SIMD4<Double> = coeff * q1
+                    let sum: SIMD4<Double> = input + product
+                    let q: SIMD4<Double> = sum - q2
+                    q2=q1;q1=q
+                }
+                let firstSquare: SIMD4<Double> = q1 * q1
+                let secondSquare: SIMD4<Double> = q2 * q2
+                let squareSum: SIMD4<Double> = firstSquare + secondSquare
+                let crossLeft: SIMD4<Double> = coeff * q1
+                let cross: SIMD4<Double> = crossLeft * q2
+                let power: SIMD4<Double> = squareSum - cross
+                for lane in 0..<4{
+                    let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
+                    bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                }
             }
-            let firstSquare: SIMD4<Double> = q1 * q1
-            let secondSquare: SIMD4<Double> = q2 * q2
-            let squareSum: SIMD4<Double> = firstSquare + secondSquare
-            let crossLeft: SIMD4<Double> = coeff * q1
-            let cross: SIMD4<Double> = crossLeft * q2
-            let power: SIMD4<Double> = squareSum - cross
-            for lane in 0..<4{
-                let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
-                bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+        }else{
+            // Goertzel magnitude equals the magnitude of the DFT at the same
+            // arbitrary frequency. Dot products remove the serial recurrence
+            // while preserving window, precision and all frequency endpoints.
+            samples.withUnsafeBufferPointer{signal in
+                frequencyBasis.withUnsafeBufferPointer{basis in
+                    guard let input=signal.baseAddress,let kernel=basis.baseAddress else{return}
+                    for band in 0..<count{
+                        let start=2*band*n
+                        var real=0.0,imaginary=0.0
+                        vDSP_dotprD(input,1,kernel.advanced(by:start),1,&real,vDSP_Length(n))
+                        vDSP_dotprD(input,1,kernel.advanced(by:start+n),1,&imaginary,vDSP_Length(n))
+                        let amplitude=sqrt(real*real+imaginary*imaginary)*4/Double(n)
+                        bands.append(min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65)))
+                    }
+                }
             }
         }
+        guard bands.count==count else{return zero}
         return (0..<64).map{ index in
             let position=Double(index)*Double(count-1)/63.0
             let left=Int(position)
