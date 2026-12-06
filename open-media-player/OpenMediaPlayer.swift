@@ -7167,7 +7167,7 @@ private struct OMPCoverBackdrop:View{
     private func layer(_ image:NSImage,size:CGSize)->some View{
         Image(nsImage:image).resizable().scaledToFill()
             .frame(width:size.width,height:size.height)
-            .clipped().scaleEffect(1.24).blur(radius:85,opaque:true)
+            .clipped().scaleEffect(1.24).blur(radius:light ? 58:85,opaque:true)
     }
     var body:some View{
         GeometryReader{geo in
@@ -7175,10 +7175,11 @@ private struct OMPCoverBackdrop:View{
                 Color(white:light ? 0.94:0.075)
                 if let retained{layer(retained,size:geo.size)}
                 if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
-                // Light mode needs a light scrim over every album, including very dark covers.
+                // Keep the album's colors visible in Light Minimal. The scrim
+                // lifts dark artwork without replacing it with an almost-white surface.
                 if light{
-                    Color.white.opacity(0.84)
-                    LinearGradient(colors:[.white.opacity(0.04),.white.opacity(0.18)],startPoint:.top,endPoint:.bottom)
+                    Color.white.opacity(0.58)
+                    LinearGradient(colors:[.white.opacity(0.02),.white.opacity(0.10)],startPoint:.top,endPoint:.bottom)
                 }else{
                     Color.black.opacity(0.48)
                     LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
