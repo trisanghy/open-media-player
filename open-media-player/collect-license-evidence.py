@@ -23,7 +23,10 @@ def sha(h):
         d.update(chunk)
     return d.hexdigest()
 def notice(f):
-    return bool(re.match(r"^(licen[cs]e|copying|copyright|notice|third[-_ ]?party)",f.name,re.I))
+    # Packaged notices are often named after their component, e.g. VLCKit-3.7.3-COPYING.txt.
+    if any(part.lower() in ("license", "licenses", "licences", "notices") for part in f.parts[:-1]):
+        return True
+    return bool(re.search(r"(?:^|[._ -])(licen[cs]e[s]?|copying|copyright|notice[s]?|third[-_ ]?party)(?:$|[._ -])", f.name, re.I))
 def clean(s):
     return re.sub(r"[^A-Za-z0-9._-]", "_", s)
 files = []
@@ -31,8 +34,8 @@ for f in sorted(root.rglob("*")):
     if f.is_symlink():
         files.append({"path":f.relative_to(root).as_posix(),"symlink":os.readlink(f)})
     elif f.is_file():
-        files.append({"path":f.relative_to(root).as_posix(),"size":f.stat().st_size,"sha256":digest(f),"notice_candidate":notice(f)})
-        if notice(f):
+        files.append({"path":f.relative_to(root).as_posix(),"size":f.stat().st_size,"sha256":digest(f),"notice_candidate":notice(f.relative_to(root))})
+        if notice(f.relative_to(root)):
             dest = out/"published-notices"/f.relative_to(root)
             dest.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(f,dest)
@@ -60,7 +63,7 @@ if a.assets:
             for f in sorted(folder.rglob("*")):
                 if not f.is_file() or f.is_symlink(): continue
                 declared = item["license_type"] == "file" and f.relative_to(folder).as_posix() == (item["license"] or "").replace("\\","/")
-                if not (notice(f) or declared): continue
+                if not (notice(f.relative_to(folder)) or declared): continue
                 dest = out/"nuget-notices"/clean(key)/f.relative_to(folder)
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(f,dest)
