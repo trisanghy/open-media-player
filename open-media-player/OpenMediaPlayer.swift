@@ -420,15 +420,30 @@ private struct OMPAdvancedPhotoMetadata:View{
         for (term,country) in terms.prefix(4).flatMap({term in ["VN","US"].map{(term,$0)}}) {
             guard !Task.isCancelled,let u=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","20")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
-            let ranked=rows.sorted{left,right in
-                let l=EnrichmentTools.artworkScore(titles:titles,artist:artist,title:left["trackName"] as? String ?? "",performer:left["artistName"] as? String ?? "") ?? -1
-                let r=EnrichmentTools.artworkScore(titles:titles,artist:artist,title:right["trackName"] as? String ?? "",performer:right["artistName"] as? String ?? "") ?? -1
-                return l>r
+            // Rank each eligible recording once, not twice per comparison
+            // and again when consuming the sorted list. Only Sendable string
+            // values and indices cross the actor boundary.
+            let candidates=rows.enumerated().compactMap{index,row -> (index:Int,title:String,performer:String)? in
+                guard let name=row["trackName"] as? String,let performer=row["artistName"] as? String else{return nil}
+                return (index,name,performer)
             }
-            for row in ranked {
-                guard let name=row["trackName"] as? String,
-                      let performer=row["artistName"] as? String,EnrichmentTools.artworkMatches(titles:titles,artist:artist,title:name,performer:performer),
-                      let art=row["artworkUrl100"] as? String,let url=URL(string:art),url.scheme=="https",
+            let ranking=Task.detached(priority:.utility){()->[Int] in
+                var scored:[(index:Int,score:Double)]=[]
+                scored.reserveCapacity(candidates.count)
+                for candidate in candidates{
+                    if Task.isCancelled{return []}
+                    if let score=EnrichmentTools.artworkScore(titles:titles,artist:artist,title:candidate.title,performer:candidate.performer){
+                        scored.append((candidate.index,score))
+                    }
+                }
+                // Preserve the original stable order for equal scores.
+                return scored.sorted{$0.score == $1.score ? $0.index < $1.index:$0.score > $1.score}.map{$0.index}
+            }
+            let ranked=await withTaskCancellationHandler(operation:{await ranking.value},onCancel:{ranking.cancel()})
+            guard !Task.isCancelled else{return nil}
+            for index in ranked {
+                let row=rows[index]
+                guard let art=row["artworkUrl100"] as? String,let url=URL(string:art),url.scheme=="https",
                       let host=url.host,host.hasSuffix(".mzstatic.com") else{continue}
                 let large=URL(string:art.replacingOccurrences(of:"100x100bb",with:"300x300bb")) ?? url
                 for candidate in [large,url] {
