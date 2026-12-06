@@ -35,7 +35,11 @@ actor OMPSpectrumReader{
     private var pcmBuffer:AVAudioPCMBuffer?
     private var cachedStart:AVAudioFramePosition = -1
     private var cachedFileLength:AVAudioFramePosition = 0
-    private static let readAheadFrames:AVAudioFrameCount = 16384
+    // A/B: a larger contiguous PCM cache reduces decoder refills and
+    // random seeks at overlapping analysis-window boundaries. Keep the
+    // analysis window, sampling interval, downmix and display cadence intact.
+    private static let readAheadFrames:AVAudioFrameCount =
+        UserDefaults.standard.bool(forKey:"media.spectrumLegacyPCMReadAhead") ? 16384 : 32768
     // Keep the random-access decoder path available for A/B and codecs
     // that need it. Normal sequential reads need not seek on every refill.
     private let legacyPCMRefill=UserDefaults.standard.bool(forKey:"media.spectrumLegacyPCMRefill")
