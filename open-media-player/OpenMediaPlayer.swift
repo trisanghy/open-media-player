@@ -2637,9 +2637,10 @@ final class PlayerState: ObservableObject {
     private var metadataAttempts:[String:Date]=[:]
     @Published private var resolvedSongs = UserDefaults.standard.dictionary(forKey:"media.resolvedSongs") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
     @Published private var metadataOverrides = UserDefaults.standard.dictionary(forKey:"media.metadataOverrides") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
-    @Published private var playbackList:[MediaEntry]=[]
-    private var explicitPlaybackList=false
-    private var mixedPlaylist=false
+    private var playbackRevision:UInt64=0
+    @Published private var playbackList:[MediaEntry]=[]{didSet{playbackRevision &+= 1}}
+    private var explicitPlaybackList=false{didSet{if oldValue != explicitPlaybackList{playbackRevision &+= 1}}}
+    private var mixedPlaylist=false{didSet{if oldValue != mixedPlaylist{playbackRevision &+= 1}}}
     private var playedBack:[MediaEntry]=[]
     private var playedForward:[MediaEntry]=[]
     private let systemControls=PlayerSystemControls()
@@ -3230,9 +3231,20 @@ final class PlayerState: ObservableObject {
         if !playbackList.contains(where:{$0.id==item.id}){playbackList.insert(item,at:0)}
         playedBack=[];playedForward=[]
     }
+    private struct NavigationCacheKey:Equatable{
+        let revision:UInt64
+        let playbackRevision:UInt64
+        let item:MediaEntry
+    }
+    private var navigationCache:(NavigationCacheKey,[MediaEntry])?
+    private var musicListCache:(revision:UInt64,playbackRevision:UInt64,current:MediaEntry?,rows:[MediaEntry])?
     var musicPlaybackList:[MediaEntry] {
-        if let current,current.kind == .music{return navigationList(current).filter{$0.kind == .music}}
-        return playbackList.filter{$0.kind == .music}
+        if let cache=musicListCache,cache.revision==libraryRevision,cache.playbackRevision==playbackRevision,cache.current==current{return cache.rows}
+        let rows:[MediaEntry]
+        if let current,current.kind == .music{rows=navigationList(current).filter{$0.kind == .music}}
+        else{rows=playbackList.filter{$0.kind == .music}}
+        musicListCache=(libraryRevision,playbackRevision,current,rows)
+        return rows
     }
     func inPlaybackList(_ item:MediaEntry)->Bool{playbackList.contains{$0.id==item.id} || items.contains{$0.id==item.id} || (!explicitPlaybackList && current.map{navigationList($0).contains{$0.id==item.id}} == true)}
     func addToPlaybackList(_ item:MediaEntry){
@@ -4075,10 +4087,17 @@ final class PlayerState: ObservableObject {
         return Array(rows[max(0,i-5)...min(rows.count-1,i+5)])
     }
     private func navigationList(_ item:MediaEntry)->[MediaEntry] {
-        if explicitPlaybackList{return playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
-        var seen=Set<String>()
-        let candidates=(library+items).filter{$0.kind==item.kind && isVisibleInLibrary($0) && seen.insert($0.id).inserted}
-        return candidates.contains(where:{$0.id==item.id}) ? candidates : [item]+candidates
+        let key=NavigationCacheKey(revision:libraryRevision,playbackRevision:playbackRevision,item:item)
+        if let cache=navigationCache,cache.0==key{return cache.1}
+        let rows:[MediaEntry]
+        if explicitPlaybackList{rows=playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
+        else{
+            var seen=Set<String>()
+            let candidates=(library+items).filter{$0.kind==item.kind && isVisibleInLibrary($0) && seen.insert($0.id).inserted}
+            rows=candidates.contains(where:{$0.id==item.id}) ? candidates : [item]+candidates
+        }
+        navigationCache=(key,rows)
+        return rows
     }
     // Resolve the actual neighbor once per direction, including shuffle history.
     func swipeNeighbor(_ direction:Int)->MediaEntry?{
