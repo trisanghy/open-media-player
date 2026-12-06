@@ -155,8 +155,8 @@ Library, recommendation model and preferences are local. Opt-in metadata, lyrics
 
 [Development](DEVELOPMENT.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Issues](https://github.com/trisanghy/open-media-player/issues).
 
-Source is publicly viewable; project licensing and third-party redistribution obligations require verification before official binary publication. Both platform builds, playback/UI checks, localization and checksum gates matter; automated tests are not exhaustive device certification.
+Both platform builds, playback/UI checks, localization and checksum gates matter; automated tests are not exhaustive device certification.
 
 ## Open-source licensing
 
-First-party code the project owner is entitled to license is [GPL-3.0-or-later](LICENSE). Third-party components retain their respective terms; see the [versioned dependency and license inventory](open-media-player/THIRD_PARTY.md). New Mac and Windows builds are configured to include the GPL/LGPL texts and NAudio license. Full binary redistribution review remains pending.
+Project source: [GPL-3.0-or-later](LICENSE). Third-party licenses and copyrights: [Combined notices](open-media-player/THIRD_PARTY.md).
