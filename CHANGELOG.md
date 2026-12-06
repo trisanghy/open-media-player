@@ -1,5 +1,10 @@
 # Changelog / Nhật ký thay đổi
 
+## 0.10.2 — 2026-12-06 — Lab preview
+
+- macOS: increase sidebar transparency during music playback (Light Minimal 12% tint, dark themes 20% tint; previously 30%). Preserve navigation text, selection and normal library browsing surfaces.
+- Includes the refined cover blur and shared titlebar backdrop from the experimental branch. No stable publication or main update.
+
 ## 0.10.1 — 2026-12-06 — fix release candidate / ứng viên bản sửa lỗi
 
 - macOS: keep app theme consistent during music playback, use a light album scrim for Light Minimal, correct settings and song editor colors, and improve selected-track and artwork contrast.
