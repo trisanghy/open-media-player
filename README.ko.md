@@ -13,13 +13,17 @@ libVLC 기반의 네이티브 미디어 플레이어로 동기화 가사, 스펙
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-실제 Mac 앱의 최신 보관 이미지: 0.9.393(53f6cd2). 0.10.0 화면이 아닙니다.
+**macOS 0.10.0 실제 스크린샷** · [`cb6a98b3`](https://github.com/trisanghy/open-media-player/commit/cb6a98b37ddc7b887a142a5564e79f8ea7885066) · [CI #47495066527](https://github.com/trisanghy/open-media-player/actions/runs/47495066527)
+
+Mac 빌드, DMG 및 재생 테스트 통과. Windows 빌드는 성공했으나 회귀 테스트는 중단되었습니다.
 
 | 라이브러리 | 동영상 |
 |---|---|
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-real.png" width="480" alt="라이브러리"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/playback-real.png" width="480" alt="동영상"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-real.png" width="480" alt="라이브러리"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/playback-real.png" width="480" alt="동영상"> |
+| **음악** | **Finder에서 열기** |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/music-real.png" width="480" alt="음악"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/external-open-real.png" width="480" alt="Finder에서 열기"> |
 | **설정** | **작은 창** |
-| <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/settings-real.png" width="480" alt="설정"> | <img src="open-media-player/previews/53f6cd283d7ed6503cb2f58acfa44d99c4b1f585/home-small-real.png" width="480" alt="작은 창"> |
+| <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/settings-real.png" width="480" alt="설정"> | <img src="open-media-player/previews/cb6a98b37ddc7b887a142a5564e79f8ea7885066/home-small-real.png" width="480" alt="작은 창"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## 기능
