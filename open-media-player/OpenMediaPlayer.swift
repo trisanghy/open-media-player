@@ -2865,7 +2865,10 @@ final class PlayerState: ObservableObject {
         guard now-(hiddenSince ?? now)>=0.85,
               !pendingVideo,!startupPausePending,pendingResume==nil,
               seekTarget==nil,!casting,!videoHostAway,
-              player.state == .playing || player.state == .paused,
+              // VLCKit may report .buffering for an already running HLS or
+              // local session. Trust active playback plus a selected audio ES,
+              // not the transient state enum, after startup/seek guards above.
+              player.isPlaying || player.state == .paused,
               player.currentAudioTrackIndex>=0 else{return}
         let track=player.currentVideoTrackIndex
         guard track>=0 else{return}
@@ -3038,7 +3041,7 @@ final class PlayerState: ObservableObject {
         }
         // Keep crash recovery checkpoints, but avoid frequent preference
         // writes for background music. Explicit pause/close/quit still save.
-        let saveInterval:TimeInterval = !localPresentationVisible && current?.kind == .music ? 10:2
+        let saveInterval:TimeInterval = !localPresentationVisible && (current?.kind == .music || backgroundVideoAudioOnly) ? 10:2
         if Date().timeIntervalSince(lastSaved)>=saveInterval,running,!startupPausePending,pendingResume==nil {lastSaved=Date();saveProgress()}
         if pendingVideo { startVideoIfReady() }
         if let position=castResume,running,player.isSeekable,length>0{
@@ -4147,10 +4150,12 @@ final class PlayerState: ObservableObject {
             if streamStartupTimedOut || state == .error || state == .ended || state == .stopped{
                 queueStreamSwitch(item);return
             }
-            if state == .opening || state == .buffering{return}
-            if state == .playing && player.isPlaying{
+            // A running stream can keep reporting .buffering. Allow pause
+            // once an actual output exists; do not interrupt initial startup.
+            if player.isPlaying && (state == .playing || videoOutputReady || backgroundVideoAudioOnly){
                 userPausedPlayback=true;player.pause();return
             }
+            if state == .opening || state == .buffering{return}
             if state == .paused,userPausedPlayback{
                 userPausedPlayback=false;player.play();return
             }
@@ -13799,7 +13804,9 @@ struct PlayerView: View {
                     "state":String(describing:state.player.state),
                     "hidden":NSApp.isHidden,"minimized":w?.isMiniaturized ?? false,
                     "visible":w?.occlusionState.contains(.visible) ?? false,
-                    "videoOutput":video && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
+                    "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
+                    "nativeVideoOutput":state.player.hasVideoOut,
+                    "renderedFrameCount":state.frameOutput.frameCount,
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
                     "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
