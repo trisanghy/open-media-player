@@ -210,11 +210,23 @@ enum EnrichmentTools {
         }
         return result
     }
+    // Pure normalization only, shared by concurrent lookups. No result,
+    // network response or user override is retained in these bounded caches.
+    private static let songKeyCache:NSCache<NSString,NSString>={
+        let cache=NSCache<NSString,NSString>();cache.countLimit=2048;cache.totalCostLimit=512*1024;return cache
+    }()
+    private static let artistKeyCache:NSCache<NSString,NSString>={
+        let cache=NSCache<NSString,NSString>();cache.countLimit=1024;cache.totalCostLimit=256*1024;return cache
+    }()
     static func songKey(_ value:String)->String {
+        let key=value as NSString
+        if let cached=songKeyCache.object(forKey:key){return cached as String}
         let folded=repairMetadata(value).folding(options:[.diacriticInsensitive,.caseInsensitive],locale:Locale(identifier:"vi"))
             .lowercased().replacingOccurrences(of:"đ",with:"d")
-        return folded.replacingOccurrences(of:#"[^\p{L}\p{N}]+"#,with:" ",options:.regularExpression)
+        let normalized=folded.replacingOccurrences(of:#"[^\p{L}\p{N}]+"#,with:" ",options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
+        songKeyCache.setObject(normalized as NSString,forKey:key,cost:(value.utf8.count+normalized.utf8.count)*2+128)
+        return normalized
     }
     // Cache only pure filename normalization. User overrides and online
     // metadata remain authoritative in PlayerState and are never cached here.
@@ -237,10 +249,13 @@ enum EnrichmentTools {
         return s.replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression).trimmingCharacters(in:CharacterSet(charactersIn:" -_ |"))
     }
     static func artistKey(_ value:String)->String {
+        let key=value as NSString
+        if let cached=artistKeyCache.object(forKey:key){return cached as String}
         let k=songKey(value).replacingOccurrences(of:#"\s+idol$"#,with:"",options:.regularExpression)
         // Explicit known aliases only; do not strip suffixes from unrelated artists.
-        if ["son tung","son tung m tp","son tung mtp","son tung mt p","mtp son tung","m tp son tung"].contains(k){return "son tung"}
-        return k
+        let normalized=["son tung","son tung m tp","son tung mtp","son tung mt p","mtp son tung","m tp son tung"].contains(k) ? "son tung":k
+        artistKeyCache.setObject(normalized as NSString,forKey:key,cost:(value.utf8.count+normalized.utf8.count)*2+128)
+        return normalized
     }
     // Cover identity is title + performer. Duration may differ due to silence,
     // a local edit or encoding; unlike synced lyrics, artwork has no time axis.
@@ -344,7 +359,11 @@ enum EnrichmentTools {
             if name.count>=7,(" "+k+" ").contains(" "+name+" "){return max(raw,0.91)}
             return raw
         }
-        let ts=scores.max() ?? 0, ars=artistSimilarity(a,performer)
+        let ts=scores.max() ?? 0
+        // Every accepted branch requires at least this title score. Avoid
+        // edit distance and token sorting for impossible candidates.
+        guard ts >= (a.isEmpty ? 0.99:0.82) else{return nil}
+        let ars=artistSimilarity(a,performer)
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
         let diff=known ? abs(actual-duration):0
