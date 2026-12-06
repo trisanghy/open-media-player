@@ -8,7 +8,7 @@ macOS Apple Silicon · Windows x64 · libVLC
 
 [![0.10.0](https://img.shields.io/badge/version-0.10.0-777)](https://github.com/trisanghy/open-media-player/releases) [![CI](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions) [![Release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
-基于 libVLC，统一管理本地媒体，提供同步歌词、音频频谱、手势浏览、设备内推荐以及外接电视播放器。0.10.0 为待验证发布版本。以 GitHub Releases 实际发布状态为准。详细功能主要对应 macOS；Windows 差异见平台对照。
+基于 libVLC，统一管理本地媒体，提供同步歌词、音频频谱、手势浏览、设备内推荐以及外接电视播放器。0.10.0 已通过 macOS ARM64 与 Windows x64 的 CI 测试；Stable 发布前仍需完成第三方库再分发许可审查。详细功能主要对应 macOS；Windows 差异见平台对照。
 
 [Releases](https://github.com/trisanghy/open-media-player/releases) · [CI](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Platform parity](open-media-player/PARITY.md) · [Issues](https://github.com/trisanghy/open-media-player/issues)
 
