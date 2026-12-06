@@ -6552,7 +6552,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
         let m=metrics
         ZStack(alignment:.bottom){
             if m.wide{
-                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
                     .frame(width:m.size.width,height:m.visualHeight*1.32)
                     .padding(.bottom,m.spectrumBottom)
                     .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
@@ -6561,7 +6561,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
             HStack(spacing:16){
                 artwork().frame(maxWidth:.infinity,maxHeight:.infinity).clipped().padding(.bottom,m.musicInset)
                 if !m.showCard && m.smallSpectrum{
-                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
                         .frame(width:max(100,m.size.width*0.32),height:m.compact ? 38:64)
                          .transition(reduceMotion ? .identity:.opacity)
                 }
@@ -6569,7 +6569,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                     VStack(spacing:8){
                         lyrics().frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
                         if m.smallSpectrum{
-                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate)
+                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate).equatable()
                                 .frame(height:m.compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)
                         }
                     }.frame(width:m.lyricWidth).frame(maxHeight:.infinity).clipped()
@@ -6743,7 +6743,7 @@ private struct OMPTVPresentation:View{
                     OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion)
                     OMPMusicPresentationLayout(state:state,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(state:state,compact:m.compact,coverSize:m.artSize){
-                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60)):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
+                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending)
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -7794,15 +7794,31 @@ private actor OMPSpectrumReader{
         }
     }
 }
-private struct OMPSpectrumView:View{
-    @ObservedObject var state:PlayerState
+private struct OMPSpectrumView:View,Equatable{
+    // The analysis task reads the live playback clock, but the visualizer's
+    // view tree only needs a new configuration on track/playback/style changes.
+    // Do not subscribe every spectrum instance to all PlayerState publications.
+    let state:PlayerState
     let style:Int
     let reduceMotion:Bool
-    var recordRim=false
-    var refreshRate=60
+    let recordRim:Bool
+    let refreshRate:Int
+    let songID:String?
+    let active:Bool
     @OMPState private var frames=OMPSpectrumFrames()
     @OMPState private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var reader=OMPSpectrumReader()
+    init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60){
+        self.state=state;self.style=style;self.reduceMotion=reduceMotion
+        self.recordRim=recordRim;self.refreshRate=refreshRate
+        songID=state.current?.kind == .music ? state.current?.id:nil
+        active=state.playing && songID != nil
+    }
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.state === rhs.state && lhs.style==rhs.style &&
+        lhs.reduceMotion==rhs.reduceMotion && lhs.recordRim==rhs.recordRim &&
+        lhs.refreshRate==rhs.refreshRate && lhs.songID==rhs.songID && lhs.active==rhs.active
+    }
     static let names=["Classic bars","Rounded bars","Mirror bars","Dot matrix","Segmented bars","Smooth wave","Twin waves","Frequency line","Filled wave","Radial spokes","Radial dots","Pulse ring","Orbit rings","Starburst","Skyline","Peak dots","Diagonal bars","Semicircle","Layered wave","Ribbon","Liquid glow","Crystal peaks","Ribbon mesh","Starlight dots","Soft mist","Mint flow","Studio glow bars"]
     static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
     static func isRadial(_ style:Int)->Bool{[9,10,11,12,13,17].contains(style)}
@@ -7946,9 +7962,9 @@ private struct OMPSpectrumView:View{
     }
     var body:some View{
         Group{
-            if state.playing,state.current?.kind == .music{
+            if active{
                 animatedCanvas
-                    .task(id:state.current?.id){
+                    .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                         frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
                         var lastElapsed = -1.0
                         var anchor=Date().timeIntervalSinceReferenceDate
@@ -12340,7 +12356,7 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:state.cover.map{ObjectIdentifier($0)})
     }
     private func musicArtwork(_ size:CGFloat)->some View {
-        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate)):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id)
+        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? AnyView(OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate).equatable()):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id)
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
