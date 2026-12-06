@@ -7186,13 +7186,12 @@ private final class OMPTimedLyricSelection:ObservableObject{
         channels[index]=subject
         return subject
     }
-    @discardableResult func update(_ index:Int?)->Bool{
-        guard active != index else{return false}
+    func update(_ index:Int?){
+        guard active != index else{return}
         let previous=active
         active=index
         if let previous{channels[previous]?.send(false)}
         if let index{channels[index]?.send(true)}
-        return true
     }
 }
 private struct OMPSubscribedLyricRow:View{
@@ -7255,8 +7254,6 @@ private struct OMPTimedLyricsView: View, Equatable {
     let songID:String
     let lines:[TimedLyric]
     let active:Int?
-    let directClock:OMPPlaybackClock?
-    let clockOffset:Double
     let canSeek:Bool
     let hideScroller:Bool
     let accent:Color
@@ -7268,35 +7265,14 @@ private struct OMPTimedLyricsView: View, Equatable {
     @OMPState private var typographySettling=false
     @StateObject private var selection:OMPTimedLyricSelection
     private static let legacyRowUpdates=UserDefaults.standard.bool(forKey:"media.lyrics.legacyRowUpdates")
-    static let usesLegacyActiveReader=legacyRowUpdates || UserDefaults.standard.bool(forKey:"media.lyrics.legacyActiveReader")
     init(typography:OMPLyricTypography,songID:String,lines:[TimedLyric],active:Int?,
-         canSeek:Bool,hideScroller:Bool,accent:Color,language:String,seek:@escaping(Int)->Void,
-         directClock:OMPPlaybackClock?=nil,clockOffset:Double=0){
+         canSeek:Bool,hideScroller:Bool,accent:Color,language:String,seek:@escaping(Int)->Void){
         self.typography=typography;self.songID=songID;self.lines=lines;self.active=active
-        self.directClock=directClock;self.clockOffset=clockOffset
         self.canSeek=canSeek;self.hideScroller=hideScroller;self.accent=accent;self.language=language;self.seek=seek
-        let initial=directClock == nil ? active:EnrichmentTools.activeLine(lines,(directClock?.elapsed ?? 0)+clockOffset)
-        _selection=StateObject(wrappedValue:OMPTimedLyricSelection(initial))
-    }
-    private var resolvedActive:Int?{
-        if let directClock{return EnrichmentTools.activeLine(lines,directClock.elapsed+clockOffset)}
-        return active
-    }
-    private var activePublisher:AnyPublisher<Int?,Never>{
-        guard let directClock else{return Empty<Int?,Never>(completeImmediately:false).eraseToAnyPublisher()}
-        return directClock.$elapsed.map{EnrichmentTools.activeLine(lines,$0+clockOffset)}.removeDuplicates().eraseToAnyPublisher()
-    }
-    private func scrollToActive(_ index:Int?,proxy:ScrollViewProxy){
-        guard let index,lines.indices.contains(index),!typographySettling else{return}
-        withAnimation(reduceMotion ? nil:.timingCurve(0.25,0.1,0.25,1,duration:0.62)){proxy.scrollTo(index,anchor:.center)}
-    }
-    private func receiveActive(_ index:Int?,proxy:ScrollViewProxy){
-        // A normal clock tick updates only the selected rows and scroll proxy,
-        // not a SwiftUI @State value in the entire lyric-document parent.
-        if selection.update(index){scrollToActive(index,proxy:proxy)}
+        _selection=StateObject(wrappedValue:OMPTimedLyricSelection(active))
     }
     static func ==(lhs:Self,rhs:Self)->Bool {
-        lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.directClock === rhs.directClock && lhs.clockOffset==rhs.clockOffset && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography && lhs.language==rhs.language
+        lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography && lhs.language==rhs.language
     }
     private func lyricRow(_ index:Int,viewportHeight:CGFloat,helpText:String)->some View{
         let selected=active==index
@@ -7331,23 +7307,17 @@ private struct OMPTimedLyricsView: View, Equatable {
                 .coordinateSpace(name:"ompTimedLyricsViewport")
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
                 .onAppear{
-                    if !Self.legacyRowUpdates{selection.update(resolvedActive)}
-                    if let index=resolvedActive{proxy.scrollTo(index,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}
+                    if !Self.legacyRowUpdates{selection.update(active)}
+                    if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}
                 }
                 .onChange(of:songID){_ in
-                    if directClock != nil{selection.update(resolvedActive)}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                    withTransaction(tx){if let index=resolvedActive{proxy.scrollTo(index,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
+                    withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
                 }
                 .onChange(of:lines){_ in
-                    if directClock != nil{selection.update(resolvedActive)}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                    withTransaction(tx){if let index=resolvedActive{proxy.scrollTo(index,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
+                    withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
                 }
-                .onChange(of:clockOffset){_ in
-                    if directClock != nil{receiveActive(resolvedActive,proxy:proxy)}
-                }
-                .onReceive(activePublisher){index in receiveActive(index,proxy:proxy)}
                 // Coalesce slider updates; never scroll synchronously while the
                 // text rows are being remeasured at a different font size.
                 .onChange(of:typography){_ in typographySettling=true}
@@ -7358,11 +7328,12 @@ private struct OMPTimedLyricsView: View, Equatable {
                     guard !Task.isCancelled,typographySettling else{return}
                     typographySettling=false
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                    withTransaction(tx){if let index=resolvedActive,lines.indices.contains(index){proxy.scrollTo(index,anchor:.center)}}
+                    withTransaction(tx){if let active,lines.indices.contains(active){proxy.scrollTo(active,anchor:.center)}}
                 }
                 .onChange(of:active){i in
                     if !Self.legacyRowUpdates{selection.update(i)}
-                    scrollToActive(i,proxy:proxy)
+                    guard let i,lines.indices.contains(i),!typographySettling else{return}
+                    withAnimation(reduceMotion ? nil:.timingCurve(0.25,0.1,0.25,1,duration:0.62)){proxy.scrollTo(i,anchor:.center)}
                 }
             }
         }
@@ -7570,13 +7541,9 @@ private struct OMPResolvedLyricsContent:View,Equatable{
     }
     var body:some View{
         if !lines.isEmpty{
-            if OMPTimedLyricsView.usesLegacyActiveReader{
-                OMPActiveLyricReader(clock:clock,lines:lines,offset:offset){active in
-                    OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,language:language,seek:canSeek ? seek:{_ in}).equatable()
-                }.id(songID)
-            }else{
-                OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:nil,canSeek:canSeek,hideScroller:fullscreen,accent:accent,language:language,seek:canSeek ? seek:{_ in},directClock:clock,clockOffset:offset).equatable().id(songID)
-            }
+            OMPActiveLyricReader(clock:clock,lines:lines,offset:offset){active in
+                OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,language:language,seek:canSeek ? seek:{_ in}).equatable()
+            }.id(songID)
         }else{
             ScrollView(.vertical,showsIndicators:!fullscreen){
                 Text(plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
