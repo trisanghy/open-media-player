@@ -1571,6 +1571,59 @@ private struct OMPSleepCountdownReader<Content:View>:View{
     @ViewBuilder var content:(Int)->Content
     var body:some View{content(clock.remaining)}
 }
+// Playback recovery is frequently written state, not a UI preference.
+// Keep the entry and its position together in one atomic checkpoint.
+private enum OMPPlaybackSessionStore{
+    struct Record:Codable,Equatable{
+        let entry:Data?
+        let position:Double
+    }
+    private static let file=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        .appendingPathComponent("OpenMediaPlayer/PlaybackSession-v1.plist")
+    private static let fallbackKey="media.lastSessionStorageFallback.v1"
+    private static let lock=NSLock()
+    private static var lastWritten:Record?
+    private static func legacy()->Record{
+        let defaults=UserDefaults.standard
+        return Record(entry:defaults.data(forKey:"media.lastSession"),position:defaults.double(forKey:"media.lastSessionPosition"))
+    }
+    static func read()->Record{
+        lock.lock();defer{lock.unlock()}
+        if UserDefaults.standard.bool(forKey:fallbackKey){return legacy()}
+        if let lastWritten{return lastWritten}
+        if let data=try? Data(contentsOf:file),let record=try? PropertyListDecoder().decode(Record.self,from:data){
+            lastWritten=record;return record
+        }
+        return legacy()
+    }
+    static func save(_ entry:Data?,position:Double){
+        let record=Record(entry:entry,position:position.isFinite ? position:0)
+        lock.lock();defer{lock.unlock()}
+        if lastWritten==record{return}
+        let defaults=UserDefaults.standard
+        do{
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            let data=try PropertyListEncoder().encode(record)
+            try data.write(to:file,options:.atomic)
+            lastWritten=record
+            if defaults.bool(forKey:fallbackKey){defaults.removeObject(forKey:fallbackKey)}
+        }catch{
+            // If Application Support is unavailable, preserve recovery through
+            // the old preference keys, and give those keys priority on restart.
+            lastWritten=nil
+            if let entry{defaults.set(entry,forKey:"media.lastSession");defaults.set(record.position,forKey:"media.lastSessionPosition")}
+            else{defaults.removeObject(forKey:"media.lastSession");defaults.removeObject(forKey:"media.lastSessionPosition")}
+            defaults.set(true,forKey:fallbackKey)
+        }
+    }
+    static func clear(){
+        // A tombstone prevents an old legacy entry from being restored.
+        save(nil,position:0)
+        let defaults=UserDefaults.standard
+        defaults.removeObject(forKey:"media.lastSession")
+        defaults.removeObject(forKey:"media.lastSessionPosition")
+    }
+}
 final class PlayerState: ObservableObject {
     @Published fileprivate var sharedMediaViewport=OMPSharedMediaViewport()
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
@@ -2177,8 +2230,9 @@ final class PlayerState: ObservableObject {
     func restoreSession(){
         guard !startupRestored,!OMPLaunchFlags.ci else{return}
         startupRestored=true
-        guard reopenLastFile,current==nil,let data=UserDefaults.standard.data(forKey:"media.lastSession"),let item=try? JSONDecoder().decode(MediaEntry.self,from:data),item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path),item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)) else{return}
-        let pos=restoreLastPosition ? UserDefaults.standard.double(forKey:"media.lastSessionPosition"):0
+        let session=OMPPlaybackSessionStore.read()
+        guard reopenLastFile,current==nil,let data=session.entry,let item=try? JSONDecoder().decode(MediaEntry.self,from:data),item.url.isFileURL,FileManager.default.fileExists(atPath:item.url.path),item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)) else{return}
+        let pos=restoreLastPosition ? session.position:0
         setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item])
         cancelTrackTransition()
         loadNow(item,sessionPosition:pos,pauseOnOpen:!autoplayRestoredFile)
@@ -2193,14 +2247,7 @@ final class PlayerState: ObservableObject {
         guard let data=sessionEntryData else{return}
         let time=max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
-        let defaults=UserDefaults.standard
-        // Compare with persisted data, not just the cache, because pruning
-        // and photo/session transitions may also change these keys.
-        if defaults.data(forKey:"media.lastSession") != data{defaults.set(data,forKey:"media.lastSession")}
-        let position=pos.isFinite ? pos:0
-        if defaults.object(forKey:"media.lastSessionPosition")==nil || defaults.double(forKey:"media.lastSessionPosition") != position{
-            defaults.set(position,forKey:"media.lastSessionPosition")
-        }
+        OMPPlaybackSessionStore.save(data,position:pos)
     }
     func saveProgress() {
         saveSession()
@@ -2446,7 +2493,7 @@ final class PlayerState: ObservableObject {
             self.savedHistory.removeAll{$0.id==item.id};self.savedHistory.insert(item,at:0)
             self.savedHistory=Array(self.savedHistory.prefix(200))
             if let data=try? JSONEncoder().encode(self.savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
-            if let data=try? JSONEncoder().encode(item){UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(0,forKey:"media.lastSessionPosition")}
+            if let data=try? JSONEncoder().encode(item){OMPPlaybackSessionStore.save(data,position:0)}
         }
         photoHistoryTimer=timer;RunLoop.main.add(timer,forMode:.common)
     }
@@ -3545,10 +3592,9 @@ final class PlayerState: ObservableObject {
         defaults.set(Array(favorites),forKey:"media.favorites")
         defaults.set(resumePositions,forKey:"media.resumePositions")
         if let data=try? JSONEncoder().encode(savedHistory){defaults.set(data,forKey:"media.history")}
-        if let data=defaults.data(forKey:"media.lastSession"),
+        if let data=OMPPlaybackSessionStore.read().entry,
            let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),ids.contains(entry.id){
-            defaults.removeObject(forKey:"media.lastSession")
-            defaults.removeObject(forKey:"media.lastSessionPosition")
+            OMPPlaybackSessionStore.clear()
         }
         if let data=defaults.data(forKey:"media.slideshow.lastPhotos.v1"),
            let rows=try? JSONDecoder().decode([MediaEntry].self,from:data),
@@ -4140,7 +4186,7 @@ final class PlayerState: ObservableObject {
             }
         }
         if item.kind != .photos{
-            if !OMPLaunchFlags.ci,let data=try? JSONEncoder().encode(item),item.url.isFileURL{UserDefaults.standard.set(data,forKey:"media.lastSession");UserDefaults.standard.set(pendingResume ?? 0,forKey:"media.lastSessionPosition")}
+            if !OMPLaunchFlags.ci,let data=try? JSONEncoder().encode(item),item.url.isFileURL{OMPPlaybackSessionStore.save(data,position:pendingResume ?? 0)}
             noteHabit(item)
             history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
             if !OMPLaunchFlags.ci,item.url.isFileURL {
@@ -8379,11 +8425,19 @@ struct PlayerView: View {
     @AppStorage("media.cc.background") private var ccBackground="000000"
     @AppStorage("media.cc.opacity") private var ccOpacity=0
     @AppStorage("media.cc.bold") private var ccBold=false
+    private var notchActive:Bool{avoidNotch && videoFullscreen && isVideo && localVisualsVisible}
     private func refreshNotchInset(){
+        // Refresh rate also applies to music; don't tie it to notch avoidance.
         updateSpectrumRefreshRate()
+        guard notchActive else{
+            notchViewport.anchor=nil
+            if notchTop != 0{notchTop=0}
+            return
+        }
         notchViewport.anchor?.publish()
     }
     private func readNotchViewport(_ anchor:OMPNotchViewportAnchor){
+        guard notchActive else{return}
         notchViewport.anchor=anchor
         let value=anchor.overlap()
         if abs(notchTop-value)>0.25{notchTop=value}
@@ -13183,9 +13237,8 @@ struct PlayerView: View {
           if localVisualsVisible || isVideo{
            GeometryReader { viewport in
             let width=viewport.size.width
-            // Photos and video are edge-to-edge. The notch inset is for
-            // interactive headers/music UI, not the media canvas.
-            let safeTop=avoidNotch && !photoFullscreen && !videoFullscreen ? min(notchTop,viewport.size.height):0
+            // Only fullscreen video/IPTV opts into notch avoidance.
+            let safeTop=notchActive ? min(notchTop,viewport.size.height):0
             let height=max(0,viewport.size.height-safeTop)
             let headerHeight:CGFloat=contentFullscreen ? 0:56
             let controlScale=transportScale(CGSize(width:width,height:height),fullscreen:false)
@@ -13224,7 +13277,10 @@ struct PlayerView: View {
           }
         })
         let decorated = AnyView(canvas
-        .background(OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false))
+        .background{
+            if notchActive{OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false)}
+        }
+        .onChange(of:notchActive){_ in refreshNotchInset()}
         .ignoresSafeArea(.container,edges:contentFullscreen ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
