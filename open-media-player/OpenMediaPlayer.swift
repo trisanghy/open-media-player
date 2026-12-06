@@ -586,11 +586,15 @@ private enum OMPSongArt {
         bytes.append(contentsOf:[46,106,112,103])
         return String(decoding:bytes,as:UTF8.self)
     }
+    // These user-domain roots are process-stable. Resolve them once, not
+    // for every library thumbnail or metadata cache probe.
+    private static let cachedDirectory=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/SongArtwork",isDirectory:true)
+    private static let manualDirectory=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/ManualArtwork",isDirectory:true)
     private static func cachedFile(named name:String)->URL{
-        FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/SongArtwork",isDirectory:true).appendingPathComponent(name)
+        cachedDirectory.appendingPathComponent(name)
     }
     private static func manualFile(named name:String)->URL{
-        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/ManualArtwork",isDirectory:true).appendingPathComponent(name)
+        manualDirectory.appendingPathComponent(name)
     }
     static func file(_ id:String)->URL{cachedFile(named:filename(id))}
     static func manualFile(_ id:String)->URL{manualFile(named:filename(id))}
@@ -608,6 +612,17 @@ private enum OMPSongArt {
     static func load(_ id:String)->NSImage?{
         let name=filename(id)
         return NSImage(contentsOf:manualFile(named:name)) ?? NSImage(contentsOf:cachedFile(named:name))
+    }
+    static func hasLoadableArtwork(_ id:String)->Bool{
+        let name=filename(id)
+        let manager=FileManager.default
+        // Missing exact covers are common during bulk enrichment. Skip
+        // AppKit image construction for absent paths; still validate present
+        // files with the original NSImage initializer, in the same order.
+        for url in [manualFile(named:name),cachedFile(named:name)]{
+            if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
+        }
+        return false
     }
     static func saveManual(_ image:NSImage,_ id:String)throws{
         guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.88]) else{throw CocoaError(.fileWriteUnknown)}
@@ -3746,7 +3761,7 @@ final class PlayerState: ObservableObject {
     // artwork on the presentation actor; preserve the exact load test.
     private static func probeLibraryArtwork(_ id:String) async -> Bool{
         await Task.detached(priority:.utility){
-            autoreleasepool{OMPSongArt.load(id) != nil}
+            autoreleasepool{OMPSongArt.hasLoadableArtwork(id)}
         }.value
     }
     func scheduleLibraryMetadata(){
