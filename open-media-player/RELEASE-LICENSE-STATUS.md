@@ -1,4 +1,4 @@
-# 0.10.0 redistribution checklist — pending
+# 0.10.1 redistribution checklist — pending
 
 This document is a work-in-progress status record, not the completed RELEASE-LICENSE-REVIEW.md required by the stable publication gate.
 
@@ -50,3 +50,7 @@ Microsoft deployment reference: https://learn.microsoft.com/en-us/windows/apps/p
 ## Desktop runtime follow-up
 
 CI 47596418518: Windows compilation/publish succeeded and .NET Core 8.0.34 pack notices were copied; the desktop pack notice collection failed, so playback/parity/publication were not reached. Mac and localization passed. The exact upstream WPF and WinForms v8.0.34 LICENSE.TXT and THIRD-PARTY-NOTICES.TXT are now archived. Collector keeps any actual pack root texts and adds the exact source notices with explicit provenance when the desktop package omits one. This fallback is not a claim that all packaged native files have been cleared. New CI must validate the fix. Stable review remains incomplete.
+
+## 0.10.1 candidate
+
+Previous run 47607614825: native Windows job passed; macOS built and captured 119 real windows but the downscaled pixel checker failed 43 settings captures. Direct image review and full-resolution sampling of the 45 settings screenshots showed readable labels in all three navigation bands, unlike the original white-on-white user screenshot (cropped to comparable sheet geometry). The checker now preserves native pixels and independently checks three navigation bands; its actual macOS execution still requires CI. The source updater now includes the root LICENSE in sparse checkout. New versioned candidate may be mirrored to main as source only; neither main nor a version marker is proof of stable publication. Do not create the completed redistribution review until the native VLC and other remaining obligations are verified.
