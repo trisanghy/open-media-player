@@ -7051,11 +7051,16 @@ private struct OMPLyricViewportFade: ViewModifier {
 // Blur only the lyric rows approaching the viewport edges, not the whole panel.
 private struct OMPLyricEdgeBlur: ViewModifier {
     let enabled:Bool
+    let selected:Bool
+    // Keep the modifier topology stable across ordinary active-row changes.
+    // The old conditional modifier is available for visual/performance A/B.
+    private static let legacySelectionBranch=UserDefaults.standard.bool(forKey:"media.lyrics.legacySelectionBlurBranch")
     let viewportHeight:CGFloat
     let lineHeight:CGFloat
     @ViewBuilder func body(content:Content)->some View {
-        if #available(macOS 14.0, *),enabled {
+        if #available(macOS 14.0, *),enabled && (!Self.legacySelectionBranch || !selected) {
             content.visualEffect { effect, proxy in
+                if selected{return effect.blur(radius:0)}
                 let frame=proxy.frame(in:.named("ompTimedLyricsViewport"))
                 // Eager lyric rows outside the clipped scroll viewport do not
                 // need an offscreen blur pass. Keep a generous halo (over five
@@ -7137,7 +7142,7 @@ private struct OMPTimedLyricRow:View,Equatable{
         Button{seek(index)}label:{label}
             .buttonStyle(OMPPressFadeStyle()).disabled(!canSeek)
             .help(helpText)
-            .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
+            .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,selected:selected,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
     }
 }
 // A document owns one selection channel per row. Do not publish through
@@ -7185,7 +7190,7 @@ private struct OMPSubscribedLyricRow:View{
     var body:some View{
         OMPTimedLyricRow(songID:songID,index:index,text:text,typography:typography,
             selected:selected,canSeek:canSeek,reduceMotion:reduceMotion,
-            blurEnabled:blurAllowed && !selected,viewportHeight:viewportHeight,helpText:helpText,seek:seek)
+            blurEnabled:blurAllowed,viewportHeight:viewportHeight,helpText:helpText,seek:seek)
             .equatable()
             .onReceive(channel.removeDuplicates()){value in if selected != value{selected=value}}
     }
@@ -7243,7 +7248,7 @@ private struct OMPTimedLyricsView: View, Equatable {
     }
     private func lyricRow(_ index:Int,viewportHeight:CGFloat,helpText:String)->some View{
         let selected=active==index
-        let blurEnabled=canSeek && !reduceMotion && !selected && !typographySettling
+        let blurEnabled=canSeek && !reduceMotion && !typographySettling
         return OMPTimedLyricRow(songID:songID,index:index,text:lines[index].text,
             typography:typography,selected:selected,canSeek:canSeek,reduceMotion:reduceMotion,
             blurEnabled:blurEnabled,viewportHeight:viewportHeight,helpText:helpText,seek:seek)
@@ -7290,7 +7295,9 @@ private struct OMPTimedLyricsView: View, Equatable {
                 .onChange(of:typography){_ in typographySettling=true}
                 .task(id:typography){
                     try? await Task.sleep(nanoseconds:180_000_000)
-                    guard !Task.isCancelled else{return}
+                    // onAppear already centers the first active row. Only a real
+                    // typography change needs the delayed second layout/scroll.
+                    guard !Task.isCancelled,typographySettling else{return}
                     typographySettling=false
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){if let active,lines.indices.contains(active){proxy.scrollTo(active,anchor:.center)}}
