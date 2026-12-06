@@ -74,4 +74,6 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 Mac : Apple Silicon et outils de développement. Windows Lab : artefact testé, connexion GitHub parfois nécessaire. Ces versions ne sont pas Stable. Compatibilité selon libVLC, système et fichier.
 
-[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Third-party components](open-media-player/THIRD_PARTY.md) · [Development](DEVELOPMENT.md)
+[Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
+
+Code du projet : [GPL-3.0-or-later](LICENSE). [Mentions des tiers](open-media-player/THIRD_PARTY.md).
