@@ -7269,7 +7269,12 @@ private enum OMPLightLyrics {
         guard let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(n*decimation)) else {
             throw NSError(domain:"OMPLightLyrics",code:2,userInfo:[NSLocalizedDescriptionKey:"Unable to allocate PCM buffer"])
         }
-        let window = (0..<n).map { 0.5-0.5*cos(2*Double.pi*Double($0)/Double(n-1)) }
+        let windowScale: Double = (2.0 * Double.pi) / Double(n - 1)
+        let window: [Double] = (0..<n).map { (index: Int) -> Double in
+            let angle: Double = windowScale * Double(index)
+            let cosine: Double = Darwin.cos(angle)
+            return 0.5 - (0.5 * cosine)
+        }
         var frames:[Frame] = []
         var previous = [Double](repeating:0,count:n/2)
         var r = [Double](repeating:0,count:n), im = r
