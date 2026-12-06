@@ -56,13 +56,31 @@ enum OMPExternalOpen{
     }
 }
 struct MediaEntry: Identifiable, Equatable, Codable {
-    var id: String { url.absoluteString }
+    let id: String
     let url: URL
     var title: String? = nil
     var group: String? = nil
     var kindOverride: MediaKind? = nil
-    var kind: MediaKind { kindOverride ?? MediaKind.classify(url) ?? .video }
-    var name: String { title.flatMap{$0.isEmpty ? nil : $0} ?? (url.lastPathComponent.isEmpty ? (url.host ?? "Media") : url.lastPathComponent) }
+    private let classifiedKind: MediaKind
+    private let fallbackName: String
+    var kind: MediaKind { kindOverride ?? classifiedKind }
+    var name: String { title.flatMap{$0.isEmpty ? nil : $0} ?? fallbackName }
+    init(url:URL,title:String?=nil,group:String?=nil,kindOverride:MediaKind?=nil){
+        self.url=url;self.title=title;self.group=group;self.kindOverride=kindOverride
+        id=url.absoluteString
+        classifiedKind=MediaKind.classify(url) ?? .video
+        let filename=url.lastPathComponent
+        fallbackName=filename.isEmpty ? (url.host ?? "Media") : filename
+    }
+    // Keep the existing on-disk schema; derived values are rebuilt on decode.
+    private enum CodingKeys:String,CodingKey{case url,title,group,kindOverride}
+    init(from decoder:Decoder)throws{
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        self.init(url:try c.decode(URL.self,forKey:.url),title:try c.decodeIfPresent(String.self,forKey:.title),group:try c.decodeIfPresent(String.self,forKey:.group),kindOverride:try c.decodeIfPresent(MediaKind.self,forKey:.kindOverride))
+    }
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.url==rhs.url && lhs.title==rhs.title && lhs.group==rhs.group && lhs.kindOverride==rhs.kindOverride
+    }
 }
 struct OMPSavedPlaylist: Codable, Identifiable, Equatable {
     var id=UUID()
