@@ -7009,6 +7009,82 @@ private struct OMPTimedLyricRow:View,Equatable{
             .modifier(OMPLyricEdgeBlur(enabled:blurEnabled,viewportHeight:viewportHeight,lineHeight:typography.edgeLineHeight))
     }
 }
+// A document owns one selection channel per row. Do not publish through
+// objectWillChange: changing the active line only notifies the two affected
+// rows, while the eager document geometry stays mounted for scrollTo.
+private final class OMPTimedLyricSelection:ObservableObject{
+    private var active:Int?
+    private var channels:[Int:CurrentValueSubject<Bool,Never>]=[:]
+    init(_ active:Int?){self.active=active}
+    func channel(_ index:Int)->CurrentValueSubject<Bool,Never>{
+        if let existing=channels[index]{return existing}
+        let subject=CurrentValueSubject<Bool,Never>(active==index)
+        channels[index]=subject
+        return subject
+    }
+    func update(_ index:Int?){
+        guard active != index else{return}
+        let previous=active
+        active=index
+        if let previous{channels[previous]?.send(false)}
+        if let index{channels[index]?.send(true)}
+    }
+}
+private struct OMPSubscribedLyricRow:View{
+    let songID:String
+    let index:Int
+    let text:String
+    let typography:OMPLyricTypography
+    let canSeek:Bool
+    let reduceMotion:Bool
+    let blurAllowed:Bool
+    let viewportHeight:CGFloat
+    let helpText:String
+    let seek:(Int)->Void
+    let channel:CurrentValueSubject<Bool,Never>
+    @OMPState private var selected:Bool
+    init(songID:String,index:Int,text:String,typography:OMPLyricTypography,canSeek:Bool,
+         reduceMotion:Bool,blurAllowed:Bool,viewportHeight:CGFloat,helpText:String,
+         seek:@escaping(Int)->Void,channel:CurrentValueSubject<Bool,Never>){
+        self.songID=songID;self.index=index;self.text=text;self.typography=typography
+        self.canSeek=canSeek;self.reduceMotion=reduceMotion;self.blurAllowed=blurAllowed
+        self.viewportHeight=viewportHeight;self.helpText=helpText;self.seek=seek;self.channel=channel
+        _selected=OMPState(initialValue:channel.value)
+    }
+    var body:some View{
+        OMPTimedLyricRow(songID:songID,index:index,text:text,typography:typography,
+            selected:selected,canSeek:canSeek,reduceMotion:reduceMotion,
+            blurEnabled:blurAllowed && !selected,viewportHeight:viewportHeight,helpText:helpText,seek:seek)
+            .equatable()
+            .onReceive(channel.removeDuplicates()){value in if selected != value{selected=value}}
+    }
+}
+private struct OMPTimedLyricDocument:View,Equatable{
+    let selection:OMPTimedLyricSelection
+    let songID:String
+    let lines:[TimedLyric]
+    let typography:OMPLyricTypography
+    let canSeek:Bool
+    let reduceMotion:Bool
+    let blurAllowed:Bool
+    let viewportHeight:CGFloat
+    let helpText:String
+    let seek:(Int)->Void
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.selection === rhs.selection && lhs.songID==rhs.songID && lhs.lines==rhs.lines &&
+        lhs.typography==rhs.typography && lhs.canSeek==rhs.canSeek && lhs.reduceMotion==rhs.reduceMotion &&
+        lhs.blurAllowed==rhs.blurAllowed && lhs.viewportHeight==rhs.viewportHeight && lhs.helpText==rhs.helpText
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:3){
+            ForEach(lines.indices,id:\.self){i in
+                OMPSubscribedLyricRow(songID:songID,index:i,text:lines[i].text,typography:typography,
+                    canSeek:canSeek,reduceMotion:reduceMotion,blurAllowed:blurAllowed,
+                    viewportHeight:viewportHeight,helpText:helpText,seek:seek,channel:selection.channel(i)).id(i)
+            }
+        }
+    }
+}
 private struct OMPTimedLyricsView: View, Equatable {
     let typography:OMPLyricTypography
     let songID:String
@@ -7023,6 +7099,14 @@ private struct OMPTimedLyricsView: View, Equatable {
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     @OMPState private var typographySettling=false
+    @StateObject private var selection:OMPTimedLyricSelection
+    private static let legacyRowUpdates=UserDefaults.standard.bool(forKey:"media.lyrics.legacyRowUpdates")
+    init(typography:OMPLyricTypography,songID:String,lines:[TimedLyric],active:Int?,
+         canSeek:Bool,hideScroller:Bool,accent:Color,language:String,seek:@escaping(Int)->Void){
+        self.typography=typography;self.songID=songID;self.lines=lines;self.active=active
+        self.canSeek=canSeek;self.hideScroller=hideScroller;self.accent=accent;self.language=language;self.seek=seek
+        _selection=StateObject(wrappedValue:OMPTimedLyricSelection(active))
+    }
     static func ==(lhs:Self,rhs:Self)->Bool {
         lhs.songID==rhs.songID && lhs.lines==rhs.lines && lhs.active==rhs.active && lhs.canSeek==rhs.canSeek && lhs.hideScroller==rhs.hideScroller && lhs.accent==rhs.accent && lhs.typography==rhs.typography && lhs.language==rhs.language
     }
@@ -7041,15 +7125,27 @@ private struct OMPTimedLyricsView: View, Equatable {
                     // Lyrics are a short document; stable eager layout avoids
                     // estimated lazy row heights jumping while scrollTo animates.
                     let helpText=I18n.text("Seek to lyric")
-                    VStack(alignment:.leading,spacing:3){
-                        ForEach(lines.indices,id:\.self){i in
-                            lyricRow(i,viewportHeight:geo.size.height,helpText:helpText)
+                    Group{
+                        if Self.legacyRowUpdates{
+                            VStack(alignment:.leading,spacing:3){
+                                ForEach(lines.indices,id:\.self){i in
+                                    lyricRow(i,viewportHeight:geo.size.height,helpText:helpText)
+                                }
+                            }
+                        }else{
+                            OMPTimedLyricDocument(selection:selection,songID:songID,lines:lines,
+                                typography:typography,canSeek:canSeek,reduceMotion:reduceMotion,
+                                blurAllowed:canSeek && !reduceMotion && !typographySettling,
+                                viewportHeight:geo.size.height,helpText:helpText,seek:seek).equatable()
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
-                .onAppear{if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
+                .onAppear{
+                    if !Self.legacyRowUpdates{selection.update(active)}
+                    if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}
+                }
                 .onChange(of:songID){_ in
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}}
@@ -7069,6 +7165,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                     withTransaction(tx){if let active,lines.indices.contains(active){proxy.scrollTo(active,anchor:.center)}}
                 }
                 .onChange(of:active){i in
+                    if !Self.legacyRowUpdates{selection.update(i)}
                     guard let i,lines.indices.contains(i),!typographySettling else{return}
                     withAnimation(reduceMotion ? nil:.timingCurve(0.25,0.1,0.25,1,duration:0.62)){proxy.scrollTo(i,anchor:.center)}
                 }
