@@ -464,6 +464,9 @@ struct OMPSpectrumView:View,Equatable{
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                         frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
                         let reader=frameStore.reader
+                        // A/B experiment: halve the analysis rate, not the display
+                        // refresh rate. Preserve the original 20 ms mode as opt-in.
+                        let sampleInterval:Double=UserDefaults.standard.bool(forKey:"media.spectrumLegacy20msSampling") ? 0.020:0.040
                         var lastElapsed = -1.0
                         var anchor=Date().timeIntervalSinceReferenceDate
                         while !Task.isCancelled && state.playing{
@@ -479,11 +482,11 @@ struct OMPSpectrumView:View,Equatable{
                             let stamp=Date().timeIntervalSinceReferenceDate
                             frameStore.frames.retarget(target,at:stamp)
                             // Native display link already invalidates the canvas at
-                            // the screen cadence. Avoid a second 50 Hz state publisher.
+                            // the screen cadence. Avoid a second analysis-rate state publisher.
                             if reduceMotion{frames=frameStore.frames}
                             else if #available(macOS 14.0,*){}else{frames=frameStore.frames}
                             let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
-                            let delay=max(0.004,0.020-spent)
+                            let delay=max(0.004,sampleInterval-spent)
                             try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
                         }
                     }
