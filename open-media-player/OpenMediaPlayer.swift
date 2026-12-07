@@ -13779,18 +13779,23 @@ struct PlayerView: View {
         let searching = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         var context=chosen.count>1 ? chosen:list
         if searching && chosen.count==1{
+            // Resolve each title once, not on every comparison during a
+            // search-result open. Preserve the original ordering and entries.
             let allRows=state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}
-            let sorted=allRows.filter{state.isVisibleInLibrary($0)}.sorted{
-                state.mediaDisplay($0).localizedStandardCompare(state.mediaDisplay($1)) == .orderedAscending
-            }
+            let named=allRows.filter{state.isVisibleInLibrary($0)}.map{($0,state.mediaDisplay($0))}
+            let sorted=named.sorted{$0.1.localizedStandardCompare($1.1) == .orderedAscending}.map{$0.0}
             context=OMPPlaylistTools.searchPlayback(sorted,starting:first)
         }
         // select() already enqueues the first item. Preserve multi-selection
         // order, but skip the duplicate queue scan for the common single open.
         if chosen.count>1{state.enqueue(chosen)}
         state.select(first,context:context)
-        query="";clearMediaSelection()
-        expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
+        if !query.isEmpty{query=""}
+        clearMediaSelection()
+        if !expandedPlayer{expandedPlayer=true}
+        if section != "queue"{section="queue"}
+        if mediaFilter != "all"{mediaFilter="all"}
+        if !folderFilter.isEmpty{folderFilter=""}
         if first.kind == .photos{state.debugEvent("photo-open-selection ext="+first.url.pathExtension.lowercased()+" main-ms="+String(Int((ProcessInfo.processInfo.systemUptime-openedAt)*1000)))}
     }
     private var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
@@ -15248,14 +15253,15 @@ struct PlayerView: View {
             .help(I18n.text("Sort by")).accessibilityLabel(I18n.text("Sort by"))
     }
     private var libraryRefreshButton:some View{
-        Button{state.rescan()}label:{
+        let scanning=state.scanning
+        let title=I18n.viewTranslations(uiLanguage).text(scanning ? "Scanning library…":"Rescan")
+        return Button{state.rescan()}label:{
             ZStack{
-                if state.scanning{ProgressView().controlSize(.small)}
+                if scanning{ProgressView().controlSize(.small)}
                 else{Image(systemName:"arrow.clockwise").font(.system(size:16,weight:.medium))}
             }.frame(width:34,height:34).contentShape(Rectangle())
-        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).disabled(state.scanning)
-            .help(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
-            .accessibilityLabel(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).disabled(scanning)
+            .help(title).accessibilityLabel(title)
     }
     private var mediaToolbar:some View{
         VStack(alignment:.leading,spacing:7){
@@ -17838,6 +17844,19 @@ struct PlayerView: View {
             try? await Task.sleep(nanoseconds:500_000_000)
         }
     }
+    // Keep inactive native sheet modifiers off the complete player graph.
+    // The sibling owns exactly the same bindings and native sheet content;
+    // AppKit still attaches sheets to the real player window.
+    private var secondaryPresentationAnchor:AnyView {
+        AnyView(Color.clear.frame(width:0,height:0)
+            .accessibilityHidden(true)
+        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
+        .sheet(isPresented:$showSubtitles) {
+            subtitleSheet.ompDismissibleSheet($showSubtitles)
+        }
+        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) }))
+    }
     var body: some View {
         AnyView(playerPrimaryPresentation
         // Start a process-owned IPC session, not a task that SwiftUI may
@@ -17851,7 +17870,7 @@ struct PlayerView: View {
             // Idempotent fallback if this scene's appearance is delayed.
             await OMPBenchmark.start{await runLocalBenchmark()}
         }
-        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
+        .background(alignment:.topLeading){secondaryPresentationAnchor}
         .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
             // Bound the generic sheet graph at the presentation boundary.
             // This leaves the native sheet and all live bindings intact.
@@ -17859,11 +17878,6 @@ struct PlayerView: View {
                 .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme))
         })
-        .sheet(isPresented:$showSubtitles) {
-            subtitleSheet.ompDismissibleSheet($showSubtitles)
-        }
-        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
     }
 }
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
