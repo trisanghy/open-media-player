@@ -667,7 +667,7 @@ if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ 
   exit 1
 fi
 CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
-PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; DELIVERY_PHASE=prepaste; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
+PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; DELIVERY_PHASE=prepaste; DELIVERY_BASELINE=''; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
 log(){ printf '%s\n' "$*" >> "$REPORT"; printf '%s\n' "$*" || true; }
 # A runner change is a HEAD change too: both are fetched from this one branch.
 # Watch in parallel, but never launch a second benchmark or interrupt signing.
@@ -1375,7 +1375,7 @@ prepare_chrome(){
   else
     project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
   fi
-  [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+  refresh_bound_route || return 1
   # Do not close the old tab while rotating: it may contain an unsent draft.
   # Normal single-tab cleanup resumes on a later confirmed conversation.
   if [ "$ROTATED_CHAT" = 0 ]; then
@@ -1585,7 +1585,7 @@ chrome_paste(){
       mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
     added_paste_flag=1
   fi
-  DELIVERY_PHASE=paste
+  if [ "$prior_phase" = prepaste ]; then DELIVERY_PHASE=paste; fi
   paste_result=$(bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -1679,6 +1679,30 @@ return_and_send_once(){
   fi
   return 1
 }
+# A native paste can be a no-op even if the key event was issued. Retry only
+# after two positive observations of an empty, unchanged verified composer.
+# Never use this path once a draft was observed or submit was attempted.
+prove_empty_after_paste(){
+  local sample ui token snap
+  [ "$DELIVERY_PHASE" = paste ] && [ -n "$DELIVERY_BASELINE" ] || return 1
+  for sample in 1 2; do
+    refresh_bound_route || return 1
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$ui" = READY ] || return 1
+    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$token" = "$CHROME_DOC_TOKEN" ] || return 1
+    snap=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$snap" = "$DELIVERY_BASELINE" ] || return 1
+    # Avoid missing an asynchronously uploaded pasted-text attachment.
+    [ "$sample" = 2 ] || sleep 3
+  done
+  if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ]; then
+    sed '/^paste-started$/d' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$$" &&
+      mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+  fi
+  DELIVERY_PHASE=prepaste
+  echo 'OMP_PASTE_EMPTY_VERIFIED: no draft and no new message; safe retry' | tee -a "$DIR/chrome-error.txt"
+}
 # Retry the SAME report, not the benchmark, when nothing has been pasted.
 # Preserve an uncertain draft/submit; never paste over it or click send twice.
 return_and_send(){
@@ -1686,6 +1710,7 @@ return_and_send(){
   for attempt in 1 2 3; do
     return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
     rc=$?
+    if [ "$DELIVERY_PHASE" = paste ]; then prove_empty_after_paste || return "$rc"; fi
     [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
     [ "$INTERRUPTED" = 0 ] || return 1
     if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
@@ -1693,7 +1718,7 @@ return_and_send(){
     echo "OMP_PROGRESS 95 Dang mo lai chat va dan bao cao (lan $((attempt+1))/3)"
     # On next attempt prefer a verified current project composer; otherwise
     # recover the pinned route, never open an unrelated conversation.
-    ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; CHROME_DOC_TOKEN=""
+    ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; CHROME_DOC_TOKEN=""; DELIVERY_BASELINE=""
     sleep 5
     check_superseded
   done
@@ -1806,6 +1831,7 @@ send_report_once(){
   marker="OMP-SELFOPT3-$(date +%s)-$$"
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
+  DELIVERY_BASELINE="$baseline"
   result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
@@ -1835,6 +1861,7 @@ send_report_once(){
     sleep 1
   done
   [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
