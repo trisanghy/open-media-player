@@ -492,7 +492,9 @@ private struct OMPAdvancedPhotoMetadata:View{
         guard !a.isEmpty,!Task.isCancelled else{return nil}
         let key="artist|"+a
         if let image=cache.object(forKey:key as NSString){return image}
-        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image}
+        // A disk hit is already persisted; re-encoding it wastes time and
+        // introduces another lossy JPEG generation.
+        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString);return image}
         for term in EnrichmentTools.artistQueries(artist).prefix(4) {
             guard let u=EnrichmentTools.url("https://api.deezer.com/search/artist",[("q",term),("limit","15")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]],!Task.isCancelled else{continue}
@@ -1520,6 +1522,21 @@ private final class OMPMainWindowReopen{
         }
         return true
     }
+}
+// Opt-in phase timings only during a measured video swipe. No filesystem
+// checks, logging, or asynchronous dispatch on the normal gesture path.
+private enum OMPVideoSwipePhases{
+    private static var enabled=false
+    private static var values:[String:Double]=[:]
+    static func begin(){values.removeAll(keepingCapacity:true);enabled=true}
+    static func clock()->TimeInterval?{enabled ? ProcessInfo.processInfo.systemUptime:nil}
+    static func mark(_ name:String,_ start:inout TimeInterval?){
+        guard let previous=start else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        values[name,default:0]+=(now-previous)*1000
+        start=now
+    }
+    static func finish()->[String:Double]{enabled=false;return values}
 }
 private final class OMPPhotoWindowSnapshot{
     // Only populated by opt-in local benchmarking; no file I/O or logging
@@ -3401,6 +3418,10 @@ final class PlayerState: ObservableObject {
         }
     }
     private var metadataAttempts:[String:Date]=[:]
+    // Automatic canonical metadata is a recoverable cache. Preserve immediate
+    // in-memory publication and FIFO disk snapshots without serializing the
+    // entire dictionary on the playback/presentation actor.
+    private let resolvedSongPersistence=DispatchQueue(label:"org.openprojects.mediaplayer.resolvedSongs",qos:.utility)
     @Published private var resolvedSongs = UserDefaults.standard.dictionary(forKey:"media.resolvedSongs") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
     @Published private var metadataOverrides = UserDefaults.standard.dictionary(forKey:"media.metadataOverrides") as? [String:[String]] ?? [:] {didSet{libraryRevision &+= 1}}
     private var playbackRevision:UInt64=0
@@ -4519,7 +4540,8 @@ final class PlayerState: ObservableObject {
         guard metadataOverrides[item.id]==nil,pair.count==2,!pair[0].isEmpty else{return}
         if resolvedSongs[item.id] != pair {
             resolvedSongs[item.id]=pair
-            UserDefaults.standard.set(resolvedSongs,forKey:"media.resolvedSongs")
+            let snapshot=resolvedSongs
+            resolvedSongPersistence.async{UserDefaults.standard.set(snapshot,forKey:"media.resolvedSongs")}
         }
         if current?.id==item.id{
             if trackTitle != pair[0]{trackTitle=pair[0]}
@@ -5486,19 +5508,24 @@ final class PlayerState: ObservableObject {
             }
         }
         let liveVideoSwitch = (current.kind == .video || current.kind == .streams) && (item.kind == .video || item.kind == .streams)
+        var phaseStart=OMPVideoSwipePhases.clock()
         if liveVideoSwitch && current.kind != .streams && item.kind != .streams{
             // Silence the outgoing decoder before replacing its media.
             userPausedPlayback=true
             if player.isPlaying{player.pause()}
         }
+        OMPVideoSwipePhases.mark("pauseOutgoing",&phaseStart)
         enqueue([item])
+        OMPVideoSwipePhases.mark("enqueue",&phaseStart)
         if item.kind == .music{cancelTrackTransition();loadNow(item,visualSwipe:true)}
         else{load(item)}
+        OMPVideoSwipePhases.mark("loadMedia",&phaseStart)
         if liveVideoSwitch,current.id != item.id,self.current?.id==item.id{
             // The drawable is already mounted for a video-to-video swipe.
             // Start decoding now rather than waiting for a transition timer.
             startVideoIfReady()
         }
+        OMPVideoSwipePhases.mark("startDecoder",&phaseStart)
     }
     // Photo arrows stay within the displayed photo collection, even in mixed playlists.
     // Slideshow navigation keeps its existing order, pair and loop behavior.
@@ -6857,6 +6884,7 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         // All probes run on AppKit's main thread and share this preference.
         // Decode the dictionary once per process, not on each tab transition.
         private static var offsets=UserDefaults.standard.dictionary(forKey:storage) ?? [:]
+        private static let persistence=DispatchQueue(label:"org.openprojects.mediaplayer.libraryScrollOffsets",qos:.utility)
         private weak var scroll:NSScrollView?
         private var observers:[NSObjectProtocol]=[]
         private var key=""
@@ -6979,7 +7007,10 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             if (Self.offsets[key] as? NSNumber)?.doubleValue == offset{return}
             if Self.offsets.count>=100,Self.offsets[key]==nil,let old=Self.offsets.keys.sorted().first{Self.offsets.removeValue(forKey:old)}
             Self.offsets[key]=offset
-            UserDefaults.standard.set(Self.offsets,forKey:Self.storage)
+            // Keep the current context's offset immediately available on
+            // main, but serialize preference snapshots in order off main.
+            let snapshot=Self.offsets,key=Self.storage
+            Self.persistence.async{UserDefaults.standard.set(snapshot,forKey:key)}
         }
     }
     func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.update(key:key,ready:ready);return p}
@@ -10331,7 +10362,9 @@ struct PlayerView: View {
         guard !session.committedLiveVideo,let old=state.current,old.id==session.origin,old.id != item.id else{return}
         // Accessibility Reduce Motion does not display an outgoing page.
         // Avoid a native bitmap capture in that mode only.
+        var phaseStart=OMPVideoSwipePhases.clock()
         let snapshot=reduceMotion ? nil:(videoDragSnapshot ?? captureOutgoingMedia(old))
+        OMPVideoSwipePhases.mark("outgoingSnapshot",&phaseStart)
         let token=UUID();session.token=token
         session.active=false;session.settling=false;session.committedLiveVideo=true
         session.suppressMomentum=true;session.target=nil
@@ -10341,9 +10374,12 @@ struct PlayerView: View {
             swipePreviewDirection=direction
             swipeOutgoingMedia=snapshot
             videoDragSnapshot=nil
+            OMPVideoSwipePhases.mark("transitionState",&phaseStart)
             state.commitMediaSwipe(item,direction:direction)
+            OMPVideoSwipePhases.mark("mediaCommit",&phaseStart)
             mediaViewport=OMPViewportTransform()
         }
+        OMPVideoSwipePhases.mark("viewportAndTransaction",&phaseStart)
         guard !reduceMotion else{clearSwipeVisuals();return}
         let destination=CGFloat(-direction)
         DispatchQueue.main.async{
@@ -15173,6 +15209,8 @@ struct PlayerView: View {
             }
             let fullscreenAction=name.hasSuffix("_fullscreen_enter") || name.hasSuffix("_fullscreen_exit")
             if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases()}
+            let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
+            if videoSwipe{OMPVideoSwipePhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
@@ -15199,7 +15237,9 @@ struct PlayerView: View {
             var row:[String:Any]=["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
+            row["firstMainGapMs"]=gaps.first ?? 0
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
+            if videoSwipe{row["videoSwipePhasesMs"]=OMPVideoSwipePhases.finish()}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
                 row["gestureTickMaxMs"]=tickHandlers.max() ?? 0
