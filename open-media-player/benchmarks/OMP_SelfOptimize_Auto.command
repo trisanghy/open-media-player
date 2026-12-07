@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.2: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.3: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -841,9 +841,14 @@ project_composer_url_ok(){
 rotation_retry_once(){
   local actual state now until remaining
   # Durable cooldown, one recovery only; no retry on account/model quota.
-  [ -s "$ROTATION_FILE" ] &&
-    ! grep -Fxq 'recovery-v132-used' "$ROTATION_FILE" &&
-    ! grep -Fxq 'paste-started' "$ROTATION_FILE" || return 1
+  [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'paste-started' "$ROTATION_FILE" || return 1
+  local attempts
+  attempts=$(grep -c '^recovery-v133-attempt$' "$ROTATION_FILE" 2>/dev/null || true)
+  [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+  if [ "$attempts" -ge 3 ]; then
+    echo 'OMP_ROTATION_PENDING: 3 bounded recovery attempts exhausted; report retained' | tee -a "$DIR/chrome-error.txt"
+    return 1
+  fi
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
   if ! project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
@@ -853,10 +858,10 @@ rotation_retry_once(){
   CHROME_URL="$actual"
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
   case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
-  until=$(sed -n 's/^recovery-v132-after=//p' "$ROTATION_FILE" | tail -1)
+  until=$(sed -n 's/^recovery-v133-after=//p' "$ROTATION_FILE" | tail -1)
   if ! [[ "$until" =~ ^[0-9]+$ ]]; then
     until=$(($(date +%s)+120))
-    { cat "$ROTATION_FILE"; printf 'recovery-v132-after=%s\n' "$until"; } > "$ROTATION_FILE.tmp.$$" &&
+    { cat "$ROTATION_FILE"; printf 'recovery-v133-after=%s\n' "$until"; } > "$ROTATION_FILE.tmp.$$" &&
       mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   fi
   while :; do
@@ -872,9 +877,10 @@ rotation_retry_once(){
   case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
   if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = READY ]; then return 0; fi
   verify_delivery_head || return 1
-  { cat "$ROTATION_FILE"; printf '%s\n' recovery-v132-used; } > "$ROTATION_FILE.tmp.$$" &&
+  { sed '/^recovery-v133-after=/d' "$ROTATION_FILE"; printf '%s\n' recovery-v133-attempt; } > "$ROTATION_FILE.tmp.$$" &&
     mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   echo 'OMP_PROGRESS 95 Dang tai lai trang chat moi OMP'
+  echo "OMP_ROTATION_RECOVERY attempt=$((attempts+1))/3" | tee -a "$DIR/chrome-error.txt"
   bounded 8 /usr/bin/osascript - "$actual" "$CHROME_TAB" "$ROTATED_PROJECT" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -897,7 +903,7 @@ rotation_wait(){
     echo 'OMP_ROTATION_PENDING: an earlier paste may have occurred; manual verification required, no duplicate send' >> "$DIR/chrome-error.txt"
     return 1
   fi
-  for pass in 1 2; do
+  for pass in 1 2 3 4; do
     echo 'OMP_PROGRESS 95 Dang cho chat moi OMP san sang'
     for i in $(seq 1 45); do
       check_superseded
@@ -930,9 +936,9 @@ rotation_wait(){
       fi
       sleep 1
     done
-    [ "$pass" = 1 ] && rotation_retry_once || break
+    [ "$pass" -lt 4 ] && rotation_retry_once || break
   done
-  echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal, no repeated navigation' >> "$DIR/chrome-error.txt"
+  echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal, no repeated navigation' | tee -a "$DIR/chrome-error.txt"
   return 1
 }
 project_url_valid(){
@@ -1080,7 +1086,7 @@ ensure_project_chat(){
   [ ! -s "$PROJECT_CHAT_FILE" ] || chat=$(cat "$PROJECT_CHAT_FILE")
   if ! project_url_valid "$project"; then project=""; chat=""; fi
   local pending="$ROTATION_FILE" legacy="${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
-  local pendingProject="" pendingTab="" pendingFrom=""
+  local pendingProject="" pendingTab="" pendingFrom="" liveURL="" liveTab=""
   # Adopt old-format journals instead of forgetting a navigation in flight.
   if [ ! -s "$pending" ] && [ -s "$legacy" ]; then
     cp "$legacy" "$pending.tmp.$$" && mv "$pending.tmp.$$" "$pending" || return 1
@@ -1091,14 +1097,37 @@ ensure_project_chat(){
       echo 'OMP_ROTATION_PENDING: invalid or mismatched journal; no navigation' >> "$DIR/chrome-error.txt"
       return 1
     fi
-    if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind && [ "$CHROME_TAB" = "$pendingTab" ]; then
-      ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$pendingFrom"
-      echo 'CHROME_REUSE_NEW_COMPOSER' >> "$DIR/chrome-error.txt"
-      rotation_wait
-      return $?
+    if grep -Fxq 'paste-started' "$pending"; then
+      echo 'OMP_ROTATION_PENDING: previous paste uncertain; report retained, no duplicate send' | tee -a "$DIR/chrome-error.txt"
+      return 1
     fi
-    echo 'OMP_ROTATION_PENDING: original tab not active; no navigation or duplicate chat' >> "$DIR/chrome-error.txt"
-    return 1
+    # Chrome may recreate a tab after reload/restart. Adopt a changed ID only
+    # when the live URL is the exact old chat or the verified project composer.
+    if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || ! chrome_bind ||
+       { ! project_composer_url_ok "$CHROME_URL" "$project" && ! same_chat_route "$CHROME_URL" "$pendingFrom"; }; then
+      echo 'OMP_PROGRESS 95 Dang mo chat OMP tu project da xac minh'
+      chrome_open_exact "$project" || return 1
+      for _ in $(seq 1 12); do
+        check_superseded
+        if chrome_bind && project_composer_url_ok "$CHROME_URL" "$project"; then break; fi
+        sleep 1
+      done
+    fi
+    if ! project_composer_url_ok "$CHROME_URL" "$project"; then
+      same_chat_route "$CHROME_URL" "$pendingFrom" && project_chat_scope_ok "$CHROME_URL" "$project" || {
+        echo 'OMP_ROTATION_PENDING: live project route not verified; no paste' | tee -a "$DIR/chrome-error.txt"
+        return 1
+      }
+    fi
+    if [ "$CHROME_TAB" != "$pendingTab" ]; then
+      awk -v tab="$CHROME_TAB" 'NR==2{$0=tab} {print}' "$pending" > "$pending.tmp.$$" &&
+        mv "$pending.tmp.$$" "$pending" || return 1
+      echo 'OMP_ROTATION_REBOUND: verified route, Chrome tab ID renewed' | tee -a "$DIR/chrome-error.txt"
+    fi
+    ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$pendingFrom"
+    echo 'CHROME_REUSE_NEW_COMPOSER' | tee -a "$DIR/chrome-error.txt"
+    rotation_wait
+    return $?
   fi
   if [ -n "$project" ] && [ -n "$chat" ] && project_chat_scope_ok "$chat" "$project"; then
     if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
@@ -1291,6 +1320,19 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(full.test(t)){threadNotice=true;break;}
     }
   }
+  // The archived composer footer may be outside main and outside an alert.
+  // Use a real visible unarchive action with an adjacent archived notice.
+  const unarchiveAction=/^(unarchive( (this )?(chat|conversation))?|bo luu tru( (cuoc tro chuyen|doan chat))?|huy luu tru( (cuoc tro chuyen|doan chat))?)([.!])?$/;
+  for(const b of buttons){
+    if(![b.innerText,b.getAttribute('aria-label'),b.title].some(t=>unarchiveAction.test(norm(t))))continue;
+    for(let e=b.parentElement,n=0;e&&n<6&&e!==document.body;n++,e=e.parentElement){
+      if(e.querySelector('[data-message-author-role]'))break;
+      const t=norm(e.innerText);
+      if(t.length>1200)break;
+      if(archivedNotice.test(t))return 'CHAT_ARCHIVED';
+    }
+    if(!editor)return 'CHAT_ARCHIVED';
+  }
   const visibleNotices=[text,...leafNotices,...notices.map(e=>norm(e.innerText))];
   if(visibleNotices.some(t=>explicitQuota.test(t)&&!full.test(t)&&!conversationLoadError.test(t)))return 'QUOTA_OR_RATE_LIMIT';
   if(visibleNotices.some(t=>conversationLoadError.test(t)))return 'CONVERSATION_LOAD_TEMPORARY';
@@ -1479,7 +1521,12 @@ return_and_send(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
   [ -s "$DIR/report-sanitized.txt" ] || return 1
   # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
-  prepare_chrome || return 1
+  echo 'OMP_PROGRESS 95 Dang kiem tra trang chat va phien khoi phuc'
+  if ! prepare_chrome; then
+    echo 'OMP_DELIVERY_BLOCKED: Chrome preparation failed; report retained'
+    tail -12 "$DIR/chrome-error.txt" 2>/dev/null || true
+    return 1
+  fi
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   # Activation may lag after an interrupted fullscreen/sheet transition.
   # No paste or submit has happened yet. Retry only the same pinned route.
@@ -1505,7 +1552,7 @@ return_and_send(){
       # Archived and temporary load recovery are pre-paste only; never override a reserved submit.
       if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then return 1; fi
     fi
-    echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
+    echo "OMP_CHAT_ROTATION reason=$rotate_state" | tee -a "$DIR/chrome-error.txt"
     local navigation_rc=0
     new_chat || navigation_rc=$?
     # Explicit rejection only; a durable pending journal prevents navigating
@@ -1614,9 +1661,9 @@ send_report_once(){
         result=STABILIZING
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'Waiting for ChatGPT page hydration'; fi
         sleep 1;;
-      THREAD_FULL) return 17;;
-      CHAT_ARCHIVED) return 19;;
-      CONVERSATION_LOAD_TEMPORARY) return 20;;
+      THREAD_FULL) echo 'OMP_CHAT_STATE THREAD_FULL' | tee -a "$DIR/chrome-error.txt"; return 17;;
+      CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
+      CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY' | tee -a "$DIR/chrome-error.txt"; return 20;;
       BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
@@ -2799,7 +2846,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf '%s Active launcher SHA: %s (V13.3 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.3 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
