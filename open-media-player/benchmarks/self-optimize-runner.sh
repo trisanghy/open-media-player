@@ -552,8 +552,8 @@ save_private_route(){
   local dest="$1" value="$2"
   printf '%s\n' "$value" > "$dest.tmp.$" && mv "$dest.tmp.$" "$dest"
 }
-# Select an existing exact tab; otherwise open a new tab. Never replace
-# another user's open chat, or send to it just because it is frontmost.
+# Select an existing exact tab; in dedicated single-tab mode reuse a tab
+# instead of allocating one on every retry. Route checks still gate sending.
 chrome_open_exact(){
   local url="$1"
   [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
@@ -561,9 +561,10 @@ chrome_open_exact(){
     /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
     return 0
   fi
-  bounded 10 /usr/bin/osascript - "$url" <<'APPLE' >/dev/null 2>&1
+  bounded 10 /usr/bin/osascript - "$url" "${OMP_CHROME_SINGLE_TAB:-1}" <<'APPLE' >/dev/null 2>&1
 on run argv
   set wanted to item 1 of argv
+  set singleTab to (item 2 of argv is "1")
   tell application "Google Chrome"
     repeat with w in windows
       set n to 0
@@ -578,11 +579,17 @@ on run argv
         end if
       end repeat
     end repeat
-    if (count of windows) is 0 then make new window
-    tell front window
-      make new tab at end of tabs with properties {URL:wanted}
-      set active tab index to (count of tabs)
-    end tell
+    if (count of windows) is 0 then
+      make new window
+      set URL of active tab of front window to wanted
+    else if singleTab then
+      set URL of active tab of front window to wanted
+    else
+      tell front window
+        make new tab at end of tabs with properties {URL:wanted}
+        set active tab index to (count of tabs)
+      end tell
+    end if
     activate
     return "OPENED"
   end tell
@@ -893,6 +900,8 @@ new_chat(){
     return 1
   fi
   verify_delivery_head || return 1
+  # Prune stale tabs while the old conversation is still positively bound.
+  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
   ROTATED_PROJECT=""
   case "$destination" in */project) ROTATED_PROJECT="$destination";; esac
   bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" "$destination" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
@@ -900,17 +909,17 @@ on run argv
   tell application "Google Chrome"
     if ((URL of active tab of front window) as text) is not (item 1 of argv) then return "CHANGED"
     if ((id of active tab of front window) as text) is not (item 2 of argv) then return "CHANGED"
-    tell front window
-      set newTab to make new tab at end of tabs with properties {URL:(item 3 of argv)}
-      set active tab index to (count of tabs)
-      return (id of newTab) as text
-    end tell
+    set t to active tab of front window
+    set tabID to (id of t) as text
+    set URL of t to (item 3 of argv)
+    return tabID
   end tell
 end run
 APPLE
   [ "$?" -eq 0 ] || return 1
   result=$(cat "$DIR/new-chat-tab.txt") || return 1
   [[ "$result" =~ ^[0-9]+$ ]] || return 1
+  [ "$result" = "$CHROME_TAB" ] || return 1
   CHROME_TAB="$result"
   ROTATED_CHAT=1
   ROTATED_FROM="$before"
