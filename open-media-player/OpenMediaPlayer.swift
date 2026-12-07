@@ -10004,7 +10004,36 @@ struct PlayerView: View {
             }.frame(width:size.width,height:size.height).clipped()
         }
     }
+    // Common normalized gesture input. Real NSEvents and opt-in benchmark
+    // samples use the identical production gesture/state-transition code.
+    private struct OMPGestureInput{
+        var type:NSEvent.EventType
+        var phase:NSEvent.Phase=[]
+        var momentumPhase:NSEvent.Phase=[]
+        var hasPreciseScrollingDeltas=true
+        var isDirectionInvertedFromDevice=false
+        var scrollingDeltaX:CGFloat=0
+        var scrollingDeltaY:CGFloat=0
+        var magnification:CGFloat=0
+        var rotation:Double=0
+        init(type:NSEvent.EventType,phase:NSEvent.Phase=[],dx:CGFloat=0,dy:CGFloat=0,magnification:CGFloat=0,rotation:Double=0){
+            self.type=type;self.phase=phase;scrollingDeltaX=dx;scrollingDeltaY=dy;self.magnification=magnification;self.rotation=rotation
+        }
+        init(_ event:NSEvent){
+            type=event.type;phase=event.phase;momentumPhase=event.momentumPhase
+            if type == .scrollWheel{
+                hasPreciseScrollingDeltas=event.hasPreciseScrollingDeltas
+                isDirectionInvertedFromDevice=event.isDirectionInvertedFromDevice
+                scrollingDeltaX=event.scrollingDeltaX;scrollingDeltaY=event.scrollingDeltaY
+            }
+            if type == .magnify{magnification=event.magnification}
+            if type == .rotate{rotation=Double(event.rotation)}
+        }
+    }
     private func handleHorizontalMediaSwipe(_ event:NSEvent,width:CGFloat,pan:Bool=false,edgeDX:Double?=nil)->Bool{
+        handleHorizontalMediaSwipe(OMPGestureInput(event),width:width,pan:pan,edgeDX:edgeDX)
+    }
+    private func handleHorizontalMediaSwipe(_ event:OMPGestureInput,width:CGFloat,pan:Bool=false,edgeDX:Double?=nil)->Bool{
         guard event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
         let session=swipeSession
         if !event.momentumPhase.isEmpty{return session.suppressMomentum}
@@ -10136,6 +10165,9 @@ struct PlayerView: View {
         return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
     }
     private func handleViewportGesture(_ event:NSEvent,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
+        handleViewportGesture(OMPGestureInput(event),size:size,anchor:anchor,photo:photo)
+    }
+    private func handleViewportGesture(_ event:OMPGestureInput,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,(!state.casting || photo) else{return false}
         guard !(videoFullscreen && fullscreenHover),!(photoFullscreen && photoControlsHover) else{return false}
         let dimensions=state.player.videoSize
@@ -10204,7 +10236,7 @@ struct PlayerView: View {
     }
     // Photos-style handoff: the zoomed image owns the drag until it reaches
     // its horizontal limit. Only the unconsumed distance moves the page.
-    private func handleZoomedMediaScroll(_ event:NSEvent,size:CGSize,fitted:(Double,Double),viewport:OMPViewportTransform)->Bool{
+    private func handleZoomedMediaScroll(_ event:OMPGestureInput,size:CGSize,fitted:(Double,Double),viewport:OMPViewportTransform)->Bool{
         let session=swipeSession
         if session.settling{return true}
         if session.committedLiveVideo{
@@ -14508,6 +14540,203 @@ struct PlayerView: View {
                 "uiGapOver33MsPct":Double(samples.filter{$0>33.333}.count)*100/Double(max(1,samples.count)),
                 "uiSteps":rows,"uiMetric":"main_actor_wake_interval_not_rendered_fps"]
     }
+    // Full suite is separate from the historical 16-step navigation score.
+    // All mutations are local, opt-in and non-destructive to media files.
+    @MainActor private func benchmarkFullUI() async -> [String:Any]{
+        guard let window=playerHostWindow,window.isVisible,!window.isMiniaturized,
+              window.occlusionState.contains(.visible),NSApp.isActive,!viewportModalOpen else{
+            return ["fullValid":false,"fullReason":"window_not_ready","fullSteps":[]]
+        }
+        let oldSection=section,oldFilter=mediaFilter,oldFolder=folderFilter,oldQuery=query
+        let oldGrid=gridView,oldSidebar=sidebar,oldExpanded=expandedPlayer,oldVolume=state.volume
+        let oldShuffle=state.shuffle,oldRepeat=state.repeatMode
+        let oldCurrent=state.current,oldContext=state.nowPlayingEntries
+        let oldElapsed=state.elapsed,oldPlaying=state.player.isPlaying
+        let oldSettings=settingsPage
+        defer{
+            cancelMediaSwipe();resetMediaViewport()
+            if anyFullscreen{_ = exitFullscreenWithEscape()}
+            showMetadata=false;settingsPage=oldSettings
+            if let oldCurrent{
+                state.select(oldCurrent,context:oldContext)
+                if state.canSeek && oldElapsed.isFinite{state.seek(oldElapsed)}
+                if !oldPlaying && state.player.isPlaying{state.toggle()}
+            }else{state.stop()}
+            state.volume=oldVolume;state.shuffle=oldShuffle;state.repeatMode=oldRepeat
+            changeSection(oldSection);mediaFilter=oldFilter;folderFilter=oldFolder
+            query=oldQuery;gridView=oldGrid;sidebar=oldSidebar;expandedPlayer=oldExpanded
+        }
+        var rows:[[String:Any]]=[]
+        var interrupted=false
+        func focused()->Bool{
+            !Task.isCancelled && NSApp.isActive && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        }
+        func p95(_ values:[Double])->Double{
+            let sorted=values.sorted()
+            return sorted.isEmpty ? 0:sorted[min(sorted.count-1,Int(ceil(Double(sorted.count)*0.95))-1)]
+        }
+        func skip(_ name:String,_ reason:String){
+            rows.append(["action":name,"status":"SKIP","reason":reason])
+        }
+        func measure(_ name:String,kind:String="production_action",seconds:Double=0.65,
+                     action:()->Void,check:()->Bool) async{
+            guard focused() else{interrupted=true;skip(name,"focus_lost");return}
+            let start=ProcessInfo.processInfo.systemUptime
+            action()
+            let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
+            var gaps:[Double]=[],last=start
+            while ProcessInfo.processInfo.systemUptime-start<seconds && focused(){
+                try? await Task.sleep(nanoseconds:8_333_333)
+                let now=ProcessInfo.processInfo.systemUptime
+                gaps.append((now-last)*1000);last=now
+            }
+            let valid=focused()
+            if !valid{interrupted=true}
+            let matched=valid && check()
+            let maxGap=gaps.max() ?? 0
+            let over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
+            let pass=matched && !gaps.isEmpty && handler<=8.33 && p95(gaps)<=16.67 && maxGap<=50 && over<=1
+            rows.append(["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
+                         "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
+                         "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count])
+        }
+        func wait(_ predicate:()->Bool,limit:Double=4) async -> Bool{
+            let end=ProcessInfo.processInfo.systemUptime+limit
+            while focused() && ProcessInfo.processInfo.systemUptime<end{
+                if predicate(){return true}
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+            return focused() && predicate()
+        }
+        func findScroll(_ view:NSView)->[NSScrollView]{
+            let own=(view as? NSScrollView).map{[$0]} ?? []
+            return own+view.subviews.flatMap{findScroll($0)}
+        }
+        func listScroll()->NSScrollView?{
+            guard let root=window.contentView else{return nil}
+            return findScroll(root).filter{v in
+                v.window===window && !v.isHiddenOrHasHiddenAncestor && v.bounds.width>250 &&
+                (v.documentView?.frame.height ?? 0)>v.contentView.bounds.height+10
+            }.max{($0.bounds.width*$0.bounds.height)<($1.bounds.width*$1.bounds.height)}
+        }
+        func wheel(_ view:NSScrollView,_ amount:Int32){
+            if let cg=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:amount,wheel2:0,wheel3:0),
+               let event=NSEvent(cgEvent:cg){view.scrollWheel(with:event)}
+        }
+        func candidates(_ kind:MediaKind)->[MediaEntry]{
+            OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
+                .filter{$0.kind==kind && $0.url.isFileURL && state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}
+        }
+        state.shuffle=false;state.repeatMode = .off
+        if state.player.isPlaying{state.toggle()}
+        query=""
+        for tab in ["home","music","video","photos","streams","playlists","favorites","recent"]{
+            await measure("tab_"+tab,action:{changeSection(tab)},check:{section==tab})
+        }
+        await measure("sidebar_toggle",action:{sidebar = !oldSidebar},check:{sidebar != oldSidebar})
+        await measure("sidebar_restore",action:{sidebar=oldSidebar},check:{sidebar==oldSidebar})
+        changeSection("home")
+        await measure("list_mode",action:{gridView=false},check:{!gridView})
+        if let scroll=listScroll(){
+            let before=scroll.contentView.bounds.origin.y
+            let maxY=max(0,(scroll.documentView?.frame.height ?? 0)-scroll.contentView.bounds.height)
+            let delta:Int32=before>maxY/2 ? 180:-180
+            await measure("library_scroll",kind:"native_scroll_event",action:{wheel(scroll,delta)},check:{abs(scroll.contentView.bounds.origin.y-before)>1})
+            let after=scroll.contentView.bounds.origin.y
+            await measure("library_scroll_reverse",kind:"native_scroll_event",action:{wheel(scroll,-delta)},check:{abs(scroll.contentView.bounds.origin.y-after)>1})
+        }else{skip("library_scroll","no_scrollable_list");skip("library_scroll_reverse","no_scrollable_list")}
+        await measure("grid_mode",action:{gridView=true},check:{gridView})
+        if let item=visible.first{
+            let search=String(item.name.prefix(12))
+            await measure("search",action:{query=search},check:{query==search && !visible.isEmpty})
+            await measure("search_clear",action:{query=""},check:{query.isEmpty})
+        }else{skip("search","no_media")}
+        await measure("settings_open",seconds:0.8,action:{showMetadata=true},check:{showMetadata && window.attachedSheet != nil})
+        for page in ["appearance","playback","shortcuts","slideshow","metadata","subtitles","general"]{
+            await measure("settings_"+page,action:{settingsPage=page},check:{settingsPage==page && showMetadata})
+        }
+        await measure("settings_close",seconds:0.8,action:{showMetadata=false},check:{!showMetadata && window.attachedSheet==nil})
+        for kind in [MediaKind.music,.photos,.video]{
+            guard focused() else{interrupted=true;break}
+            let items=candidates(kind)
+            let name=kind.rawValue
+            guard let first=items.first else{skip(name+"_open","no_local_media");continue}
+            await measure(name+"_open",seconds:1.2,action:{state.select(first,context:items);revealExternalMedia()},check:{state.current?.id==first.id && !browsing})
+            let ready=await wait({
+                if kind == .photos{return state.photo != nil}
+                if kind == .video{return state.player.videoSize.width>0 && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)}
+                return state.duration>0
+            })
+            guard ready else{skip(name+"_interactions","media_not_ready");continue}
+            if kind != .photos{
+                if !state.player.isPlaying{await measure(name+"_play",seconds:1,action:{state.toggle()},check:{state.player.isPlaying})}
+                else{await measure(name+"_pause_initial",seconds:1,action:{state.toggle()},check:{!state.player.isPlaying})
+                    await measure(name+"_play",seconds:1,action:{state.toggle()},check:{state.player.isPlaying})}
+                await measure(name+"_pause",seconds:1,action:{if state.player.isPlaying{state.toggle()}},check:{!state.player.isPlaying})
+                if state.canSeek && state.duration>5{
+                    let target=state.duration*0.4
+                    await measure(name+"_seek",seconds:1.2,action:{state.seek(target)},check:{abs(state.elapsed-target)<3})
+                }else{skip(name+"_seek","not_seekable")}
+                let volume=state.volume>0.5 ? 0.35:0.65
+                await measure(name+"_volume",action:{state.volume=volume},check:{abs(state.volume-volume)<0.01})
+                await measure(name+"_mute",action:{state.volume=0},check:{state.volume==0})
+                state.volume=oldVolume
+            }
+            if kind == .music{
+                let lyrics=showLyrics,spectrum=spectrumEnabled
+                await measure("music_lyrics_toggle",action:{showLyrics = !lyrics},check:{showLyrics != lyrics});showLyrics=lyrics
+                await measure("music_spectrum_toggle",action:{spectrumEnabled = !spectrum},check:{spectrumEnabled != spectrum});spectrumEnabled=spectrum
+            }
+            let size=CGSize(width:max(320,(window.contentView?.bounds.width ?? 900)-(sidebar ? 218:0)),height:max(240,(window.contentView?.bounds.height ?? 600)-140))
+            if kind != .music{
+                let photo=kind == .photos
+                var handled=false
+                await measure(name+"_pinch_zoom",kind:"normalized_gesture",action:{
+                    handled=handleViewportGesture(OMPGestureInput(type:.magnify,phase:.began,magnification:0.8),size:size,anchor:CGPoint(x:20,y:12),photo:photo)
+                    _=handleViewportGesture(OMPGestureInput(type:.magnify,phase:.ended),size:size,anchor:.zero,photo:photo)
+                },check:{handled && mediaViewport.zoom>1.1})
+                let before=mediaViewport
+                await measure(name+"_pan",kind:"normalized_gesture",action:{
+                    handled=handleViewportGesture(OMPGestureInput(type:.scrollWheel,phase:.began,dy:40),size:size,anchor:.zero,photo:photo)
+                    _=handleViewportGesture(OMPGestureInput(type:.scrollWheel,phase:.ended),size:size,anchor:.zero,photo:photo)
+                },check:{handled && mediaViewport != before})
+                resetMediaViewport()
+                await measure(name+"_rotate",kind:"normalized_gesture",action:{
+                    handled=handleViewportGesture(OMPGestureInput(type:.rotate,phase:.began,rotation:-90),size:size,anchor:.zero,photo:photo)
+                    _=handleViewportGesture(OMPGestureInput(type:.rotate,phase:.ended),size:size,anchor:.zero,photo:photo)
+                },check:{handled && abs(mediaViewport.degrees)>45})
+                resetMediaViewport()
+            }
+            if items.count>1 && horizontalMediaSwipe && trackpadGestures{
+                for direction in [1,-1]{
+                    guard let target=state.swipeNeighbor(direction) else{skip(name+"_swipe_"+String(direction),"no_neighbor");continue}
+                    let origin=state.current?.id
+                    let label=name+(direction>0 ? "_swipe_next":"_swipe_previous")
+                    await measure(label,kind:"normalized_gesture",seconds:1.4,action:{
+                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.began,dx:CGFloat(direction)*size.width*0.22),width:size.width)
+                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.changed,dx:CGFloat(direction)*size.width*0.65),width:size.width)
+                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.ended),width:size.width)
+                    },check:{state.current?.id==target.id && state.current?.id != origin})
+                }
+                if let target=state.swipeNeighbor(1){
+                    await measure(name+"_next_button",seconds:1.4,action:{state.next()},check:{state.current?.id==target.id})
+                    if let previous=state.swipeNeighbor(-1){await measure(name+"_previous_button",seconds:1.4,action:{state.previous()},check:{state.current?.id==previous.id})}
+                }
+            }else{skip(name+"_swipes","no_neighbor_or_gesture_disabled")}
+            if !anyFullscreen{
+                await measure(name+"_fullscreen_enter",seconds:1.5,action:{toggleFullscreen()},check:{anyFullscreen})
+                if anyFullscreen{await measure(name+"_fullscreen_exit",seconds:1.5,action:{_ = exitFullscreenWithEscape()},check:{!anyFullscreen})}
+            }
+            if anyFullscreen{_ = exitFullscreenWithEscape();_ = await wait({!anyFullscreen},limit:3)}
+        }
+        let passed=rows.filter{($0["status"] as? String)=="PASS"}.count
+        let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
+        let failed=rows.count-passed-skipped
+        return ["fullValid":!interrupted && !rows.isEmpty,"fullPass":!interrupted && failed==0 && skipped==0,
+                "fullPassed":passed,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
+                "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
+                "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad"]
+    }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
         OMPSpectrumBenchmarkCounters.start()
@@ -14565,6 +14794,7 @@ struct PlayerView: View {
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
                 case "status":break
                 case "ui_benchmark":uiReport=await benchmarkUI()
+                case "ui_full_benchmark":uiReport=await benchmarkFullUI()
                 case "stop":state.stop()
                 case "finish":
                     state.benchmarkPreferNativeVideo=false
