@@ -69,13 +69,31 @@ CONTINUOUS=0
 [ "${1:-}" != --loop ] || CONTINUOUS=1
 LAST_SHA=""
 FIRST=1
+# Keep the same three rows even during supervisor download/retry.
+launcher_stage(){
+  local stage="$1" target="$2" ver app rnd header
+  ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
+  app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
+  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
+  [[ "$app" =~ ^[0-9a-f]{40}$ ]] || app="?"
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target="?"
+  rnd=1
+  if [ -s "$WORK/round-count" ]; then rnd=$(cat "$WORK/round-count"); fi
+  [[ "$rnd" =~ ^[0-9]{1,8}$ ]] || rnd=1
+  header="Open Media Player v$ver | App ${app:0:8}"
+  [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
+  printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
+  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$stage | 0%"; return; fi
+  { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H' "$header" "Vòng lặp: $rnd" "$stage | 0%" > /dev/tty; } 2>/dev/null || true
+}
 while :; do
-  SHA=$(head_sha) || { echo 'Không lấy được HEAD; tự thử lại.'; sleep 2; continue; }
+  SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
   LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
-  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1'; then sleep 2; continue; fi
+  launcher_stage "Đang tải launcher" "$SHA"
+  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
   NOW=$(head_sha) || { sleep 2; continue; }
   [ "$NOW" = "$SHA" ] || continue
-  echo "OMP reload launcher + controller + runner: $SHA"
+  launcher_stage "Đang nạp controller và runner" "$SHA"
   if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
   OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
   RC=$?
@@ -83,9 +101,10 @@ while :; do
   LAST_SHA="$SHA"; FIRST=0
   case "$RC" in
     130|143) exit 130;;
-    44|46) echo 'HEAD mới; nạp lại cả launcher ngay.'; continue;;
+    44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
   esac
   [ "$CONTINUOUS" = 1 ] || exit "$RC"
+  launcher_stage "Gặp lỗi - tự thử lại" "$SHA"
   # Keep listening during retries; do not blindly sleep for a full minute.
   deadline=$((SECONDS+10))
   while [ "$SECONDS" -lt "$deadline" ]; do
