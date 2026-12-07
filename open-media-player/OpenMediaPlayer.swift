@@ -14854,7 +14854,12 @@ struct PlayerView: View {
             Button{openMediaSelection(item)}label:{
                 label.equatable().padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-            Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).opacity(hovered || favorite ? 1:0).allowsHitTesting(hovered || favorite).help(I18n.text("Favorites"))
+            // Do not build a hidden ButtonBehavior/label graph for every
+            // non-favorite tile. The fixed tile geometry and visible control
+            // are unchanged; mount the heart only when it can be used.
+            if hovered || favorite{
+                Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).help(I18n.text("Favorites"))
+            }
         }.frame(width:width,height:tileHeight)
             .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:dense ? 5:12))
             .overlay(RoundedRectangle(cornerRadius:dense ? 5:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
@@ -14873,9 +14878,13 @@ struct PlayerView: View {
             Button{openMediaSelection(item)}label:{
                 label.equatable().frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-            Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:17,weight:.medium)).frame(width:40,height:40).contentShape(Rectangle())}
-                .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Favorites")).accessibilityLabel(I18n.text("Favorites"))
-                .opacity(hovered || favorite ? 1:0).allowsHitTesting(hovered || favorite)
+            if hovered || favorite{
+                Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:17,weight:.medium)).frame(width:40,height:40).contentShape(Rectangle())}
+                    .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Favorites")).accessibilityLabel(I18n.text("Favorites"))
+            }else{
+                // Reserve the original space so hover never moves the row.
+                Color.clear.frame(width:40,height:40).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().contextMenu{songMenu(item)}
         }
     }
@@ -16562,20 +16571,19 @@ struct PlayerView: View {
         // Historical PASS is a completed optimization milestone, not fresh
         // regression evidence. The local ledger survives app/runner updates.
         let ledgerURL=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-            .appendingPathComponent("Open Media Player/BenchmarkSelfOptimize/ui-pass-v1.json")
+            .appendingPathComponent("Open Media Player/BenchmarkSelfOptimize/ui-pass-v2.json")
         let benchmarkDir=OMPBenchmark.directory
         let sourceSHA=benchmarkDir.flatMap{try? String(contentsOf:$0.appendingPathComponent("ui-source-sha"),encoding:.utf8)}?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
         let retestAll=benchmarkDir.map{FileManager.default.fileExists(atPath:$0.appendingPathComponent("ui-retest-all").path)} ?? false
         // Seeds are actual PASS rows from completed, valid full UI reports.
         var ledger:[String:String]=[:]
-        let seedGroups:[(String,[String])]=[
-            ("d92a806432e2b89024b2a80ababf92a02c8f0622",["library_scroll_reverse","music_pause_initial","music_pause","music_seek","music_volume","photos_swipe_previous","video_pause_initial","video_play","video_pause","video_seek","video_seek_hold","video_seek_resume_native","video_pan"]),
-            ("09f784f6d7ff57a0d72fbca4fdb5fab2746faec4",["video_list_scroll_top","music_play","photos_swipe_next","library_scroll","music_mute","video_volume","video_mute","video_volume_keyboard"]),
-            ("57a5300cd316b0fc32480e08884f480d340b3077",["settings_playback","settings_metadata","settings_subtitles"])
-        ]
-        for (sha,names) in seedGroups{for name in names{ledger[name]=sha}}
+        // Reset the active milestone set to the 39 fresh PASS rows from
+        // the complete .78 audit; the v1 ledger remains untouched as history.
+        // Do not resurrect a seed after a subsequent fresh failure.
         if let data=try? Data(contentsOf:ledgerURL),let saved=try? JSONDecoder().decode([String:String].self,from:data){
             for (name,sha) in saved where sha.count==40 && sha.allSatisfy({$0.isHexDigit}){ledger[name]=sha}
+        }else{
+            for name in ["music_list_scroll_top","music_pause_initial","music_play","music_pause","music_seek","music_trackpad_lyrics_block_enter","music_trackpad_lyrics_block_exit","music_touch_reject_short_up","music_touch_reject_diagonal_up","music_touch_lyrics_block_enter","music_touch_reject_short_down","music_touch_reject_diagonal_down","music_touch_lyrics_block_exit","photos_pinch_zoom","photos_pan","photos_swipe_next","photos_swipe_previous","photos_next_button","photos_touch_reject_short_up","photos_touch_reject_diagonal_up","photos_touch_reject_short_down","photos_touch_reject_diagonal_down","video_pause_initial","video_play","video_pause","video_seek","video_seek_hold","video_seek_resume_native","video_volume_keyboard","video_pan","video_rotate","video_previous_button","video_touch_reject_diagonal_up","video_touch_reject_short_down","video_touch_reject_diagonal_down","iptv_touch_reject_short_up","iptv_touch_reject_diagonal_up","iptv_touch_reject_short_down","iptv_touch_reject_diagonal_down"]{ledger[name]="2cc803d119ae326f807ad7af12d42475ffa8797e"}
         }
         let cached=retestAll ? [:]:ledger
         func cachedRow(_ name:String)->Bool{
@@ -16597,7 +16605,7 @@ struct PlayerView: View {
             return sorted.isEmpty ? 0:sorted[min(sorted.count-1,Int(ceil(Double(sorted.count)*0.95))-1)]
         }
         func skip(_ name:String,_ reason:String){
-            if !cachedRow(name){rows.append(["action":name,"status":"SKIP","reason":reason])}
+            rows.append(["action":name,"status":"SKIP","reason":reason])
         }
         func measure(_ name:String,kind:String="production_action",seconds:Double=0.65,
                      action:()->Void,tick:((Int)->Void)?=nil,check:()->Bool) async{
@@ -17094,8 +17102,10 @@ struct PlayerView: View {
         }else{for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}}
         let valid = !interrupted && !externalInput && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
-            for row in rows where row["status"] as? String == "PASS"{
-                if let name=row["action"] as? String{ledger[name]=sourceSHA}
+            for row in rows{
+                guard let name=row["action"] as? String,let status=row["status"] as? String else{continue}
+                if status=="PASS"{ledger[name]=sourceSHA}
+                else if status=="PENDING" || status=="FAIL_STATE"{ledger.removeValue(forKey:name)}
             }
             do{
                 try FileManager.default.createDirectory(at:ledgerURL.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:nil)
@@ -17106,7 +17116,7 @@ struct PlayerView: View {
         let carried=rows.filter{($0["status"] as? String)=="PASS_CACHED"}.count
         let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
         let failed=rows.count-passed-carried-skipped
-        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && rows.count==118,
+        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]
