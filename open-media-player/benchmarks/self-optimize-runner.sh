@@ -1,0 +1,1063 @@
+#!/bin/bash
+# OMP SelfOptimize-Full-3: Git-managed runner protocol 1. Resolve experimental HEAD, preserve signing identity, benchmark.
+# Default: foreground loop; --once runs one benchmark only.
+# --loop --reuse-first: reuse only when installed SHA equals current experimental HEAD.
+# Unlimited rounds; retains V17 ledger, safety stops and 10-minute commit wait.
+export LC_ALL=C
+pbcopy(){ LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 /usr/bin/pbcopy "$@"; }
+umask 077
+# Finder double-click and bare Terminal invocation must continue watching HEAD.
+if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
+if [ "${1:-}" = "--once" ]; then shift; [ "$#" -eq 0 ] || exit 2; fi
+REPO=https://github.com/trisanghy/open-media-player.git
+REF=refs/heads/experiment/open-media-player-self-optimize
+export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
+# OMP_REMOTE_RUNNER_PROTOCOL=1
+# The fixed local launcher supplies the machine-specific signing identity.
+bounded(){
+  local seconds="$1"; shift
+  /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$seconds" "$@"
+}
+chat_route_key(){
+  local u="${1%%\#*}"
+  u="${u%%\?*}"
+  u="${u%/}"
+  case "$u" in
+    https://chatgpt.com/c/*|https://chat.openai.com/c/*)
+      local id="${u#https://*/c/}"
+      [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+      case "$u" in "https://chatgpt.com/c/$id"|"https://chat.openai.com/c/$id") ;; *) return 1;; esac
+      # The two supported hosts refer to the same conversation ID.
+      printf '%s\n' "$id";;
+    *) return 1;;
+  esac
+}
+same_chat_route(){
+  local a b
+  a=$(chat_route_key "$1") || return 1
+  b=$(chat_route_key "$2") || return 1
+  [ "$a" = "$b" ]
+}
+latest_head(){
+  local sha
+  sha=$(bounded 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | awk -v ref="$REF" '$2==ref{print $1}')
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$sha"
+}
+# Fetch a fresh runner for EVERY iteration, pinned to the same commit as the app.
+run_remote_iteration(){
+  local sha="$1" temp rc
+  shift
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$(latest_head)" = "$sha" ] || return 44
+  temp=$(mktemp "$ROUTE_DIR/runner.XXXXXX") || return 1
+  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/open-media-player/benchmarks/self-optimize-runner.sh" -o "$temp" ||
+     ! grep -Fxq '# OMP_REMOTE_RUNNER_PROTOCOL=1' "$temp" ||
+     ! /bin/bash -n "$temp"; then
+    echo "Cannot verify remote test runner for $sha; stopped." >&2
+    rm -f "$temp"; return 1
+  fi
+  if [ "$(latest_head)" != "$sha" ]; then rm -f "$temp"; return 44; fi
+  echo "Test runner SHA: $sha"
+  OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@"
+  rc=$?
+  rm -f "$temp"
+  return "$rc"
+}
+# Persistent benchmark ledger; previous results are evidence, not a regression test.
+STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
+if [ "${1:-}" = "--resend-latest" ]; then
+  latest_report=""
+  for candidate in "$STATE_DIR"/outbox/*/report-sanitized.txt; do
+    [ -s "$candidate" ] || continue
+    if [ -z "$latest_report" ] || [ "$candidate" -nt "$latest_report" ]; then latest_report="$candidate"; fi
+  done
+  [ -n "$latest_report" ] || { echo 'No retained report found.'; exit 1; }
+  echo "Recovering retained report: $latest_report"
+  set -- --resend "$latest_report"
+fi
+STATE="$STATE_DIR/results.tsv"
+GOALS="$STATE_DIR/goals.tsv"
+init_ledger(){
+  mkdir -p "$STATE_DIR" || return 1
+  # V17 goals are CPU average in percent, all 16 phases.
+  cat > "$GOALS.tmp.$$" <<'GOALS17'
+music_visible_playing	10
+music_hidden_playing	3.5
+music_minimized_playing	3.5
+music_visible_paused	1.5
+music_hidden_paused	0.6
+music_resumed	10
+video_visible_playing	18
+video_hidden_playing	3.5
+video_minimized_playing	3.5
+video_hidden_paused	0.7
+video_resumed	18
+iptv_visible_playing	12.5
+iptv_hidden_playing	3.5
+iptv_minimized_playing	3.5
+iptv_hidden_paused	0.7
+iptv_resumed	12.5
+GOALS17
+  mv "$GOALS.tmp.$$" "$GOALS" || return 1
+  if [ ! -e "$STATE" ]; then
+    cat > "$STATE.tmp.$$" <<'SEED17'
+music_visible_playing	28.825	32.60	32.60	8	c745774b95842c251213979c193f5a38c45c325a	valid
+music_hidden_playing	2.975	4.30	4.30	8	c745774b95842c251213979c193f5a38c45c325a	valid
+music_minimized_playing	2.562	3.50	3.50	8	c745774b95842c251213979c193f5a38c45c325a	valid
+music_visible_paused	2.562	8.30	8.30	8	c745774b95842c251213979c193f5a38c45c325a	valid
+music_hidden_paused	0.425	0.70	0.70	8	c745774b95842c251213979c193f5a38c45c325a	valid
+music_resumed	31.375	33.60	33.60	8	c745774b95842c251213979c193f5a38c45c325a	valid
+video_visible_playing	18.363	22.00	22.00	8	c745774b95842c251213979c193f5a38c45c325a	valid
+video_hidden_playing	4.088	6.00	6.00	8	c745774b95842c251213979c193f5a38c45c325a	valid
+video_minimized_playing	3.175	4.70	4.70	8	c745774b95842c251213979c193f5a38c45c325a	valid
+video_hidden_paused	0.663	1.00	1.00	8	c745774b95842c251213979c193f5a38c45c325a	valid
+video_resumed	19.450	24.70	24.70	8	c745774b95842c251213979c193f5a38c45c325a	valid
+iptv_visible_playing	12.375	13.80	13.80	8	c745774b95842c251213979c193f5a38c45c325a	valid
+iptv_hidden_playing	3.750	7.00	7.00	8	c745774b95842c251213979c193f5a38c45c325a	valid
+iptv_minimized_playing	3.788	6.00	6.00	8	c745774b95842c251213979c193f5a38c45c325a	valid
+iptv_hidden_paused	-	-	-	0	c745774b95842c251213979c193f5a38c45c325a	skip
+iptv_resumed	11.813	15.20	15.20	8	c745774b95842c251213979c193f5a38c45c325a	valid
+SEED17
+    mv "$STATE.tmp.$$" "$STATE" || return 1
+  fi
+}
+phase_passed(){
+  [ "${OMP_CPU_REGRESSION:-0}" != 1 ] || return 1
+  awk -F '\t' -v name="$1" 'NR==FNR{g[$1]=$2;next} $1==name && $7=="valid" && $5>=5 && $2~/^[0-9]+([.][0-9]+)?$/ && ($1 in g) && $2+0<=g[$1]+0{ok=1} END{exit !ok}' "$GOALS" "$STATE"
+}
+all_passed(){
+  awk -F '\t' 'NR==FNR{g[$1]=$2;next} $7=="valid" && $5>=5 && $2~/^[0-9]+([.][0-9]+)?$/ && ($1 in g) && $2+0<=g[$1]+0{ok[$1]=1} END{for(k in g)if(!ok[k])exit 1}' "$GOALS" "$STATE"
+}
+ledger_report(){
+  awk -F '\t' 'NR==FNR{g[$1]=$2;order[++n]=$1;next}{v[$1]=$2;rev[$1]=$6;valid[$1]=($7=="valid"&&$5>=5&&$2~/^[0-9]+([.][0-9]+)?$/)} END{for(i=1;i<=n;i++){k=order[i];p=(valid[k]&&v[k]+0<=g[k]+0);printf "%s %s last=%s%% goal=%s%% source=%s\n",k,p?"PASS_CACHED":"PENDING",v[k],g[k],rev[k]}}' "$GOALS" "$STATE"
+}
+record_phase(){
+  local name="$1" valid="$2" line="$3" entry
+  entry=$(printf '%s\n' "$line" | awk -v n="$name" -v r="$REV" -v ok="$valid" '$1==n && $2~/^CPU_AVG=/ {a=$2;b=$3;c=$4;d=$5;sub(/^CPU_AVG=/,"",a);sub(/^P95=/,"",b);sub(/^PEAK=/,"",c);sub(/^N=/,"",d);gsub(/%/,"",a);gsub(/%/,"",b);gsub(/%/,"",c);printf "%s\t%s\t%s\t%s\t%s\t%s\t%s",n,a,b,c,d,r,ok}')
+  [ -n "$entry" ] || return 0
+  { awk -F '\t' -v n="$name" '$1!=n' "$STATE"; printf '%s\n' "$entry"; } > "$STATE.tmp.$$" && mv "$STATE.tmp.$$" "$STATE" || return 1
+}
+installed_head(){
+  local sha
+  sha=$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null)
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$sha"
+}
+if [ "${1:-}" != "--resend" ] && [ "${1:-}" != "--resend-latest" ]; then
+  init_ledger || { echo 'Cannot initialize V17 ledger'; exit 1; }
+fi
+if [ "${1:-}" = "--status" ]; then ledger_report; exit 0; fi
+# Optional foreground loop: only builds the explicitly authorized experiment branch.
+# Never extracts or executes arbitrary shell commands from a chat page.
+if [ "${1:-}" = "--loop" ]; then
+  FORCE_FIRST=0; REUSE_FIRST=1
+  case "${2:-}" in "") ;; --force-build) FORCE_FIRST=1; REUSE_FIRST=0;; --reuse-first) REUSE_FIRST=1;; *) echo "Unknown loop option"; exit 2;; esac
+  ORIGINAL_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
+  case "$ORIGINAL_CHAT" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Open the intended ChatGPT conversation first.'; exit 1;; esac
+  export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
+  # The child can change the route only after confirmed delivery to a new chat.
+  ROUTE_DIR=$(mktemp -d /tmp/OMP-SELFOPT3-route-XXXXXX) || exit 1
+  export OMP_CHAT_ROUTE_FILE="$ROUTE_DIR/chat-url"
+  trap 'rm -rf "$ROUTE_DIR"' EXIT
+  ROUND=0
+  while :; do
+    ROUND=$((ROUND + 1))
+    CURRENT=$(latest_head) || { echo 'Cannot resolve latest experimental HEAD; no build.'; exit 1; }
+    if [ -t 1 ]; then printf '\033[2J\033[H\033[3J'; fi
+    rm -f "$OMP_CHAT_ROUTE_FILE"
+    echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND (unlimited): $CURRENT ====="
+    if [ "$ROUND" = 1 ] && [ "$FORCE_FIRST" = 1 ]; then
+      run_remote_iteration "$CURRENT" --force-build
+    else
+      # The child verifies the installed SHA/signature and skips building only if identical.
+      run_remote_iteration "$CURRENT"
+    fi
+    RC=$?
+    if [ "$RC" -eq 44 ]; then continue; fi
+    if [ -s "$OMP_CHAT_ROUTE_FILE" ] && { [ "$RC" -eq 0 ] || [ "$RC" -eq 42 ] || [ "$RC" -eq 45 ]; }; then
+      NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
+      case "$NEW_CHAT" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Invalid returned chat URL; stopped.'; exit 1;; esac
+      ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
+    fi
+    # Clear screen and scrollback after a successful round; disk logs remain.
+    if [ "$RC" -eq 0 ] || [ "$RC" -eq 42 ]; then
+      if [ -t 1 ]; then
+        printf '\033[2J\033[H\033[3J'
+      fi
+      echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND COMPLETE: $CURRENT ====="
+      ledger_report
+      printf '\n'
+    fi
+    [ "$RC" -ne 42 ] || { echo 'Baseline and full UI proxy targets met; stop for physical/visual verification.'; exit 0; }
+    case "$RC" in
+      0) ;;
+      43) echo 'Report delivery unconfirmed; saved to outbox. No duplicate send. Waiting for new commit automatically.';;
+      45) echo 'Compiler failed; old app preserved. Waiting for a DIFFERENT experimental commit, not retrying this SHA.';;
+      *) echo 'Benchmark failed; loop stopped for safety.'; exit 1;;
+    esac
+    echo 'Watching experimental HEAD every 2s (max 10 min; Ctrl+C stops).'
+    NEXT=""
+    WAIT_STARTED=$SECONDS
+    while [ $((SECONDS - WAIT_STARTED)) -lt 600 ]; do
+      HEAD_SHA=$(latest_head 2>/dev/null) || { echo "GitHub HEAD lookup failed; retrying in 2s"; sleep 2; continue; }
+      if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$HEAD_SHA" != "$CURRENT" ]; then
+        NOW_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
+        if ! same_chat_route "$NOW_CHAT" "$ORIGINAL_CHAT"; then
+          echo 'New commit available; waiting for the verified conversation before next automatic delivery.'
+          sleep 2; continue
+        fi
+        NEXT="$HEAD_SHA"
+        echo "NEW COMMIT: $CURRENT -> $NEXT; starting build immediately."
+        break
+      fi
+      echo "Waiting for commit: $((SECONDS - WAIT_STARTED))/600s (HEAD ${HEAD_SHA:0:8})"
+      sleep 2
+    done
+    [ -n "$NEXT" ] || { echo 'No new experimental commit; stopped.'; exit 0; }
+    CURRENT="$NEXT"
+  done
+fi
+DIR="$(mktemp -d /tmp/OMP-Benchmark-XXXXXX)" || exit 1
+REPORT="$DIR/report.txt"; SUMMARY="$DIR/summary.txt"; touch "$REPORT" "$SUMMARY"
+APP="$HOME/Applications/Open Media Player.app"
+BIN="$APP/Contents/MacOS/OpenMediaPlayer"
+REV=""
+ITERATION_MODE=0; [ "${1:-}" != "--iteration" ] || ITERATION_MODE=1
+FORCE_BUILD=0; INSTALLED_ONLY=0
+
+if [ "${1:-}" = "--iteration" ]; then
+  [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || exit 2
+  case "${3:-}" in "") ;; --force-build) FORCE_BUILD=1;; --installed-only) INSTALLED_ONLY=1;; *) exit 2;; esac
+elif [ "${1:-}" = "--installed-only" ]; then
+  INSTALLED_ONLY=1
+elif [ "${1:-}" = "--force-build" ]; then
+  FORCE_BUILD=1
+elif [ "${1:-}" != "" ] && [ "${1:-}" != "--resend" ]; then
+  echo 'Usage: --loop [--reuse-first|--force-build] | --once | --installed-only | --force-build | --resend REPORT'; exit 2
+fi
+if [ "$INSTALLED_ONLY" = 1 ]; then
+  REV=$(installed_head) || { echo 'Cannot read installed revision; no build.'; exit 1; }
+  if [ "${1:-}" = "--iteration" ] && [ "$REV" != "$2" ]; then echo "Installed revision changed; no build"; exit 1; fi
+elif [ "${1:-}" != "--resend" ]; then
+  REV=$(latest_head) || { echo 'Cannot resolve latest experimental HEAD; no build.'; exit 1; }
+  if [ "${1:-}" = "--iteration" ] && [ "$REV" != "$2" ]; then
+    echo 'HEAD changed before iteration; selecting latest on next round.'; exit 44
+  fi
+fi
+# The installed-only mode must not benchmark another branch or a mismatched suite.
+if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "$OMP_RUNNER_SHA" != "$REV" ] || [ "$(latest_head)" != "$REV" ]; }; then
+  echo 'Runner/app revision or current self-optimize HEAD mismatch; no build/test.'
+  [ "$ITERATION_MODE" = 1 ] && exit 44
+  exit 1
+fi
+CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; AUTO_SEND=0; INTERRUPTED=0
+PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
+log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
+# Self-contained user-requested handoff, included in every report.
+# This describes the ongoing task; the actual commit and measured evidence below take precedence.
+write_handoff(){
+  cat <<'OMP_HANDOFF_V17'
+===== OMP SELF-OPTIMIZE HANDOFF =====
+Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
+Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
+Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chờ HEAD khác tối đa 10 phút rồi dừng; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+===== END OMP SELF-OPTIMIZE HANDOFF =====
+OMP_HANDOFF_V17
+}
+json(){ /usr/bin/plutil -extract "$1" raw -o - "$DIR/response.json" 2>/dev/null; }
+request(){
+  local action="$1" j=0 max_polls=100
+  [ "$action" != ui_benchmark ] || max_polls=300
+  [ "$action" != ui_full_benchmark ] || max_polls=1500
+  [ "$IPC_FAILED" = 0 ] || return 1
+  rm -f "$DIR/response.json"
+  printf '%s\n' "$action" > "$DIR/request.tmp"; mv "$DIR/request.tmp" "$DIR/request"
+  while [ "$j" -lt "$max_polls" ]; do
+    if [ -s "$DIR/response.json" ] && [ "$(json command)" = "$action" ]; then return 0; fi
+    if [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null; then
+      log "IPC_PROCESS_EXITED action=$action"; IPC_FAILED=1; return 1
+    fi
+    sleep .2; j=$((j+1))
+  done
+  if [ -e "$DIR/request" ]; then log "IPC_TIMEOUT action=$action request_pending=true"; else log "IPC_TIMEOUT action=$action request_pending=false"; fi
+  if [ -s "$DIR/response.json" ]; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; fi
+  IPC_FAILED=1
+  if [ "$DIAG_SAMPLED" = 0 ] && [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+    DIAG_SAMPLED=1
+    sample "$PID" 3 3 -file "$DIR/ipc-timeout-sample.txt" > "$DIR/ipc-sample-status.txt" 2>&1
+    if [ -s "$DIR/ipc-timeout-sample.txt" ]; then
+      echo '===== IPC TIMEOUT STACK =====' >> "$REPORT"
+      head -180 "$DIR/ipc-timeout-sample.txt" >> "$REPORT"
+    else cat "$DIR/ipc-sample-status.txt" >> "$REPORT"; fi
+  fi
+  return 1
+}
+# Single-tab Chrome: exact conversation URL is the identity, not a tab ID.
+chrome_url(){
+  bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window'
+}
+chrome_tab_id(){
+  bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get id of active tab of front window'
+}
+chrome_js(){
+  LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$CHROME_URL" "$1" "$CHROME_TAB" <<'APPLESCRIPT'
+on run argv
+    set wantedURL to item 1 of argv
+    set jsCode to item 2 of argv
+    tell application "Google Chrome"
+        if (count of windows) is 0 then error "No Chrome window"
+        set t to active tab of front window
+        set actualURL to (URL of t) as text
+        if ((id of t) as text) is not (item 3 of argv) then error "Chrome tab changed"
+        considering case
+            if actualURL is not wantedURL then error ("Conversation URL changed: " & actualURL)
+        end considering
+        tell t to execute javascript jsCode
+    end tell
+end run
+APPLESCRIPT
+}
+prepare_chrome(){
+  local state
+  CHROME_URL=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
+  if [ -n "${OMP_ORIGINAL_CHAT:-}" ] && ! same_chat_route "$CHROME_URL" "$OMP_ORIGINAL_CHAT"; then
+    echo 'Original conversation changed' >> "$DIR/chrome-error.txt"; CHROME_URL=""; return 1
+  fi
+  case "$CHROME_URL" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Active tab is not a ChatGPT conversation' >> "$DIR/chrome-error.txt"; return 1;; esac
+  CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
+  [ -n "$CHROME_TAB" ] || return 1
+  state=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || return 1
+  printf 'Preflight JS: %s\n' "$state" >> "$DIR/chrome-error.txt"
+  AUTO_SEND=1
+}
+# Inspect only visible UI controls / notices, not conversation prose.
+# A thread-length limit is distinct from account/model quota. Never rotate for quota.
+# Avoid heredocs inside command substitutions for macOS Bash 3.2.
+IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
+(()=>{
+  if(location.hostname!=='chatgpt.com'&&location.hostname!=='chat.openai.com')return 'WRONG_SITE';
+  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
+  const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
+  const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
+  const full=/maximum length (for|of) (this|the) conversation|conversation (has reached|reached|is at) (its |the )?(maximum|length limit)|this conversation is (too long|full)|conversation length limit|maximum conversation length|ban da dat (den )?(thoi luong|do dai|gioi han do dai) toi da (cua|cho) cuoc tro chuyen|cuoc tro chuyen (nay )?(da dat|da den|da vuot|qua dai)|do dai toi da (cua )?cuoc tro chuyen/;
+  const outside=e=>!e.closest('[data-message-author-role],pre,code,[contenteditable="true"]');
+  const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"]')].filter(e=>visible(e)&&outside(e));
+  const uiCopy=form?.cloneNode(true);
+  uiCopy?.querySelectorAll('#prompt-textarea,[contenteditable],textarea,input').forEach(e=>e.remove());
+  const text=norm(notices.map(e=>e.innerText||'').join(' ' )+' '+(uiCopy?.textContent||''));
+  // Some localized banners are plain divs outside the composer and have no alert role.
+  // Require the actual new-chat action plus a matching nearby notice, not transcript prose.
+  const buttons=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>visible(e)&&outside(e));
+  let threadNotice=false, quotaNotice=false;
+  for(const button of buttons){
+    const label=norm([button.innerText,button.getAttribute('aria-label'),button.title].filter(Boolean).join(' '));
+    if(!/^(bat dau (mot )?(cuoc |doan )?tro chuyen moi|start (a )?new (chat|conversation))(\s|$)/.test(label))continue;
+    for(let box=button.parentElement,n=0;box&&n<5&&box!==document.body&&box.tagName!=='MAIN';box=box.parentElement,n++){
+      if(box.querySelector('[data-message-author-role="user"]'))break;
+      const t=norm(box.innerText);
+      if(t.length>1500)break;
+      if(quota.test(t))quotaNotice=true;
+      if(full.test(t)){threadNotice=true;break;}
+    }
+  }
+  if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
+  if(full.test(text)||threadNotice)return 'THREAD_FULL';
+  if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
+  if(!editor)return 'NO_EDITOR';
+  if(editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false')return 'EDITOR_DISABLED';
+  const draft=(editor.innerText||editor.value||'').trim();
+  const attachment=[...(form||document).querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xóa (tệp|tệp đính kèm)|gỡ (tệp|tệp đính kèm)/i.test((e.getAttribute('aria-label')||'')+' '+(e.title||'')));
+  if(draft||attachment)return 'DRAFT_EXISTS';
+  return 'READY';
+})()
+JS
+activate_chrome(){
+  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
+    if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    activate
+    delay 1
+  end tell
+end run
+APPLE
+}
+# Navigation is explicitly limited to a new conversation after a thread-specific notice.
+new_chat(){
+  local before="$CHROME_URL" result
+  bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if ((URL of active tab of front window) as text) is not (item 1 of argv) then return "CHANGED"
+    if ((id of active tab of front window) as text) is not (item 2 of argv) then return "CHANGED"
+    tell front window
+      set newTab to make new tab at end of tabs with properties {URL:"https://chatgpt.com/"}
+      set active tab index to (count of tabs)
+      return (id of newTab) as text
+    end tell
+  end tell
+end run
+APPLE
+  [ "$?" -eq 0 ] || return 1
+  result=$(cat "$DIR/new-chat-tab.txt") || return 1
+  [[ "$result" =~ ^[0-9]+$ ]] || return 1
+  CHROME_TAB="$result"
+  ROTATED_CHAT=1
+  ROTATED_FROM="$before"
+  CHROME_URL='https://chatgpt.com/'
+  sleep 3
+  echo 'Thread length limit confirmed; opening new chat.' >&2
+  return 0
+}
+chrome_paste(){
+  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
+    if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
+  end tell
+  tell application "System Events"
+    if (name of first application process whose frontmost is true) is not "Google Chrome" then error "Chrome not frontmost"
+    keystroke "v" using command down
+  end tell
+end run
+APPLE
+}
+return_and_send(){
+  [ "$INTERRUPTED" -eq 0 ] || return 1
+  case "$CHROME_URL" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'No original ChatGPT conversation URL' >> "$DIR/chrome-error.txt"; return 1;; esac
+  [ -s "$DIR/report-sanitized.txt" ] || return 1
+  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
+  local rc
+  send_report_once; rc=$?
+  if [ "$rc" = 17 ]; then
+    local rotate_state
+    rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$rotate_state" = THREAD_FULL ] || return 1
+    new_chat || return 1
+    send_report_once; rc=$?
+    if [ "$rc" = 17 ]; then echo 'THREAD_FULL in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
+  fi
+  [ "$rc" = 0 ]
+}
+# A report can appear as a pasted-text attachment instead of a full message.
+# Snapshot the last user turn before pasting; use only positive UI evidence.
+IFS= read -r -d '' DELIVERY_JS <<'JS' || true
+((marker,baseline)=>{
+  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
+  const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h=Math.imul(h^s.charCodeAt(i),16777619)}return (h>>>0).toString(16)};
+  let turns=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')];
+  turns=turns.filter(e=>!e.closest('form,[contenteditable=true]'));
+  if(marker&&turns.some(e=>((e.innerText||'')+' '+(e.textContent||'')).includes(marker)))return 'USER_MESSAGE_VISIBLE';
+  turns=turns.filter(e=>!turns.some(other=>other!==e&&other.contains(e)));
+  const last=turns.at(-1);
+  const text=e=>((e?.innerText||'')+' '+(e?.textContent||'')).trim();
+  const signature=e=>e?hash((e.getAttribute('data-message-id')||e.id||e.closest('[data-message-id]')?.getAttribute('data-message-id')||'')+'|'+text(e)):'0';
+  const snap=turns.length+':'+signature(last);
+  if(!marker)return snap;
+  if(turns.some(e=>text(e).includes(marker)))return 'USER_MESSAGE_VISIBLE';
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  if(!editor||text(editor).trim()||(editor.value||'').trim())return 'NOT_YET';
+  const composer=editor.closest('form')||editor.closest('[data-type="unified-composer"]')||editor.parentElement?.parentElement;
+  if(composer&&[...composer.querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)/.test(norm((e.getAttribute('aria-label')||'')+' '+(e.title||'')))))return 'NOT_YET';
+  if(!last||snap===baseline||!baseline)return 'NOT_YET';
+  const old=baseline.split(':');
+  if(turns.length<Number(old[0])||signature(last)===old[1])return 'NOT_YET';
+  const bubble=last.closest('[data-testid="conversation-turn-user"],[data-turn="user"]')||last;
+  const evidence=norm(text(bubble)+' '+[...bubble.querySelectorAll('[aria-label],[title]')].map(e=>(e.getAttribute('aria-label')||'')+' '+(e.title||'')).join(' '));
+  if(/omp multimedia benchmark|report-sanitized\.txt|omp project handoff|van ban da dan|pasted text|pasted-text/.test(evidence))return 'USER_ATTACHMENT_VISIBLE';
+  return 'NOT_YET';
+})
+JS
+# After submission, observe URL + UI + delivery evidence in ONE read-only JS
+# call, on the exact same Chrome tab. No paste or click is possible here.
+chrome_delivery_probe(){
+  local probe_js="$1"
+  LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$probe_js" "$CHROME_TAB" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    set t to active tab of front window
+    if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    set actualURL to (URL of t) as text
+    if actualURL does not start with "https://chatgpt.com/" and actualURL does not start with "https://chat.openai.com/" then error "WRONG_SITE"
+    tell t to execute javascript (item 1 of argv)
+  end tell
+end run
+APPLE
+}
+new_head_during_delivery(){
+  [ "$ITERATION_MODE" = 1 ] && [ "$ROTATED_CHAT" = 0 ] || return 1
+  [ -n "${OMP_ORIGINAL_CHAT:-}" ] && same_chat_route "$CHROME_URL" "$OMP_ORIGINAL_CHAT" || return 1
+  local head
+  head=$(latest_head 2>/dev/null) || return 1
+  [ "$head" != "$REV" ] || return 1
+  echo "NEW COMMIT while verifying delivery: $REV -> $head; retain report and continue." >&2
+  printf 'NEW_HEAD_DURING_DELIVERY %s\n' "$head" >> "$DIR/chrome-error.txt"
+  return 0
+}
+send_report_once(){
+  local result i marker next_url verify_js ready_js ui baseline
+  for i in $(seq 1 90); do
+    result=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$result" in
+      READY) break;;
+      THREAD_FULL) return 17;;
+      BUSY|NO_EDITOR|EDITOR_DISABLED) if new_head_during_delivery; then return 18; fi; sleep 2;;
+      *) echo "$result" >> "$DIR/chrome-error.txt"; return 1;;
+    esac
+  done
+  [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
+  # Put a short explicit request + unique marker in the composer separately so
+  # a large paste converted into a file can still be confirmed in the user bubble.
+  marker="OMP-SELFOPT3-$(date +%s)-$$"
+  baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
+  [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
+  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$result" = FOCUSED ] || return 1
+  printf '%s\n' "$marker" > "$DIR/send-marker.txt"
+  # Paste report first, then its independent short instruction. This avoids
+  # converting the marker itself into the pasted-text attachment.
+  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
+  chrome_paste || return 1
+  sleep 2
+  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$result" = FOCUSED ] || return 1
+  printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
+  chrome_paste || return 1
+  # Locate the actual visible composer, not an arbitrary nested form. Some
+  # layouts place pasted-text cards above the editor, outside its immediate parent.
+  # All labels use ASCII escapes so AppleScript cannot corrupt Vietnamese text.
+  IFS= read -r -d '' ready_js <<'JS' || true
+((marker,submit)=>{
+  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+  const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
+  const sent=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')].some(e=>((e.innerText||'')+"\n"+(e.textContent||'')).includes(marker)&&!e.closest('form,[contenteditable=true]'));
+  if(sent)return 'USER_MESSAGE_VISIBLE';
+  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  if(!e)return 'NO_EDITOR';
+  const t=e.innerText||e.value||'';
+  if(!t.includes(marker))return 'MARKER_MISSING';
+  const label=b=>norm([b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' '));
+  const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
+  let root=e.parentElement,button=null;
+  for(let n=0;root&&n<14&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
+    const candidates=[...root.querySelectorAll('button')].filter(b=>visible(b)&&isSend(b));
+    if(candidates.length===1){button=candidates[0];break;}
+    if(candidates.length>1)return 'AMBIGUOUS_SEND';
+  }
+  if(!button)return 'NO_VISIBLE_SEND';
+  if(button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return 'SEND_DISABLED';
+  // A long paste may be represented by a card with a truncated benchmark
+  // heading instead of a file name. Inspect nearby composer ancestors only.
+  let hasLog=t.includes('===== OMP MULTIMEDIA BENCHMARK V');
+  for(let n=0;!hasLog&&root&&n<5&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
+    const text=norm(root.innerText);
+    hasLog=/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(text)||[...root.querySelectorAll('[aria-label],[title],[data-testid]')].some(x=>visible(x)&&/remove (file|attachment)|delete (file|attachment)|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(label(x)));
+    // Never inspect a transcript ancestor for attachment evidence.
+    if(root.querySelector('[data-message-author-role]'))return 'WAIT_ATTACHMENT';
+  }
+  if(!hasLog)return 'WAIT_ATTACHMENT';
+  if(!submit)return 'READY_TO_SEND';
+  // One checked action; do not resend if delivery is ambiguous.
+  button.click();return 'CLICKED';
+})
+JS
+  verify_js="$DELIVERY_JS('$marker','$baseline')"
+  for i in $(seq 1 90); do
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;; esac
+    result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) break;; esac
+    result=$(chrome_js "$ready_js('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
+    printf 'Composer check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
+    case "$result" in READY_TO_SEND|USER_MESSAGE_VISIBLE) break;; esac
+    if [ "$i" = 1 ] || [ $((i % 10)) = 0 ]; then echo "Waiting for report upload/send button: $result"; fi
+    sleep 2
+  done
+  case "$result" in
+    USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) echo 'Report already sent; checking delivery...';;
+    READY_TO_SEND)
+      result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
+      case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
+      ;;
+    *) echo "Report not ready: $result" >> "$DIR/chrome-error.txt"; return 1;;
+  esac
+  # Same chat: confirm immediately. A newly created tab may pass through
+  # several temporary URLs while the server assigns the final conversation ID.
+  # Accept exact marker or validated new attachment evidence on the pinned tab.
+  # Temporary route changes do not abort read-only verification.
+  local delivery_budget=12 delivery_start=$SECONDS
+  local probe probe_js expected_key old_key route_key stable_key="" stable_since=0
+  local rotate_js=false
+  expected_key=$(chat_route_key "$CHROME_URL") || expected_key=""
+  old_key=$(chat_route_key "$ROTATED_FROM") || old_key=""
+  if [ "$ROTATED_CHAT" = 1 ]; then delivery_budget=90; rotate_js=true; fi
+  probe_js="(()=>{const u=location.href,p=location.pathname.replace(/\\/$/,''),host=location.hostname;
+    const allowed=location.protocol==='https:'&&(host==='chatgpt.com'||host==='chat.openai.com');
+    const m=p.match(/^\\/c\\/([A-Za-z0-9_-]+)$/),key=m?m[1]:'';
+    const pack=(state,evidence)=>[u,state,evidence].join('\\n');
+    if(!allowed)return pack('WRONG_SITE','NOT_YET');
+    if($rotate_js){if(!key||key==='$old_key')return pack(($CHROME_UI_JS)==='QUOTA_OR_RATE_LIMIT'?'QUOTA_OR_RATE_LIMIT':'ROUTE_PENDING','NOT_YET');}
+    else if(!key||key!=='$expected_key')return pack('ROUTE_MISMATCH','NOT_YET');
+    return pack(($CHROME_UI_JS),($verify_js));})()"
+  i=0
+  while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
+    i=$((i+1))
+    echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (no wait for AI response)"
+    if ! probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
+      # A transient navigation may interrupt JS. Never retry a submission.
+      if grep -Eq 'Chrome tab changed|WRONG_SITE' "$DIR/chrome-error.txt"; then return 1; fi
+      stable_key=""; sleep 1; continue
+    fi
+    case "$probe" in *$'\n'*) probe=$(printf '%s' "$probe" | tr -d '\r');; *) probe=$(printf '%s' "$probe" | tr '\r' '\n');; esac
+    next_url=$(printf '%s\n' "$probe" | sed -n '1p')
+    ui=$(printf '%s\n' "$probe" | sed -n '2p')
+    result=$(printf '%s\n' "$probe" | sed -n '3p')
+    case "$ui" in
+      THREAD_FULL) echo 'THREAD_FULL after submission; explicit rejection, rotating once' >> "$DIR/chrome-error.txt"; return 17;;
+      QUOTA_OR_RATE_LIMIT|WRONG_SITE) echo "$ui after submission; no retry" >> "$DIR/chrome-error.txt"; return 1;;
+      ROUTE_PENDING) stable_key=""; sleep 1; continue;;
+      ROUTE_MISMATCH) echo 'Conversation changed after send' >> "$DIR/chrome-error.txt"; return 1;;
+      '') stable_key=""; sleep 1; continue;;
+    esac
+    printf 'Delivery check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
+    route_key=$(chat_route_key "$next_url") || route_key=""
+    if [ "$ROTATED_CHAT" = 1 ]; then
+      if [ -n "$route_key" ] && { [ "$result" = USER_MESSAGE_VISIBLE ] || [ "$result" = USER_ATTACHMENT_VISIBLE ]; }; then
+        if [ "$stable_key" != "$route_key" ]; then
+          stable_key="$route_key"; stable_since=$SECONDS
+          echo 'New conversation has report evidence; verifying stable route.'
+        fi
+        if [ $((SECONDS-stable_since)) -lt 3 ]; then sleep 1; continue; fi
+      else
+        stable_key=""; sleep 1; continue
+      fi
+    fi
+    if [ -n "$route_key" ] && { [ "$result" = USER_MESSAGE_VISIBLE ] || [ "$result" = USER_ATTACHMENT_VISIBLE ]; }; then
+      CHROME_URL="$next_url"
+      if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then printf '%s\n' "$CHROME_URL" > "$OMP_CHAT_ROUTE_FILE.tmp.$$" && mv "$OMP_CHAT_ROUTE_FILE.tmp.$$" "$OMP_CHAT_ROUTE_FILE" || return 1; fi
+      echo 'SEND_CONFIRMED_UI: report visible; proceeding to HEAD watch' | tee -a "$DIR/chrome-error.txt"; return 0
+    fi
+    if new_head_during_delivery; then return 18; fi
+    [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ] || break
+    sleep 1
+  done
+  echo 'Delivery not confirmed; report retained, no automatic duplicate.' >> "$DIR/chrome-error.txt"
+  return 1
+}
+
+finish(){
+  [ "$FINISHED" -eq 0 ] || return; FINISHED=1
+  if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then request finish >/dev/null 2>&1 || true; fi
+  if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
+  { echo '===== COMPARISON ====='; cat "$SUMMARY"; echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
+  pbcopy < "$DIR/report-sanitized.txt"
+  cat "$SUMMARY"
+  echo "Raw logs: $DIR"; printf '\a'
+  if return_and_send; then
+    SEND_OK=1
+    echo "SelfOptimize-Full-3: Da thay tin nhan bao cao trong chat (xac nhan giao dien)."
+  else
+    pbcopy < "$DIR/report-sanitized.txt"
+    echo 'SelfOptimize-Full-3: Bao cao da luu va copy; gui chua xac nhan.'
+    echo "Chi tiet gui Chrome: $DIR/chrome-error.txt"
+    tail -8 "$DIR/chrome-error.txt" 2>/dev/null || true
+    # Preserve uncertain delivery permanently; do not ask for keyboard input.
+    # Never mark an ambiguous submission as confirmed or retry it automatically.
+    local outbox="$STATE_DIR/outbox" outpath persisted=0
+    if mkdir -p "$outbox"; then
+      outpath="$outbox/$(date +%Y%m%d-%H%M%S)-$$"
+      if mkdir "$outpath"; then
+        if cp "$DIR/report-sanitized.txt" "$outpath/report-sanitized.txt"; then persisted=1; fi
+        [ ! -f "$DIR/chrome-error.txt" ] || cp "$DIR/chrome-error.txt" "$outpath/chrome-error.txt"
+        [ ! -f "$DIR/send-marker.txt" ] || cp "$DIR/send-marker.txt" "$outpath/send-marker.txt"
+        printf '%s\n' "$REV" > "$outpath/source-sha.txt"
+        printf '%s\n' "$CHROME_URL" > "$outpath/chat-url.txt"
+        if [ "$persisted" = 1 ]; then echo "Unconfirmed report retained: $outpath"; else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
+      fi
+    fi
+    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|THREAD_FULL in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
+      # 2 means saved, not confirmed. Parent waits for a new commit, without a resend.
+      SEND_OK=2
+      echo 'SEND_UNCONFIRMED_AUTOMATIC_CONTINUE' | tee -a "$DIR/chrome-error.txt"
+    fi
+  fi
+  pbcopy < "$DIR/report-sanitized.txt"
+  echo "Full report saved: $DIR/report-sanitized.txt"
+}
+# Resend a completed benchmark without sudo, install or playback.
+if [ "${1:-}" = "--resend" ]; then
+  SOURCE="${2:-}"
+  if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
+  if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
+  if grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
+    cp "$SOURCE" "$REPORT" || exit 1
+  else
+    { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
+  fi
+  awk '/^===== COMPARISON =====/{on=1;next}/^===== FINAL SYSTEM =====/{on=0}on' "$REPORT" > "$SUMMARY"
+  if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
+  if ! prepare_chrome; then echo 'Chrome preflight failed'; cat "$DIR/chrome-error.txt"; pbcopy < "$REPORT"; exit 1; fi
+  sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
+  if return_and_send; then echo "Report visible in chat: $SOURCE"; exit 0; fi
+  pbcopy < "$DIR/report-sanitized.txt"; echo "Not confirmed. Full report copied. Diagnostics: $DIR/chrome-error.txt"; cat "$DIR/chrome-error.txt"; exit 1
+fi
+trap 'INTERRUPTED=1; finish; exit 130' INT TERM
+log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
+log "Target commit: $REV"
+log "Test runner commit: $OMP_RUNNER_SHA"
+write_handoff >> "$REPORT"
+log "V17 ledger: prior passing results are carried across commits; not proof of no regressions."
+ledger_report | tee -a "$REPORT"
+UI_PASS=0
+FULL_PASS=0
+if ! prepare_chrome; then
+  echo 'Chrome preflight chua dat; se kiem tra lai truoc khi gui.'
+  cat "$DIR/chrome-error.txt" 2>/dev/null || true
+  if [ -n "${OMP_ORIGINAL_CHAT:-}" ]; then echo 'Chrome preflight failed; loop stopped before installation.'; exit 1; fi
+  echo 'Van tiep tuc cai app, test va copy log.'
+fi
+if [ "$AUTO_SEND" = 1 ]; then
+  preflight_ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { echo 'Chrome preflight UI check failed; stopped.'; exit 1; }
+  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|WRONG_SITE) echo "$preflight_ui; stopped."; exit 1;; esac
+fi
+if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
+  if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
+fi
+log "SelfOptimize-Full-3 MODE: 10 CPU samples, 3-second settling, 3-second stack only for failed CPU goals; full diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+log '===== INSTALL UPDATED OMP ====='
+# No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
+if ! [[ "$OMP_SIGN_IDENTITY" =~ ^[A-Fa-f0-9]{40}$ ]]; then
+  log 'Invalid signing identity; no build'; finish; exit 1
+fi
+OMP_SIGN_IDENTITY=$(printf '%s' "$OMP_SIGN_IDENTITY" | tr '[:lower:]' '[:upper:]')
+export OMP_SIGN_IDENTITY
+if ! /usr/bin/security find-identity -v -p codesigning | awk -v id="$OMP_SIGN_IDENTITY" '$2==id{ok=1}END{exit !ok}'; then
+  log 'Required Apple Development signing identity unavailable; no build'; finish; exit 1
+fi
+verify_signed(){
+  local target="$1" requirement details id
+  if [ ! -x "$target/Contents/MacOS/OpenMediaPlayer" ]; then log 'SIGNATURE_CHECK: app executable missing'; return 1; fi
+  id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$target/Contents/Info.plist" 2>>"$REPORT")
+  if [ "$id" != org.openprojects.mediaplayer.preview ]; then log "SIGNATURE_CHECK: unexpected bundle identifier: $id"; return 1; fi
+  if ! /usr/bin/codesign --verify --deep --strict "$target" >>"$REPORT" 2>&1; then log 'SIGNATURE_CHECK: bundle integrity failed'; return 1; fi
+  requirement="identifier \"org.openprojects.mediaplayer.preview\" and anchor apple generic and certificate leaf = H\"$OMP_SIGN_IDENTITY\""
+  if ! /usr/bin/codesign --verify --strict -R="$requirement" "$target" >>"$REPORT" 2>&1; then log 'SIGNATURE_CHECK: exact signing certificate requirement failed'; return 1; fi
+  details=$(/usr/bin/codesign -d --verbose=4 "$target" 2>&1) || { log 'SIGNATURE_CHECK: cannot read signature'; return 1; }
+  if ! printf '%s\n' "$details" | grep -q '^Authority=Apple Development:'; then log 'SIGNATURE_CHECK: Apple Development authority missing'; return 1; fi
+  printf '%s\n' "$details" | grep -E '^(Identifier|Authority|TeamIdentifier|Signed Time|CDHash)=' >> "$REPORT"
+  log 'SIGNATURE_CHECK: integrity and exact Apple Development certificate passed'
+  return 0
+}
+PREINSTALLED_SHA=$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$APP/Contents/Info.plist" 2>/dev/null)
+PREVIOUS_REQUIREMENT=""
+SIGNED_BEFORE=0
+if verify_signed "$APP"; then
+  SIGNED_BEFORE=1
+  PREVIOUS_REQUIREMENT=$(/usr/bin/codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')
+  if [ -z "$PREVIOUS_REQUIREMENT" ]; then log 'Cannot read previous requirement; no build'; finish; exit 1; fi
+  log 'Previous Apple Development identity verified'
+else
+  log 'Installed copy did not pass verification; existing installation will not be overwritten automatically'
+fi
+if [ "$INSTALLED_ONLY" = 1 ] && { [ "$SIGNED_BEFORE" != 1 ] || [ "$PREINSTALLED_SHA" != "$REV" ]; }; then
+  log "INSTALLED_ONLY: installed=$PREINSTALLED_SHA expected=$REV; stopped WITHOUT BUILD"; finish; exit 1
+fi
+if [ -e "$APP" ] && [ "$SIGNED_BEFORE" != 1 ]; then
+  log 'Existing app failed signature verification; stopped WITHOUT BUILD or replacement'; finish; exit 1
+fi
+if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" = "$REV" ]; then
+  log 'REUSE VERIFIED INSTALLED SOURCE (same revision and signing identity)'
+else
+  LAUNCHER="$DIR/build-latest-mac.sh"
+  if ! /usr/bin/curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/build-latest-mac.sh" -o "$LAUNCHER"; then
+    log 'DOWNLOAD FAILED'; finish; exit 1
+  fi
+  # Refuse older installers without the persistent identity safeguards.
+  if ! /bin/bash -n "$LAUNCHER" || ! grep -Fq 'OMP_SIGN_IDENTITY' "$LAUNCHER" || ! grep -Fq 'Previous designated requirement verified' "$LAUNCHER" || ! grep -Fq 'Signing local app with persistent Keychain identity' "$LAUNCHER"; then
+    log 'Latest installer lacks expected signing safeguards; no build'; finish; exit 1
+  fi
+  # Fix the known legacy certificate-export invocation; use an explicit option value.
+  # Do not weaken the installer's existing signature or designated-requirement checks.
+  if grep -Fq -- '--extract-certificates "$work/previous-cert-"' "$LAUNCHER"; then
+    /usr/bin/sed 's/--extract-certificates "\$work\/previous-cert-"/--extract-certificates="\$work\/previous-cert-"/' "$LAUNCHER" > "$LAUNCHER.fixed" || { log 'Installer preparation failed'; finish; exit 1; }
+    mv "$LAUNCHER.fixed" "$LAUNCHER"
+    if ! /bin/bash -n "$LAUNCHER" || ! grep -Fq -- '--extract-certificates="$work/previous-cert-"' "$LAUNCHER"; then log 'Installer certificate option correction failed; no build'; finish; exit 1; fi
+  fi
+  if [ "$(latest_head)" != "$REV" ]; then log 'HEAD changed before build; selecting latest in loop'; if [ "${1:-}" = "--iteration" ]; then exit 44; else exit 1; fi; fi
+  printf 'Build: 10%%\r'
+  OMP_GUI_UPDATE=1 OMP_FAST_BUILD=1 OMP_BUILD_ARCH="$(uname -m)" /bin/bash "$LAUNCHER" install "$REV" "$APP" 2>&1 | tee "$DIR/install.txt" | awk '
+    BEGIN{p=10}
+    function progress(n){if(n>p){p=n;printf "\rBuild: %d%% ",p;fflush()}}
+    /Using developer tools:/{progress(20)}
+    /Fetching latest experimental source/{progress(30)}
+    /Compiling source /{progress(45)}
+    /Signing local app with persistent Keychain identity/{progress(85)}
+    /New build verified|Previous designated requirement verified/{progress(90)}
+    /Installed Open Media Player /{progress(95)}
+    END{printf "\n";fflush()}
+  '
+  BUILD_RC=${PIPESTATUS[0]}
+  if [ "$BUILD_RC" -ne 0 ]; then
+    log "BUILD FAILED rc=$BUILD_RC"
+    { echo '===== COMPILER ERROR EXCERPTS ====='; grep -n -m 12 -A 3 -E '(^|[[:space:]])(fatal )?error:' "$DIR/install.txt" || true; tail -90 "$DIR/install.txt"; } >> "$REPORT"
+    finish
+    if [ "$ITERATION_MODE" = 1 ] && { [ "$SEND_OK" = 1 ] || [ "$SEND_OK" = 2 ]; } && grep -Eq 'Incremental compile failed|SwiftUI property wrapper compatibility check failed|ERROR: Swift enum comparisons' "$DIR/install.txt"; then
+      exit 45
+    fi
+    exit 1
+  fi
+fi
+INSTALLED_SHA=$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$APP/Contents/Info.plist" 2>/dev/null)
+log "Installed source: $INSTALLED_SHA"
+if [ "$INSTALLED_SHA" != "$REV" ] || ! verify_signed "$APP"; then
+  log 'Installed revision or signing identity verification failed; benchmark stopped'; finish; exit 1
+fi
+if [ "$SIGNED_BEFORE" = 1 ]; then
+  if ! /usr/bin/codesign --verify --strict -R="$PREVIOUS_REQUIREMENT" "$APP" >/dev/null 2>&1; then
+    log 'Previous designated requirement not satisfied; benchmark stopped'; finish; exit 1
+  fi
+  log 'Previous designated requirement verified; signing identity preserved'
+else
+  log 'Apple Development migration completed; macOS may ask for permissions once'
+fi
+if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
+log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
+if [ "$INSTALLED_ONLY" = 1 ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
+{ date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
+BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)
+if [ "$POWER" -eq 1 ]; then sudo -n true 2>/dev/null || POWER=0; fi
+# A new launch is necessary to enable opt-in benchmark mode. Quit normally.
+if pgrep -x OpenMediaPlayer >/dev/null; then
+  echo 'Dang dong OMP binh thuong de khoi dong che do benchmark...'
+  bounded 8 /usr/bin/osascript -e "tell application id \"$BUNDLE\" to quit" >> "$REPORT" 2>&1 || true
+  for j in $(seq 1 20); do pgrep -x OpenMediaPlayer >/dev/null || break; sleep .5; done
+  if pgrep -x OpenMediaPlayer >/dev/null; then log 'Khong the dong OMP an toan. Thoat OMP bang Command+Q roi chay lai.'; finish; exit 1; fi
+fi
+log '===== BASELINE OMP CLOSED ====='
+top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
+{ grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
+open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
+for j in $(seq 1 30); do PID="$(pgrep -x OpenMediaPlayer | head -1)"; [ -n "$PID" ] && break; sleep .5; done
+[ -n "$PID" ] || { log 'OMP did not launch'; finish; exit 1; }
+log "OMP PID=$PID"
+if ! request status; then log 'BENCHMARK_IPC_STARTUP_FAILED'; finish; exit 1; fi
+STARTED=1
+log '===== INITIAL BENCHMARK STATUS ====='
+cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+# Let the app restore its own existing library. Never add arbitrary sources.
+for j in $(seq 1 12); do
+  [ "$(json scanning)" = true ] || break
+  sleep 2
+  if ! request status; then finish; exit 1; fi
+done
+log '===== LIBRARY AFTER STARTUP ====='
+cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+# A response may be received before the window/decoder has settled.
+wait_ready(){
+  local mode="$1" j=0
+  while [ "$j" -lt 14 ]; do
+    request status || return 1
+    if [ "$(json matched)" = true ] && [ "$(json playing)" = true ]; then
+      if [ "$mode" = music ] || [ "$(json videoOutput)" = true ]; then return 0; fi
+    fi
+    sleep 1; j=$((j+1))
+  done
+  return 1
+}
+select_media(){
+  local mode="$1" attempt result
+  SELECT_REASON="NO_PLAYABLE_SOURCE"
+  for attempt in 1 2 3 4; do
+    log "SELECT $mode attempt=$attempt"
+    if ! request "$mode"; then SELECT_REASON="IPC_FAILURE"; return 1; fi
+    cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    result=$(json result)
+    if [ "$result" = no_media ]; then
+      SELECT_REASON="NO_EXISTING_VISIBLE_MEDIA"
+      sleep 5; continue
+    fi
+    if [ "$result" != ok ]; then SELECT_REASON="SELECTION_REJECTED_${result:-unknown}"; return 1; fi
+    if wait_ready "$mode"; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; return 0; fi
+    if [ "$IPC_FAILED" = 1 ]; then SELECT_REASON="IPC_FAILURE"; return 1; fi
+    SELECT_REASON="PLAYBACK_NOT_READY"
+    if [ -s "$DIR/response.json" ]; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; fi
+    log "Source $mode attempt $attempt not ready; trying another"
+    request stop || { SELECT_REASON="IPC_FAILURE"; return 1; }
+  done
+  return 1
+}
+expected(){
+  local mode="$1" play="$2" view="$3"
+  [ "$(json matched)" = true ] && [ "$(json selected)" = "$mode" ] && [ "$(json playing)" = "$play" ] || return 1
+  case "$view" in
+    visible) [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ] && [ "$(json visible)" = true ] || return 1;;
+    hidden) [ "$(json hidden)" = true ] || return 1;;
+    minimized) [ "$(json minimized)" = true ] || return 1;;
+  esac
+  if [ "$mode" = video_native ]; then [ "$(json cpuFrameOutput)" = false ] || return 1; fi
+  [ "$(json pip)" = false ] && [ "$(json cast)" = false ] && [ "$(json tv)" = false ] || return 1
+  if [ "$mode" != music ] && [ "$play" = true ] && [ "$view" = visible ]; then [ "$(json videoOutput)" = true ] || return 1; fi
+}
+measure(){
+  local mode="$1" phase="$2" play="$3" view="$4" name="${1}_${2}" P="$DIR/${1}_${2}" j
+  [ "$IPC_FAILED" = 0 ] || return 1
+  if phase_passed "$name"; then
+    log "$name PASS_CACHED (measurement omitted)"
+    echo "$name PASS_CACHED" >> "$SUMMARY"
+    return 0
+  fi
+  mkdir -p "$P"; echo "Dang do $name (10 samples)..."; sleep 3
+  log "===== $name ====="
+  for j in $(seq 1 8); do
+    if request status && expected "$mode" "$play" "$view"; then break; fi
+    sleep .5
+  done
+  if ! expected "$mode" "$play" "$view"; then
+    log 'SKIP: playback/window not verified'; [ ! -f "$DIR/response.json" ] || cat "$DIR/response.json" >> "$REPORT"; echo "$name SKIP" >> "$SUMMARY"; return
+  fi
+  cp "$DIR/response.json" "$P/before.json"; cat "$P/before.json" >> "$REPORT"; echo >> "$REPORT"
+  top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,idlew,power,time,command > "$P/top.txt" 2>&1 || top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$P/top.txt" 2>&1
+  awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/)print v}' "$P/top.txt" | sort -n > "$P/cpu.txt"
+  awk -v name="$name" '{a[NR]=$1;s+=$1} END{if(NR){p=int(NR*.95+.999);printf "%s CPU_AVG=%.3f%% P95=%.2f%% PEAK=%.2f%% N=%d\n",name,s/NR,a[p],a[NR],NR}else print name " CPU unavailable"}' "$P/cpu.txt" > "$P/summary.txt"
+  grep -E "^[[:space:]]*$PID[[:space:]]|^PID|CPU usage:|PhysMem:" "$P/top.txt" >> "$REPORT"
+  local over_goal=1
+  if awk -v name="$name" 'NR==FNR{g[$1]=$2;next} $1==name && $2~/^CPU_AVG=/ {a=$2;n=$5;sub(/^CPU_AVG=/,"",a);sub(/%$/,"",a);sub(/^N=/,"",n);if(n+0>=10 && name in g && a+0<=g[name]+0)ok=1} END{exit !ok}' "$GOALS" "$P/summary.txt"; then over_goal=0; fi
+  if [ "$POWER" -eq 1 ]; then
+    sudo -n powermetrics --samplers tasks,cpu_power,gpu_power,thermal --show-process-energy --show-process-gpu --show-process-io -i 1000 -n 3 > "$P/power.txt" 2>&1 || sudo -n powermetrics --samplers tasks,cpu_power,gpu_power -i 1000 -n 3 > "$P/power.txt" 2>&1
+    grep -Ei 'OpenMediaPlayer|WindowServer|coreaudiod|mediaremoted|VTDecoder|CPU Power|GPU Power|Combined Power|Thermal|wakeups|Name.*PID|error|invalid|unsupported|sudo:' "$P/power.txt" | head -70 >> "$REPORT"
+  fi
+  if [ "$over_goal" = 1 ] || [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
+  sample "$PID" 3 3 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1
+  if [ -s "$P/sample.txt" ]; then
+    grep -E '^Version:|^Code Type:|^Physical footprint' "$P/sample.txt" >> "$REPORT"
+    awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{line=$0;sub(/^[[:space:]+!|:]*/,"",line);n=line+0;sub(/^[0-9]+[[:space:]]+/,"",line);sub(/ \+ [0-9].*/,"",line);if(n>max[line])max[line]=n}END{for(k in max)print max[k],k}' "$P/sample.txt" | sort -nr > "$P/functions.txt"
+    echo '--- APP ---' >> "$REPORT"; grep '(in OpenMediaPlayer)' "$P/functions.txt" | head -35 >> "$REPORT"
+    echo '--- FRAMEWORK ---' >> "$REPORT"; grep -Ei 'SwiftUI|AttributeGraph|VideoToolbox|libVLC|VLCKit|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' "$P/functions.txt" | head -40 >> "$REPORT"
+  else cat "$P/sample-status.txt" >> "$REPORT"; fi
+  fi
+  if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
+  vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1
+  grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -22 >> "$REPORT"
+  nettop -P -n -d -L 2 -s 1 -p "$PID" -J bytes_in,bytes_out > "$P/net.txt" 2>&1; head -8 "$P/net.txt" >> "$REPORT"
+  if [ "$POWER" -eq 1 ]; then
+    sudo -n fs_usage -w -f filesys -t 2 "$PID" > "$P/io.txt" 2>&1
+    awk '$1~/^[0-9][0-9]:/{n[$2]++}END{for(k in n)print n[k],k}' "$P/io.txt" | sort -nr | head -12 >> "$REPORT"
+  fi
+  pmset -g assertions >> "$REPORT"; pmset -g therm >> "$REPORT"; sysctl vm.swapusage >> "$REPORT"
+  fi
+  if request status && expected "$mode" "$play" "$view"; then
+    local valid=valid
+    # Retain existing cached passes; new rounds must contain all 10 samples.
+    [ "$(wc -l < "$P/cpu.txt" | tr -d '[:space:]')" = 10 ] || valid=invalid
+    cat "$P/summary.txt" | tee -a "$SUMMARY" "$REPORT"
+    if [ "$mode" != music ]; then
+      [ "$(json cpuFrameOutput)" = false ] && [ "$(json recoveryCount)" = 0 ] || valid=invalid
+      if [ "$view" = visible ] && [ "$play" = true ]; then
+        [ "$(json nativeVideoOutput)" = true ] || valid=invalid
+      fi
+      printf "%s CPU_FRAME_OUTPUT=%s RECOVERY_COUNT=%s\n" "$name" "$(json cpuFrameOutput)" "$(json recoveryCount)" | tee -a "$SUMMARY" "$REPORT"
+    fi
+    if [ "$mode" != music ] && [ "$view" != visible ]; then
+      before=$(/usr/bin/plutil -extract audioOnlyBackground raw -o - "$P/before.json" 2>/dev/null)
+      if [ "$before" = true ] && [ "$(json audioOnlyBackground)" = true ] && [ "$(json videoTrack)" = -1 ]; then
+        log "$name AUDIO_ONLY_VERIFIED"
+        printf '%s AUDIO_ONLY_VERIFIED\n' "$name" >> "$SUMMARY"
+      else
+        valid=invalid
+        log "$name AUDIO_ONLY_NOT_VERIFIED"
+        printf '%s AUDIO_ONLY_NOT_VERIFIED\n' "$name" >> "$SUMMARY"
+      fi
+    fi
+    record_phase "$name" "$valid" "$(cat "$P/summary.txt")" || { log "Ledger write failed"; IPC_FAILED=1; return 1; }
+  else
+    log 'INVALID: playback/window changed during measurement'; printf '%s INVALID (state changed)\n' "$name" >> "$SUMMARY"
+  fi
+  [ ! -f "$DIR/response.json" ] || { cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; }
+}
+log '===== UI BENCHMARK ====='
+# Make the app foreground; no concurrent user input during this short test.
+if request show; then
+  sleep 2
+  if request ui_benchmark; then
+    cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    cp "$DIR/response.json" "$DIR/ui-benchmark.json"
+    if [ "$(json uiValid)" = true ]; then
+      H=$(json uiHandlerP95Ms); P=$(json uiMainGapP95Ms); M=$(json uiMainGapMaxMs); G=$(json uiGapOver33MsPct)
+      N=$(json uiSamples)
+      if awk -v h="$H" -v p="$P" -v m="$M" -v g="$G" -v n="$N" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";exit !(h~r && p~r && m~r && g~r && n~r && n>=200 && h<=8.33 && p<=16.67 && m<=50 && g<=1)}'; then UI_PASS=1; fi
+      printf 'UI %s handler_p95=%sms main_gap_p95=%sms max=%sms gap_over33=%s%% n=%s\n' "$( [ "$UI_PASS" = 1 ] && echo PASS || echo PENDING )" "$H" "$P" "$M" "$G" "$N" | tee -a "$SUMMARY"
+    else
+      log "UI INVALID: $(json uiReason)"; echo 'UI INVALID' >> "$SUMMARY"
+    fi
+  else
+    log 'UI IPC failed'; echo 'UI INVALID IPC' >> "$SUMMARY"
+  fi
+fi
+log '===== FULL UI BENCHMARK ====='
+if [ "$IPC_FAILED" = 0 ] && request show; then
+  sleep 2
+  if request ui_full_benchmark; then
+    cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    cp "$DIR/response.json" "$DIR/ui-full-benchmark.json"
+    if [ "$(json fullValid)" = true ]; then
+      if [ "$(json fullPass)" = true ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
+      printf 'FULL_UI %s total=%s passed=%s pending_or_failed=%s skipped=%s\n' "$( [ "$FULL_PASS" = 1 ] && echo PASS || echo PENDING )" "$(json fullCount)" "$(json fullPassed)" "$(json fullPendingOrFailed)" "$(json fullSkipped)" | tee -a "$SUMMARY"
+    else
+      log "FULL_UI INVALID: $(json fullReason)"; echo 'FULL_UI INVALID' >> "$SUMMARY"
+    fi
+  else
+    log 'FULL_UI IPC failed'; echo 'FULL_UI INVALID IPC' >> "$SUMMARY"
+  fi
+else
+  log 'FULL_UI SKIP: app IPC unavailable'; echo 'FULL_UI SKIP' >> "$SUMMARY"
+fi
+# Always measure UI anew for each SHA; optional media regression is separate.
+if [ "${OMP_CPU_REGRESSION:-0}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
+for mode in music video iptv; do
+  needed=0
+  while IFS=$'\t' read -r phase goal; do
+    if [ "${phase%%_*}" = "$mode" ]; then
+      if ! phase_passed "$phase"; then needed=1; fi
+    fi
+  done < "$GOALS"
+  if [ "$needed" = 0 ]; then log "$mode: all phases PASS_CACHED; skip source selection"; continue; fi
+  if ! select_media "$mode"; then
+    log "SKIP $mode: $SELECT_REASON"; echo "$mode SKIP $SELECT_REASON" >> "$SUMMARY"
+    if [ "$IPC_FAILED" = 1 ]; then break; fi
+    continue
+  fi
+  if ! phase_passed "${mode}_visible_playing"; then request show && measure "$mode" visible_playing true visible; fi
+  if ! phase_passed "${mode}_hidden_playing"; then request hide && measure "$mode" hidden_playing true hidden; fi
+  if ! phase_passed "${mode}_minimized_playing"; then request show && request minimize && measure "$mode" minimized_playing true minimized; fi
+  need_pause=0
+  if [ "$mode" = music ] && ! phase_passed music_visible_paused; then need_pause=1; fi
+  if ! phase_passed "${mode}_hidden_paused" || ! phase_passed "${mode}_resumed"; then need_pause=1; fi
+  if [ "$need_pause" = 1 ]; then
+    if request show && request pause; then
+      if [ "$mode" = music ] && ! phase_passed music_visible_paused; then measure "$mode" visible_paused false visible; fi
+      if ! phase_passed "${mode}_hidden_paused"; then request hide && measure "$mode" hidden_paused false hidden; fi
+      if ! phase_passed "${mode}_resumed"; then request show && request play && measure "$mode" resumed true visible; fi
+    fi
+  fi
+  request stop || true
+  if [ "$IPC_FAILED" = 1 ]; then break; fi
+ done
+fi
+if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sent if possible'; fi
+: # UI is the primary benchmark
+finish
+if [ "${1:-}" = "--iteration" ]; then
+  if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$SEND_OK" = 1 ]; then
+    if [ "${OMP_CPU_REGRESSION:-0}" != 1 ] || all_passed; then exit 42; fi
+  fi
+  case "$SEND_OK" in 1) exit 0;; 2) exit 43;; *) exit 1;; esac
+fi
