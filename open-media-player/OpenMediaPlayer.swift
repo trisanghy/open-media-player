@@ -16356,41 +16356,55 @@ struct PlayerView: View {
         if window.backgroundColor != background{window.backgroundColor=background}
     }
     private var playerLayout: AnyView {
-        // Keep the native video host mounted for playback and PiP/TV.
+        // Capture geometry inputs once per body evaluation. GeometryReader may
+        // be evaluated repeatedly during AppKit's layout/animation transaction;
+        // don't re-read AppStorage or recalculate hidden transport metrics there.
+        let fullscreen=contentFullscreen
+        let localVisible=localVisualsVisible
+        let video=isVideo
+        let libraryVisible=browsing
+        let notch=notchActive
+        let topInset=notch ? notchTop:0
+        let showTransport=localVisible && !fullscreen
+        let baseHeight=fullscreen ? CGFloat(0):OMPMusicLayoutMetrics.transportBaseHeight(windowTransportHeightScale)
+        let buttonPreference=fullscreen ? 1.0:windowTransportButtonScale
+        let tvShortcut=fullscreen ? false:hasTVShortcut
         let canvas = AnyView(Group{
-          if localVisualsVisible || isVideo{
+          if localVisible || video{
            GeometryReader { viewport in
             let width=viewport.size.width
             // Only fullscreen video/IPTV opts into notch avoidance.
-            let safeTop=notchActive ? min(notchTop,viewport.size.height):0
+            let safeTop=notch ? min(topInset,viewport.size.height):0
             let height=max(0,viewport.size.height-safeTop)
-            let headerHeight:CGFloat=contentFullscreen ? 0:56
-            let controlScale=transportScale(CGSize(width:width,height:height),fullscreen:false)
-            let transportHeight:CGFloat=contentFullscreen ? 0:transportBaseHeight(false)*controlScale
+            let headerHeight:CGFloat=fullscreen ? 0:56
+            let rawScale=fullscreen ? CGFloat(1):OMPMusicLayoutMetrics.transportScale(
+                CGSize(width:width,height:height),fullscreen:false,buttonPreference:buttonPreference,baseHeight:baseHeight)
+            let controlScale=tvShortcut ? min(rawScale,max(0.1,width/826)):rawScale
+            let transportHeight:CGFloat=fullscreen ? 0:baseHeight*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
             VStack(spacing:0) {
                 Group{
-                    if localVisualsVisible && !contentFullscreen{header(compact:width<1000)}
+                    if showTransport{header(compact:width<1000)}
                     else{Color.clear.accessibilityHidden(true)}
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 HStack(spacing:0){
-                    if sidebar && !contentFullscreen {
-                        if localVisualsVisible{librarySidebar;Divider()}
+                    if sidebar && !fullscreen {
+                        if localVisible{librarySidebar;Divider()}
                         else{Color.clear.frame(width:0)}
                     }
                     GeometryReader{geometry in
                         let available=geometry.size.height
                         ZStack{
-                            if state.current != nil && (isVideo || (localVisualsVisible && !browsing)){
+                            if state.current != nil && (video || (localVisible && !libraryVisible)){
                                 // VLC remains mounted below the fading library.
                                 // Never animate its native drawable or window geometry.
                                 displayPanel
-                                    .transition(isVideo ? .identity:.opacity)
-                                    .transaction{tx in if isVideo{tx.animation=nil;tx.disablesAnimations=true}}
-                                    .allowsHitTesting(!browsing).accessibilityHidden(browsing)
+                                    .transition(video ? .identity:.opacity)
+                                    .transaction{tx in if video{tx.animation=nil;tx.disablesAnimations=true}}
+                                    .allowsHitTesting(!libraryVisible).accessibilityHidden(libraryVisible)
                                     .zIndex(0)
                             }
-                            if browsing && localVisualsVisible{
+                            if libraryVisible && localVisible{
                                 ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}
                                     .transition(.opacity)
                                     .zIndex(1)
@@ -16401,7 +16415,7 @@ struct PlayerView: View {
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicFullscreen{
                     Group{
-                        if localVisualsVisible && !contentFullscreen{adaptivePlaybackControls(width:width,scale:controlScale)}
+                        if showTransport{adaptivePlaybackControls(width:width,scale:controlScale)}
                         else{Color.clear.accessibilityHidden(true)}
                     }.frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()
                 }
@@ -16577,16 +16591,23 @@ struct PlayerView: View {
         default:break
         }
     }
+    // Keep the always-mounted window notification subscription separate from
+    // the visual layout. Retain the same notification order and handlers.
+    private var playerWindowObservers: some View {
+        Color.clear.frame(width:0,height:0)
+            .accessibilityHidden(true).allowsHitTesting(false)
+            .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
+            .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
+            .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
+            .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
+    }
     private var playerWindowLifecycle: AnyView {
         AnyView(playerLayout
-        .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
-        .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
-        .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
+        .background(alignment:.topLeading){playerWindowObservers}
         .frame(minWidth:820,minHeight:540)
         .background{dark.ignoresSafeArea()}.preferredColorScheme(themeScheme)
         // Suppress SwiftUI's own toolbar material while preserving native title and window buttons.
         .toolbarBackground(.hidden,for:.windowToolbar)
-        .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
             if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
