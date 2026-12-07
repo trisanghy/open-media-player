@@ -1900,8 +1900,9 @@ private enum OMPPlaybackSessionStore{
     private static let file=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         .appendingPathComponent("OpenMediaPlayer/PlaybackSession-v1.plist")
     private static let fallbackKey="media.lastSessionStorageFallback.v1"
-    // All reads, writes and clears share this FIFO. Periodic music checkpoints
-    // need not block SwiftUI; explicit saves wait for earlier writes to finish.
+    // All reads, writes and clears share this FIFO. Periodic and media-switch
+    // checkpoints need not block SwiftUI; explicit saves wait for earlier
+    // writes to finish. Normal termination drains the queue even with no item.
     private static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.session",qos:.utility)
     private static var lastWritten:Record?
     // The directory is shared by every checkpoint. Recreate it after a
@@ -1957,6 +1958,7 @@ private enum OMPPlaybackSessionStore{
             defaults.set(true,forKey:fallbackKey)
         }
     }
+    static func flush(){queue.sync{}}
     static func clear(){
         // A tombstone prevents an old legacy entry from being restored.
         queue.sync{
@@ -2102,6 +2104,7 @@ final class PlayerState: ObservableObject {
     }
     func prepareForTermination() {
         cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()
+        OMPPlaybackSessionStore.flush()
         automaticLyricPersistence.sync{}
         activityPersistence.sync{}
     }
@@ -2645,19 +2648,19 @@ final class PlayerState: ObservableObject {
     func saveSession(periodic:Bool=false){
         saveSession(periodic:periodic,sampledTime:nil)
     }
-    private func saveSession(periodic:Bool,sampledTime:Double?){
+    private func saveSession(periodic:Bool,sampledTime:Double?,asynchronousCheckpoint:Bool=false){
         guard !OMPLaunchFlags.ci,let item=current,item.kind != .photos,item.url.isFileURL else{return}
         if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
         guard let data=sessionEntryData else{return}
         let time=sampledTime ?? max(0,Double(player.time.intValue)/1000)
         let pos=item.kind == .photos ? 0:(pendingResume ?? pausedLocalSeek ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
-        OMPPlaybackSessionStore.save(data,position:pos,asynchronously:periodic && item.kind == .music)
+        OMPPlaybackSessionStore.save(data,position:pos,asynchronously:periodic || asynchronousCheckpoint)
     }
     func saveProgress(periodic:Bool=false) {
         saveProgress(periodic:periodic,sampledTime:nil)
     }
-    private func saveProgress(periodic:Bool,sampledTime:Double?) {
-        saveSession(periodic:periodic,sampledTime:sampledTime)
+    private func saveProgress(periodic:Bool,sampledTime:Double?,asynchronousCheckpoint:Bool=false) {
+        saveSession(periodic:periodic,sampledTime:sampledTime,asynchronousCheckpoint:asynchronousCheckpoint)
         guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
         var changed=false
         if LibraryTools.resumable(elapsed,duration){
@@ -4697,7 +4700,9 @@ final class PlayerState: ObservableObject {
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
         cancelSeekFade()
-        if !restartFromBeginning{saveProgress()}else{
+        // Capture the old session before changing the decoder, but do not
+        // wait on its atomic disk replacement inside the media input handler.
+        if !restartFromBeginning{saveProgress(periodic:false,sampledTime:nil,asynchronousCheckpoint:true)}else{
             resumePositions.removeValue(forKey:item.id)
             UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
         }
@@ -4785,7 +4790,14 @@ final class PlayerState: ObservableObject {
             }
         }
         if item.kind != .photos{
-            if !OMPLaunchFlags.ci,let data=try? JSONEncoder().encode(item),item.url.isFileURL{OMPPlaybackSessionStore.save(data,position:pendingResume ?? 0)}
+            if !OMPLaunchFlags.ci,item.url.isFileURL{
+                // The incoming checkpoint follows the outgoing one on the
+                // same serial queue. Reuse this entry encoding on later ticks.
+                if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
+                if let data=sessionEntryData{
+                    OMPPlaybackSessionStore.save(data,position:pendingResume ?? 0,asynchronously:true)
+                }
+            }
             noteHabit(item)
             // Compute the final history before assigning @Published arrays.
             // Preserve ordering, deduplication and the persistent 200-item cap.
@@ -10201,7 +10213,9 @@ struct PlayerView: View {
     private func finishLiveVideoSwipe(_ item:MediaEntry,direction:Int){
         let session=swipeSession
         guard !session.committedLiveVideo,let old=state.current,old.id==session.origin,old.id != item.id else{return}
-        let snapshot=videoDragSnapshot ?? captureOutgoingMedia(old)
+        // Accessibility Reduce Motion does not display an outgoing page.
+        // Avoid a native bitmap capture in that mode only.
+        let snapshot=reduceMotion ? nil:(videoDragSnapshot ?? captureOutgoingMedia(old))
         let token=UUID();session.token=token
         session.active=false;session.settling=false;session.committedLiveVideo=true
         session.suppressMomentum=true;session.target=nil
@@ -10209,7 +10223,7 @@ struct PlayerView: View {
         withTransaction(tx){
             swipePreview=nil
             swipePreviewDirection=direction
-            swipeOutgoingMedia=reduceMotion ? nil:snapshot
+            swipeOutgoingMedia=snapshot
             videoDragSnapshot=nil
             state.commitMediaSwipe(item,direction:direction)
             mediaViewport=OMPViewportTransform()
