@@ -15634,135 +15634,162 @@ struct PlayerView: View {
         debugText=state.debugReport()+"\nUI: section="+section+" browsing="+String(browsing)+" fullscreen="+String(videoFullscreen)+" swipe="+String(Double(swipeFraction))+" outgoing="+String(swipeHasOutgoing)+" sizing="+videoSizing+" viewport="+String(describing:mediaViewport)
         debugCopied=false
     }
-    @ViewBuilder private var settingsContent:some View{
+    // Each settings page has its own opaque type. Avoid materializing a single
+    // giant nested ConditionalContent metadata tree at sheet creation.
+    // The selected page alone is built; the native sheet, scroll and controls
+    // retain their original presentation and bindings.
+    private var settingsContent:some View{
+        settingsPageView.id(settingsPage)
+    }
+    private var settingsPageView:AnyView{
         switch settingsPage{
-        case "debug":
-            Text(I18n.text("Debug")).font(.title2.bold())
-            settingsToggle("Enable debug logging",value:$state.debugEnabled)
-            HStack{
-                Button(I18n.text("Refresh log")){refreshDebugText()}
-                Button(I18n.text("Copy debug log")){
-                    refreshDebugText()
-                    NSPasteboard.general.clearContents()
-                    debugCopied=NSPasteboard.general.setString(debugText,forType:.string)
-                }.buttonStyle(.borderedProminent)
-                if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
-            }.disabled(!state.debugEnabled)
-            OMPScrollView([.vertical,.horizontal]){
-                Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
-                .onAppear{refreshDebugText()}
-                .onChange(of:state.debugEnabled){_ in refreshDebugText()}
-        case "gestures":
-            OMPGestureGuide(accent:accent,trackpadEnabled:$trackpadGestures,horizontalEnabled:$horizontalMediaSwipe)
-        case "shortcuts":
-            OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi",onRecordingChanged:{settingsShortcutRecording=$0})
-        case "updates":
-            Text(I18n.text("Updates")).font(.title2.bold())
-            updateSettings
-        case "appearance":
-            Text(I18n.text("Appearance")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:8){
-                settingsControl("Theme"){
-                    Picker(I18n.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(I18n.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
-                }
-                Divider()
-                settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled)
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-            transportSizeSettings
-        case "playback":
-            Text(I18n.text("Playback")).font(.title2.bold())
-            LazyVStack(alignment:.leading,spacing:0){
-                settingsToggle("Show last media on startup",value:$state.reopenLastFile)
-                Divider()
-                settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
-                Divider()
-                settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile).disabled(!state.reopenLastFile)
-                Divider()
-                settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos)
-                Divider()
-                settingsToggle("Show quick playback controls",value:$state.quickControls)
-                Divider()
-                settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP)
-                if let pinned=state.startupVideo{
-                    Divider()
-                    HStack{
-                        VStack(alignment:.leading,spacing:4){
-                            Text(I18n.text("Play this video at startup"))
-                            Text(pinned.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        Button(I18n.text("Remove startup video")){state.setStartupVideo(nil)}
-                    }.padding(.vertical,8)
-                }
-            }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
-        case "slideshow":
-            Text(I18n.text("Slideshow")).font(.title2.bold())
-            LazyVStack(alignment:.leading,spacing:10){
-                slideshowStartupOptions
-                Divider()
-                settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
-                settingsToggle("Loop slideshow",value:$slideshowRepeat)
-                settingsToggle("Shuffle photos",value:$slideshowRandom)
-                settingsToggle("Pair portrait photos",value:$slideshowPairPortraits)
-                Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
-                    ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(I18n.text("{0} seconds",String(Int(s)))).tag(s)}
-                }
-                Divider()
-                slideshowEffectOptions
-                Divider()
-                slideshowAppearanceOptions
-            }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        case "subtitles":
-            Text(I18n.text("Subtitles")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:8){
-                settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
-                Divider()
-                settingsControl("Language"){
-                    Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
-                        ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
-                    }.labelsHidden().pickerStyle(.menu)
-                }
-                Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-            DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
-                VStack(alignment:.leading,spacing:8){
-                    settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
-                    settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
-                    settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
-                    Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder).padding(.top,8)
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        case "metadata":
-            Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:8){
-                settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
-                settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
-                Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                Divider()
-                settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
-                DisclosureGroup(I18n.text("Advanced providers")){
-                    settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
-                    Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-                    Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        default:
-            Text(I18n.text("General")).font(.title2.bold())
-            LazyVStack(alignment:.leading,spacing:8){
-                settingsControl("Interface language"){
-                    Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
-                }
-                Divider()
-                loginAndWindowOptions
-                Divider()
-                settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh)
-                settingsToggle("Avoid display notch",value:$avoidNotch)
-                settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations)
-                Divider()
-                settingsAction{Button(I18n.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
-            }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        case "debug":return AnyView(settingsDebugPage)
+        case "gestures":return AnyView(settingsGesturesPage)
+        case "shortcuts":return AnyView(settingsShortcutsPage)
+        case "updates":return AnyView(settingsUpdatesPage)
+        case "appearance":return AnyView(settingsAppearancePage)
+        case "playback":return AnyView(settingsPlaybackPage)
+        case "slideshow":return AnyView(settingsSlideshowPage)
+        case "subtitles":return AnyView(settingsSubtitlesPage)
+        case "metadata":return AnyView(settingsMetadataPage)
+        default:return AnyView(settingsGeneralPage)
         }
+    }
+    @ViewBuilder private var settingsDebugPage:some View{
+        Text(I18n.text("Debug")).font(.title2.bold())
+        settingsToggle("Enable debug logging",value:$state.debugEnabled)
+        HStack{
+            Button(I18n.text("Refresh log")){refreshDebugText()}
+            Button(I18n.text("Copy debug log")){
+                refreshDebugText()
+                NSPasteboard.general.clearContents()
+                debugCopied=NSPasteboard.general.setString(debugText,forType:.string)
+            }.buttonStyle(.borderedProminent)
+            if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
+        }.disabled(!state.debugEnabled)
+        OMPScrollView([.vertical,.horizontal]){
+            Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+            .onAppear{refreshDebugText()}
+            .onChange(of:state.debugEnabled){_ in refreshDebugText()}
+    }
+    @ViewBuilder private var settingsGesturesPage:some View{
+        OMPGestureGuide(accent:accent,trackpadEnabled:$trackpadGestures,horizontalEnabled:$horizontalMediaSwipe)
+    }
+    @ViewBuilder private var settingsShortcutsPage:some View{
+        OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi",onRecordingChanged:{settingsShortcutRecording=$0})
+    }
+    @ViewBuilder private var settingsUpdatesPage:some View{
+        Text(I18n.text("Updates")).font(.title2.bold())
+        updateSettings
+    }
+    @ViewBuilder private var settingsAppearancePage:some View{
+        Text(I18n.text("Appearance")).font(.title2.bold())
+        VStack(alignment:.leading,spacing:8){
+            settingsControl("Theme"){
+                Picker(I18n.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(I18n.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
+            }
+            Divider()
+            settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled)
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        transportSizeSettings
+    }
+    @ViewBuilder private var settingsPlaybackPage:some View{
+        Text(I18n.text("Playback")).font(.title2.bold())
+        LazyVStack(alignment:.leading,spacing:0){
+            settingsToggle("Show last media on startup",value:$state.reopenLastFile)
+            Divider()
+            settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
+            Divider()
+            settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile).disabled(!state.reopenLastFile)
+            Divider()
+            settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos)
+            Divider()
+            settingsToggle("Show quick playback controls",value:$state.quickControls)
+            Divider()
+            settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP)
+            if let pinned=state.startupVideo{
+                Divider()
+                HStack{
+                    VStack(alignment:.leading,spacing:4){
+                        Text(I18n.text("Play this video at startup"))
+                        Text(pinned.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button(I18n.text("Remove startup video")){state.setStartupVideo(nil)}
+                }.padding(.vertical,8)
+            }
+        }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
+    }
+    @ViewBuilder private var settingsSlideshowPage:some View{
+        Text(I18n.text("Slideshow")).font(.title2.bold())
+        LazyVStack(alignment:.leading,spacing:10){
+            slideshowStartupOptions
+            Divider()
+            settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
+            settingsToggle("Loop slideshow",value:$slideshowRepeat)
+            settingsToggle("Shuffle photos",value:$slideshowRandom)
+            settingsToggle("Pair portrait photos",value:$slideshowPairPortraits)
+            Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
+                ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(I18n.text("{0} seconds",String(Int(s)))).tag(s)}
+            }
+            Divider()
+            slideshowEffectOptions
+            Divider()
+            slideshowAppearanceOptions
+        }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    @ViewBuilder private var settingsSubtitlesPage:some View{
+        Text(I18n.text("Subtitles")).font(.title2.bold())
+        VStack(alignment:.leading,spacing:8){
+            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
+            Divider()
+            settingsControl("Language"){
+                Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
+                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
+                }.labelsHidden().pickerStyle(.menu)
+            }
+            Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
+            VStack(alignment:.leading,spacing:8){
+                settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
+                settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
+                settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
+                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+            }.textFieldStyle(.roundedBorder).padding(.top,8)
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    @ViewBuilder private var settingsMetadataPage:some View{
+        Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
+        VStack(alignment:.leading,spacing:8){
+            settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
+            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
+            Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Divider()
+            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+            DisclosureGroup(I18n.text("Advanced providers")){
+                settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+    }
+    @ViewBuilder private var settingsGeneralPage:some View{
+        Text(I18n.text("General")).font(.title2.bold())
+        LazyVStack(alignment:.leading,spacing:8){
+            settingsControl("Interface language"){
+                Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
+            }
+            Divider()
+            loginAndWindowOptions
+            Divider()
+            settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh)
+            settingsToggle("Avoid display notch",value:$avoidNotch)
+            settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations)
+            Divider()
+            settingsAction{Button(I18n.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @OMPState private var openManagedSources:Set<String>=[]
     @OMPState private var openManagedGroups:[String:Set<String>]=[:]
