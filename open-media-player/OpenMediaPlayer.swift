@@ -10561,6 +10561,58 @@ private struct OMPSettingsSheetHost<Sheet:View>:ViewModifier{
 private final class OMPSettingsPageSelection:ObservableObject{
     @Published var page="general"
 }
+// Settings navigation has no dependency on PlayerView or playback state.
+// Only the previously selected and newly selected rows need a new body.
+private struct OMPSettingsNavRow:View,Equatable{
+    let key:String
+    let title:String
+    let glyph:String
+    let selected:Bool
+    let accent:Color
+    let selection:OMPSettingsPageSelection
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.key==rhs.key && lhs.title==rhs.title && lhs.glyph==rhs.glyph &&
+        lhs.selected==rhs.selected && lhs.accent==rhs.accent && lhs.selection === rhs.selection
+    }
+    var body:some View{
+        Button{if selection.page != key{selection.page=key}}label:{
+            HStack(spacing:10){
+                Image(systemName:glyph).frame(width:20)
+                Text(title).lineLimit(1)
+                Spacer(minLength:0)
+            }.padding(.horizontal,10).frame(height:38)
+                .background(selected ? accent.opacity(0.19):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                .foregroundStyle(selected ? accent:Color.primary).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+private struct OMPSettingsSidebar:View{
+    @ObservedObject var selection:OMPSettingsPageSelection
+    let accent:Color
+    let language:String
+    private static let pages:[(String,String,String)]=[
+        ("general","General","slider.horizontal.3"),
+        ("appearance","Appearance","paintpalette"),
+        ("playback","Playback","play.circle"),
+        ("shortcuts","Keyboard shortcuts","keyboard"),
+        ("gestures","Gesture guide","hand.draw"),
+        ("slideshow","Slideshow","photo.on.rectangle.angled"),
+        ("metadata","Artwork & lyrics","music.note"),
+        ("subtitles","Subtitles","captions.bubble"),
+        ("updates","Updates","arrow.triangle.2.circlepath"),
+        ("debug","Debug","ladybug")
+    ]
+    var body:some View{
+        VStack(alignment:.leading,spacing:5){
+            ForEach(Self.pages.indices,id:\.self){index in
+                let page=Self.pages[index]
+                OMPSettingsNavRow(key:page.0,title:I18n.text(page.1),glyph:page.2,
+                                  selected:selection.page==page.0,accent:accent,selection:selection).equatable()
+            }
+        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            .environment(\.locale,Locale(identifier:language))
+    }
+}
 private struct OMPSettingsPageHost<Settings:View>:View{
     @ObservedObject var selection:OMPSettingsPageSelection
     @ViewBuilder var settings:()->Settings
@@ -15496,17 +15548,6 @@ struct PlayerView: View {
         OMPUpdateSettings(updater:updater,accent:accent,installed:installed,beforeUpdate:{state.saveProgress()})
     }
     @OMPState private var advancedProviders=false
-    private func settingsNav(_ key:String,_ title:String,_ glyph:String)->some View{
-        Button{settingsPage=key}label:{
-            HStack(spacing:10){
-                Image(systemName:glyph).frame(width:20)
-                Text(I18n.text(title)).lineLimit(1)
-                Spacer(minLength:0)
-            }.padding(.horizontal,10).frame(height:38)
-                .background(settingsPage==key ? accent.opacity(0.19):Color.clear,in:RoundedRectangle(cornerRadius:8))
-                .foregroundStyle(settingsPage==key ? accent:Color.primary).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
     private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
         HStack(alignment:.center,spacing:14){
             VStack(alignment:.leading,spacing:4){
@@ -15782,20 +15823,7 @@ struct PlayerView: View {
             Divider()
             HStack(spacing:0){
                 OMPScrollView{
-                    OMPSettingsPageHost(selection:settingsPageSelection){
-                        VStack(alignment:.leading,spacing:5){
-                    settingsNav("general","General","slider.horizontal.3")
-                    settingsNav("appearance","Appearance","paintpalette")
-                    settingsNav("playback","Playback","play.circle")
-                    settingsNav("shortcuts",I18n.text("Keyboard shortcuts"),"keyboard")
-                    settingsNav("gestures","Gesture guide","hand.draw")
-                    settingsNav("slideshow","Slideshow","photo.on.rectangle.angled")
-                    settingsNav("metadata","Artwork & lyrics","music.note")
-                    settingsNav("subtitles","Subtitles","captions.bubble")
-                    settingsNav("updates","Updates","arrow.triangle.2.circlepath")
-                    settingsNav("debug","Debug","ladybug")
-                        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-                    }
+                    OMPSettingsSidebar(selection:settingsPageSelection,accent:accent,language:uiLanguage)
                 }.frame(width:206).background(panel.opacity(0.55))
                 Divider()
                 OMPScrollView{
@@ -15803,7 +15831,9 @@ struct PlayerView: View {
                     // Only the navigation selection and page contents observe
                     // page changes. Offscreen controls mount as needed.
                     OMPSettingsPageHost(selection:settingsPageSelection){
-                        LazyVStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
+                        // The selected page is already conditional and owns its lazy rows.
+                        // A second lazy container for a single page adds layout negotiation.
+                        VStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
                             .padding(26).frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }
