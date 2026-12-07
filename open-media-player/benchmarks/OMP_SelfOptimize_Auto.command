@@ -36,7 +36,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
   printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  export OMP_GIT_LAUNCH_LOCKED=1
+  export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
 mkdir -p "$STATE_DIR" || exit 1

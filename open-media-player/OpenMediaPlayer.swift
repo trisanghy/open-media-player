@@ -6566,10 +6566,14 @@ private final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
               let touch=event.touches(matching:.ended,in:nil).first(where:{$0.type == .direct}) else{state = .failed;return}
         latest=touch.location(in:host)
         let dx=latest.x-origin.x,dy=(latest.y-origin.y)*(host.isFlipped ? -1:1)
-        guard abs(dy)>=64,abs(dy)>abs(dx)*1.5 else{state = .failed;return}
-        // Direct screen: finger up enters, finger down exits.
+        guard let enter=Self.direction(dx:dx,dy:dy) else{state = .failed;return}
         state = .recognized
-        onSwipe?(dy>0)
+        onSwipe?(enter)
+    }
+    // The normalized audit exercises this same classifier, not fabricated touch hardware.
+    static func direction(dx:CGFloat,dy:CGFloat)->Bool?{
+        guard abs(dy)>=64,abs(dy)>abs(dx)*1.5 else{return nil}
+        return dy>0
     }
     override func touchesCancelled(with event:NSEvent){state = .failed}
     override func reset(){super.reset();origin=nil;latest = .zero}
@@ -6581,6 +6585,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
     var fullscreenRegion:((CGSize,CGPoint)->Bool)?=nil
     var fullscreenSwipe:((Bool)->Void)?=nil
     final class ProbeView:NSView{
+        weak var gestureCoordinator:Coordinator?
         var windowChanged:(()->Void)?
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();windowChanged?()}
     }
@@ -6619,9 +6624,19 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             host.addGestureRecognizer(recognizer);directSwipe=recognizer
         }
         func verticalScroll(_ event:NSEvent,p:NSPoint,size:CGSize,anchor:CGPoint)->Bool{
-            guard fullscreenSwipe != nil,event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
-            if !event.momentumPhase.isEmpty{return suppressVerticalMomentum}
-            let phase=event.phase
+            guard event.type == .scrollWheel else{return false}
+            return verticalScroll(phase:event.phase,momentum:event.momentumPhase,precise:event.hasPreciseScrollingDeltas,
+                                  inverted:event.isDirectionInvertedFromDevice,dx:event.scrollingDeltaX,dy:event.scrollingDeltaY,p:p){
+                _=self.handle?(event,size,anchor)
+            }
+        }
+        // The real event adapter and normalized benchmark share the complete
+        // direction lock, threshold, cancellation and momentum state machine.
+        func verticalScroll(phase:NSEvent.Phase,momentum:NSEvent.Phase=[],precise:Bool=true,
+                            inverted:Bool,dx:CGFloat=0,dy:CGFloat=0,p:NSPoint,
+                            finishHorizontal:()->Void={ })->Bool{
+            guard fullscreenSwipe != nil,precise else{return false}
+            if !momentum.isEmpty{return suppressVerticalMomentum}
             if phase.contains(.mayBegin){
                 verticalAxis=0;verticalX=0;verticalY=0;verticalActive=false;suppressVerticalMomentum=false
                 return false
@@ -6636,7 +6651,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
                 verticalActive=false;suppressVerticalMomentum=consumed
                 if consumed{
                     // Balance the existing horizontal recognizer's initial phase.
-                    _=handle?(event,size,anchor)
+                    finishHorizontal()
                     if !phase.contains(.cancelled),abs(verticalY)>=64,abs(verticalY)>abs(verticalX)*1.5,regionAllows(p){
                         // Natural and traditional scrolling map to the same physical finger direction.
                         fullscreenSwipe?(verticalY>0)
@@ -6645,13 +6660,19 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
                 return consumed
             }
             guard phase.contains(.began) || phase.contains(.changed),verticalAxis != -1 else{return false}
-            let sign:CGFloat=event.isDirectionInvertedFromDevice ? 1:-1
-            verticalX+=event.scrollingDeltaX*sign;verticalY+=event.scrollingDeltaY*sign
+            let sign:CGFloat=inverted ? 1:-1
+            verticalX+=dx*sign;verticalY+=dy*sign
             if verticalAxis==0{
                 if abs(verticalY)>=12,abs(verticalY)>abs(verticalX)*1.5{verticalAxis=1}
                 else if abs(verticalX)>=12,abs(verticalX)>=abs(verticalY){verticalAxis = -1}
             }
             return verticalAxis==1
+        }
+        // Test the direct-touch classifier and the mounted region policy. No
+        // NSEvent/NSTouch is posted; hardware delivery remains a manual check.
+        func normalizedDirectSwipe(dx:CGFloat,dy:CGFloat,p:NSPoint)->Bool{
+            guard regionAllows(p),let enter=OMPDirectFullscreenSwipe.direction(dx:dx,dy:dy) else{return false}
+            fullscreenSwipe?(enter);return true
         }
         func detach(){
             if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
@@ -6664,6 +6685,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         let view=ProbeView(frame:.zero),c=context.coordinator
         c.view=view;c.enabled=enabled;c.handle=handle;c.fullscreenFallback=fullscreenFallback
         c.fullscreenRegion=fullscreenRegion;c.fullscreenSwipe=fullscreenSwipe
+        view.gestureCoordinator=c
         view.windowChanged={[weak c] in c?.attachDirect()}
         c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
             guard let c,c.enabled,let view=c.view,let window=view.window,
@@ -15944,6 +15966,74 @@ struct PlayerView: View {
             OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
                 .filter{$0.kind==kind && $0.url.isFileURL && state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}
         }
+        // Keep the original 82 actions intact; append 20 scored gesture
+        // actions. Find the actual mounted production probe, not a mock view.
+        func fullscreenProbe(_ view:NSView)->OMPViewportGestureProbe.ProbeView?{
+            if let probe=view as? OMPViewportGestureProbe.ProbeView,
+               probe.gestureCoordinator?.fullscreenSwipe != nil,
+               !probe.isHiddenOrHasHiddenAncestor,probe.bounds.width>1,probe.bounds.height>1{return probe}
+            for child in view.subviews{if let found=fullscreenProbe(child){return found}}
+            return nil
+        }
+        func gestureLabels(_ name:String)->[String]{
+            ["trackpad","touch"].flatMap{device in ["enter","exit"].map{name+"_"+device+"_fullscreen_"+$0}}
+        }
+        func sameFrame(_ a:NSRect,_ b:NSRect)->Bool{
+            abs(a.minX-b.minX)<2 && abs(a.minY-b.minY)<2 && abs(a.width-b.width)<2 && abs(a.height-b.height)<2
+        }
+        func fullscreenGestureSuite(_ kind:MediaKind,name:String) async{
+            let labels=gestureLabels(name)
+            let exclusions=kind == .music ? ["trackpad","touch"].flatMap{device in ["enter","exit"].map{"music_"+device+"_lyrics_block_"+$0}}:[]
+            guard trackpadGestures else{for label in labels+exclusions{skip(label,"gesture_disabled")};return}
+            let previousLyrics=showLyrics
+            if kind == .music{showLyrics=true}
+            defer{if kind == .music{showLyrics=previousLyrics}}
+            resetMediaViewport()
+            if anyFullscreen{_ = exitFullscreenWithEscape()}
+            try? await Task.sleep(nanoseconds:550_000_000)
+            let originalFrame=window.frame
+            let originalID=state.current?.id
+            func perform(_ label:String,device:String,enter:Bool,blocked:Bool) async{
+                guard let root=window.contentView,let probe=fullscreenProbe(root),let coordinator=probe.gestureCoordinator else{
+                    skip(label,"mounted_gesture_probe_missing");return
+                }
+                let p=CGPoint(x:probe.bounds.minX+probe.bounds.width*(blocked ? 0.88:0.24),y:probe.bounds.midY)
+                let before=anyFullscreen
+                guard before != enter else{skip(label,"fullscreen_precondition");return}
+                let region=coordinator.regionAllows(p)
+                // A blocked lyric test must actually start in an excluded
+                // region; a positive test must start in the eligible canvas.
+                var consumed=false
+                await measure(label,kind:device=="trackpad" ? "normalized_trackpad_fullscreen":"normalized_direct_touch_fullscreen",seconds:1.5,action:{
+                    if device=="trackpad"{
+                        // Cover both natural and traditional scroll settings.
+                        let natural=enter
+                        let delta:CGFloat=(enter ? 1:-1)*(natural ? 1:-1)*36
+                        _=coordinator.verticalScroll(phase:.began,inverted:natural,dy:delta,p:p)
+                        _=coordinator.verticalScroll(phase:.changed,inverted:natural,dy:delta,p:p)
+                        consumed=coordinator.verticalScroll(phase:.ended,inverted:natural,p:p)
+                        // Momentum must not trigger another fullscreen action.
+                        _=coordinator.verticalScroll(phase:[],momentum:.changed,inverted:natural,dy:delta,p:p)
+                    }else{
+                        consumed=coordinator.normalizedDirectSwipe(dx:0,dy:enter ? 90:-90,p:p)
+                    }
+                },check:{
+                    guard state.current?.id==originalID else{return false}
+                    if blocked{return !region && !consumed && anyFullscreen==before}
+                    guard region,consumed,anyFullscreen==enter else{return false}
+                    if enter{return window.screen.map{sameFrame(window.frame,$0.frame)} ?? false}
+                    return sameFrame(window.frame,originalFrame)
+                })
+            }
+            for device in ["trackpad","touch"]{
+                for enter in [true,false]{
+                    let suffix=enter ? "enter":"exit"
+                    if kind == .music{await perform("music_"+device+"_lyrics_block_"+suffix,device:device,enter:enter,blocked:true)}
+                    await perform(name+"_"+device+"_fullscreen_"+suffix,device:device,enter:enter,blocked:false)
+                }
+                if anyFullscreen{_ = exitFullscreenWithEscape();_ = await wait({!anyFullscreen},limit:3)}
+            }
+        }
         state.shuffle=false;state.repeatMode = .off
         if state.player.isPlaying{state.toggle()}
         query=""
@@ -16094,7 +16184,17 @@ struct PlayerView: View {
                 if anyFullscreen{await measure(name+"_fullscreen_exit",seconds:1.5,action:{_ = exitFullscreenWithEscape()},check:{!anyFullscreen})}
             }
             if anyFullscreen{_ = exitFullscreenWithEscape();_ = await wait({!anyFullscreen},limit:3)}
+            await fullscreenGestureSuite(kind,name:name)
         }
+        // IPTV is deliberately a separate UI test, not a CPU/media audit.
+        // Use an already-enabled, consented source; no URLs enter the report.
+        if focused(),let stream=state.enabledStreamSources.flatMap({$0.entries}).first(where:{state.isVisibleInLibrary($0)}){
+            state.select(stream,context:[stream]);revealExternalMedia()
+            if await wait({state.current?.id==stream.id && !browsing && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:15){
+                await fullscreenGestureSuite(.streams,name:"iptv")
+            }else{for label in gestureLabels("iptv"){skip(label,"stream_not_ready")}}
+            state.stop()
+        }else{for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}}
         let valid = !interrupted && !externalInput && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
             for row in rows where row["status"] as? String == "PASS"{
@@ -16109,10 +16209,10 @@ struct PlayerView: View {
         let carried=rows.filter{($0["status"] as? String)=="PASS_CACHED"}.count
         let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
         let failed=rows.count-passed-carried-skipped
-        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && rows.count>=82,
+        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && rows.count==102,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
-                "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad"]
+                "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]
     }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}

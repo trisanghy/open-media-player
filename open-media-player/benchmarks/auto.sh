@@ -36,6 +36,8 @@ if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
   OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; }
 fi
 export OMP_SIGN_IDENTITY
+# Both launch modes use the same verified single-tab cleanup in the runner.
+export OMP_CHROME_SINGLE_TAB=1
 
 case "${1:-}" in
   ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop) ;;

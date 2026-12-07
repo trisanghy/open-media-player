@@ -7,6 +7,7 @@ export OMP_CODEX_MODE=1
 export OMP_CPU_REGRESSION=0
 export OMP_FULL_DIAGNOSTICS=0
 export OMP_UI_RETEST_ALL=1
+export OMP_CHROME_SINGLE_TAB=1
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 REPO=https://github.com/trisanghy/open-media-player.git
 REF=refs/heads/experiment/open-media-player-self-optimize
