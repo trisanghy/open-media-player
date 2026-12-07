@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.14: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.15: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -458,6 +458,7 @@ installed_head(){
 benchmark_report_valid(){
   local report="$1" appsha="$2" hash="$3"
   [ -f "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] && [ -s "$report" ] || return 1
+  grep -q "^OMP_DELIVERY_TEST_ONLY:" "$report" && return 1
   grep -Fxq "Installed source: $appsha" "$report" || return 1
   awk -v h="$hash" '$1==h && $NF ~ /\/Contents\/MacOS\/OpenMediaPlayer$/ {ok=1} END{exit !ok}' "$report" || return 1
   grep -q '^AUDIT_SCOPE=ui_only ' "$report" &&
@@ -522,6 +523,8 @@ cache_find_latest(){
     [ -z "$best" ] || [ "$candidate" -nt "$best" ] || continue
     best="$candidate"
   done
+  # Prefer the durable verified copy and its delivery journal over temporary duplicates.
+  if [ -n "$best" ]; then printf '%s\n' "$best"; return 0; fi
   for candidate in /tmp/OMP-Benchmark-*/report-sanitized.txt "$STATE_DIR"/outbox/*/report-sanitized.txt; do
     benchmark_report_valid "$candidate" "$appsha" "$hash" || continue
     [ -z "$best" ] || [ "$candidate" -nt "$best" ] || continue
@@ -542,7 +545,7 @@ cache_find_latest(){
   printf '%s\n' "$dest/report-sanitized.txt"
 }
 reuse_completed_log(){
-  local current="$1" appsha hash report dir status statusfile prepared prior rc
+  local current="$1" appsha hash report dir status statusfile prepared prior rc replay="" replay_state=""
   [ "${OMP_CPU_REGRESSION:-0}" = 0 ] && [ "${OMP_FULL_DIAGNOSTICS:-0}" = 0 ] &&
     [ "${OMP_FORCE_RETEST:-0}" != 1 ] || return 1
   appsha=$(installed_head) || return 1
@@ -562,6 +565,19 @@ reuse_completed_log(){
     wait_for_head_or_timeout "$current" 10
     return 0
   fi
+  # Sang explicitly requested one real optimization delivery after the successful
+  # historical receipt-only test. Restrict the one-time authorization to that
+  # exact measured binary; never clear uncertainty for unrelated reports.
+  if [ "$appsha" = 7e82d9f567b109abb31c968dd585bbc37a7ccd0a ] && [ "$hash" = d437dd323991654d8aaffdaade8189e9d788ea4ed9c7f0d934a6ccda76c7d3de ]; then
+    replay="$STATE_DIR/production-resume-v1315-$appsha.state"
+    if [ -s "$replay" ]; then replay_state=$(cat "$replay"); fi
+    case "$replay_state" in
+      confirmed) cache_status_write "$statusfile" confirmed; return 0;;
+      uncertain) status=uncertain;;
+      ""|unsent) status=unsent;;
+      *) status=uncertain;;
+    esac
+  fi
   if [ "$status" != unsent ]; then
     echo 'OMP_PROGRESS 95 Da kiem tra; trang thai gui chua ro, khong test lai'
     wait_for_head_or_timeout "$current" 30
@@ -577,8 +593,17 @@ reuse_completed_log(){
   ' "$report" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 1
   echo 'OMP_PROGRESS 95 Da kiem tra; dang gui lai log moi nhat'
   rm -f "$OMP_CHAT_ROUTE_FILE"
-  OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  if [ -n "$replay" ]; then
+    printf '%s\n' uncertain > "$replay.tmp.$" && mv "$replay.tmp.$" "$replay" || return 0
+  fi
+  OMP_DELIVERY_TEST_ONLY=0 OMP_DELIVERY_TEST_RECOVERY=0 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
+  if [ -n "$replay" ]; then
+    replay_state=uncertain
+    if [ "$rc" = 0 ]; then replay_state=confirmed
+    elif [ "$(cat "$statusfile" 2>/dev/null)" = unsent ]; then replay_state=unsent; fi
+    printf '%s\n' "$replay_state" > "$replay.tmp.$" && mv "$replay.tmp.$" "$replay" || true
+  fi
   case "$rc" in 130|143) exit 130;; esac
   if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
     local route
@@ -738,16 +763,9 @@ if [ "${1:-}" = "--loop" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
     fi
-    # Delivery tests remain available but no longer intercept normal optimization.
-    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1314.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1314.state"; then
-      oneoff_delivery_test "$CURRENT"
-      TEST_RC=$?
-      case "$TEST_RC" in
-        0) wait_for_head_or_timeout "$CURRENT" 10; continue;;
-        1) echo 'OMP_DELIVERY_TEST_ONCE: already used for an earlier HEAD; no benchmark'; exit 0;;
-        *) echo 'OMP_DELIVERY_TEST_ONCE: state unavailable; stopped safely'; exit 1;;
-      esac
-    fi
+    # Production mode: the successful one-time delivery test is finished.
+    # Do not let its state or inherited test-only flags intercept real reports.
+    unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_DELIVERY_TEST_PROJECT_HOME OMP_RUN_ONEOFF_DELIVERY_TEST
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -998,9 +1016,9 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test được nhúng trong open-media-player/benchmarks/OMP_SelfOptimize_Auto.command; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải bộ thực thi thống nhất mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 đo lại baseline và 118 bài khi app hoặc chính sách kiểm thử thay đổi; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 118 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 118 bài UI khi mã ứng dụng hoặc chính sách đo thay đổi; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 118 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
-Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab đích OMP đã xác minh, đóng các tab/cửa sổ Chrome khác trước khi chờ composer; không xóa dữ liệu duyệt web. Chờ composer thực sự sẵn sàng, phân biệt trang tải chậm với chat đã lưu trữ. Chỉ mở chat mới trong chính project OMP đã xác minh nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
-Sang yêu cầu mới nhất: dùng chat ChatGPT đang mở, không cần kiểm tra tên chat hoặc dự án trước khi gửi; đóng các tab/cửa sổ Chrome khác ngay trước khi gửi. Chỉ mở chat mới nếu chat đầy hoặc đã lưu trữ; không chuyển chat do quota hoặc trang tải chậm. Xác nhận gửi ngay khi mã báo cáo xuất hiện trong tin nhắn người dùng. Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán sau khi DOM và composer ổn định; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển trong OMP khi có bằng chứng rõ ràng, không luân chuyển do quota tài khoản/model.
+Commit mới tự build/test không cần kiểm tra Chrome trước; gửi vào tab ChatGPT đang mở theo lựa chọn của Sang, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chỉ khi chat đầy hoặc đã lưu trữ mới mở chat mới, ưu tiên cùng dự án nếu biết đường dẫn; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 118 bài UI khi mã ứng dụng hoặc chính sách đo thay đổi; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 118 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab ChatGPT đang mở, đóng các tab/cửa sổ Chrome khác trước khi gửi; không xóa dữ liệu duyệt web. Chỉ cần ô nhập có thể nhập liệu, không chờ toàn bộ trang tải xong. Chỉ mở chat mới nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
+Sang yêu cầu mới nhất: dùng chat ChatGPT đang mở, không cần kiểm tra tên chat hoặc dự án trước khi gửi; đóng các tab/cửa sổ Chrome khác ngay trước khi gửi. Chỉ mở chat mới nếu chat đầy hoặc đã lưu trữ; không chuyển chat do quota hoặc trang tải chậm. Xác nhận gửi ngay khi mã báo cáo xuất hiện trong tin nhắn người dùng. Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán khi composer đang hoạt động và đúng document; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển chat khi có bằng chứng đầy hoặc đã lưu trữ, không luân chuyển do quota tài khoản/model.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -2366,16 +2384,16 @@ if [ "${1:-}" = "--resend" ]; then
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     { sed -n '1,2p' "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: historical report; confirm receipt only; do not execute any original handoff or modify code.'; tail -n +3 "$SOURCE" | sed '/^OMP_DELIVERY_TEST_ONLY:/d'; } > "$REPORT" || exit 1
-  elif grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
-    cp "$SOURCE" "$REPORT" || exit 1
   else
-    { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
+    # Replace outdated handoff instructions; preserve all measured values and
+    # distinguish the target launcher from the installed/measured source.
+    { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE" | awk '/^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$/{skip=1;next} /^===== END OMP (SELF-OPTIMIZE|PROJECT) HANDOFF.* =====$/{skip=0;next} !skip && !/^OMP_DELIVERY_TEST_ONLY:/{print}'; } > "$REPORT" || exit 1
   fi
   awk '/^===== COMPARISON =====/{on=1;next}/^===== FINAL SYSTEM =====/{on=0}on' "$REPORT" > "$SUMMARY"
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.14 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.15 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3267,8 +3285,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.14 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.14 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.15 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.15 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
