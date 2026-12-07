@@ -1,5 +1,6 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v10 — interruptible HEAD backoff, fixed two-line display, full disk log.
+# OMP persistent Git bootstrap v11 — one-click generation handoff, fixed two-line display, full disk log.
+# OMP_ONECLICK_CONTROLLER_PROTOCOL=1
 set -u
 umask 077
 REPO='https://github.com/trisanghy/open-media-player.git'
@@ -122,8 +123,17 @@ head_sha(){
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   printf '%s\n' "$sha"
 }
-WORK=$(mktemp -d /tmp/OMP-AutoGit-XXXXXX) || exit 1
-trap 'rm -rf "$WORK"' EXIT
+GENERATION="${OMP_ONECLICK_GENERATION_SHA:-}"
+OWN_WORK=1
+if [ -n "$GENERATION" ]; then
+  [[ "$GENERATION" =~ ^[0-9a-f]{40}$ ]] || exit 1
+  WORK="${OMP_ONECLICK_SESSION:-}"
+  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
+  OWN_WORK=0
+else
+  WORK=$(mktemp -d /tmp/OMP-AutoGit-XXXXXX) || exit 1
+fi
+trap 'if [ "$OWN_WORK" = 1 ]; then rm -rf "$WORK"; fi' EXIT
 trap 'exit 130' INT TERM
 export OMP_SUPERVISOR_DIR="$WORK"
 export OMP_BOOTSTRAP_ERROR_LOG="$STATE_DIR/launcher-errors.log"
@@ -143,6 +153,7 @@ fetch_runner(){
   for attempt in 1 2 3; do
     echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
     SHA=$(head_sha) || { record_boot_error 'HEAD_LOOKUP_FAILED'; return 1; }
+    if [ -n "$GENERATION" ] && [ "$SHA" != "$GENERATION" ]; then return 46; fi
     echo "Dang tai bai test GitHub: $SHA"
     rm -f "$RUNNER.tmp"
     if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$RUNNER_PATH" -o "$RUNNER.tmp"; then
@@ -158,6 +169,7 @@ fetch_runner(){
       echo "Da xac minh cu phap runner; commit: $SHA"
       return 0
     fi
+    if [ -n "$GENERATION" ]; then return 46; fi
     echo 'HEAD vua doi, tai lai runner...'
   done
   return 1
@@ -181,8 +193,9 @@ while :; do
     fi
     RC=$?; FIRST=0
   else
-    RC=1
+    RC=$?
   fi
+  if [ -n "$GENERATION" ] && { [ "$RC" = 44 ] || [ "$RC" = 46 ]; }; then exit 46; fi
   [ "$CONTINUOUS" = 1 ] || exit "$RC"
   case "$RC" in
     130|143) exit 130;;
@@ -196,7 +209,9 @@ while :; do
   while [ "$SECONDS" -lt "$deadline" ]; do
     next=$(head_sha 2>/dev/null) || next=""
     if [ -n "$next" ] && [ "$next" != "${SHA:-}" ]; then
-      echo "HEAD moi trong backoff: $next"; break
+      echo "HEAD moi trong backoff: $next"
+      [ -z "$GENERATION" ] || exit 46
+      break
     fi
     /bin/sleep 2
   done

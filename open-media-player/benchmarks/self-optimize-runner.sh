@@ -14,7 +14,7 @@ REF=refs/heads/experiment/open-media-player-self-optimize
 export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 # OMP_REMOTE_RUNNER_PROTOCOL=1
 # OMP_MEMORY_GUARD_REVISION=1
-# OMP_HOT_RELOAD_REVISION=2
+# OMP_HOT_RELOAD_REVISION=3
 # The fixed local launcher supplies the machine-specific signing identity.
 bounded(){
   local seconds="$1"; shift
@@ -181,6 +181,31 @@ wait_for_head_or_timeout(){
 }
 # Optional foreground loop: only builds the explicitly authorized experiment branch.
 # Never extracts or executes arbitrary shell commands from a chat page.
+# Adopt the existing V10 supervisor session at a safe controller boundary.
+# The old auto.sh parent still owns the flock; do not acquire a second lock.
+if [ "${1:-}" = "--loop" ] && [ -z "${OMP_ONECLICK_GENERATION_SHA:-}" ] && [ -n "${OMP_SUPERVISOR_DIR:-}" ]; then
+  case "$OMP_SUPERVISOR_DIR" in
+    /tmp/OMP-AutoGit-*)
+      if [ -d "$OMP_SUPERVISOR_DIR" ] && [ -O "$OMP_SUPERVISOR_DIR" ] && [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+        bridge="$OMP_SUPERVISOR_DIR/oneclick-adopt.command"
+        if [ "$(latest_head)" = "$OMP_RUNNER_SHA" ] &&
+           /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$OMP_RUNNER_SHA/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$bridge.tmp.$" &&
+           /bin/bash -n "$bridge.tmp.$" &&
+           grep -Fxq '# OMP_ONECLICK_WORKER_PROTOCOL=1' "$bridge.tmp.$" &&
+           grep -Fq "$REF" "$bridge.tmp.$" &&
+           [ "$(latest_head)" = "$OMP_RUNNER_SHA" ]; then
+          mv "$bridge.tmp.$" "$bridge" || exit 46
+          echo 'OMP_PROGRESS 0 Dang chuyen launcher sang V11 (giu nguyen khoa va phien)'
+          export OMP_ONECLICK_ADOPT_EXISTING=1
+          export OMP_ONECLICK_WORKER=0
+          exec /bin/bash "$bridge" "$@"
+        fi
+        rm -f "$bridge.tmp.$"
+        echo 'V11 adoption unavailable; refresh controller safely.'
+        exit 46
+      fi;;
+  esac
+fi
 if [ "${1:-}" = "--loop" ]; then
   FORCE_FIRST=0; REUSE_FIRST=1
   case "${2:-}" in "") ;; --force-build) FORCE_FIRST=1; REUSE_FIRST=0;; --reuse-first) REUSE_FIRST=1;; *) echo "Unknown loop option"; exit 2;; esac

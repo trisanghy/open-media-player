@@ -1,31 +1,96 @@
 #!/bin/bash
-# OMP one-click launcher V10. All behavior lives in Git-managed auto.sh.
+# OMP one-click launcher V11
+# OMP_ONECLICK_WORKER_PROTOCOL=1
+# Fixed supervisor; the active launcher, controller and runner are fetched per SHA.
 set -u
 umask 077
-if [ "$(uname -s)" != Darwin ]; then echo 'Launcher dành cho macOS.' >&2; exit 1; fi
+[ "$(uname -s)" = Darwin ] || { echo 'Launcher dành cho macOS.' >&2; exit 1; }
 REPO='https://github.com/trisanghy/open-media-player.git'
 REF='refs/heads/experiment/open-media-player-self-optimize'
-PATH_IN_REPO='open-media-player/benchmarks/auto.sh'
-WORK=$(mktemp -d /tmp/OMP-SelfOptimize-Bootstrap-XXXXXX) || exit 1
-trap 'rm -rf "$WORK"' EXIT
-trap 'exit 130' INT TERM
+ROOT='open-media-player/benchmarks'
+STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
 head_sha(){
-  local sha
-  sha=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$sha"
+  local s
+  s=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
+  [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$s"
 }
-echo 'OMP Self-Optimize | One-click launcher V10'
+fetch_script(){
+  local sha="$1" path="$2" dest="$3" marker="$4"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
+  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
+    rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
+  fi
+  mv -f "$dest.tmp.$$" "$dest"
+}
+# The worker is the actual, freshly downloaded .command. No recursion.
+if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
+  SHA="${OMP_ONECLICK_GENERATION_SHA:-}"
+  WORK="${OMP_ONECLICK_SESSION:-}"
+  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
+  NOW=$(head_sha) || exit 45
+  [ "$NOW" = "$SHA" ] || exit 46
+  AUTO="$WORK/oneclick-auto-$SHA.sh"
+  fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
+  NOW=$(head_sha) || exit 45
+  [ "$NOW" = "$SHA" ] || exit 46
+  echo "Active launcher SHA: $SHA (V11 worker protocol 1)"
+  export OMP_GIT_LAUNCH_LOCKED=1
+  exec /bin/bash "$AUTO" "$@"
+fi
+mkdir -p "$STATE_DIR" || exit 1
+# Acquire once. During V10 migration the existing parent already owns this lock.
+ADOPT=0
+if [ "${OMP_ONECLICK_ADOPT_EXISTING:-0}" = 1 ]; then
+  WORK="${OMP_SUPERVISOR_DIR:-}"
+  case "$WORK" in /tmp/OMP-AutoGit-*) ;; *) echo 'Không xác minh được phiên V10.' >&2; exit 130;; esac
+  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 130
+  ADOPT=1
+elif [ "${OMP_ONECLICK_LOCKED:-0}" != 1 ]; then
+  export OMP_ONECLICK_LOCKED=1
+  exec /usr/bin/perl -MFcntl=:flock -e '
+    my $path=shift;open my $lock,">>",$path or die "Cannot open lock: $!\n";
+    flock($lock,LOCK_EX|LOCK_NB) or die "OMP auto test already running; do not start a second copy.\n";
+    my $s=system {"/bin/bash"} "/bin/bash", @ARGV;
+    exit($s==-1?1:($s&127?128+($s&127):$s>>8));
+  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
+else
+  WORK=$(mktemp -d /tmp/OMP-OneClick-XXXXXX) || exit 1
+fi
+unset OMP_ONECLICK_ADOPT_EXISTING OMP_GIT_LAUNCH_LOCKED
+export OMP_ONECLICK_SESSION="$WORK"
+export OMP_ONECLICK_SUPERVISOR=1
+cleanup(){ [ "$ADOPT" = 1 ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
+CONTINUOUS=0
+[ "${1:-}" != --loop ] || CONTINUOUS=1
+LAST_SHA=""
+FIRST=1
 while :; do
-  SHA=$(head_sha) || { echo 'Không lấy được HEAD, tự thử lại.'; sleep 2; continue; }
-  echo "Đang tải controller tại ${SHA:0:12}"
-  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$PATH_IN_REPO" -o "$WORK/auto.sh.tmp"; then sleep 2; continue; fi
-  if ! /bin/bash -n "$WORK/auto.sh.tmp" || ! grep -Fq "REF='$REF'" "$WORK/auto.sh.tmp" || ! grep -Fq 'OMP persistent Git bootstrap' "$WORK/auto.sh.tmp"; then echo 'Controller không hợp lệ.' >&2; sleep 2; continue; fi
+  SHA=$(head_sha) || { echo 'Không lấy được HEAD; tự thử lại.'; sleep 2; continue; }
+  LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
+  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1'; then sleep 2; continue; fi
   NOW=$(head_sha) || { sleep 2; continue; }
   [ "$NOW" = "$SHA" ] || continue
-  mv "$WORK/auto.sh.tmp" "$WORK/auto.sh" || exit 1
-  break
+  echo "OMP reload launcher + controller + runner: $SHA"
+  if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
+  OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
+  RC=$?
+  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh"
+  LAST_SHA="$SHA"; FIRST=0
+  case "$RC" in
+    130|143) exit 130;;
+    44|46) echo 'HEAD mới; nạp lại cả launcher ngay.'; continue;;
+  esac
+  [ "$CONTINUOUS" = 1 ] || exit "$RC"
+  # Keep listening during retries; do not blindly sleep for a full minute.
+  deadline=$((SECONDS+10))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    NOW=$(head_sha) || NOW=""
+    [ -z "$NOW" ] || [ "$NOW" = "$LAST_SHA" ] || break
+    sleep 2
+  done
 done
-if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
-/bin/bash "$WORK/auto.sh" "$@"
-exit $?
