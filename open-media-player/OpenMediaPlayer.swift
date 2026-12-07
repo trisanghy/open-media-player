@@ -7285,9 +7285,15 @@ struct NativeVideo: NSViewRepresentable {
         let host=container.host
         // Set the target output before restoreHost, which already synchronizes
         // the surface. Avoid two sync passes for an attached main drawable.
-        host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput
-        if !state.videoHostAway{container.restoreHost()}
-        else{host.syncVideoSurface()}
+        // Avoid redundant property writes and native attachment work on unrelated
+        // library/settings invalidations. Keep sizing and reconnect checks below.
+        if host.sizingMode != sizingMode{host.sizingMode=sizingMode}
+        if host.sizingPlayer !== state.player{host.sizingPlayer=state.player}
+        if host.nativeOutput != !state.useFrameOutput{host.nativeOutput = !state.useFrameOutput}
+        if !state.videoHostAway{
+            if host.superview !== container || host.frame != container.bounds{container.restoreHost()}
+            else{host.syncVideoSurface()}
+        }else{host.syncVideoSurface()}
         host.applySizingIfNeeded()
         if !state.videoHostAway{host.setViewportTransform(viewport)}
         let coordinator=context.coordinator
@@ -10678,10 +10684,10 @@ private final class OMPSettingsPresentation:ObservableObject{
 // A tiny sibling owns presentation observation instead of wrapping the
 // complete player content in the observing modifier. Keep the native sheet,
 // dismissal semantics and environment unchanged.
-private struct OMPSettingsSheetAnchor<Sheet:View>:View{
+private struct OMPSettingsSheetAnchor:View{
     @ObservedObject var presentation:OMPSettingsPresentation
     let onOpen:()->Void
-    @ViewBuilder var sheet:(Binding<Bool>)->Sheet
+    let sheet:(Binding<Bool>)->AnyView
     var body:some View{
         Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
@@ -10693,10 +10699,10 @@ private struct OMPSettingsSheetAnchor<Sheet:View>:View{
             }
     }
 }
-private struct OMPSettingsSheetHost<Sheet:View>:ViewModifier{
+private struct OMPSettingsSheetHost:ViewModifier{
     let presentation:OMPSettingsPresentation
     let onOpen:()->Void
-    @ViewBuilder var sheet:(Binding<Bool>)->Sheet
+    let sheet:(Binding<Bool>)->AnyView
     func body(content:Content)->some View{
         content.background(alignment:.topLeading){
             OMPSettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
@@ -15680,10 +15686,12 @@ struct PlayerView: View {
         }.padding(.vertical,8)
     }
     private func settingsControl<Control:View>(_ title:String,@ViewBuilder control:()->Control)->some View{
+        // The row shell has one concrete type across all picker/slider variants.
+        // Keep controls and bindings live; avoid deep generic row types in page layout.
         HStack(alignment:.center,spacing:12){
             Text(I18n.text(title)).font(.system(size:13,weight:.medium)).fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:8)
-            control().frame(maxWidth:205,alignment:.trailing)
+            AnyView(control().frame(maxWidth:205,alignment:.trailing))
         }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
     }
     private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double> = 0.7...2.0)->some View{
@@ -15715,7 +15723,7 @@ struct PlayerView: View {
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     private func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
-        HStack{Spacer(minLength:0);control()}.frame(maxWidth:.infinity,alignment:.trailing)
+        HStack{Spacer(minLength:0);AnyView(control())}.frame(maxWidth:.infinity,alignment:.trailing)
     }
     @OMPState private var debugText=""
     @OMPState private var debugCopied=false
@@ -17488,9 +17496,11 @@ struct PlayerView: View {
         }
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
-            metadataSheet
+            // Bound the generic sheet graph at the presentation boundary.
+            // This leaves the native sheet and all live bindings intact.
+            AnyView(metadataSheet
                 .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
-                .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
+                .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme))
         })
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet.ompDismissibleSheet($showSubtitles)
