@@ -397,7 +397,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -1566,14 +1566,14 @@ audit_missing(){
 audit_phase(){
   local name="$1" mode="$2" play="$3" view="$4" chunks="$5"
   local P="$DIR/system-$name" goal start_rss end_rss first_clock last_clock delta=- before_recovery after_recovery
-  local j chunk valid=1 reason=none status avg p95 peak n
+  local j chunk valid=1 reason=none status avg p95 peak n first_uptime last_uptime wall_delta
   goal=$(audit_goal "$name")
   mkdir -p "$P"
   if [ "$IPC_FAILED" != 0 ]; then audit_missing "$name" SKIP IPC_UNAVAILABLE; return 1; fi
   sleep 3
   if ! audit_ready "$mode" "$play" "$view"; then audit_missing "$name" INVALID STATE_NOT_READY; return 1; fi
   cp "$DIR/response.json" "$P/before.json"
-  first_clock=$(json elapsed); before_recovery=$(json recoveryCount)
+  first_clock=$(json elapsed); before_recovery=$(json recoveryCount); first_uptime=$(json spectrumSampleUptime)
   start_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
   log "===== SYSTEM PHASE $name (scored, no profiler) ====="
   cat "$P/before.json" >> "$REPORT"; echo >> "$REPORT"
@@ -1596,18 +1596,22 @@ audit_phase(){
   end_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
   if [ "$valid" = 1 ]; then
     cp "$DIR/response.json" "$P/after.json"
-    last_clock=$(json elapsed); after_recovery=$(json recoveryCount)
+    last_clock=$(json elapsed); after_recovery=$(json recoveryCount); last_uptime=$(json spectrumSampleUptime)
+    wall_delta=$(awk -v a="$first_uptime" -v b="$last_uptime" 'BEGIN{if(a~/^[0-9.]+$/&&b~/^[0-9.]+$/&&b>a)printf "%.3f",b-a;else print "-"}')
     delta=$(awk -v a="$first_clock" -v b="$last_clock" 'BEGIN{if(a~/^[0-9.]+$/&&b~/^[0-9.]+$/)printf "%.3f",b-a;else print "-"}')
     if [ "$mode" != idle ]; then
       # Elapsed is the app-reported clock; a wrap/end or unavailable live clock is not verified progress.
       if [ "$play" = true ]; then
-        if ! awk -v d="$delta" 'BEGIN{exit !(d~/^[0-9.]+$/ && d>=2)}'; then valid=0; reason=PLAYBACK_CLOCK_UNVERIFIED; fi
+        if ! awk -v d="$delta" -v t="$wall_delta" 'BEGIN{exit !(d~/^[0-9.]+$/ && t~/^[0-9.]+$/ && t>=8 && d>=t*0.5 && d<=t*1.5)}'; then valid=0; reason=PLAYBACK_CLOCK_UNVERIFIED; fi
       else
         if ! awk -v d="$delta" 'BEGIN{exit !(d~/^-?[0-9.]+$/ && d>=-1.5 && d<=1.5)}'; then valid=0; reason=PAUSED_CLOCK_CHANGED; fi
       fi
-      if [ "$before_recovery" != "$after_recovery" ]; then valid=0; reason=RECOVERY_CHANGED; fi
+      if ! [[ "$before_recovery" =~ ^[0-9]+$ ]] || [ "$before_recovery" != "$after_recovery" ]; then valid=0; reason=RECOVERY_UNVERIFIED_OR_CHANGED; fi
     fi
     cat "$P/after.json" >> "$REPORT"; echo >> "$REPORT"
+    log "SYSTEM_CLOCK phase=$name app_elapsed_delta_s=$delta uptime_delta_s=$wall_delta (not native audio/video presentation proof)"
+    # Derive counter deltas without transmitting file paths or media identities.
+    /usr/bin/perl -MJSON::PP -e 'use strict;use warnings;sub rd{local $/;open my $f,"<",$_[0] or die $!;decode_json(<$f>)}my($a,$b)=map{rd($_)}@ARGV;for my $k(qw(renderedFrameCount spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted castDiscoveryPollCount recoveryCount)){if(defined $a->{$k}&&defined $b->{$k}&&$a->{$k}=~/^\d+$/&&$b->{$k}=~/^\d+$/){print "$k delta=".($b->{$k}-$a->{$k})."\n"}}' "$P/before.json" "$P/after.json" >> "$REPORT" 2>&1
   fi
   sort -n "$P/cpu.txt" > "$P/cpu-sorted.txt"
   read -r avg p95 peak n < <(awk '{a[NR]=$1;s+=$1}END{if(NR){p=int(NR*.95+.999);printf "%.3f %.3f %.3f %d\n",s/NR,a[p],a[NR],NR}else print "- - - 0"}' "$P/cpu-sorted.txt")
@@ -1616,6 +1620,13 @@ audit_phase(){
     if awk -v a="$avg" -v g="$goal" 'BEGIN{exit !(a~/^[0-9.]+$/ && a<=g)}'; then status=PASS; else status=PENDING; reason=CPU_GOAL; fi
   elif [ "$reason" = none ]; then reason=INCOMPLETE_METRICS; fi
   audit_row "$name" "$status" "${goal:--}" "$avg" "$p95" "$peak" "$n" "${start_rss:--}" "${end_rss:--}" "$delta" "$reason"
+  # Derive per-process peak resident/footprint-like top MEM, threads and idle wakeups.
+  # top MEM is reported as its own metric, not conflated with ps RSS or vmmap footprint.
+  awk -v pid="$PID" '
+    function memkb(v,u){gsub(/[^0-9.KMGT]/,"",v);u=substr(v,length(v));return u=="K"?v+0:u=="M"?v*1024:u=="G"?v*1048576:u=="T"?v*1073741824:-1}
+    $1=="PID"{delete col;for(i=1;i<=NF;i++)col[$i]=i;next}
+    $1==pid && ("MEM" in col){v=memkb($(col["MEM"]));if(v>=0){if(!nm||v>peak)peak=v;nm++}if("#TH" in col){v=$(col["#TH"])+0;if(v>th)th=v;nt++}if("IDLEW" in col){v=$(col["IDLEW"])+0;w+=v;if(v>wp)wp=v;nw++}}
+    END{printf "SYSTEM_TOP_METRICS mem_peak_kib=%s thread_peak=%s idlew_avg=%s idlew_peak=%s (top samples incl warmup)\n",nm?sprintf("%.0f",peak):"-",nt?th:"-",nw?sprintf("%.2f",w/nw):"-",nw?wp:"-"}' "$P"/top-*.txt >> "$REPORT" 2>&1
   # Diagnostic probes after scoring. Do not use these samples to alter the result.
   check_superseded
   if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
@@ -1627,7 +1638,13 @@ audit_phase(){
       else log "SYSTEM_PROFILE unavailable phase=$name"; fi
     fi
     bounded 12 /usr/bin/vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1 || true
-    grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -12 >> "$REPORT"
+    if [ -s "$P/vmmap.txt" ]; then
+      grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -12 >> "$REPORT"
+    else log "SYSTEM_VMMAP unavailable phase=$name"; fi
+    # nettop process aggregation only: never upload endpoints, URLs, or raw socket rows.
+    if bounded 8 /usr/bin/nettop -P -n -d -L 2 -s 1 -p "$PID" -J bytes_in,bytes_out > "$P/net.txt" 2>&1; then
+      awk -F, '/bytes_in.*bytes_out/{print;next} $1~/^[[:space:]]*OpenMediaPlayer([.][0-9]+)?[[:space:]]*$/ {print}' "$P/net.txt" | head -5 >> "$REPORT"
+    else log "SYSTEM_NETWORK unavailable phase=$name"; fi
     if [ "$POWER" = 1 ]; then
       if bounded 10 sudo -n /usr/bin/powermetrics --samplers tasks,cpu_power,gpu_power -i 1000 -n 2 > "$P/power.txt" 2>&1; then
         grep -Ei 'OpenMediaPlayer|WindowServer|coreaudiod|VTDecoder|CPU Power|GPU Power|Combined Power|GPU.*residency|wakeups' "$P/power.txt" | head -35 >> "$REPORT"
@@ -1692,6 +1709,11 @@ else
   log 'SYSTEM_AUDIT SKIP: disabled or IPC unavailable; comprehensive PASS not possible'
 fi
 log '===== SYSTEM AUDIT V2.1 SUMMARY ====='
+{ /usr/bin/vm_stat; /usr/bin/pmset -g batt; /usr/bin/pmset -g therm; /usr/sbin/sysctl -n vm.loadavg; } >> "$REPORT" 2>&1
+if [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
+  log 'SYSTEM_DISK_IO (system aggregate, unscored)'
+  bounded 5 /usr/sbin/iostat -d -w 1 -c 2 >> "$REPORT" 2>&1 || log 'SYSTEM_DISK_IO unavailable'
+fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
 awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
 printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
