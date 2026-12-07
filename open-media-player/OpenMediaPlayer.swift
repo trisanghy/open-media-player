@@ -987,10 +987,17 @@ private struct OMPMediaThumbnail:View,Equatable {
         // subscribers directly, then admit only as many other waiters as
         // the actual free slots permit, preferring foreground cells.
         var ready:[SlotWaiter]=[]
+        // Multiple cells may subscribe to the same media ID. Resolve its
+        // readiness only once per synchronous release pass, including misses.
+        var readiness:[String:Bool]=[:]
         slotWaiters.removeAll{waiter in
-            if pending[waiter.id] != nil || completedResult(waiter.id) != nil{
-                ready.append(waiter);return true
+            let resolved:Bool
+            if let known=readiness[waiter.id]{resolved=known}
+            else{
+                resolved=pending[waiter.id] != nil || completedResult(waiter.id) != nil
+                readiness[waiter.id]=resolved
             }
+            if resolved{ready.append(waiter);return true}
             return false
         }
         let free=max(0,4-activeLoads)
@@ -1728,10 +1735,15 @@ private final class OMPPhotoWindowSnapshot{
             window.contentView?.needsDisplay=true
         }
     }
-    // Keep native style mutation in fillScreen, after the caller has
-    // published the compact fullscreen presentation. The former separate
-    // prepare step could force layout of the outgoing library/transport tree
-    // before the actual fullscreen layout. Measure the complete style cost.
+    // .109 measurements showed that changing style after publishing the
+    // fullscreen state forced a more expensive synchronous hosting layout.
+    // Restore the .108 ordering while retaining guarded state writes.
+    func prepareBorderlessStyle(){
+        guard let window,window.styleMask != [.resizable] else{return}
+        var phaseStart=ProcessInfo.processInfo.systemUptime
+        window.styleMask=[.resizable]
+        markPhase("style", &phaseStart)
+    }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
@@ -11830,6 +11842,7 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         if showVideoSizing{showVideoSizing=false}
         if showTransportCC{showTransportCC=false}
         if showTransportOptions{showTransportOptions=false}
@@ -13191,6 +13204,7 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         if showSleepTimer{showSleepTimer=false}
         if showCastPicker{showCastPicker=false}
         if showTransportOptions{showTransportOptions=false}
@@ -13327,6 +13341,7 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? preferredWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         if !expandedPlayer{expandedPlayer=true}
         photoFullscreen=true
         if photoControlsVisible{photoControlsVisible=false}
@@ -15679,6 +15694,9 @@ struct PlayerView: View {
         // Management rows bypass the visible-library cache. Capture the
         // key here, not later when GeometryReader executes its closure.
         let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
+        let grid=gridView
+        let scrollKey=libraryScrollKey
+        let emptyTitle=I18n.viewTranslations(uiLanguage).text("No media found")
         // Capture live selection and language once per roster update. Lazy cells
         // consume the same immutable values; action closures still use live state.
         let strings=I18n.viewTranslations(uiLanguage)
@@ -15695,13 +15713,13 @@ struct PlayerView: View {
             let columns=max(1,Int((available+gap)/(158*style.density)))
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
-            let gridRows=gridView ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
+            let gridRows=grid ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if gridView{
+                    if grid{
                         LazyVStack(spacing:gap){
                             ForEach(gridRows){row in
                                 HStack(spacing:gap){
@@ -15710,14 +15728,14 @@ struct PlayerView: View {
                             }
                         }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
                     }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
-                    if rows.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
+                    if rows.isEmpty{Text(emptyTitle).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0)
-                        .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
+                        .background(OMPLibraryScrollMemory(key:scrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
                 .onChange(of:keyboardItemID){id in
                     guard let id else{return}
                     let target:String
-                    if gridView,let index=rows.firstIndex(where:{$0.id==id}){
+                    if grid,let index=rows.firstIndex(where:{$0.id==id}){
                         target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
                     }else{target=id}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
@@ -15997,8 +16015,9 @@ struct PlayerView: View {
     }
     @OMPState private var advancedProviders=false
     private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
-        HStack(alignment:.center,spacing:14){
-            OMPSettingsToggleLabel(title:I18n.text(title),detail:detail.isEmpty ? "":I18n.text(detail)).equatable()
+        let strings=I18n.viewTranslations(uiLanguage)
+        return HStack(alignment:.center,spacing:14){
+            OMPSettingsToggleLabel(title:strings.text(title),detail:detail.isEmpty ? "":strings.text(detail)).equatable()
             Spacer(minLength:8)
             Toggle("",isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }.padding(.vertical,8)
