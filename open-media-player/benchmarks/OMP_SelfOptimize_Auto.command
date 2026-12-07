@@ -471,18 +471,18 @@ if [ "${1:-}" = "--loop" ] && [ -z "${OMP_ONECLICK_GENERATION_SHA:-}" ] && [ -n 
       if [ -d "$OMP_SUPERVISOR_DIR" ] && [ -O "$OMP_SUPERVISOR_DIR" ] && [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
         bridge="$OMP_SUPERVISOR_DIR/oneclick-adopt.command"
         if [ "$(latest_head)" = "$OMP_RUNNER_SHA" ] &&
-           /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$OMP_RUNNER_SHA/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$bridge.tmp.$" &&
-           /bin/bash -n "$bridge.tmp.$" &&
-           grep -Fxq '# OMP_ONECLICK_WORKER_PROTOCOL=1' "$bridge.tmp.$" &&
-           grep -Fq "$REF" "$bridge.tmp.$" &&
+           /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$OMP_RUNNER_SHA/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$bridge.tmp.$$" &&
+           /bin/bash -n "$bridge.tmp.$$" &&
+           grep -Fxq '# OMP_ONECLICK_WORKER_PROTOCOL=1' "$bridge.tmp.$$" &&
+           grep -Fq "$REF" "$bridge.tmp.$$" &&
            [ "$(latest_head)" = "$OMP_RUNNER_SHA" ]; then
-          mv "$bridge.tmp.$" "$bridge" || exit 46
+          mv "$bridge.tmp.$$" "$bridge" || exit 46
           echo 'OMP_PROGRESS 0 Dang chuyen launcher sang V11 (giu nguyen khoa va phien)'
           export OMP_ONECLICK_ADOPT_EXISTING=1
           export OMP_ONECLICK_WORKER=0
           exec /bin/bash "$bridge" "$@"
         fi
-        rm -f "$bridge.tmp.$"
+        rm -f "$bridge.tmp.$$"
         echo 'V11 adoption unavailable; refresh controller safely.'
         exit 46
       fi;;
@@ -576,8 +576,8 @@ if [ "${1:-}" = "--loop" ]; then
     fi
     ROUND=$((ROUND + 1))
     DISPLAY_ROUND=$((DISPLAY_ROUND + 1))
-    printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$" &&
-      mv "$ROUTE_DIR/round-count.tmp.$" "$ROUTE_DIR/round-count"
+    printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$$" &&
+      mv "$ROUTE_DIR/round-count.tmp.$$" "$ROUTE_DIR/round-count"
     printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
     rm -f "$OMP_CHAT_ROUTE_FILE"
     echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND: $CURRENT ====="
@@ -707,7 +707,7 @@ check_superseded(){
   fi
   touch "$DIR/finished"
   log 'SUPERSEDED: old benchmark stopped; no stale report submission (an already submitted report cannot be recalled)'
-  retained="$STATE_DIR/outbox/superseded-$(date +%Y%m%d-%H%M%S)-$"
+  retained="$STATE_DIR/outbox/superseded-$(date +%Y%m%d-%H%M%S)-$$"
   if mkdir -p "$retained"; then
     { cat "$REPORT"; echo '===== SUPERSEDED SUMMARY (INVALID) ====='; cat "$SUMMARY"; } |
       sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' > "$retained/report-sanitized.txt"
@@ -833,7 +833,7 @@ project_url_valid(){
 }
 save_private_route(){
   local dest="$1" value="$2"
-  printf '%s\n' "$value" > "$dest.tmp.$" && mv "$dest.tmp.$" "$dest"
+  printf '%s\n' "$value" > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
 }
 # Select an existing exact tab; in dedicated single-tab mode reuse a tab
 # instead of allocating one on every retry. Route checks still gate sending.
@@ -1502,7 +1502,7 @@ send_report_once(){
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
-  marker="OMP-SELFOPT3-$(date +%s)-$"
+  marker="OMP-SELFOPT3-$(date +%s)-$$"
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
@@ -2235,7 +2235,7 @@ elif [ "$IPC_FAILED" = 0 ]; then
       N=$(json uiSamples)
       if awk -v h="$H" -v p="$P" -v m="$M" -v g="$G" -v n="$N" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";exit !(h~r && p~r && m~r && g~r && n~r && n>=200 && h<=8.33 && p<=16.67 && m<=50 && g<=1)}'; then UI_PASS=1; fi
       if [ "$UI_PASS" = 1 ]; then
-        printf '%s\n' "$INSTALLED_SHA" > "$UI_BASELINE_CACHE.tmp.$" && mv "$UI_BASELINE_CACHE.tmp.$" "$UI_BASELINE_CACHE"
+        printf '%s\n' "$INSTALLED_SHA" > "$UI_BASELINE_CACHE.tmp.$$" && mv "$UI_BASELINE_CACHE.tmp.$$" "$UI_BASELINE_CACHE"
       fi
       printf 'UI %s handler_p95=%sms main_gap_p95=%sms max=%sms gap_over33=%s%% n=%s\n' "$( [ "$UI_PASS" = 1 ] && echo PASS || echo PENDING )" "$H" "$P" "$M" "$G" "$N" | tee -a "$SUMMARY"
     else
@@ -2620,7 +2620,7 @@ fetch_script(){
   local sha="$1" path="$2" dest="$3" marker="$4"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$" || ! /bin/bash "$dest.tmp.$" --verify-unified; then
+  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$" || ! /bin/bash "$dest.tmp.$$" --verify-unified; then
     rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
   fi
   mv -f "$dest.tmp.$$" "$dest"
@@ -2634,9 +2634,9 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   [ "$NOW" = "$SHA" ] || exit 46
   AUTO="$WORK/oneclick-auto-$SHA.sh"
   EMBED="$WORK/embedded-runner-$SHA.sh"
-  omp_emit_controller > "$AUTO.tmp.$" && omp_emit_runner > "$EMBED.tmp.$" || exit 45
-  /bin/bash -n "$AUTO.tmp.$" && /bin/bash -n "$EMBED.tmp.$" || exit 45
-  mv -f "$AUTO.tmp.$" "$AUTO" && mv -f "$EMBED.tmp.$" "$EMBED" || exit 45
+  omp_emit_controller > "$AUTO.tmp.$$" && omp_emit_runner > "$EMBED.tmp.$$" || exit 45
+  /bin/bash -n "$AUTO.tmp.$$" && /bin/bash -n "$EMBED.tmp.$$" || exit 45
+  mv -f "$AUTO.tmp.$$" "$AUTO" && mv -f "$EMBED.tmp.$$" "$EMBED" || exit 45
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
