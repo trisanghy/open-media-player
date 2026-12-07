@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.3: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.4: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -832,11 +832,39 @@ PROJECT_CHAT_FILE="$STATE_DIR/omp-project-chat-url"
 # Persist the rotation across controller reloads, retries and app restarts.
 # This journal is private local state, not a report or a submit confirmation.
 ROTATION_FILE="$STATE_DIR/omp-rotation-pending"
+ROTATION_POLICY_FILE="$STATE_DIR/omp-rotation-v134-ready"
 project_composer_url_ok(){
   local u="${1%%\#*}" project="$2"
   u="${u%%\?*}"; u="${u%/}"
   project_url_valid "$project" || return 1
   [ "$u" = "$project" ]
+}
+# The earlier working launcher created a genuinely new Chrome tab.
+# Never navigate the archived document in place. Keep its draft untouched.
+rotation_open_fresh_tab(){
+  local actual="$1" result
+  project_url_valid "$ROTATED_PROJECT" || return 1
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] && [ "$(chrome_url)" = "$actual" ] || return 1
+  result=$(bounded 12 /usr/bin/osascript - "$actual" "$CHROME_TAB" "$ROTATED_PROJECT" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
+    if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    tell front window
+      set newTab to make new tab at end of tabs with properties {URL:(item 3 of argv)}
+      set active tab index to (count of tabs)
+      return (id of newTab) as text
+    end tell
+  end tell
+end run
+APPLE
+  ) || return 1
+  [[ "$result" =~ ^[0-9]+$ ]] && [ "$result" != "$CHROME_TAB" ] || return 1
+  CHROME_TAB="$result"; CHROME_URL="$ROTATED_PROJECT"; CHROME_DOC_TOKEN=""
+  awk -v tab="$CHROME_TAB" 'NR==2{$0=tab} {print}' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$$" &&
+    mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+  echo 'OMP_ROTATION_FRESH_TAB: new browser tab created in verified project' | tee -a "$DIR/chrome-error.txt"
 }
 rotation_retry_once(){
   local actual state now until remaining
@@ -857,7 +885,8 @@ rotation_retry_once(){
   fi
   CHROME_URL="$actual"
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
-  case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
+  case "$state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
+  if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = DRAFT_EXISTS ]; then return 1; fi
   until=$(sed -n 's/^recovery-v133-after=//p' "$ROTATION_FILE" | tail -1)
   if ! [[ "$until" =~ ^[0-9]+$ ]]; then
     until=$(($(date +%s)+120))
@@ -874,13 +903,19 @@ rotation_retry_once(){
     if [ "$remaining" -gt 5 ]; then sleep 5; else sleep "$remaining"; fi
   done
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
-  case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
-  if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = READY ]; then return 0; fi
+  case "$state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
+  if project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
+    case "$state" in DRAFT_EXISTS) return 1;; READY) return 0;; esac
+  fi
   verify_delivery_head || return 1
   { sed '/^recovery-v133-after=/d' "$ROTATION_FILE"; printf '%s\n' recovery-v133-attempt; } > "$ROTATION_FILE.tmp.$$" &&
     mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   echo 'OMP_PROGRESS 95 Dang tai lai trang chat moi OMP'
   echo "OMP_ROTATION_RECOVERY attempt=$((attempts+1))/3" | tee -a "$DIR/chrome-error.txt"
+  if ! project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
+    rotation_open_fresh_tab "$actual"
+    return $?
+  fi
   bounded 8 /usr/bin/osascript - "$actual" "$CHROME_TAB" "$ROTATED_PROJECT" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -920,7 +955,8 @@ rotation_wait(){
             token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=""
             if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
               CHROME_DOC_TOKEN="$token"
-              echo 'OMP_ROTATION_COMPOSER_READY' >> "$DIR/chrome-error.txt"
+              echo 'OMP_ROTATION_COMPOSER_READY' | tee -a "$DIR/chrome-error.txt"
+              touch "$ROTATION_POLICY_FILE"
               return 0
             fi;;
         esac
@@ -928,8 +964,8 @@ rotation_wait(){
         CHROME_URL="$actual"
         state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
         case "$state" in
-          QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;;
-          CHAT_ARCHIVED|THREAD_FULL|CONVERSATION_LOAD_TEMPORARY) break;;
+          QUOTA_OR_RATE_LIMIT|BUSY) return 1;;
+          CHAT_ARCHIVED|THREAD_FULL|CONVERSATION_LOAD_TEMPORARY|DRAFT_EXISTS|READY) break;;
         esac
       else
         echo 'OMP_ROTATION_PENDING: waiting for verified project URL' >> "$DIR/chrome-error.txt"
@@ -1126,6 +1162,17 @@ ensure_project_chat(){
     fi
     ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$pendingFrom"
     echo 'CHROME_REUSE_NEW_COMPOSER' | tee -a "$DIR/chrome-error.txt"
+    # Upgrade a pre-V13.4 pending navigation once; a reopened/unarchived old
+    # composer is still the old conversation, not a successful rotation.
+    if ! project_composer_url_ok "$CHROME_URL" "$project" &&
+       ! grep -Fxq 'fresh-v134-requested' "$pending"; then
+      local old_state
+      old_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || old_state=LOADING
+      case "$old_state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
+      { sed '/^recovery-v133-/d' "$pending"; printf '%s\n' fresh-v134-requested; } > "$pending.tmp.$$" &&
+        mv "$pending.tmp.$$" "$pending" || return 1
+      rotation_open_fresh_tab "$CHROME_URL" || return 1
+    fi
     rotation_wait
     return $?
   fi
@@ -1133,12 +1180,30 @@ ensure_project_chat(){
     if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
        project_chat_scope_ok "$CHROME_URL" "$project" && same_chat_route "$CHROME_URL" "$chat"; then
       echo 'CHROME_REUSE_STARTUP_TAB' >> "$DIR/chrome-error.txt"
+      # User requested a new conversation even if the old one was unarchived.
+      # Only once for this upgrade; normal future runs retain confirmed routes.
+      if [ ! -e "$ROTATION_POLICY_FILE" ]; then
+        local old_state
+        old_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || old_state=LOADING
+        case "$old_state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
+        new_chat
+        return $?
+      fi
       return 0
     fi
     if chrome_open_exact "$chat" "$project"; then
       for i in $(seq 1 90); do
         check_superseded
-        if chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project" && same_chat_route "$CHROME_URL" "$chat"; then return 0; fi
+        if chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project" && same_chat_route "$CHROME_URL" "$chat"; then
+          if [ ! -e "$ROTATION_POLICY_FILE" ]; then
+            local old_state
+            old_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || old_state=LOADING
+            case "$old_state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
+            new_chat
+            return $?
+          fi
+          return 0
+        fi
         sleep 1
       done
     fi
@@ -1276,7 +1341,11 @@ prepare_chrome(){
     project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
   fi
   [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
-  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+  # Do not close the old tab while rotating: it may contain an unsent draft.
+  # Normal single-tab cleanup resumes on a later confirmed conversation.
+  if [ "$ROTATED_CHAT" = 0 ]; then
+    chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+  fi
   AUTO_SEND=1
 }
 # Inspect only visible UI controls / notices, not conversation prose.
@@ -1432,45 +1501,19 @@ return '\''HIGH_UNVERIFIED'\'';
   return 1
 }
 new_chat(){
-  local before="$CHROME_URL" result destination
-  # Both thread-full and archived recovery stay inside the verified OMP
-  # project, including remembered unscoped conversation URLs.
+  local before="$CHROME_URL" destination
   destination=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
   if ! project_url_valid "$destination" || ! project_chat_scope_ok "$before" "$destination"; then
-    echo 'CHAT_SCOPE_NOT_VERIFIED: no new chat opened.' >> "$DIR/chrome-error.txt"
+    echo 'CHAT_SCOPE_NOT_VERIFIED: no new chat opened.' | tee -a "$DIR/chrome-error.txt"
     return 1
   fi
   verify_delivery_head || return 1
-  # Prune stale tabs while the old conversation is still positively bound.
-  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
-  ROTATED_PROJECT=""
-  case "$destination" in */project) ROTATED_PROJECT="$destination";; esac
-  # Write before navigation; even an AppleScript timeout may have changed the tab.
-  [ ! -s "$ROTATION_FILE" ] || { echo 'OMP_ROTATION_PENDING: already requested; no second navigation' >> "$DIR/chrome-error.txt"; return 1; }
-  printf '%s\n' "$destination" "$CHROME_TAB" "$before" > "$ROTATION_FILE.tmp.$$" &&
+  [ ! -s "$ROTATION_FILE" ] || { echo 'OMP_ROTATION_PENDING: already requested; no second navigation' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  printf '%s\n' "$destination" "$CHROME_TAB" "$before" fresh-v134-requested > "$ROTATION_FILE.tmp.$$" &&
     mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
-  bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" "$destination" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
-on run argv
-  tell application "Google Chrome"
-    if ((URL of active tab of front window) as text) is not (item 1 of argv) then return "CHANGED"
-    if ((id of active tab of front window) as text) is not (item 2 of argv) then return "CHANGED"
-    set t to active tab of front window
-    set tabID to (id of t) as text
-    set URL of t to (item 3 of argv)
-    return tabID
-  end tell
-end run
-APPLE
-  [ "$?" -eq 0 ] || return 1
-  result=$(cat "$DIR/new-chat-tab.txt") || return 1
-  [[ "$result" =~ ^[0-9]+$ ]] || return 1
-  [ "$result" = "$CHROME_TAB" ] || return 1
-  CHROME_TAB="$result"
-  ROTATED_CHAT=1
-  ROTATED_FROM="$before"
-  CHROME_URL="$destination"
+  ROTATED_CHAT=1; ROTATED_FROM="$before"; ROTATED_PROJECT="$destination"
+  rotation_open_fresh_tab "$before" || return 1
   rotation_wait
-
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
@@ -2846,8 +2889,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.3 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.3 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.4 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.4 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
