@@ -1461,9 +1461,11 @@ private final class OMPPhotoWindowSnapshot{
             if window.styleMask.contains(.titled) || window.styleMask != [.resizable]{
                 window.styleMask=[.resizable]
             }
-            window.hasShadow=false;window.backgroundColor = .black
-            window.level = .normal
-            NSApp.presentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
+            if window.hasShadow{window.hasShadow=false}
+            if window.backgroundColor != .black{window.backgroundColor = .black}
+            if window.level != .normal{window.level = .normal}
+            let options:NSApplication.PresentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
+            if NSApp.presentationOptions != options{NSApp.presentationOptions=options}
         }else{
             window.styleMask.insert(.fullSizeContentView)
             NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
@@ -1473,22 +1475,40 @@ private final class OMPPhotoWindowSnapshot{
             window.titleVisibility = .hidden;window.titlebarAppearsTransparent=true
             window.titlebarSeparatorStyle = .none
         }
-        window.isMovable=false
-        for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{window.standardWindowButton(type)?.isHidden=true}
-        if window.frame != target{window.setFrame(target,display:true,animate:false)}
+        if window.isMovable{window.isMovable=false}
+        for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{
+            if let button=window.standardWindowButton(type),!button.isHidden{button.isHidden=true}
+        }
+        // Let AppKit coalesce layout and display on its normal update cycle.
+        // The geometry and fullscreen state still change in this transaction.
+        if window.frame != target{
+            window.setFrame(target,display:false,animate:false)
+            window.contentView?.needsDisplay=true
+        }
         if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
         // AppKit's normal layout pass handles the changed frame; avoid a
         // second forced synchronous SwiftUI layout in the input callback.
         window.contentView?.needsLayout=true
     }
     func restore(){
-        NSApp.presentationOptions=presentation
+        if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         guard let window else{return}
-        window.level=level;window.collectionBehavior=behavior;window.styleMask=style
-        window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;restoreTitlebarSeparator(window);window.isMovable=movable
-        window.hasShadow=shadow;window.backgroundColor=backgroundColor
-        for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
-        if window.frame != frame{window.setFrame(frame,display:true,animate:false)}
+        if window.level != level{window.level=level}
+        if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
+        if window.styleMask != style{window.styleMask=style}
+        if window.titleVisibility != titleVisibility{window.titleVisibility=titleVisibility}
+        if window.titlebarAppearsTransparent != titlebarTransparent{window.titlebarAppearsTransparent=titlebarTransparent}
+        restoreTitlebarSeparator(window)
+        if window.isMovable != movable{window.isMovable=movable}
+        if window.hasShadow != shadow{window.hasShadow=shadow}
+        if window.backgroundColor != backgroundColor{window.backgroundColor=backgroundColor}
+        for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){
+            if let button=window.standardWindowButton(type),button.isHidden != buttonsHidden[index]{button.isHidden=buttonsHidden[index]}
+        }
+        if window.frame != frame{
+            window.setFrame(frame,display:false,animate:false)
+            window.contentView?.needsDisplay=true
+        }
         window.contentView?.needsLayout=true
         if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
     }
@@ -15008,7 +15028,17 @@ struct PlayerView: View {
                     }else{result="no_local_music"}
                 case "finish","finish_hidden":
                     state.benchmarkPreferNativeVideo=false
-                    if command=="finish_hidden"{NSApp.hide(nil)}
+                    if command=="finish_hidden"{
+                        NSApp.hide(nil)
+                        // Hide may complete on the next AppKit run-loop turns.
+                        // Acknowledge only the actual application state before
+                        // closing this terminal IPC session; never send another request.
+                        let deadline=ProcessInfo.processInfo.systemUptime+2
+                        while !NSApp.isHidden && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
+                            try? await Task.sleep(nanoseconds:50_000_000)
+                        }
+                        if !NSApp.isHidden{result="hide_not_verified"}
+                    }
                     else{
                         NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                         playerHostWindow?.makeKeyAndOrderFront(nil)
