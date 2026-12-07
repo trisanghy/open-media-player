@@ -399,7 +399,7 @@ check_superseded(){
     done
   fi
   touch "$DIR/finished"
-  log 'SUPERSEDED: old benchmark stopped; no stale report submission'
+  log 'SUPERSEDED: old benchmark stopped; no stale report submission (an already submitted report cannot be recalled)'
   retained="$STATE_DIR/outbox/superseded-$(date +%Y%m%d-%H%M%S)-$"
   if mkdir -p "$retained"; then
     { cat "$REPORT"; echo '===== SUPERSEDED SUMMARY (INVALID) ====='; cat "$SUMMARY"; } |
@@ -414,7 +414,14 @@ check_superseded(){
 watchable(){
   local child rc
   check_superseded
-  "$@" &
+  # Exec the timeout wrapper in the owned child, so TERM targets the
+  # actual probe (rather than an intermediate shell that might orphan it).
+  if [ "$1" = bounded ]; then
+    shift
+    ( exec /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@" ) &
+  else
+    ( exec "$@" ) &
+  fi
   child=$!
   while kill -0 "$child" 2>/dev/null; do
     if [ "$ITERATION_MODE" = 1 ] && [ -s "$DIR/superseded" ]; then
@@ -1780,6 +1787,7 @@ fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
 awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
 printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
+check_superseded
 if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sent if possible'; fi
 # Stop playback in finish(), including recoverable error/interrupt paths.
 
