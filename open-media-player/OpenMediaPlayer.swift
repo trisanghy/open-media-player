@@ -3956,9 +3956,11 @@ final class PlayerState: ObservableObject {
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
         host.syncVideoSurface(forceRedraw:moved)
-        if moved{host.invalidateSizing()}
         if localVideoDemand,suspendedVideo != nil{refreshBackgroundVideo()}
-        if useFrameOutput{startVideoIfReady();return}
+        if useFrameOutput{
+            if moved{host.invalidateSizing()}
+            startVideoIfReady();return
+        }
         if moved{
             // libVLC's macOS output can retain the former NSWindow even though
             // the drawable NSView itself did not change.
@@ -7263,7 +7265,12 @@ struct NativeVideo: NSViewRepresentable {
             guard let coordinator else{return}
             coordinator.reconnectQueued=false
             guard let host,let container,state.videoHost === host,state.mainVideoContainer === container,!state.videoHostOnTV else{return}
-            if !state.videoHostAway{container.restoreHost()}
+            // The synchronous representable update already restored the host.
+            // Reattach only if its ownership or frame changed in the interim.
+            // reconnectVideoSurface itself synchronizes the native surface.
+            if !state.videoHostAway,host.superview !== container || host.frame != container.bounds{
+                container.restoreHost()
+            }
             state.reconnectVideoSurface(host)
         }
     }
@@ -15639,6 +15646,9 @@ struct PlayerView: View {
     // The selected page alone is built; the native sheet, scroll and controls
     // retain their original presentation and bindings.
     private var settingsContent:some View{
+        // Keep the individual page's identity local to the scroll content.
+        // A fixed sheet size is negotiated by metadataSheet, not by the
+        // selected page's intrinsic size.
         settingsPageView.id(settingsPage)
     }
     private var settingsPageView:AnyView{
@@ -15896,7 +15906,9 @@ struct PlayerView: View {
                     }
                 }
             }
-        }.frame(width:760,height:500).background(dark)
+        }.frame(width:760,height:500)
+            .fixedSize(horizontal:true,vertical:true)
+            .background(dark)
             .foregroundStyle(Color.primary)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)
@@ -16352,7 +16364,10 @@ struct PlayerView: View {
                 // Browsing covers the same mounted host, not a window move.
                 // Redraw on reveal; let reconnect detect real window/parent
                 // changes and retain its existing VLC recovery path.
-                container.restoreHost();host.syncVideoSurface(forceRedraw:true)
+                // A reveal needs one forced redraw, not a redundant restore
+                // when the native drawable is still attached at the right size.
+                if host.superview !== container || host.frame != container.bounds{container.restoreHost()}
+                host.syncVideoSurface(forceRedraw:true)
                 state.reconnectVideoSurface(host)
             }
         }
