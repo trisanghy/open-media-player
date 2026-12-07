@@ -16477,22 +16477,41 @@ struct PlayerView: View {
             refreshLocalVisualVisibility(window)
         }.allowsHitTesting(false)))
     }
-    private var playerWindowLifecycle: AnyView {
-        let initial = AnyView(playerLayout)
-        let attached = AnyView(initial
-        .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didHideNotification)){_ in refreshLocalVisualVisibility()}
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didUnhideNotification)){_ in refreshLocalVisualVisibility()}
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeOcclusionStateNotification)){note in
+    // Window notifications all arrive through the same AppKit event stream.
+    // Reuse the publisher and a single SwiftUI subscription rather than
+    // rebuilding sixteen nested onReceive modifiers and PlayerView captures.
+    // Do not debounce, defer or discard any original notification.
+    private static let windowLifecycleNotifications=Publishers.MergeMany([
+        NSApplication.didHideNotification,
+        NSApplication.didUnhideNotification,
+        NSWindow.didChangeOcclusionStateNotification,
+        NSWindow.didMiniaturizeNotification,
+        NSWindow.didDeminiaturizeNotification,
+        OMPMainWindowReopen.recover,
+        NSWindow.didEnterFullScreenNotification,
+        NSWindow.didChangeScreenNotification,
+        NSWindow.didResizeNotification,
+        NSWindow.didMoveNotification,
+        NSApplication.didChangeScreenParametersNotification,
+        NSApplication.didBecomeActiveNotification,
+        NSApplication.didResignActiveNotification,
+        NSWindow.didResignKeyNotification,
+        NSWindow.willCloseNotification,
+        NSWindow.didBecomeKeyNotification
+    ].map{NotificationCenter.default.publisher(for:$0)})
+    private func handleWindowLifecycleNotification(_ note:Notification){
+        switch note.name{
+        case NSApplication.didHideNotification:
+            refreshLocalVisualVisibility()
+        case NSApplication.didUnhideNotification:
+            refreshLocalVisualVisibility()
+        case NSWindow.didChangeOcclusionStateNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMiniaturizeNotification)){note in
+        case NSWindow.didMiniaturizeNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didDeminiaturizeNotification)){note in
+        case NSWindow.didDeminiaturizeNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshLocalVisualVisibility(window)}
-        }
-        .onReceive(NotificationCenter.default.publisher(for:OMPMainWindowReopen.recover)){note in
+        case OMPMainWindowReopen.recover:
             guard let window=note.object as? NSWindow,window === playerHostWindow else{return}
             if musicFullscreen{leaveMusicFullscreen()}
             if videoFullscreen{leaveVideoFullscreen()}
@@ -16500,52 +16519,38 @@ struct PlayerView: View {
             if window.isMiniaturized{window.deminiaturize(nil)}
             window.makeKeyAndOrderFront(nil)
             state.debugEvent("Recovered player window from Dock reopen")
-        }
-        .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)){note in
+        case NSWindow.didEnterFullScreenNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
             refreshNotchInset()
-        }
-        )
-        let displayEvents = AnyView(attached
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){note in
+        case NSWindow.didChangeScreenNotification:
             // Sheet/PiP/TV window changes do not change the main player's
             // screen. Display topology notifications remain global below.
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 refreshNotchInset();refreshExternalDisplays()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
+        case NSWindow.didResizeNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)){note in
+        case NSWindow.didMoveNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
-        )
-        let activationEvents = AnyView(displayEvents
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in
+        case NSApplication.didChangeScreenParametersNotification:
+            refreshNotchInset();refreshExternalDisplays()
+        case NSApplication.didBecomeActiveNotification:
             refreshLoginItem();refreshExternalDisplays()
             DispatchQueue.main.async{
                 if pipActive,let main=playerHostWindow,main.isVisible,!main.isMiniaturized,
                    main.isKeyWindow || NSApp.keyWindow === main{pipController.close()}
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)){_ in
+        case NSApplication.didResignActiveNotification:
             arrowPlayback.cancel()
             if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false);musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false}
             maybeAutoPiP()
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)){note in
+        case NSWindow.didResignKeyNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 arrowPlayback.cancel()
                 if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false)}
                 maybeAutoPiP()
             }
-        }
-        )
-        let closingEvents = AnyView(activationEvents
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
+        case NSWindow.willCloseNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 OMPMainWindowReopen.shared.detach(window)
                 // A newly recreated main window must see the last navigation
@@ -16561,8 +16566,7 @@ struct PlayerView: View {
                 if musicFullscreen{leaveMusicFullscreen()}
                 if photoFullscreen{leavePhotoFullscreen()}
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
+        case NSWindow.didBecomeKeyNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 refreshLocalVisualVisibility(window)
                 if pipActive{pipController.close()}
@@ -16570,9 +16574,14 @@ struct PlayerView: View {
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window)
             }
+        default:break
         }
-        )
-        return AnyView(closingEvents
+    }
+    private var playerWindowLifecycle: AnyView {
+        AnyView(playerLayout
+        .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
+        .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
+        .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
         .frame(minWidth:820,minHeight:540)
         .background{dark.ignoresSafeArea()}.preferredColorScheme(themeScheme)
         // Suppress SwiftUI's own toolbar material while preserving native title and window buttons.
