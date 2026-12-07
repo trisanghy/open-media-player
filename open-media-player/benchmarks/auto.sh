@@ -70,7 +70,6 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     use strict; use warnings; use utf8;
     use IO::Select; use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
     my ($path,$version,$appsha,$headsha,$round)=@ARGV;
-    my $codex=($ENV{OMP_CODEX_MODE}//"0") eq "1";
     my $since=clock_gettime(CLOCK_MONOTONIC);
     $version="?" unless $version=~/^\d+(?:\.\d+){1,3}$/;
     $appsha="?" unless $appsha=~/^[0-9a-f]{40}$/;
@@ -94,8 +93,8 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       $header.=" | HEAD ".substr($headsha,0,8) if $headsha ne $appsha;
       my $elapsed=int(clock_gettime(CLOCK_MONOTONIC)-$since);
       my $status=$stage=~/^Đang chờ/?"Đang chờ":$stage=~/^Gặp lỗi|^Báo cáo chờ/?"Chờ thử lại":$stage eq "Đã dừng"?"Đã dừng":"Đang xử lý";
-      my @lines=($header,"Vòng lặp: $round",$codex?"$status | $pct%":"$stage | $pct%");
-      push @lines,sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60) if $codex;
+      my @lines=($header,"Vòng lặp: $round","$status | $pct%");
+      push @lines,sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60);
       my $width=$ENV{COLUMNS}//80;
       $width=80 unless $width=~/^\d+$/ && $width>1;
       @lines=map{substr($_,0,$width-1)}@lines;
@@ -160,7 +159,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     $draw->();
     my $select=IO::Select->new(\*STDIN);
     while(1){
-      if(!$select->can_read(1)){ $draw->() if $codex; next; }
+      if(!$select->can_read(1)){ $draw->(); next; }
       my $n=sysread(STDIN,my $chunk,4096);
       last unless defined($n) && $n>0;
       print $log $chunk; $buf.=$chunk;
@@ -168,7 +167,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     }
     $handle->($buf) if length($buf);
     $show->($pct,"Đã dừng") unless $reload;
-    printf $screen "\e[%d;1H\e[0m",$codex?5:4 if $screen;
+    printf $screen "\e[%d;1H\e[0m",5 if $screen;
   ' "$CONSOLE" "$DISPLAY_VERSION" "$DISPLAY_APP_SHA" "$DISPLAY_HEAD" "$DISPLAY_ROUND") 2>&1
 else
   exec > >(/usr/bin/tee -a "$CONSOLE") 2>&1
