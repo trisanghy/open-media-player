@@ -259,7 +259,7 @@ log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
 write_handoff(){
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
-Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
+Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chờ HEAD khác tối đa 10 phút rồi dừng; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
@@ -269,7 +269,7 @@ json(){ /usr/bin/plutil -extract "$1" raw -o - "$DIR/response.json" 2>/dev/null;
 request(){
   local action="$1" j=0 max_polls=100
   [ "$action" != ui_benchmark ] || max_polls=300
-  [ "$action" != ui_full_benchmark ] || max_polls=1500
+  [ "$action" != ui_full_benchmark ] || max_polls=4500
   [ "$IPC_FAILED" = 0 ] || return 1
   rm -f "$DIR/response.json"
   printf '%s\n' "$action" > "$DIR/request.tmp"; mv "$DIR/request.tmp" "$DIR/request"
@@ -845,6 +845,9 @@ fi
 log '===== BASELINE OMP CLOSED ====='
 top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 { grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
+if awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$DIR/baseline.txt"; then
+  log 'ENV_WARNING: background process used >=100% CPU; compare latency cautiously; no app killed.'
+fi
 open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
 for j in $(seq 1 30); do PID="$(pgrep -x OpenMediaPlayer | head -1)"; [ -n "$PID" ] && break; sleep .5; done
 [ -n "$PID" ] || { log 'OMP did not launch'; finish; exit 1; }
@@ -1053,7 +1056,17 @@ for mode in music video iptv; do
  done
 fi
 if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sent if possible'; fi
-: # UI is the primary benchmark
+# The listening phase is deliberately AFTER all timed tests. Never count it
+# toward UI/CPU PASS. The app stays playing while the launcher watches HEAD.
+if [ "$STARTED" = 1 ] && [ "$IPC_FAILED" = 0 ] && [ "$INTERRUPTED" = 0 ]; then
+  log '===== AFTER TEST: RANDOM MUSIC ====='
+  if request finish_music; then
+    cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    if [ "$(json result)" = ok ] && [ "$(json playing)" = true ] && [ "$(json kind)" = music ]; then
+      log 'RANDOM_MUSIC_PLAYING (shuffle + repeat all; outside timed tests)'
+    else log 'RANDOM_MUSIC_NOT_READY (outside timed tests)'; fi
+  else log 'RANDOM_MUSIC_IPC_FAILED (outside timed tests)'; fi
+fi
 finish
 if [ "${1:-}" = "--iteration" ]; then
   if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$SEND_OK" = 1 ]; then
