@@ -155,7 +155,7 @@ import Foundation
     swipe.reset()
     swipe.drag(dx:7,dy:1)
     precondition(swipe.consumesHorizontal && swipe.releaseDirection(width:400)==0)
-    // Music release distance is exactly 60% of the old threshold; other kinds stay unchanged.
+    // Music and photo release distance is 60% of their original threshold; video/IPTV retain the default.
     swipe.reset();swipe.drag(dx:-42,dy:0)
     precondition(swipe.releaseDirection(width:420)==0 && swipe.releaseDirection(width:420,distanceScale:0.6)==0)
     swipe.drag(dx:-1,dy:0)
@@ -164,6 +164,14 @@ import Foundation
     precondition(swipe.releaseDirection(width:200)==0 && swipe.releaseDirection(width:200,distanceScale:0.6) == -1)
     swipe.reset();swipe.drag(dx:0,dy:100)
     precondition(swipe.releaseDirection(width:420,distanceScale:0.6)==0)
+    // Wide photo view: original 90-point cap becomes 54, both directions.
+    for sign in [-1.0,1.0]{
+        swipe.reset();swipe.drag(dx:53*sign,dy:0)
+        precondition(swipe.releaseDirection(width:1000,distanceScale:0.6)==0)
+        swipe.drag(dx:sign,dy:0)
+        precondition(swipe.releaseDirection(width:1000)==0)
+        precondition(swipe.releaseDirection(width:1000,distanceScale:0.6)==(sign<0 ? 1:-1))
+    }
     var fine=OMPViewportTransform()
     fine.magnify(0.02,anchorX:80,anchorY:40)
     precondition(fine.zoom>1.02 && abs(fine.x-80*(1-fine.zoom))<0.00001)
