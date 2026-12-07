@@ -9013,6 +9013,25 @@ private struct OMPLibraryCellLabel:View,Equatable{
 }
 // Keep hover-driven cell layout independent of PlayerView. Only action and
 // context-menu closures capture its live bindings; visual values are explicit.
+// Share a concrete primary button across the two roster layouts. Keep its
+// live action outside the equatable label; do not cache event closures.
+private struct OMPLibraryOpenButton:View{
+    let label:OMPLibraryCellLabel
+    let width:CGFloat?
+    let height:CGFloat?
+    let padding:CGFloat
+    let effectsEnabled:Bool
+    let open:()->Void
+    var body:some View{
+        Button(action:open){
+            label.equatable()
+                .padding(padding)
+                .frame(width:width,height:height,alignment:.topLeading)
+                .frame(maxWidth:width == nil ? .infinity:nil,alignment:.leading)
+                .contentShape(Rectangle()).clipped()
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+    }
+}
 private struct OMPLibraryGridTile<MenuContent:View>:View{
     let label:OMPLibraryCellLabel
     let width:CGFloat
@@ -9033,9 +9052,7 @@ private struct OMPLibraryGridTile<MenuContent:View>:View{
         let dense=label.dense
         let radius:CGFloat=dense ? 5:12
         ZStack(alignment:.topTrailing){
-            Button(action:open){
-                label.equatable().padding(padding).frame(width:width,height:height,alignment:.topLeading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            OMPLibraryOpenButton(label:label,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
             if hovered || favorite{
                 Button(action:toggleFavorite){
                     Image(systemName:favorite ? "heart.fill":"heart")
@@ -9067,9 +9084,7 @@ private struct OMPLibraryListCell<MenuContent:View>:View{
     @OMPState private var hovered=false
     var body:some View{
         HStack(spacing:6){
-            Button(action:open){
-                label.equatable().frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            OMPLibraryOpenButton(label:label,width:nil,height:nil,padding:0,effectsEnabled:effectsEnabled,open:open)
             if hovered || favorite{
                 Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
                     .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(favoriteTitle).accessibilityLabel(favoriteTitle)
@@ -16550,6 +16565,20 @@ struct PlayerView: View {
         let baseHeight=fullscreen ? CGFloat(0):OMPMusicLayoutMetrics.transportBaseHeight(windowTransportHeightScale)
         let buttonPreference=fullscreen ? 1.0:windowTransportButtonScale
         let tvShortcut=fullscreen ? false:hasTVShortcut
+        // The roster and sidebar do not depend on the outer viewport size.
+        // Resolve their view values once per player update rather than on
+        // every geometry evaluation during AppKit layout. Keep the original
+        // structural branches, scroll identity and live action bindings.
+        let sidebarContent=Group{
+            if showSidebar{librarySidebar}
+        }
+        let libraryContent=Group{
+            if showLibrary{
+                if selectedSection=="playlists"{collectionManager}
+                else if selectedSection=="streams"{listManager}
+                else{homePanel}
+            }
+        }
         let canvas = AnyView(Group{
           if localVisible || video{
            GeometryReader { viewport in
@@ -16570,7 +16599,7 @@ struct PlayerView: View {
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 HStack(spacing:0){
                     if showSidebar{
-                        librarySidebar.layoutPriority(1)
+                        sidebarContent.layoutPriority(1)
                         Divider()
                     }
                     // The parent already supplies the exact content height.
@@ -16589,7 +16618,7 @@ struct PlayerView: View {
                                 .zIndex(0)
                         }
                         if showLibrary{
-                            ZStack{dark;if selectedSection=="playlists"{collectionManager}else if selectedSection=="streams"{listManager}else{homePanel}}
+                            ZStack{dark;libraryContent}
                                 .transition(.opacity)
                                 .zIndex(1)
                         }
