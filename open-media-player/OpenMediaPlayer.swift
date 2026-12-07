@@ -2434,11 +2434,19 @@ final class PlayerState: ObservableObject {
         playedBack.removeAll{!sourceVisibility.allows($0)}
         playedForward.removeAll{!sourceVisibility.allows($0)}
     }
-    var enabledStreamSources:[OMPStreamSource]{streamSources.filter{sourceEnabled($0.id)}.map{source in
-        var copy=source;copy.entries=OMPSourceVisibility.entries(source,groups:disabledStreamGroups,channels:disabledStreamChannels);return copy
-    }}
+    // The source masks are rebuilt together with this cache. Reuse the
+    // filtered source snapshots across repeated library/manager body reads.
+    private var enabledStreamSourceCache:[OMPStreamSource]?
+    var enabledStreamSources:[OMPStreamSource]{
+        if let cached=enabledStreamSourceCache{return cached}
+        let rows=streamSources.filter{sourceEnabled($0.id)}.map{source in
+            var copy=source;copy.entries=OMPSourceVisibility.entries(source,groups:disabledStreamGroups,channels:disabledStreamChannels);return copy
+        }
+        enabledStreamSourceCache=rows
+        return rows
+    }
     func sourceEnabled(_ id:String)->Bool{!disabledSourceIDs.contains(id)}
-    private func rebuildSourceVisibility(){sourceVisibility=OMPSourceVisibility(sources:streamSources,disabled:disabledSourceIDs,groups:disabledStreamGroups,channels:disabledStreamChannels);libraryRevision &+= 1}
+    private func rebuildSourceVisibility(){enabledStreamSourceCache=nil;sourceVisibility=OMPSourceVisibility(sources:streamSources,disabled:disabledSourceIDs,groups:disabledStreamGroups,channels:disabledStreamChannels);libraryRevision &+= 1}
     func setSourceEnabled(_ id:String,_ enabled:Bool){
         guard streamSources.contains(where:{$0.id==id}),sourceEnabled(id) != enabled else{return}
         if enabled{disabledSourceIDs.remove(id)}else{disabledSourceIDs.insert(id)}
@@ -8156,7 +8164,19 @@ private struct OMPLibraryCellLabel:View,Equatable{
         }
     }
 }
+private struct OMPChannelPresentationKey:Equatable{
+    let revision:UInt64
+    let sourceID:String
+    let folder:String
+    let group:String
+    let favorites:Bool
+    let query:String
+    let folderSort:String
+    let channelSort:String
+    let folderOrder:Data
+}
 private final class OMPFileFacts {
+    var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry])?
     var visibleKey:OMPVisibleLibraryKey?
     var visible:[MediaEntry]=[]
     private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
@@ -11223,18 +11243,28 @@ struct PlayerView: View {
             (query.isEmpty || LibraryTools.matches(state.mediaDisplay(item)+" "+(item.group ?? "")+" "+item.url.absoluteString,query))
         }
     }
-    private var channelFolders:[OMPChannelFolder]{
-        sortedGroups(filteredManagementRows).map{folder in
+    private var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry]){
+        let key=OMPChannelPresentationKey(revision:state.libraryRevision,sourceID:sourceID,folder:iptvFolder,
+            group:channelGroup,favorites:channelFavorites,query:query,folderSort:iptvFolderSort,
+            channelSort:iptvChannelSort,folderOrder:iptvFolderOrder)
+        if let cached=fileFacts.channelPresentation,cached.key==key{return cached}
+        let folders=sortedGroups(filteredManagementRows).map{folder in
             guard iptvChannelSort != "source" else{return folder}
+            // Resolve display names once rather than in every sort comparison.
+            let names=Dictionary(uniqueKeysWithValues:folder.entries.map{($0.id,state.mediaDisplay($0))})
             let rows=folder.entries.sorted{
-                let order=state.mediaDisplay($0).localizedStandardCompare(state.mediaDisplay($1))
+                let order=(names[$0.id] ?? $0.name).localizedStandardCompare(names[$1.id] ?? $1.name)
                 return iptvChannelSort=="name-desc" ? order == .orderedDescending:order == .orderedAscending
             }
             return OMPChannelFolder(id:folder.id,entries:rows)
         }
+        let snapshot=(key:key,folders:folders,rows:folders.flatMap(\.entries))
+        fileFacts.channelPresentation=snapshot
+        return snapshot
     }
+    private var channelFolders:[OMPChannelFolder]{channelPresentation.folders}
     private var managementRows:[MediaEntry]{
-        isIPTVManager ? channelFolders.flatMap(\.entries):filteredManagementRows
+        isIPTVManager ? channelPresentation.rows:filteredManagementRows
     }
     private func managePlay(_ item:MediaEntry){
         rememberLibraryReturn()
@@ -13780,11 +13810,13 @@ struct PlayerView: View {
         }
     }
     private var iptvFolderBrowser:some View{
-        ScrollViewReader{proxy in
+        let openGroups=expandedGroups
+        let forceOpen = !query.isEmpty || !channelGroup.isEmpty || channelFavorites
+        return ScrollViewReader{proxy in
             ScrollView{
                 LazyVStack(alignment:.leading,spacing:6){
                     ForEach(channelFolders){folder in
-                        let open=expandedGroups.contains(folder.id) || !query.isEmpty || !channelGroup.isEmpty || channelFavorites
+                        let open=openGroups.contains(folder.id) || forceOpen
                         iptvGroupHeader(folder,expanded:open)
                         if open{
                             if iptvGrid{
