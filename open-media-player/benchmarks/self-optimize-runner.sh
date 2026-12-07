@@ -337,7 +337,7 @@ log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
 write_handoff(){
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
-Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
+Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
@@ -934,8 +934,29 @@ fi
 if [ -e "$APP" ] && [ "$SIGNED_BEFORE" != 1 ]; then
   log 'Existing app failed signature verification; stopped WITHOUT BUILD or replacement'; finish; exit 1
 fi
-if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" = "$REV" ]; then
-  log 'REUSE VERIFIED INSTALLED SOURCE (same revision and signing identity)'
+# A runner-only commit does not change the installed app. Verify the exact
+# GitHub comparison, including ancestry and the single changed path, before reuse.
+# Keep REV as the runner/target HEAD and report the real installed SHA separately.
+EXPECTED_APP_SHA="$REV"
+runner_only_ancestor(){
+  local old="$1" comparison="$DIR/runner-only-compare.json"
+  [[ "$old" =~ ^[0-9a-f]{40}$ ]] || return 1
+  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 \
+    "https://api.github.com/repos/trisanghy/open-media-player/compare/$old...$REV" -o "$comparison" || return 1
+  [ "$(/usr/bin/plutil -extract status raw -o - "$comparison" 2>/dev/null)" = ahead ] &&
+  [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$comparison" 2>/dev/null)" = "$old" ] &&
+  [ "$(/usr/bin/plutil -extract files.0.filename raw -o - "$comparison" 2>/dev/null)" = open-media-player/benchmarks/self-optimize-runner.sh ] &&
+  [ "$(/usr/bin/plutil -extract files.0.status raw -o - "$comparison" 2>/dev/null)" = modified ] &&
+  ! /usr/bin/plutil -extract files.1.filename raw -o - "$comparison" >/dev/null 2>&1
+}
+if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" != "$REV" ]; then
+  if runner_only_ancestor "$PREINSTALLED_SHA"; then
+    EXPECTED_APP_SHA="$PREINSTALLED_SHA"
+    log "RUNNER_ONLY_REUSE verified app=$EXPECTED_APP_SHA runner=$REV"
+  fi
+fi
+if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" = "$EXPECTED_APP_SHA" ]; then
+  log 'REUSE VERIFIED INSTALLED SOURCE (same app source and signing identity)'
 else
   LAUNCHER="$DIR/build-latest-mac.sh"
   if ! /usr/bin/curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/build-latest-mac.sh" -o "$LAUNCHER"; then
@@ -978,7 +999,7 @@ else
 fi
 INSTALLED_SHA=$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$APP/Contents/Info.plist" 2>/dev/null)
 log "Installed source: $INSTALLED_SHA"
-if [ "$INSTALLED_SHA" != "$REV" ] || ! verify_signed "$APP"; then
+if [ "$INSTALLED_SHA" != "$EXPECTED_APP_SHA" ] || ! verify_signed "$APP"; then
   log 'Installed revision or signing identity verification failed; benchmark stopped'; finish; exit 1
 fi
 if [ "$SIGNED_BEFORE" = 1 ]; then
@@ -992,7 +1013,7 @@ fi
 if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
 echo 'OMP_PROGRESS 40 Dang kiem tra chu ky va ban cai'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
-if [ "$INSTALLED_ONLY" = 1 ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
+if [ ! -f "$DIR/install.txt" ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
 { date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
 BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)
 if [ "$POWER" -eq 1 ]; then sudo -n true 2>/dev/null || POWER=0; fi
@@ -1147,12 +1168,34 @@ measure(){
   fi
   [ ! -f "$DIR/response.json" ] || { cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; }
 }
+# Retry only interrupted/invalid focus-related measurements. Never replace
+# a valid PENDING result, merge partial samples, or reinstall during retries.
+retry_ui_focus(){
+  local action="$1" valid_key="$2" reason_key="$3" stage="$4" attempt reason
+  for attempt in 1 2 3; do
+    [ "$IPC_FAILED" = 0 ] || return 1
+    request show || return 1
+    sleep 2
+    request "$action" || return 1
+    [ "$(json "$valid_key")" != true ] || return 0
+    reason=$(json "$reason_key")
+    case "$reason" in
+      focus_lost_or_cancelled|window_not_ready|window_or_sheet_not_ready|user_input_detected|'') ;;
+      *) return 0;;
+    esac
+    [ "$attempt" -lt 3 ] || return 0
+    log "UI_RETRY action=$action attempt=$attempt reason=${reason:-invalid}"
+    cp "$DIR/response.json" "$DIR/$action-retry-$attempt.json"
+    cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    echo "OMP_PROGRESS $stage Dang thu lai UI sau mat tieu diem"
+    sleep 4
+    [ "$(latest_head)" = "$REV" ] || return 1
+  done
+}
 echo 'OMP_PROGRESS 50 Dang test UI baseline'
-log '===== UI BENCHMARK ====='
-# Make the app foreground; no concurrent user input during this short test.
-if request show; then
-  sleep 2
-  if request ui_benchmark; then
+if [ "$IPC_FAILED" = 0 ]; then
+  if retry_ui_focus ui_benchmark uiValid uiReason 50; then
+    log '===== UI BENCHMARK ====='
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     cp "$DIR/response.json" "$DIR/ui-benchmark.json"
     if [ "$(json uiValid)" = true ]; then
@@ -1170,10 +1213,9 @@ fi
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
 echo 'OMP_PROGRESS 60 Dang test Full UI'
-log '===== FULL UI BENCHMARK ====='
-if [ "$IPC_FAILED" = 0 ] && request show; then
-  sleep 2
-  if request ui_full_benchmark; then
+if [ "$IPC_FAILED" = 0 ]; then
+  if retry_ui_focus ui_full_benchmark fullValid fullReason 60; then
+    log '===== FULL UI BENCHMARK ====='
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     cp "$DIR/response.json" "$DIR/ui-full-benchmark.json"
     if [ "$(json fullValid)" = true ]; then
