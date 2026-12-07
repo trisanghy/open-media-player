@@ -14512,7 +14512,14 @@ struct PlayerView: View {
         }else{artwork(size)}
     }
     private func reopenNowPlayingFromTransport(){
-        guard browsing,state.current != nil,!viewportModalOpen,!showEditMetadata,!showEditMedia else{return}
+        guard (browsing || musicFullscreen),state.current != nil,!viewportModalOpen,!showEditMetadata,!showEditMedia else{return}
+        // The fullscreen transport has the same empty-background shortcut.
+        // Close any track list first; return to the normal Now Playing view
+        // without selecting another track or changing the playback clock.
+        if musicFullscreen{
+            showingTrackList=false
+            leaveMusicFullscreen()
+        }
         changeSection("queue")
     }
     private func musicArtwork(_ size:CGFloat,djCat:NSImage?=nil)->some View {
@@ -15285,7 +15292,7 @@ struct PlayerView: View {
                 // A separate hit target BEHIND the actual buttons, menus and
                 // sliders. Never attach a simultaneous tap to the whole bar:
                 // seeking, volume and playback controls must keep their actions.
-                if browsing && state.current != nil{
+                if (browsing || musicFullscreen) && state.current != nil{
                     Button(action:reopenNowPlayingFromTransport){
                         RoundedRectangle(cornerRadius:14).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
                             .contentShape(RoundedRectangle(cornerRadius:14))
