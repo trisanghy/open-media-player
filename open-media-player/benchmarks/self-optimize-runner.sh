@@ -1395,7 +1395,7 @@ runner_only_ancestor(){
   while name=$(/usr/bin/plutil -extract "files.$i.filename" raw -o - "$comparison" 2>/dev/null); do
     status=$(/usr/bin/plutil -extract "files.$i.status" raw -o - "$comparison" 2>/dev/null) || return 1
     case "$name:$status" in
-      open-media-player/benchmarks/self-optimize-runner.sh:modified|open-media-player/benchmarks/auto.sh:added|open-media-player/benchmarks/auto.sh:modified) ;;
+      open-media-player/benchmarks/self-optimize-runner.sh:modified|open-media-player/benchmarks/auto.sh:added|open-media-player/benchmarks/auto.sh:modified|open-media-player/benchmarks/codex-ui-review.sh:modified|open-media-player/benchmarks/OMP_SelfOptimize_Auto.command:modified|open-media-player/benchmarks/OMP_Codex_Chat_Auto_V18.command:modified|AGENTS.md:modified|archive/README.md:added) ;;
       *) return 1;;
     esac
     i=$((i+1))

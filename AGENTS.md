@@ -1,3 +1,3 @@
-# Open Media Player — immutable source location
+# Open Media Player — self-optimize branch
 
-Only edit Open Media Player source in `trisanghy/open-media-player`, branch `experiment/open-media-player-lab`, folder `open-media-player/`. Do not edit the old player source in `trisanghy/trisanghy.github.io`.
+This branch is exclusively for OMP self-optimization in trisanghy/open-media-player, under open-media-player/. Do not edit lab, main, or the old player repository. A Codex candidate checkout is disposable: do not commit, push, install or run the app, access private files, or modify tests, thresholds, version, benchmark or runner. Follow the lead-engineer prompt supplied by codex-ui-review.sh. ChatGPT independently reviews any candidate before a fast-forward commit on this branch. Historical preview artifacts are indexed in archive/README.md; do not restore them into the source working set.
