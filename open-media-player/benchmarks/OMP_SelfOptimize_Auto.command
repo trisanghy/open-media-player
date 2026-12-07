@@ -652,7 +652,7 @@ if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ 
 fi
 CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
 PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
-log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
+log(){ printf '%s\n' "$*" >> "$REPORT"; printf '%s\n' "$*" || true; }
 # A runner change is a HEAD change too: both are fetched from this one branch.
 # Watch in parallel, but never launch a second benchmark or interrupt signing.
 WATCH_PID=""
@@ -1753,6 +1753,39 @@ finish(){
   echo "Full report saved: $DIR/report-sanitized.txt"
   echo 'OMP_PROGRESS 100 Da luu bao cao; dang theo doi HEAD'
 }
+# Intentional cancellation is independent of normal finish/delivery. Never
+# enter Chrome, clipboard, network diagnostics or the long IPC polling loop.
+stop_intentionally(){
+  trap '' INT TERM PIPE
+  INTERRUPTED=1
+  FINISHED=1
+  local retained cmd
+  printf '%s\n' 'USER_STOP: partial round INVALID; no automatic delivery' >> "$REPORT"
+  # Preserve the evidence before attempting any optional application cleanup.
+  retained="$STATE_DIR/outbox/stopped-$(date +%Y%m%d-%H%M%S)-$$"
+  if mkdir -p "$retained"; then
+    { cat "$REPORT"; echo '===== STOPPED SUMMARY (INVALID) ====='; cat "$SUMMARY"; } > "$DIR/stopped-raw.txt"
+    sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$DIR/stopped-raw.txt" > "$retained/report-sanitized.txt"
+    printf '%s\n' "$REV" > "$retained/source-sha.txt"
+  fi
+  # Stop only owned probes; do not wait for a network or diagnostic child.
+  if [ -n "$WATCH_PID" ]; then kill -TERM "$WATCH_PID" 2>/dev/null || true; WATCH_PID=""; fi
+  if [ -n "$ACTIVE_PROFILE_PID" ]; then kill -TERM "$ACTIVE_PROFILE_PID" 2>/dev/null || true; ACTIVE_PROFILE_PID=""; fi
+  touch "$DIR/finished"
+  # No app-wide kill. Quit only an identifiable benchmark instance, and
+  # only if the normal silent finish has not already succeeded.
+  if [ -n "$PID" ] && [ "${FINISH_VERIFIED:-0}" != 1 ]; then
+    cmd=$(/bin/ps -p "$PID" -o command= 2>/dev/null) || cmd=""
+    case "$cmd" in
+      *"$BIN"*"$DIR"*)
+        bounded 3 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true;;
+      *) printf '%s\n' 'STOP_APP_UNVERIFIED: did not quit an unidentified process' >> "$REPORT";;
+    esac
+  fi
+  printf '%s\n' "OMP_STOPPED reason=user raw_log=$DIR" || true
+  exit 130
+}
+trap 'stop_intentionally' INT TERM
 # Resend a completed benchmark without sudo, install or playback.
 if [ "${1:-}" = "--resend" ]; then
   SOURCE="${2:-}"
@@ -1778,7 +1811,6 @@ if [ "${1:-}" = "--resend" ]; then
   if return_and_send; then echo "Report visible in chat: $SOURCE"; exit 0; fi
   pbcopy < "$DIR/report-sanitized.txt"; echo "Not confirmed. Full report copied. Diagnostics: $DIR/chrome-error.txt"; cat "$DIR/chrome-error.txt"; exit 1
 fi
-trap 'INTERRUPTED=1; finish; exit 130' INT TERM
 # Catch early nonzero exits that bypass explicit finish(), including
 # Chrome preflight failure. Do not send on intentional stop/HEAD change.
 trap 'rc=$?; trap - EXIT; stop_revision_watch; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
