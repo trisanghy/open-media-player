@@ -841,6 +841,17 @@ private struct OMPMediaThumbnail:View,Equatable {
         let duration:Double?
     }
     @OMPState private var snapshot:Snapshot?
+    // A recreated lazy cell often already has a complete RAM result. Seed its
+    // State before its first body instead of forcing a second layout pass
+    // merely to copy that result into State after the task starts.
+    @MainActor init(item:MediaEntry,accent:Color,online:Bool,revision:Int=0,width:CGFloat,height:CGFloat){
+        self.item=item;self.accent=accent;self.online=online;self.revision=revision
+        self.width=width;self.height=height
+        let id=item.id
+        let image=Self.cached(id)
+        let duration=Self.completedDurations[id]
+        _snapshot=OMPState(initialValue:(image != nil && duration != nil) ? Snapshot(id:id,image:image,duration:duration):nil)
+    }
     // Skip parent-driven updates of unchanged image subtrees, while retaining
     // the cell's own State/task and artwork-change subscription. Every input
     // that affects the rendered content or thumbnail request participates.
@@ -920,8 +931,14 @@ private struct OMPMediaThumbnail:View,Equatable {
             .onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
         .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
             let id=item.id
-            // body can already show a RAM hit without an intermediate state
-            // write; the shared prepare task still owns decoding and duration.
+            // Remote channels have no local thumbnail work or duration to
+            // publish. For a complete RAM hit, avoid a needless async worker
+            // hop and State mutation, but still compare the exact image.
+            guard item.url.isFileURL else{return}
+            if let image=Self.cached(id),let duration=Self.completedDurations[id],
+               let previous=snapshot,previous.id==id,previous.image === image,previous.duration==duration{return}
+            // Incomplete or invalidated results use the existing bounded
+            // pipeline; it remains the owner of decode and disk validation.
             let result=await Self.prepare(item)
             guard !Task.isCancelled else{return}
             let previous=snapshot?.id==id ? snapshot:nil
