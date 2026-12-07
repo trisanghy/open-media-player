@@ -218,12 +218,34 @@ enum EnrichmentTools {
     private static let artistKeyCache:NSCache<NSString,NSString>={
         let cache=NSCache<NSString,NSString>();cache.countLimit=1024;cache.totalCostLimit=256*1024;return cache
     }()
+    // Immutable compiled regexes are safe to share across concurrent lookups.
+    // Preserve the original patterns, UTF-16 range and replacement semantics.
+    private struct NormalizationPattern{
+        let pattern:String
+        let compiled:NSRegularExpression?
+        init(_ pattern:String){self.pattern=pattern;compiled=try? NSRegularExpression(pattern:pattern)}
+        func replace(_ value:String,with replacement:String)->String{
+            if let compiled{
+                return compiled.stringByReplacingMatches(in:value,range:NSRange(value.startIndex..<value.endIndex,in:value),withTemplate:replacement)
+            }
+            return value.replacingOccurrences(of:pattern,with:replacement,options:.regularExpression)
+        }
+    }
+    private enum NormalizationPatterns{
+        static let nonAlphanumeric=NormalizationPattern(#"[^\p{L}\p{N}]+"#)
+        static let audioExtension=NormalizationPattern(#"(?i)\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|alac|ape)$"#)
+        static let trackNumber=NormalizationPattern(#"^\s*\d{1,3}\s*[-._ ]+\s*"#)
+        static let bracketedQualifier=NormalizationPattern(#"(?i)[\(\[][^)\]]*(official|lyrics?|audio|video|mv|hq|hd|kbps|320k|128k)[^)\]]*[\)\]]"#)
+        static let trailingQualifier=NormalizationPattern(#"(?i)\s*(?:[-|]\s*)?\b(official\s*(music\s*video|audio|video|mv)?|lyrics?|lyric\s*video|320\s*kbps|128\s*kbps|high\s*quality|full\s*hd)\b\s*$"#)
+        static let whitespace=NormalizationPattern(#"\s+"#)
+        static let idolSuffix=NormalizationPattern(#"\s+idol$"#)
+    }
     static func songKey(_ value:String)->String {
         let key=value as NSString
         if let cached=songKeyCache.object(forKey:key){return cached as String}
         let folded=repairMetadata(value).folding(options:[.diacriticInsensitive,.caseInsensitive],locale:Locale(identifier:"vi"))
             .lowercased().replacingOccurrences(of:"đ",with:"d")
-        let normalized=folded.replacingOccurrences(of:#"[^\p{L}\p{N}]+"#,with:" ",options:.regularExpression)
+        let normalized=NormalizationPatterns.nonAlphanumeric.replace(folded,with:" ")
             .trimmingCharacters(in:.whitespacesAndNewlines)
         songKeyCache.setObject(normalized as NSString,forKey:key,cost:(value.utf8.count+normalized.utf8.count)*2+128)
         return normalized
@@ -241,17 +263,17 @@ enum EnrichmentTools {
         return title
     }
     private static func normalizedSongTitle(_ value:String)->String {
-        var s=repairMetadata(value).replacingOccurrences(of:#"(?i)\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|alac|ape)$"#,with:"",options:.regularExpression)
+        var s=NormalizationPatterns.audioExtension.replace(repairMetadata(value),with:"")
         s=s.replacingOccurrences(of:"_",with:" ").replacingOccurrences(of:".",with:" ")
-        s=s.replacingOccurrences(of:#"^\s*\d{1,3}\s*[-._ ]+\s*"#,with:"",options:.regularExpression)
-        s=s.replacingOccurrences(of:#"(?i)[\(\[][^)\]]*(official|lyrics?|audio|video|mv|hq|hd|kbps|320k|128k)[^)\]]*[\)\]]"#,with:" ",options:.regularExpression)
-        s=s.replacingOccurrences(of:#"(?i)\s*(?:[-|]\s*)?\b(official\s*(music\s*video|audio|video|mv)?|lyrics?|lyric\s*video|320\s*kbps|128\s*kbps|high\s*quality|full\s*hd)\b\s*$"#,with:"",options:.regularExpression)
-        return s.replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression).trimmingCharacters(in:CharacterSet(charactersIn:" -_ |"))
+        s=NormalizationPatterns.trackNumber.replace(s,with:"")
+        s=NormalizationPatterns.bracketedQualifier.replace(s,with:" ")
+        s=NormalizationPatterns.trailingQualifier.replace(s,with:"")
+        return NormalizationPatterns.whitespace.replace(s,with:" ").trimmingCharacters(in:CharacterSet(charactersIn:" -_ |"))
     }
     static func artistKey(_ value:String)->String {
         let key=value as NSString
         if let cached=artistKeyCache.object(forKey:key){return cached as String}
-        let k=songKey(value).replacingOccurrences(of:#"\s+idol$"#,with:"",options:.regularExpression)
+        let k=NormalizationPatterns.idolSuffix.replace(songKey(value),with:"")
         // Explicit known aliases only; do not strip suffixes from unrelated artists.
         let normalized=["son tung","son tung m tp","son tung mtp","son tung mt p","mtp son tung","m tp son tung"].contains(k) ? "son tung":k
         artistKeyCache.setObject(normalized as NSString,forKey:key,cost:(value.utf8.count+normalized.utf8.count)*2+128)
@@ -408,10 +430,11 @@ enum EnrichmentTools {
     static func songTitles(_ title:String,_ filename:String,_ artist:String)->[String] {
         var out:[String]=[]
         func add(_ v:String){let c=songTitle(v);if !c.isEmpty,!out.contains(c){out.append(c)}}
+        let a=artistKey(artist)
         for v in [title,filename] {
             add(v)
-            for p in v.components(separatedBy:" - ") {if artistKey(p) != artistKey(artist){add(p)}}
-            let c=songTitle(v),k=songKey(c),a=artistKey(artist)
+            for p in v.components(separatedBy:" - ") {if artistKey(p) != a{add(p)}}
+            let c=songTitle(v),k=songKey(c)
             if !a.isEmpty,k.hasSuffix(" "+a){add(String(k.dropLast(a.count+1)))}
             if !a.isEmpty,k.hasPrefix(a+" "){add(String(k.dropFirst(a.count+1)))}
         }
@@ -420,7 +443,9 @@ enum EnrichmentTools {
     static func canonicalSong(title:String,filename:String,artist:String,duration:Double,row:[String:Any])->[String]? {
         let name=(row["trackName"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
         let performer=(row["artistName"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !name.isEmpty,!performer.isEmpty,songTitles(title,filename,artist).contains(where:{songKey($0)==songKey(name)}) else{return nil}
+        guard !name.isEmpty,!performer.isEmpty else{return nil}
+        let nameKey=songKey(name)
+        guard songTitles(title,filename,artist).contains(where:{songKey($0)==nameKey}) else{return nil}
         let actual=(row["duration"] as? NSNumber)?.doubleValue ?? 0
         let known=duration.isFinite && duration>0 && actual>0
         guard artist.isEmpty ? (known && abs(duration-actual)<=4) : artistSimilarity(artist,performer,minimum:0.92)>=0.92 else{return nil}

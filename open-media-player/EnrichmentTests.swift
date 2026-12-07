@@ -32,6 +32,23 @@ import Foundation
     precondition(EnrichmentTools.songKey("Chưa Bao Giờ")=="chua bao gio")
     precondition(EnrichmentTools.artistKey("Trung Quan Idol")=="trung quan")
     precondition(EnrichmentTools.songTitle("01 - Chưa Bao Giờ (Official Audio).mp3")=="Chưa Bao Giờ")
+    // Compare cached compilation against the original Foundation replacement path.
+    let normalizationFixtures=["01 - Chưa Bao Giờ (Official Audio).mp3","Sơn Tùng - Anh Sai Rồi [MV].FLAC","  🎵 Đừng Buông Tay Anh  ","e\u{301} - demo_320kbps.mp3","Trung Quân Idol","", "02. Bài hát (live) - lyrics"]
+    for raw in normalizationFixtures{
+        var legacy=EnrichmentTools.repairMetadata(raw).replacingOccurrences(of:#"(?i)\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|alac|ape)$"#,with:"",options:.regularExpression)
+        legacy=legacy.replacingOccurrences(of:"_",with:" ").replacingOccurrences(of:".",with:" ")
+        legacy=legacy.replacingOccurrences(of:#"^\s*\d{1,3}\s*[-._ ]+\s*"#,with:"",options:.regularExpression)
+        legacy=legacy.replacingOccurrences(of:#"(?i)[\(\[][^)\]]*(official|lyrics?|audio|video|mv|hq|hd|kbps|320k|128k)[^)\]]*[\)\]]"#,with:" ",options:.regularExpression)
+        legacy=legacy.replacingOccurrences(of:#"(?i)\s*(?:[-|]\s*)?\b(official\s*(music\s*video|audio|video|mv)?|lyrics?|lyric\s*video|320\s*kbps|128\s*kbps|high\s*quality|full\s*hd)\b\s*$"#,with:"",options:.regularExpression)
+        legacy=legacy.replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression).trimmingCharacters(in:CharacterSet(charactersIn:" -_ |"))
+        precondition(EnrichmentTools.songTitle(raw)==legacy)
+        let folded=EnrichmentTools.repairMetadata(raw).folding(options:[.diacriticInsensitive,.caseInsensitive],locale:Locale(identifier:"vi")).lowercased().replacingOccurrences(of:"đ",with:"d")
+        let key=folded.replacingOccurrences(of:#"[^\p{L}\p{N}]+"#,with:" ",options:.regularExpression).trimmingCharacters(in:.whitespacesAndNewlines)
+        precondition(EnrichmentTools.songKey(raw)==key)
+        let artistKey=key.replacingOccurrences(of:#"\s+idol$"#,with:"",options:.regularExpression)
+        let expected=["son tung","son tung m tp","son tung mtp","son tung mt p","mtp son tung","m tp son tung"].contains(artistKey) ? "son tung":artistKey
+        precondition(EnrichmentTools.artistKey(raw)==expected)
+    }
     precondition(EnrichmentTools.similarity("chua bao gio","chua bao go")>=0.85)
     let row:[String:Any]=["trackName":"Chưa Bao Giờ","artistName":"Trung Quân","duration":245,"plainLyrics":"test"]
     let titles=EnrichmentTools.songTitles("Chua Bao Gio","Chua Bao Gio_Official Audio","Trung Quan Idol")
