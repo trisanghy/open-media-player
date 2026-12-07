@@ -15096,6 +15096,21 @@ struct PlayerView: View {
         let selectedRowFill:Color
         var dense:Bool{density<0.60}
     }
+    // A grid row has a fixed height and a stable identity independent of
+    // its individual buttons. Avoid asking LazyVGrid to negotiate every
+    // cell's placement for a layout whose columns are already fixed.
+    private struct LibraryGridRow:Identifiable{
+        let id:String
+        let entries:ArraySlice<MediaEntry>
+        static func make(_ entries:[MediaEntry],columns:Int)->[Self]{
+            guard !entries.isEmpty else{return []}
+            let count=max(1,columns)
+            return stride(from:0,to:entries.count,by:count).map{start in
+                Self(id:identity(entries[start]),entries:entries[start..<min(entries.count,start+count)])
+            }
+        }
+        static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
+    }
     private struct LibraryGridGeometry{
         let width:CGFloat
         let thumbHeight:CGFloat
@@ -15427,18 +15442,34 @@ struct PlayerView: View {
             let columns=max(1,Int((available+gap)/(158*style.density)))
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
+            let gridRows=gridView ? LibraryGridRow.make(rows,columns:columns):[]
+            let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
-                    // ForEach already supplies MediaEntry.id to ScrollViewReader.
-                    // Do not add a second identity boundary to each lazy cell.
+                    // List items retain their original identity. Grid rows have
+                    // their own stable scroll target; each cell retains MediaEntry.id.
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}}.padding(.horizontal,12).padding(.vertical,8)
+                        LazyVStack(spacing:gap){
+                            ForEach(gridRows){row in
+                                HStack(spacing:gap){
+                                    ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
+                            }
+                        }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
                     }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if rows.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0)
                         .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
-                .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
+                .onChange(of:keyboardItemID){id in
+                    guard let id else{return}
+                    let target:String
+                    if gridView,let index=rows.firstIndex(where:{$0.id==id}){
+                        target=LibraryGridRow.identity(rows[(index/columns)*columns])
+                    }else{target=id}
+                    var tx=Transaction(animation:nil);tx.disablesAnimations=true
+                    withTransaction(tx){proxy.scrollTo(target,anchor:.center)}
+                }
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             // The scroll memory probe handles context changes and restoration.
             // Keep the native scroll view mounted across library tab/filter
@@ -15913,7 +15944,9 @@ struct PlayerView: View {
     }
     @ViewBuilder private var settingsGeneralPage:some View{
         Text(I18n.text("General")).font(.title2.bold())
-        LazyVStack(alignment:.leading,spacing:8){
+        // This short, bounded page fits nearly entirely in the sheet. Avoid
+        // lazy placement/estimated heights during native sheet attachment.
+        VStack(alignment:.leading,spacing:8){
             settingsControl("Interface language"){
                 Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
             }
