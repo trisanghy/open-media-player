@@ -1621,6 +1621,16 @@ fileprivate struct OMPSharedMediaViewport:Equatable{
         return value
     }
 }
+// Viewport updates belong to the media surface, not the library, sidebar,
+// lyrics or transport. Both the local and TV surfaces observe this same model.
+fileprivate final class OMPMediaViewportState:ObservableObject{
+    @Published var value=OMPSharedMediaViewport()
+}
+private struct OMPMediaViewportReader<Content:View>:View{
+    @ObservedObject var model:OMPMediaViewportState
+    @ViewBuilder var content:(OMPSharedMediaViewport)->Content
+    var body:some View{content(model.value)}
+}
 // Keep steady playback time independent of the full player view graph.
 final class OMPPlaybackClock:ObservableObject{
     @Published var elapsed:Double=0
@@ -1904,10 +1914,11 @@ private enum OMPPlaybackSessionStore{
     }
 }
 final class PlayerState: ObservableObject {
-    @Published fileprivate var sharedMediaViewport=OMPSharedMediaViewport()
+    fileprivate let viewportState=OMPMediaViewportState()
+    fileprivate var sharedMediaViewport:OMPSharedMediaViewport{viewportState.value}
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
         let next=OMPSharedMediaViewport(transform:transform,referenceSize:transform.isDefault ? .zero:(reference ?? sharedMediaViewport.referenceSize))
-        if next != sharedMediaViewport{sharedMediaViewport=next}
+        if next != sharedMediaViewport{viewportState.value=next}
     }
     private let displayAssertion = OMPDisplayAssertion()
     // A timer must run even when the display is allowed to sleep. Never prevent explicit sleep.
@@ -6153,26 +6164,36 @@ final class OMPVideoHost: NSView {
     var sizingMode="fit"
     var nativeOutput=true
     weak var sizingPlayer:VLCMediaPlayer?{
-        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing="";viewportKey=""}}
+        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing="";viewportKey=nil}}
     }
     private(set) var gestureVideoSize:CGSize?
     private var lastSizing=""
     private var viewportTransform=OMPViewportTransform()
     private var sharedViewport:OMPSharedMediaViewport?
-    private var viewportKey=""
+    private struct ViewportKey:Equatable{
+        let transform:OMPViewportTransform
+        let shared:OMPSharedMediaViewport?
+        let bounds:CGSize
+        let video:CGSize
+        let mode:String
+        let layerBounds:CGRect
+        let anchor:CGPoint
+        let flipped:Bool
+    }
+    private var viewportKey:ViewportKey?
     func setViewportTransform(_ value:OMPViewportTransform){
-        if viewportTransform != value || sharedViewport != nil{viewportTransform=value;sharedViewport=nil;viewportKey=""}
+        if viewportTransform != value || sharedViewport != nil{viewportTransform=value;sharedViewport=nil;viewportKey=nil}
         applyViewportTransform()
     }
     fileprivate func setSharedViewport(_ value:OMPSharedMediaViewport){
-        if sharedViewport != value{sharedViewport=value;viewportKey=""}
+        if sharedViewport != value{sharedViewport=value;viewportKey=nil}
         applyViewportTransform()
     }
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
         let size=sizingPlayer?.videoSize ?? .zero
         if size.width>0,size.height>0{gestureVideoSize=size}
-        let key="\(viewportTransform)|\(String(describing:sharedViewport))|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)|\(layer.bounds)|\(layer.anchorPoint)|\(isFlipped)"
+        let key=ViewportKey(transform:viewportTransform,shared:sharedViewport,bounds:bounds.size,video:size,mode:sizingMode,layerBounds:layer.bounds,anchor:layer.anchorPoint,flipped:isFlipped)
         guard key != viewportKey else{return};viewportKey=key
         var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
         let w=Double(bounds.width),h=Double(bounds.height)
@@ -6195,7 +6216,7 @@ final class OMPVideoHost: NSView {
         layer.sublayerTransform=CATransform3DMakeAffineTransform(transform)
         CATransaction.commit()
     }
-    func invalidateSizing(){lastSizing="";viewportKey="";needsLayout=true;applySizingIfNeeded()}
+    func invalidateSizing(){lastSizing="";viewportKey=nil;needsLayout=true;applySizingIfNeeded()}
     func syncVideoSurface(forceRedraw:Bool=false){
         guard bounds.width>1,bounds.height>1 else{return}
         let children:[NSView]=[native,frames]
@@ -6217,7 +6238,7 @@ final class OMPVideoHost: NSView {
         CATransaction.commit()
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
-    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey="";needsLayout=true;syncVideoSurface(forceRedraw:true)}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey=nil;needsLayout=true;syncVideoSurface(forceRedraw:true)}
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         let key=sizingMode+"|"+String(Int(bounds.width))+":"+String(Int(bounds.height))+"|"+String(nativeOutput)+"|"+String(player.hasVideoOut)+"|"+String(describing:player.media)
@@ -8052,6 +8073,7 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
 private struct OMPTVNativeVideo:NSViewRepresentable{
     @ObservedObject var state:PlayerState
     let sizingMode:String
+    let viewport:OMPSharedMediaViewport
     final class Coordinator{
         weak var state:PlayerState?
     }
@@ -8155,7 +8177,8 @@ private struct OMPTVPresentation:View{
                     if let photo=state.photo{
                         let paired=state.slideshowRunning && state.slideshowCompanion != nil
                         let dimensions=paired ? geo.size:photo.size
-                        let viewport=state.sharedMediaViewport.mapped(to:geo.size,mediaSize:dimensions)
+                        OMPMediaViewportReader(model:state.viewportState){shared in
+                        let viewport=shared.mapped(to:geo.size,mediaSize:dimensions)
                         let fit=OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(geo.size.width),viewportHeight:Double(geo.size.height))
                         let scale=CGFloat(viewport.zoom*viewport.rotationFit(width:fit.0,height:fit.1,viewportWidth:Double(geo.size.width),viewportHeight:Double(geo.size.height)))
                         ZStack{
@@ -8170,9 +8193,14 @@ private struct OMPTVPresentation:View{
                             .offset(x:CGFloat(viewport.x),y:CGFloat(viewport.y))
                             .frame(width:geo.size.width,height:geo.size.height).clipped()
                             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+                        }
                     }
                 }else if state.current?.kind == .video || state.current?.kind == .streams{
-                    if !state.casting{OMPTVNativeVideo(state:state,sizingMode:videoSizing).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                    if !state.casting{
+                        OMPMediaViewportReader(model:state.viewportState){shared in
+                            OMPTVNativeVideo(state:state,sizingMode:videoSizing,viewport:shared).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        }
+                    }
                 }else{Text("Open Media Player").font(.system(size:36,weight:.semibold))}
             }.preferredColorScheme(.dark)
         }
@@ -9421,8 +9449,8 @@ struct PlayerView: View {
                     Divider()
                     Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadGestures).padding(7)
                     Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalMediaSwipe).padding(7)
-                    transportPopoverRow("Rotate left"){rotationSession.reset();mediaViewport.rotate(-90);mediaViewport.x=0;mediaViewport.y=0;showVideoSizing=false}
-                    transportPopoverRow("Rotate right"){rotationSession.reset();mediaViewport.rotate(90);mediaViewport.x=0;mediaViewport.y=0;showVideoSizing=false}
+                    transportPopoverRow("Rotate left"){rotationSession.reset();var next=mediaViewport;next.rotate(-90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
+                    transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
                     transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
                     Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
                 }.padding(8).frame(width:220)
@@ -10541,18 +10569,20 @@ struct PlayerView: View {
         }
         return true
     }
-    private func photoViewportScale(_ size:CGSize)->CGFloat{
+    private func photoViewportScale(_ size:CGSize,viewport:OMPViewportTransform)->CGFloat{
         let fitted=photoFittedSize(size)
-        return CGFloat(mediaViewport.zoom*mediaViewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
+        return CGFloat(viewport.zoom*viewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
     }
     private var videoSwipeSurface:some View{
         GeometryReader{geo in
             // Keep the decoder drawable stationary. The departing frozen frame
             // slides away and reveals the new video itself, never a thumbnail.
             ZStack{
-                NativeVideo(state:state,sizingMode:videoSizing,viewport:mediaViewport,menuProvider:makeViewedVideoMenu)
-                    .frame(width:geo.size.width,height:geo.size.height)
-                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+                OMPMediaViewportReader(model:state.viewportState){shared in
+                    NativeVideo(state:state,sizingMode:videoSizing,viewport:shared.transform,menuProvider:makeViewedVideoMenu)
+                        .frame(width:geo.size.width,height:geo.size.height)
+                        .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+                }
                 if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
                     ZStack{
                         Color.black
@@ -11059,7 +11089,9 @@ struct PlayerView: View {
                 Text(state.songDisplay(song)).font(.caption).lineLimit(1)
                 transportIcon(state.photoMusicPlaying ? "pause.fill":"play.fill","Background music",action:state.togglePhotoMusic)
             }
-            if !mediaViewport.isDefault{transportIcon("arrow.counterclockwise","Reset view",action:resetMediaViewport)}
+            OMPMediaViewportReader(model:state.viewportState){shared in
+                if !shared.transform.isDefault{transportIcon("arrow.counterclockwise","Reset view",action:resetMediaViewport)}
+            }
             photoMusicMenu
             castButton(photos:true)
             tvShortcutButton
@@ -13535,6 +13567,7 @@ struct PlayerView: View {
                             else if photoFullscreen{Color.black}
                             swipePage{
                             GeometryReader{viewportGeometry in
+                            OMPMediaViewportReader(model:state.viewportState){shared in
                             ZStack{
                                 Group{
                                     if state.slideshowRunning,let companion=state.slideshowCompanion{
@@ -13551,10 +13584,11 @@ struct PlayerView: View {
                                     }
                                 }.padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12)).id(state.current?.id).transition(photoTransition)
                             }.frame(width:viewportGeometry.size.width,height:viewportGeometry.size.height)
-                            .scaleEffect(photoViewportScale(viewportGeometry.size))
-                            .rotationEffect(.degrees(mediaViewport.degrees))
-                            .offset(x:CGFloat(mediaViewport.x),y:CGFloat(mediaViewport.y))
+                            .scaleEffect(photoViewportScale(viewportGeometry.size,viewport:shared.transform))
+                            .rotationEffect(.degrees(shared.transform.degrees))
+                            .offset(x:CGFloat(shared.transform.x),y:CGFloat(shared.transform.y))
                             .animation(photoAnimation,value:state.current?.id)
+                            }
                             }.clipped()
                             }
                             .background(OMPViewportGestureProbe(enabled:trackpadGestures,handle:{event,size,anchor in
@@ -13668,8 +13702,8 @@ struct PlayerView: View {
                                     Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalMediaSwipe)
                                 }
                                 if isVideo || state.current?.kind == .photos{
-                                    transportPopoverRow("Rotate left"){rotationSession.reset();mediaViewport.rotate(-90);mediaViewport.x=0;mediaViewport.y=0;showTransportOptions=false}
-                                    transportPopoverRow("Rotate right"){rotationSession.reset();mediaViewport.rotate(90);mediaViewport.x=0;mediaViewport.y=0;showTransportOptions=false}
+                                    transportPopoverRow("Rotate left"){rotationSession.reset();var next=mediaViewport;next.rotate(-90);next.x=0;next.y=0;mediaViewport=next;showTransportOptions=false}
+                                    transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showTransportOptions=false}
                                     transportPopoverRow("Reset view"){resetMediaViewport();showTransportOptions=false}
                                 }
                                 Divider()
