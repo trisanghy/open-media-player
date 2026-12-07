@@ -804,7 +804,7 @@ private struct OMPLibraryHover<Content:View>:View{
     let content:(Bool)->Content
     var body:some View{
         content(hovered).onHover{inside in
-            if inside{if !OMPScrollActivity.busy{hovered=true}}
+            if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
             else if hovered{hovered=false}
         }
     }
@@ -848,9 +848,10 @@ private struct OMPMediaThumbnail:View,Equatable {
         self.item=item;self.accent=accent;self.online=online;self.revision=revision
         self.width=width;self.height=height
         let id=item.id
-        let image=Self.cached(id)
-        let duration=Self.completedDurations[id]
-        _snapshot=OMPState(initialValue:(image != nil && duration != nil) ? Snapshot(id:id,image:image,duration:duration):nil)
+        // A fresh negative cache entry is a completed result too. Avoid a
+        // second cell layout just to publish the same placeholder/duration.
+        let result=Self.completedResult(id)
+        _snapshot=OMPState(initialValue:result.map{Snapshot(id:id,image:$0.0,duration:$0.1)})
     }
     // Skip parent-driven updates of unchanged image subtrees, while retaining
     // the cell's own State/task and artwork-change subscription. Every input
@@ -871,6 +872,25 @@ private struct OMPMediaThumbnail:View,Equatable {
     @MainActor private static var completedDurations:[String:Double]=[:]
     @MainActor private static var localMisses:[String:Double]=[:]
     @MainActor private static var coverStamps:[String:String]=[:]
+    // Lazy grids can create many subscribers while all decode slots are busy.
+    // Wake them on an actual slot release instead of polling every 20 ms.
+    @MainActor private static var slotWaiters:[UUID:AsyncStream<Void>.Continuation]=[:]
+    @MainActor private static func waitForLoadSlot() async{
+        let token=UUID()
+        let (stream,continuation)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        slotWaiters[token]=continuation
+        defer{slotWaiters.removeValue(forKey:token);continuation.finish()}
+        for await _ in stream{break}
+    }
+    @MainActor private static func notifyLoadSlotReleased(){
+        for waiter in slotWaiters.values{waiter.yield(())}
+    }
+    @MainActor private static func completedResult(_ id:String)->(NSImage?,Double)?{
+        guard let duration=completedDurations[id] else{return nil}
+        if let image=cached(id){return(image,duration)}
+        if let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+        return nil
+    }
     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
     static func remember(_ image:NSImage,id:String){
         let pixels=image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)}.max() ?? 102400
@@ -935,8 +955,8 @@ private struct OMPMediaThumbnail:View,Equatable {
             // publish. For a complete RAM hit, avoid a needless async worker
             // hop and State mutation, but still compare the exact image.
             guard item.url.isFileURL else{return}
-            if let image=Self.cached(id),let duration=Self.completedDurations[id],
-               let previous=snapshot,previous.id==id,previous.image === image,previous.duration==duration{return}
+            if let result=Self.completedResult(id),
+               let previous=snapshot,previous.id==id,previous.image === result.0,previous.duration==result.1{return}
             // Incomplete or invalidated results use the existing bounded
             // pipeline; it remains the owner of decode and disk validation.
             let result=await Self.prepare(item)
@@ -960,8 +980,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         guard item.url.isFileURL else{return(nil,nil)}
         let id=item.id
         while !Task.isCancelled{
-            if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
-            if let duration=completedDurations[id],let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+            if let result=completedResult(id){return(result.0,result.1)}
             if let task=pending[id]{return await task.value}
             if background{
                 guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
@@ -977,13 +996,14 @@ private struct OMPMediaThumbnail:View,Equatable {
                         activeLoads-=1
                         if background{backgroundLoads-=1}
                         if generations[id]==generation{pending.removeValue(forKey:id)}
+                        notifyLoadSlotReleased()
                     }
                     return await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background)
                 }
                 pending[id]=task
                 return await task.value
             }
-            try? await Task.sleep(nanoseconds:20_000_000)
+            await waitForLoadSlot()
         }
         return(nil,nil)
     }
