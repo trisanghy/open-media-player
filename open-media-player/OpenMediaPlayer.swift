@@ -3195,6 +3195,22 @@ final class PlayerState: ObservableObject {
     private var warmMusicInfo:[String:WarmMusicInfo]=[:]
     private var warmMusicOrder:[String]=[]
     private var musicNeighborTask:Task<Void,Never>?
+    // Priority artwork/lyric work owns a short-lived reservation per item.
+    // Tokens prevent cancellation of an older task from clearing a newer one.
+    private var priorityMusicWork:[String:Set<UUID>]=[:]
+    private let legacyParallelMusicEnrichment=UserDefaults.standard.bool(forKey:"media.metadata.legacyParallelMusicEnrichment")
+    @MainActor private func reservePriorityMusicWork(_ ids:[String],token:UUID){
+        for id in ids{priorityMusicWork[id,default:[]].insert(token)}
+    }
+    @MainActor private func releasePriorityMusicWork(_ ids:[String],token:UUID){
+        for id in ids{
+            priorityMusicWork[id]?.remove(token)
+            if priorityMusicWork[id]?.isEmpty==true{priorityMusicWork.removeValue(forKey:id)}
+        }
+    }
+    @MainActor private func hasPriorityMusicWork(_ id:String)->Bool{
+        !legacyParallelMusicEnrichment && priorityMusicWork[id]?.isEmpty==false
+    }
     @Published fileprivate var musicArtworkPending=false
     fileprivate var musicSwipePresentationID:String?
     private var preparedMusicMedia:[String:VLCMedia]=[:]
@@ -4173,8 +4189,12 @@ final class PlayerState: ObservableObject {
             defer{self.libraryMetadataTask=nil}
             for item in candidates {
                 guard await OMPScrollActivity.idle(),!Task.isCancelled,self.onlineMetadata else{return}
+                // Do not record a completed attempt for deferred items.
+                // The next ordinary library sweep can fill any missing tags.
+                if self.hasPriorityMusicWork(item.id){continue}
                 var hasArtwork=await Self.probeLibraryArtwork(item.id)
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
+                if self.hasPriorityMusicWork(item.id){continue}
                 if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
                     // Completed items share the same bounded recheck interval
                     // as other attempts; unhide must not decode them all again.
@@ -4203,6 +4223,7 @@ final class PlayerState: ObservableObject {
                 if let saved=self.savedSong(item.id),saved.count==2{title=saved[0];artist=saved[1]}
                 let duration=(try? await asset.load(.duration))?.seconds ?? 0
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
+                if self.hasPriorityMusicWork(item.id){continue}
                 if !hasArtwork {
                     if let embedded{self.rememberArtwork(embedded,item)}
                     else if let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first,let image=NSImage(contentsOf:side){self.rememberArtwork(image,item)}
@@ -4609,7 +4630,11 @@ final class PlayerState: ObservableObject {
         let id=item.id
         enrichmentTask=Task { @MainActor [weak self] in
             guard let self else{return}
+            let priorityIDs=item.kind == .music ? [id]:[]
+            let workToken=UUID()
+            self.reservePriorityMusicWork(priorityIDs,token:workToken)
             defer{
+                self.releasePriorityMusicWork(priorityIDs,token:workToken)
                 if self.current?.id==id,!Task.isCancelled{
                     if self.loadingSongInfo{self.loadingSongInfo=false}
                     if self.musicArtworkPending{self.musicArtworkPending=false}
@@ -5013,7 +5038,11 @@ final class PlayerState: ObservableObject {
         musicNeighborTask=Task { @MainActor [weak self] in
             guard let self else{return}
             let candidates=self.musicSwipeWarmupCandidates()
-            let ids=Set(candidates.map(\.id))
+            let priorityIDs=candidates.map(\.id)
+            let workToken=UUID()
+            self.reservePriorityMusicWork(priorityIDs,token:workToken)
+            defer{self.releasePriorityMusicWork(priorityIDs,token:workToken)}
+            let ids=Set(priorityIDs)
             self.preparedMusicMedia=self.preparedMusicMedia.filter{ids.contains($0.key)}
             self.preparedMusicURLs=self.preparedMusicURLs.filter{ids.contains($0.key)}
             for item in candidates{
