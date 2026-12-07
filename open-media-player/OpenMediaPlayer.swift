@@ -9812,6 +9812,20 @@ private struct OMPShortcutSettings:View{
 private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
 // The transport thumbnail is stable between cover/theme/size changes.
 // Preserve its original transition and avoid retaining a full PlayerView.
+// Observe cover changes inside the smallest transport-specific view.
+// No closure captures PlayerView or its navigation / playback dependencies.
+private struct OMPTransportCoverReader:View{
+    @ObservedObject var model:OMPCoverState
+    let size:CGFloat
+    let accent:Color
+    let panel:Color
+    let light:Bool
+    let reduceMotion:Bool
+    var body:some View{
+        OMPTransportArtwork(size:size,cover:model.image,accent:accent,panel:panel,
+            light:light,reduceMotion:reduceMotion).equatable()
+    }
+}
 private struct OMPTransportArtwork:View,Equatable{
     let size:CGFloat
     let cover:NSImage?
@@ -13657,10 +13671,8 @@ struct PlayerView: View {
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
     }
     private func artwork(_ size:CGFloat)->some View {
-        OMPCoverReader(model:state.coverState){cover in
-            OMPTransportArtwork(size:size,cover:cover,accent:accent,panel:panel,
-                light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
-        }
+        OMPTransportCoverReader(model:state.coverState,size:size,accent:accent,panel:panel,
+            light:themeScheme == .light,reduceMotion:reduceMotion)
     }
     private func musicArtwork(_ size:CGFloat)->some View {
         OMPCoverReader(model:state.coverState){cover in
