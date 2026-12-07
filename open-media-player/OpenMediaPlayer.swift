@@ -4111,6 +4111,13 @@ final class PlayerState: ObservableObject {
                     // Completed items share the same bounded recheck interval
                     // as other attempts; unhide must not decode them all again.
                     self.metadataAttempts[item.id]=Date()
+                    // Avoid a tight chain of filesystem probes and main-actor
+                    // resumptions while music is playing. Completed entries
+                    // still get validated, and missing metadata retains its
+                    // existing lookup path. Idle scans keep their old speed.
+                    if self.playing && !UserDefaults.standard.bool(forKey:"media.metadata.legacyCompletedScanCadence"){
+                        try? await Task.sleep(nanoseconds:100_000_000)
+                    }
                     continue
                 }
                 let asset=AVURLAsset(url:item.url)
