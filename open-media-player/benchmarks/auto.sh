@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v9 — interruptible HEAD backoff, fixed two-line display, full disk log.
+# OMP persistent Git bootstrap v10 — interruptible HEAD backoff, fixed two-line display, full disk log.
 set -u
 umask 077
 REPO='https://github.com/trisanghy/open-media-player.git'
@@ -82,6 +82,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
         if($m=~/tai runner/){$show->($p,"Đang tải runner");return;}
         if($m=~/kiem tra chu ky/){$show->($p,"Đang kiểm tra bản cài");return;}
         if($m=~/kiem tra ket qua/){$show->($p,"Đang kiểm tra kết quả");return;}
+        if($m=~/mo chat OMP/){$show->($p,"Đang mở chat OMP");return;}
         if($m=~/kiem tra runner/){$show->($p,"Đang kiểm tra runner");return;}
         if($m=~/cai dat/){$show->($p,"Đang cài đặt");return;}
         if($m=~/test Full UI|do Full UI/){$show->($p,"Đang test Full UI");return;}

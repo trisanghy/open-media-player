@@ -457,7 +457,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -516,12 +516,212 @@ on run argv
 end run
 APPLESCRIPT
 }
+# OMP project routing: keep private URLs on this Mac, not in Git or reports.
+PROJECT_URL_FILE="$STATE_DIR/omp-project-url"
+PROJECT_CHAT_FILE="$STATE_DIR/omp-project-chat-url"
+project_url_valid(){
+  [[ "$1" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/project$ ]]
+}
+save_private_route(){
+  local dest="$1" value="$2"
+  printf '%s\n' "$value" > "$dest.tmp.$" && mv "$dest.tmp.$" "$dest"
+}
+# Select an existing exact tab; otherwise open a new tab. Never replace
+# another user's open chat, or send to it just because it is frontmost.
+chrome_open_exact(){
+  local url="$1"
+  [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
+  if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
+    /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
+    return 0
+  fi
+  bounded 10 /usr/bin/osascript - "$url" <<'APPLE' >/dev/null 2>&1
+on run argv
+  set wanted to item 1 of argv
+  tell application "Google Chrome"
+    repeat with w in windows
+      set n to 0
+      repeat with t in tabs of w
+        set n to n + 1
+        set actual to URL of t as text
+        if actual is wanted or actual starts with (wanted & "?") or actual starts with (wanted & "#") then
+          set active tab index of w to n
+          set index of w to 1
+          activate
+          return "EXISTING"
+        end if
+      end repeat
+    end repeat
+    if (count of windows) is 0 then make new window
+    tell front window
+      make new tab at end of tabs with properties {URL:wanted}
+      set active tab index to (count of tabs)
+    end tell
+    activate
+    return "OPENED"
+  end tell
+end run
+APPLE
+}
+chrome_focus_any_chatgpt(){
+  /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || return 1
+  bounded 8 /usr/bin/osascript <<'APPLE' >/dev/null 2>&1
+tell application "Google Chrome"
+  repeat with w in windows
+    set n to 0
+    repeat with t in tabs of w
+      set n to n + 1
+      set actual to URL of t as text
+      if actual starts with "https://chatgpt.com/" or actual starts with "https://chat.openai.com/" then
+        set active tab index of w to n
+        set index of w to 1
+        activate
+        return "FOUND"
+      end if
+    end repeat
+  end repeat
+end tell
+error "No ChatGPT tab"
+APPLE
+}
+chrome_bind(){
+  CHROME_URL=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
+  [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
+  CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
+  [ -n "$CHROME_TAB" ]
+}
+# Find an exact project-name link; never derive IDs from a guessed URL.
+IFS= read -r -d '' OMP_PROJECT_DISCOVERY_JS <<'JS' || true
+(()=>{
+ const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').trim().toLowerCase();
+ const clean=a=>{try{const u=new URL(a.href,location.href);if(u.origin!==location.origin)return '';return u.origin+u.pathname.replace(/\/$/,'')}catch{return ''}};
+ const matches=[...document.querySelectorAll('a[href]')].filter(a=>[a.innerText,a.getAttribute('aria-label'),a.getAttribute('title')].some(x=>n(x)==='omp')).map(clean).filter(x=>/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/g\/g-p-[A-Za-z0-9_-]+\/project$/.test(x));
+ const unique=[...new Set(matches)];
+ return unique.length===1?unique[0]:unique.length>1?'AMBIGUOUS_PROJECT':'PROJECT_NOT_FOUND';
+})()
+JS
+# Only the verified project page can supply a previously unknown conversation.
+# Prefer the explicitly known benchmark chat title; do not pick an arbitrary
+# chat among multiple candidates. An exact scoped active chat can be selected.
+IFS= read -r -d '' OMP_CHAT_DISCOVERY_JS <<'JS' || true
+(()=>{
+ const p=location.pathname.replace(/\/$/,'');
+ const m=p.match(/^(\/g\/g-p-[A-Za-z0-9_-]+)\/project$/);
+ if(!m)return 'NOT_PROJECT_PAGE';
+ const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').trim().toLowerCase();
+ const candidates=new Map();
+ for(const a of document.querySelectorAll('main a[href],[role="main"] a[href]')){
+  try{const u=new URL(a.href,location.href),path=u.pathname.replace(/\/$/,'');
+   if(u.origin!==location.origin)continue;
+   if(!(path.startsWith(m[1]+'/c/')||/^\/c\/[A-Za-z0-9_-]+$/.test(path)))continue;
+   if(!/\/c\/[A-Za-z0-9_-]+$/.test(path))continue;
+   const title=n(a.innerText||a.getAttribute('aria-label')||a.title);
+   const key=path.split('/').pop();
+   const full=u.origin+path;
+   if(!candidates.has(key)||title.includes('phan tich benchmark ui'))candidates.set(key,{full,title});
+  }catch{}
+ }
+ const all=[...candidates.values()];
+ const exact=all.filter(x=>x.title==='phan tich benchmark ui');
+ if(exact.length===1)return exact[0].full;
+ const preferred=all.filter(x=>x.title.includes('phan tich benchmark ui')||x.title.includes('self optimize full ui'));
+ if(preferred.length===1)return preferred[0].full;
+ if(all.length===1)return all[0].full;
+ return all.length?'AMBIGUOUS_CHAT':'CHAT_NOT_FOUND';
+})()
+JS
+project_chat_scope_ok(){
+  local chat="$1" project="$2" base
+  chat_route_key "$chat" >/dev/null || return 1
+  project_url_valid "$project" || return 1
+  base="${project%/project}"
+  case "$chat" in "$base"/c/*) return 0;; esac
+  # Unscoped URLs are trusted only if this exact chat key was previously
+  # discovered on the verified OMP project page or confirmed after rotation.
+  local remembered=""
+  [ ! -s "$PROJECT_CHAT_FILE" ] || remembered=$(cat "$PROJECT_CHAT_FILE")
+  [ -n "$remembered" ] && same_chat_route "$chat" "$remembered"
+}
+ensure_project_chat(){
+  local project="" chat="" result="" i url
+  mkdir -p "$STATE_DIR"
+  [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
+  [ ! -s "$PROJECT_CHAT_FILE" ] || chat=$(cat "$PROJECT_CHAT_FILE")
+  if ! project_url_valid "$project"; then project=""; chat=""; fi
+  if [ -n "$project" ] && [ -n "$chat" ] && project_chat_scope_ok "$chat" "$project"; then
+    if chrome_open_exact "$chat"; then
+      for i in $(seq 1 8); do
+        check_superseded
+        if chrome_bind && same_chat_route "$CHROME_URL" "$chat"; then
+          result=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || result=""
+          [ "$result" = complete ] || [ "$result" = interactive ] || { sleep .5; continue; }
+          return 0
+        fi
+        sleep .5
+      done
+    fi
+    # Do not switch targets if a known chat is temporarily unavailable.
+    return 1
+  fi
+  if [ -z "$project" ]; then
+    chrome_focus_any_chatgpt || chrome_open_exact 'https://chatgpt.com/' || return 1
+    for i in $(seq 1 12); do
+      check_superseded
+      if chrome_bind; then
+        result=$(chrome_js "$OMP_PROJECT_DISCOVERY_JS" 2>>"$DIR/chrome-error.txt") || result=""
+        if project_url_valid "$result"; then project="$result"; break; fi
+      fi
+      sleep 1
+    done
+    if [ -z "$project" ]; then
+      log 'OMP_CHAT_ROUTE_NOT_VERIFIED: open OMP project in Chrome; no report will be sent to an unknown chat'
+      return 1
+    fi
+    save_private_route "$PROJECT_URL_FILE" "$project" || return 1
+    # If the current tab is already the known project chat, preserve it.
+    if project_chat_scope_ok "$CHROME_URL" "$project"; then
+      save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || return 1
+      return 0
+    fi
+  fi
+  # Allow one manual selection when several project chats have no unique title.
+  if chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project"; then
+    save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || return 1
+    return 0
+  fi
+  chrome_open_exact "$project" || return 1
+  for i in $(seq 1 12); do
+    check_superseded
+    if chrome_bind; then
+      if project_chat_scope_ok "$CHROME_URL" "$project"; then
+        save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || return 1
+        return 0
+      fi
+      if [ "${CHROME_URL%%\?*}" = "$project" ]; then
+        result=$(chrome_js "$OMP_CHAT_DISCOVERY_JS" 2>>"$DIR/chrome-error.txt") || result=""
+        if chat_route_key "$result" >/dev/null; then
+          save_private_route "$PROJECT_CHAT_FILE" "$result" || return 1
+          chrome_open_exact "$result" || return 1
+          chat="$result"
+          for _ in $(seq 1 8); do
+            check_superseded
+            if chrome_bind && same_chat_route "$CHROME_URL" "$chat"; then return 0; fi
+            sleep .5
+          done
+          return 1
+        fi
+      fi
+    fi
+    sleep 1
+  done
+  log 'OMP_CHAT_ROUTE_NEEDS_SELECTION: project opened; select benchmark chat once if ambiguous'
+  return 1
+}
 prepare_chrome(){
   local state
-  CHROME_URL=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
-  chat_route_key "$CHROME_URL" >/dev/null || { echo 'Active tab is not a ChatGPT conversation' >> "$DIR/chrome-error.txt"; return 1; }
-  CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
-  [ -n "$CHROME_TAB" ] || return 1
+  ensure_project_chat || return 1
+  chrome_bind || return 1
+  project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
   state=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || return 1
   printf 'Preflight JS: %s\n' "$state" >> "$DIR/chrome-error.txt"
   AUTO_SEND=1
@@ -660,7 +860,7 @@ APPLE
 return_and_send(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
   [ -s "$DIR/report-sanitized.txt" ] || return 1
-  # Select current chat only at delivery time; freeze route for this send.
+  # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
   prepare_chrome || return 1
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   # Activation may lag after an interrupted fullscreen/sheet transition.
@@ -685,7 +885,16 @@ return_and_send(){
     send_report_once; rc=$?
     if [ "$rc" = 17 ]; then echo 'THREAD_FULL in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
-  [ "$rc" = 0 ]
+  if [ "$rc" = 0 ]; then
+    # The rotation helper only accepts a confirmed chat in the same project.
+    local project
+    project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
+    if project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; then
+      save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || true
+    fi
+    return 0
+  fi
+  return 1
 }
 # A report can appear as a pasted-text attachment instead of a full message.
 # Snapshot the last user turn before pasting; use only positive UI evidence.
@@ -1020,6 +1229,13 @@ log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
 write_handoff >> "$REPORT"
 watch_revision
+# Startup discovery is best effort and never a prerequisite to build/test.
+# On each supervisor session open the project once; delivery reopens if closed.
+if [ -z "${OMP_SUPERVISOR_DIR:-}" ] || [ ! -e "$OMP_SUPERVISOR_DIR/project-open-attempted" ]; then
+  echo 'OMP_PROGRESS 5 Dang mo chat OMP'
+  ensure_project_chat || log 'OMP_CHAT_STARTUP: route unavailable; benchmark continues and report will be retained if needed'
+  if [ -n "${OMP_SUPERVISOR_DIR:-}" ]; then touch "$OMP_SUPERVISOR_DIR/project-open-attempted"; fi
+fi
 # Bootstrap errors are recorded without user paths or credentials, and can
 # be reported once a valid GitHub runner is available again.
 if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ] && [ -s "$OMP_BOOTSTRAP_ERROR_LOG" ]; then
