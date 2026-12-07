@@ -15302,6 +15302,10 @@ struct PlayerView: View {
         let online:Bool
         let effects:Bool
         let favoriteTitle:String
+        let streamTitle:String
+        let selectedIDs:Set<String>
+        let favoriteIDs:Set<String>
+        let keyboardID:String?
         let normalFill:LinearGradient
         let selectedFill:LinearGradient
         let selectedRowFill:Color
@@ -15321,22 +15325,22 @@ struct PlayerView: View {
         }
     }
     private func mediaTile(_ item:MediaEntry,geometry:LibraryGridGeometry,style:LibraryCellStyle)->some View {
-        let selected=selectedMedia.contains(item.id)
-        let favorite=state.favorites.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense)
+        let selected=style.selectedIDs.contains(item.id)
+        let favorite=style.favoriteIDs.contains(item.id)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense)
         return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
-            selected:selected,keyboardSelected:keyboardItemID==item.id,favorite:favorite,accent:style.accent,
+            selected:selected,keyboardSelected:style.keyboardID==item.id,favorite:favorite,accent:style.accent,
             fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
-    private func libraryCellDetail(_ item:MediaEntry)->String{
-        item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
+    private func libraryCellDetail(_ item:MediaEntry,streamTitle:String)->String{
+        item.kind == .streams ? (item.group ?? streamTitle):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
     }
     private func browserRow(_ item:MediaEntry,style:LibraryCellStyle)->some View {
-        let favorite=state.favorites.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:84*style.density,thumbHeight:48*style.density,grid:false,dense:false)
+        let favorite=style.favoriteIDs.contains(item.id)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:84*style.density,thumbHeight:48*style.density,grid:false,dense:false)
         return OMPLibraryListCell(label:label,favorite:favorite,
-            fill:selectedMedia.contains(item.id) || keyboardItemID==item.id ? style.selectedRowFill:style.panel,
+            fill:style.selectedIDs.contains(item.id) || style.keyboardID==item.id ? style.selectedRowFill:style.panel,
             effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
@@ -15663,8 +15667,13 @@ struct PlayerView: View {
         // Management rows bypass the visible-library cache. Capture the
         // key here, not later when GeometryReader executes its closure.
         let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
+        // Capture live selection and language once per roster update. Lazy cells
+        // consume the same immutable values; action closures still use live state.
+        let strings=I18n.viewTranslations(uiLanguage)
         let style=LibraryCellStyle(density:CGFloat(safeFileDensity),accent:accent,panel:panel,
-            online:state.onlineMetadata,effects:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+            online:state.onlineMetadata,effects:effectsEnabled,favoriteTitle:strings.text("Favorites"),
+            streamTitle:strings.text("IPTV / Streams"),selectedIDs:selectedMedia,
+            favoriteIDs:state.favorites,keyboardID:keyboardItemID,
             normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),selectedRowFill:accent.opacity(0.2))
         return VStack(spacing:10){
             mediaToolbar
@@ -16265,12 +16274,13 @@ struct PlayerView: View {
         }.padding(20).frame(width:620,height:470)
     }
     private var metadataSheet: some View {
-        VStack(spacing:0){
+        let strings=I18n.viewTranslations(uiLanguage)
+        return VStack(spacing:0){
             HStack{
                 Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
-                Text(I18n.text("Settings")).font(.title2.bold())
+                Text(strings.text("Settings")).font(.title2.bold())
                 Spacer()
-                Button(I18n.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
+                Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
             }.padding(18)
             Divider()
             HStack(spacing:0){

@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.19: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.20: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -778,7 +778,8 @@ if [ "${1:-}" = "--loop" ]; then
   printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
   FAILURES=0
   while :; do
-    echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
+    # Polling HEAD is not a new benchmark. Preserve 95/100% while a cached
+    # result is pending; emit 0% only when an actual new round begins.
     CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
     # Refresh the controller itself, not just the test child, on new HEAD.
     # The local supervisor keeps the route, queue and lock across this exit.
@@ -849,6 +850,7 @@ if [ "${1:-}" = "--loop" ]; then
     printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$$" &&
       mv "$ROUTE_DIR/round-count.tmp.$$" "$ROUTE_DIR/round-count"
     printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
+    echo 'OMP_PROGRESS 0 Dang bat dau vong benchmark moi'
     rm -f "$OMP_CHAT_ROUTE_FILE"
     echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND: $CURRENT ====="
     if [ "$ROUND" = 1 ] && [ "$FORCE_FIRST" = 1 ]; then
@@ -2597,7 +2599,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.19 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.20 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3518,8 +3520,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.19 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.19 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.20 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.20 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
