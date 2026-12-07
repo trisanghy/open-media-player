@@ -23,6 +23,38 @@ import Darwin
 // the newer @State macro (its plugin is missing in some standalone CLT SDKs).
 private typealias OMPState<Value> = SwiftUI.State<Value>
 
+// Main-window navigation is local presentation state, not a cross-window
+// preference. Keep its bindings synchronous but persist ordered changes
+// without asking Foundation/SwiftUI's AppStorage observers to process each
+// navigation field as part of the input handler.
+private enum OMPNavigationPersistence{
+    static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.navigation",qos:.utility)
+    static func flush(){queue.sync{}}
+}
+@propertyWrapper private struct OMPNavigationPreference<Value:Equatable & Sendable>:DynamicProperty{
+    private let key:String
+    @OMPState private var value:Value
+    init(wrappedValue:Value,_ key:String){
+        self.key=key
+        _value=OMPState(initialValue:UserDefaults.standard.object(forKey:key) as? Value ?? wrappedValue)
+    }
+    var wrappedValue:Value{
+        get{value}
+        nonmutating set{
+            guard value != newValue else{return}
+            value=newValue
+            let preferenceKey=key
+            let snapshot=newValue
+            OMPNavigationPersistence.queue.async{
+                UserDefaults.standard.set(snapshot,forKey:preferenceKey)
+            }
+        }
+    }
+    var projectedValue:Binding<Value>{
+        Binding(get:{wrappedValue},set:{wrappedValue=$0})
+    }
+}
+
 // These opt-in diagnostics are launch configuration, not live preferences.
 // Avoid rebuilding Foundation's environment dictionary in layout probes
 // and the playback timer; leave PATH and child-process environments live.
@@ -2188,6 +2220,7 @@ final class PlayerState: ObservableObject {
         activityPersistence.sync{}
         resumePersistence.sync{}
         resolvedSongPersistence.sync{}
+        OMPNavigationPersistence.flush()
     }
 
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
@@ -9677,8 +9710,8 @@ struct PlayerView: View {
     @OMPState private var fileFacts=OMPFileFacts()
     @ObservedObject var state: PlayerState
     @AppStorage("media.uiLanguage") private var uiLanguage = "en"
-    @AppStorage("media.view.sidebar.v1") private var sidebar = true
-    @AppStorage("media.view.section.v1") private var section = "home"
+    @OMPNavigationPreference("media.view.sidebar.v1") private var sidebar = true
+    @OMPNavigationPreference("media.view.section.v1") private var section = "home"
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled || !localVisualsVisible}
@@ -9690,7 +9723,7 @@ struct PlayerView: View {
     @OMPState private var showSpectrumPicker=false
     private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
     private var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music && !browsing}
-    @AppStorage("media.view.expandedPlayer.v1") private var expandedPlayer = false
+    @OMPNavigationPreference("media.view.expandedPlayer.v1") private var expandedPlayer = false
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     @AppStorage("media.avoidNotch") private var avoidNotch=true
     @OMPState private var notchTop:CGFloat=0
@@ -10975,12 +11008,12 @@ struct PlayerView: View {
     private var sectionTitle: String {
         switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";default:return MediaKind(rawValue:section)?.label ?? "Library"}
     }
-    @AppStorage("media.view.mediaFilter.v1") private var mediaFilter = "all"
-    @AppStorage("media.view.folderFilter.v1") private var folderFilter = ""
+    @OMPNavigationPreference("media.view.mediaFilter.v1") private var mediaFilter = "all"
+    @OMPNavigationPreference("media.view.folderFilter.v1") private var folderFilter = ""
     @OMPState private var selectedMedia = Set<String>()
     @OMPState private var selectionAnchor: String?
-    @AppStorage("media.view.gridView.v1") private var gridView = true
-    @AppStorage("media.view.fileDensity.v1") private var fileDensity = 1.0
+    @OMPNavigationPreference("media.view.gridView.v1") private var gridView = true
+    @OMPNavigationPreference("media.view.fileDensity.v1") private var fileDensity = 1.0
     private var safeFileDensity:Double{min(1.9,max(0.40,fileDensity.isFinite ? fileDensity:1))}
     private func handleLibraryDensity(_ event:NSEvent)->Bool{
         guard event.type == .magnify else{return false}
@@ -11006,8 +11039,8 @@ struct PlayerView: View {
     private var libraryDensityGesture:some View{
         OMPViewportGestureProbe(enabled:true,handle:{event,_,_ in handleLibraryDensity(event)}).allowsHitTesting(false)
     }
-    @AppStorage("media.librarySort.v1") private var mediaSort = "Name"
-    @AppStorage("media.librarySortDescending.v1") private var mediaSortDescending=false
+    @OMPNavigationPreference("media.librarySort.v1") private var mediaSort = "Name"
+    @OMPNavigationPreference("media.librarySortDescending.v1") private var mediaSortDescending=false
     @OMPState private var keyboardItemID: String?
     @OMPState private var restoringSession=false
     private var libraryScrollKey:String{
@@ -14822,6 +14855,9 @@ struct PlayerView: View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 OMPMainWindowReopen.shared.detach(window)
+                // A newly recreated main window must see the last navigation
+                // values, even if the previous window closed immediately.
+                OMPNavigationPersistence.flush()
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
                 withTransaction(tx){localVisualsVisible=false}
                 state.setLocalPresentationVisible(false)
