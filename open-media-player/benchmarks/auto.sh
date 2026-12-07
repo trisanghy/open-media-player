@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v12 — one-click generation handoff, fixed three-line identity and progress, full disk log.
+# OMP persistent Git bootstrap v12.1 — one-click generation handoff, fixed three-line identity and progress, full disk log.
 # OMP_ONECLICK_CONTROLLER_PROTOCOL=1
 set -u
 umask 077
@@ -8,16 +8,32 @@ REF='refs/heads/experiment/open-media-player-self-optimize'
 RUNNER_PATH='open-media-player/benchmarks/self-optimize-runner.sh'
 STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
 if [ "$(uname -s)" != Darwin ]; then echo 'Launcher dành cho macOS.' >&2; exit 1; fi
-# Preserve the exact existing app certificate; never select an arbitrary identity.
-if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
-  OMP_SIGN_IDENTITY=$(
-    set -e
-    cert_dir=$(mktemp -d)
+# Preserve the exact installed leaf certificate. codesign takes its optional
+# certificate prefix with an equals sign, not a separate positional argument.
+mkdir -p "$STATE_DIR" || exit 1
+SIGN_LOG="$STATE_DIR/launcher-signing.log"
+resolve_installed_identity(){
+  local app="$HOME/Applications/Open Media Player.app" cert_dir fingerprint
+  [ -d "$app" ] && [ ! -L "$app" ] || { echo 'Installed app missing or unexpected path' >> "$SIGN_LOG"; return 1; }
+  (
+    umask 077
+    cert_dir=$(mktemp -d) || exit 1
     trap 'rm -rf "$cert_dir"' EXIT
-    /usr/bin/codesign -d --extract-certificates "$cert_dir/cert" "$HOME/Applications/Open Media Player.app" 2>/dev/null
-    [ -s "$cert_dir/cert0" ]
-    /usr/bin/shasum -a 1 "$cert_dir/cert0" | /usr/bin/awk '{print $1}'
-  ) || { echo 'Không đọc được chứng chỉ app đã cài. Không thay đổi chữ ký.' >&2; exit 1; }
+    # Record diagnostic output privately; never dump identities into Terminal.
+    printf '\n%s certificate extraction\n' "$(date +%FT%T)" >> "$SIGN_LOG"
+    /usr/bin/codesign -d --extract-certificates="$cert_dir/cert" "$app" >> "$SIGN_LOG" 2>&1 || true
+    if [ ! -s "$cert_dir/cert0" ]; then
+      # Compatible alternative: default cert0 in an isolated directory.
+      (cd "$cert_dir" && /usr/bin/codesign -d --extract-certificates "$app") >> "$SIGN_LOG" 2>&1 || true
+    fi
+    [ -s "$cert_dir/cert0" ] || { echo 'No leaf certificate extracted' >> "$SIGN_LOG"; exit 1; }
+    fingerprint=$(/usr/bin/shasum -a 1 "$cert_dir/cert0" | /usr/bin/awk '{print toupper($1)}')
+    [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]] || exit 1
+    printf '%s\n' "$fingerprint"
+  )
+}
+if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
+  OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; }
 fi
 export OMP_SIGN_IDENTITY
 
@@ -119,7 +135,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/Da xac minh cu phap runner/){$show->(8,"Đang kiểm tra runner");return;}
       if($l=~/Dang cho commit (?:moi|hoac runner moi)/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
       if($l=~/Checking delivery|Report submitted/){$show->(95,"Đang gửi báo cáo");return;}
-      if($l=~/Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
+      if($l=~/SIGNING_CERTIFICATE_UNAVAILABLE|Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
       if($l=~/QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|NO_EDITOR|EDITOR_DISABLED/){$show->($pct,"Báo cáo chờ gửi");return;}
       # Raw cache, signatures, IPC, build and benchmark output are log-only.
     };
