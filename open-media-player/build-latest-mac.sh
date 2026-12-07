@@ -104,13 +104,13 @@ fi
 echo "Using developer tools: $DEVELOPER_DIR"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
-branch=experiment/open-media-player-lab
+branch=experiment/open-media-player-self-optimize
 # Install-only cache; try/list keep their previous temporary source behavior.
 # The existing update lock serializes all use of this private cache.
 source_dir="$work/source"
 if [[ "$mode" == install && "${OMP_FAST_BUILD:-1}" == 1 ]]; then
   umask 077
-  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-v1"
+  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-self-optimize-v1"
   mkdir -p "$fast_root"
   export OMP_FAST_BUILD_CACHE="$fast_root"
   source_dir="$fast_root/source"
@@ -140,7 +140,7 @@ if [[ "$mode" == list ]]; then
   # Read the explicit version marker at each revision; old history retains 0.9.x.
   emit_version() {
     local hash="$1" legacy="$2" selected
-    selected="$({ /usr/bin/git show "$hash:open-media-player/version.sh" 2>/dev/null || true; } | sed -n 's/^release_version=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+    selected="$({ /usr/bin/git show "$hash:open-media-player/version.sh" 2>/dev/null || true; } | sed -nE 's/^release_version=([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p')"
     /usr/bin/git log -1 --format="OMP_VERSION%x09${selected:-0.9.$legacy}%x09%H%x09%cs%x09%s" "$hash"
   }
   emit_version "$tip" "$count"
