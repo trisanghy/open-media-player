@@ -9300,6 +9300,20 @@ private struct OMPMusicPalette {
     }
 
 }
+// The library backdrop has no dependence on navigation, scroll position,
+// or playback. Keep its original SwiftUI gradient in a separate composited
+// leaf so a tab switch does not recreate a CPU-drawn radial shading surface.
+private struct OMPLibraryBackdrop:View,Equatable {
+    let theme:String
+    var body:some View {
+        let palette=OMPMusicPalette(theme:theme)
+        RadialGradient(colors:[palette.accent.opacity(0.17),palette.dark],
+                       center:.topLeading,startRadius:0,endRadius:700)
+            .drawingGroup(opaque:false,colorMode:.nonLinear)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
 private struct OMPMusicLayoutMetrics {
     let size:CGSize
     let fullscreen:Bool
@@ -13664,8 +13678,8 @@ struct PlayerView: View {
     private var dark:Color{OMPMusicPalette(theme:theme).dark}
     private var themeScheme:ColorScheme{theme == "Light Minimal" ? .light:.dark}
     // All library tabs share one theme surface, including IPTV and playlists.
-    private var libraryBackground:RadialGradient{
-        RadialGradient(colors:[accent.opacity(0.17),dark],center:.topLeading,startRadius:0,endRadius:700)
+    private var libraryBackground:some View{
+        OMPLibraryBackdrop(theme:theme).equatable()
     }
     private func libraryCardFill(selected:Bool=false)->LinearGradient{
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
@@ -15549,7 +15563,7 @@ struct PlayerView: View {
                     }.background(libraryDensityGesture)
                 }
             }
-        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity)
         .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
     }
     private var iptvFolderToolbar:some View{
@@ -15730,7 +15744,7 @@ struct PlayerView: View {
             }else{
                 iptvFolderBrowser.background(libraryDensityGesture)
             }
-        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity)
             .onChange(of:state.streamImportRevision){_ in if isIPTVManager{sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}}
     }
     private var listEditorSheet:some View{
@@ -15816,7 +15830,7 @@ struct PlayerView: View {
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 .background(libraryDensityGesture)
             }.frame(maxHeight:.infinity)
-        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     private var displayPanel: some View {
                     ZStack {
@@ -15868,7 +15882,7 @@ struct PlayerView: View {
                         else if state.current?.kind == .photos { Text(I18n.text("Unable to open this photo")).foregroundStyle(.secondary) }
                         else if isVideo {videoPanel}
                         else if state.current != nil {NativeVideo(state:state,sizingMode:videoSizing,menuProvider:makeViewedVideoMenu)}
-                        else if section == "home" { homePanel }
+                        else if section == "home" { homePanel.background(libraryBackground) }
                         else {
                             RadialGradient(colors:[accent.opacity(0.12),dark],center:.center,startRadius:20,endRadius:330)
                             VStack(spacing:16) {
@@ -16664,7 +16678,7 @@ struct PlayerView: View {
                                 .zIndex(0)
                         }
                         if showLibrary{
-                            ZStack{dark;libraryContent}
+                            ZStack{dark;libraryBackground;libraryContent}
                                 .transition(.opacity)
                                 .zIndex(1)
                         }
