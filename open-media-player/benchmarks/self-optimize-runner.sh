@@ -23,12 +23,10 @@ chat_route_key(){
   u="${u%%\?*}"
   u="${u%/}"
   case "$u" in
-    https://chatgpt.com/c/*|https://chat.openai.com/c/*)
-      local id="${u#https://*/c/}"
-      [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-      case "$u" in "https://chatgpt.com/c/$id"|"https://chat.openai.com/c/$id") ;; *) return 1;; esac
-      # The two supported hosts refer to the same conversation ID.
-      printf '%s\n' "$id";;
+    https://chatgpt.com/*|https://chat.openai.com/*)
+      if [[ "$u" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[3]}"
+      else return 1; fi;;
     *) return 1;;
   esac
 }
@@ -212,10 +210,17 @@ if [ "${1:-}" = "--loop" ]; then
       fi
     fi
     case "$RC" in
-      0|42|43|45)
+      0|42)
         printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
         FAILURES=0
         echo "Vong $ROUND ket thuc (rc=$RC); tiep tuc theo doi HEAD, khong thoat.";;
+      43|45)
+        if [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
+          echo 'Da thu gui; cho commit moi, khong gui trung.'
+        else
+          echo 'Chua gui; se quet lai runner sau 60s.'
+          sleep 60
+        fi;;
       44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi.'; sleep 2;;
       *)
         FAILURES=$((FAILURES+1))
@@ -258,7 +263,7 @@ if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ 
   [ "$ITERATION_MODE" = 1 ] && exit 44
   exit 1
 fi
-CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; AUTO_SEND=0; INTERRUPTED=0
+CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
 PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
 log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
 # Self-contained user-requested handoff, included in every report.
@@ -268,7 +273,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -331,7 +336,7 @@ prepare_chrome(){
   if [ -n "${OMP_ORIGINAL_CHAT:-}" ] && ! same_chat_route "$CHROME_URL" "$OMP_ORIGINAL_CHAT"; then
     echo 'Original conversation changed' >> "$DIR/chrome-error.txt"; CHROME_URL=""; return 1
   fi
-  case "$CHROME_URL" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Active tab is not a ChatGPT conversation' >> "$DIR/chrome-error.txt"; return 1;; esac
+  chat_route_key "$CHROME_URL" >/dev/null || { echo 'Active tab is not a ChatGPT conversation' >> "$DIR/chrome-error.txt"; return 1; }
   CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
   [ -n "$CHROME_TAB" ] || return 1
   state=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || return 1
@@ -370,8 +375,8 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(full.test(t)){threadNotice=true;break;}
     }
   }
-  if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(full.test(text)||threadNotice)return 'THREAD_FULL';
+  if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
   if(!editor)return 'NO_EDITOR';
   if(editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false')return 'EDITOR_DISABLED';
@@ -409,14 +414,24 @@ APPLE
 }
 # Navigation is explicitly limited to a new conversation after a thread-specific notice.
 new_chat(){
-  local before="$CHROME_URL" result
-  bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+  local before="$CHROME_URL" result destination
+  # Determine the CURRENT conversation scope, never just the presence of
+  # an unrelated project in the sidebar. A scoped URL wins; otherwise use
+  # project breadcrumbs or the current conversation's enclosing nav group.
+  destination=$(chrome_js '(()=>{const u=new URL(location.href),p=u.pathname.replace(/\/$/,"");const m=p.match(/^(\/g\/g-p-[A-Za-z0-9_-]+)\/c\/[A-Za-z0-9_-]+$/);if(m)return u.origin+m[1]+"/project";if(!/^\/c\/[A-Za-z0-9_-]+$/.test(p))return "UNKNOWN";const project=a=>{try{const v=new URL(a.href,u);return v.origin===u.origin&&/^\/g\/g-p-[A-Za-z0-9_-]+\/project\/?$/.test(v.pathname)?v.origin+v.pathname.replace(/\/$/,""):""}catch{return ""}};const visible=a=>a.getClientRects().length>0;const candidates=[...document.querySelectorAll("header a[href],main header a[href]")].filter(visible).map(project).filter(Boolean);const active=[...document.querySelectorAll("nav a[href],aside a[href]")].filter(a=>{try{return new URL(a.href,u).pathname.replace(/\/$/,"")===p}catch{return false}});for(const a of active){for(let x=a.parentElement,n=0;x&&n<5&&x.tagName!=="NAV"&&x.tagName!=="ASIDE"&&x!==document.body;x=x.parentElement,n++){const ps=[...x.querySelectorAll("a[href]")].map(project).filter(Boolean);if(ps.length===1){candidates.push(ps[0]);break}if(ps.length>1)break}}const unique=[...new Set(candidates)];return unique.length===1?unique[0]:unique.length>1?"UNKNOWN":u.origin+"/"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  if ! [[ "$destination" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/project|/)$ ]]; then
+    echo 'CHAT_SCOPE_NOT_VERIFIED: no new chat opened.' >> "$DIR/chrome-error.txt"
+    return 1
+  fi
+  ROTATED_PROJECT=""
+  case "$destination" in */project) ROTATED_PROJECT="$destination";; esac
+  bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" "$destination" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
     if ((URL of active tab of front window) as text) is not (item 1 of argv) then return "CHANGED"
     if ((id of active tab of front window) as text) is not (item 2 of argv) then return "CHANGED"
     tell front window
-      set newTab to make new tab at end of tabs with properties {URL:"https://chatgpt.com/"}
+      set newTab to make new tab at end of tabs with properties {URL:(item 3 of argv)}
       set active tab index to (count of tabs)
       return (id of newTab) as text
     end tell
@@ -429,9 +444,10 @@ APPLE
   CHROME_TAB="$result"
   ROTATED_CHAT=1
   ROTATED_FROM="$before"
-  CHROME_URL='https://chatgpt.com/'
+  CHROME_URL="$destination"
   sleep 3
-  echo 'Thread length limit confirmed; opening new chat.' >&2
+  [ "$(chrome_url)" = "$destination" ] || { echo 'New chat navigation not verified' >> "$DIR/chrome-error.txt"; return 1; }
+  echo 'Thread full: opened new composer in current chat scope.' >&2
   return 0
 }
 chrome_paste(){
@@ -455,13 +471,8 @@ APPLE
 }
 return_and_send(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
-  case "$CHROME_URL" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'No original ChatGPT conversation URL' >> "$DIR/chrome-error.txt"; return 1;; esac
+  chat_route_key "$CHROME_URL" >/dev/null || { echo 'No original ChatGPT conversation URL' >> "$DIR/chrome-error.txt"; return 1; }
   [ -s "$DIR/report-sanitized.txt" ] || return 1
-  # Persist the attempt BEFORE touching the composer. A crash must not
-  # cause an automatic duplicate of an uncertain submission.
-  if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
-  fi
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
   local rc
   send_report_once; rc=$?
@@ -470,6 +481,8 @@ return_and_send(){
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     [ "$rotate_state" = THREAD_FULL ] || return 1
     new_chat || return 1
+    # Only an explicit conversation-length rejection permits rotation.
+    if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
     send_report_once; rc=$?
     if [ "$rc" = 17 ]; then echo 'THREAD_FULL in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
@@ -614,6 +627,10 @@ JS
   case "$result" in
     USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
+      # Reserve this SHA immediately before the only submit action.
+      if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+        printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
+      fi
       result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
       case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
       ;;
@@ -631,10 +648,13 @@ JS
   if [ "$ROTATED_CHAT" = 1 ]; then delivery_budget=90; rotate_js=true; fi
   probe_js="(()=>{const u=location.href,p=location.pathname.replace(/\\/$/,''),host=location.hostname;
     const allowed=location.protocol==='https:'&&(host==='chatgpt.com'||host==='chat.openai.com');
-    const m=p.match(/^\\/c\\/([A-Za-z0-9_-]+)$/),key=m?m[1]:'';
+    const m=p.match(/^(?:\\/g\\/g-p-[A-Za-z0-9_-]+)?\\/c\\/([A-Za-z0-9_-]+)$/),key=m?m[1]:'';
     const pack=(state,evidence)=>[u,state,evidence].join('\\n');
     if(!allowed)return pack('WRONG_SITE','NOT_YET');
-    if($rotate_js){if(!key||key==='$old_key')return pack(($CHROME_UI_JS)==='QUOTA_OR_RATE_LIMIT'?'QUOTA_OR_RATE_LIMIT':'ROUTE_PENDING','NOT_YET');}
+    if($rotate_js){if(!key||key==='$old_key')return pack(($CHROME_UI_JS)==='QUOTA_OR_RATE_LIMIT'?'QUOTA_OR_RATE_LIMIT':'ROUTE_PENDING','NOT_YET');
+      const project='$ROTATED_PROJECT';
+      if(project){const pp=new URL(project).pathname.replace(/\\/project$/,'');const inProject=p.startsWith(pp+'/c/')||[...document.querySelectorAll('header a[href],main header a[href]')].some(a=>a.getClientRects().length&&a.href.replace(/\\/$/,'')===project);if(!inProject)return pack('ROUTE_PENDING','NOT_YET');}
+      else if(p.startsWith('/g/'))return pack('ROUTE_MISMATCH','NOT_YET');}
     else if(!key||key!=='$expected_key')return pack('ROUTE_MISMATCH','NOT_YET');
     return pack(($CHROME_UI_JS),($verify_js));})()"
   i=0
@@ -762,7 +782,7 @@ if ! prepare_chrome; then
 fi
 if [ "$AUTO_SEND" = 1 ]; then
   preflight_ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { echo 'Chrome preflight UI check failed; stopped.'; exit 1; }
-  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|WRONG_SITE) echo "$preflight_ui; stopped."; exit 1;; esac
+  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|WRONG_SITE|DRAFT_EXISTS|BUSY) echo "$preflight_ui; retry after cooldown."; sleep 30; exit 1;; esac
 fi
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
