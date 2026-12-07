@@ -6398,8 +6398,36 @@ private struct OMPRecordSurface:View,Equatable{
 }
 // DJ easter egg: only the interactive music artwork owns the gesture and image.
 // No timer or image decoding runs until a five-second press succeeds.
+// Text is laid out on the existing record's lower arc, not a new disc.
+// No clock subscription or animation loop; this view exists only in DJ mode.
+private struct OMPDJHomepageLink:View{
+    let size:CGFloat
+    private let address="trisanghy.github.io"
+    private var letters:[String]{address.map{String($0)}}
+    var body:some View{
+        Link(destination:URL(string:"https://trisanghy.github.io/")!){
+            ZStack{
+                ForEach(Array(letters.enumerated()),id:\.offset){index,letter in
+                    let fraction=Double(index)/Double(max(1,letters.count-1))
+                    let angle=(fraction-0.5)*1.64
+                    let radius=size*0.36
+                    Text(letter).font(.system(size:size*0.049,weight:.semibold,design:.monospaced))
+                        .foregroundStyle(Color(hue:0.91-fraction*0.40,saturation:0.82,brightness:1))
+                        .shadow(color:Color(hue:0.91-fraction*0.40,saturation:0.9,brightness:1).opacity(0.55),radius:size*0.009)
+                        .rotationEffect(.radians(-angle))
+                        .position(x:size*0.38+radius*CGFloat(sin(angle)),y:size*0.02+radius*CGFloat(cos(angle)-cos(0.82)))
+                }
+            }.frame(width:size*0.76,height:size*0.25)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+        }.buttonStyle(.plain)
+            .accessibilityLabel(address)
+            .help(address)
+    }
+}
 private struct OMPInteractiveMusicArtwork<Content:View>:View{
     let songID:String?
+    let size:CGFloat
     let reduceMotion:Bool
     let playback:()->Void
     @ViewBuilder var content:(NSImage?)->Content
@@ -6437,6 +6465,13 @@ private struct OMPInteractiveMusicArtwork<Content:View>:View{
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(I18n.text("Play / Pause"))
             .accessibilityAction{playback()}
+            .overlay(alignment:.topLeading){
+                if visibleCat != nil{
+                    OMPDJHomepageLink(size:size)
+                        .offset(x:size*0.275,y:size*0.64)
+                        .transition(.opacity)
+                }
+            }
             .onChange(of:songID){_ in reset()}
             .onDisappear{reset()}
     }
@@ -14587,7 +14622,7 @@ struct PlayerView: View {
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            OMPInteractiveMusicArtwork(songID:state.current?.id,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
+                            OMPInteractiveMusicArtwork(songID:state.current?.id,size:m.artSize,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
                                 musicArtwork(m.artSize,djCat:cat)
                             }
                                 .help(I18n.text("Play / Pause"))
