@@ -3505,6 +3505,8 @@ final class PlayerState: ObservableObject {
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
+    private var streamDurationSample:(generation:UUID,uptime:TimeInterval,length:Double,visible:Bool)?
+    private let legacyStreamDurationPolling=UserDefaults.standard.bool(forKey:"media.transport.legacyStreamDurationPolling")
     private let legacyVideoClockInvalidation=UserDefaults.standard.bool(forKey:"media.transport.legacyVideoClockInvalidation")
     private func reportedPlaybackLength(at actual:Double)->Double{
         let stableMusic=current?.kind == .music && current?.url.isFileURL == true &&
@@ -3515,10 +3517,27 @@ final class PlayerState: ObservableObject {
         if stableMusic,let sample=musicDurationSample,
            sample.generation==playbackGeneration,now-sample.uptime<1,
            sample.length>0{return sample.length}
+        // HLS window length can fluctuate by milliseconds. A bounded native
+        // sample avoids repeatedly invalidating the entire SwiftUI player
+        // while leaving the playback clock and recovery polling untouched.
+        let stableStream = !legacyStreamDurationPolling && !OMPLaunchFlags.ci &&
+            current?.kind == .streams && playing && !casting && !videoHostAway &&
+            tvPresentationWindow==nil && !userPausedPlayback && !pendingVideo &&
+            !startupPausePending && pendingResume==nil && seekTarget==nil &&
+            pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
+            castResume==nil && videoRestoreRetry==nil && videoOutputRetryPosition==nil &&
+            streamOpeningDeadline==nil && !streamStartupTimedOut && fadePhase==0 &&
+            player.state == .playing
+        if stableStream,let sample=streamDurationSample,
+           sample.generation==playbackGeneration,sample.visible==localPresentationVisible,
+           now-sample.uptime<0.75,sample.length>0{return sample.length}
         let value=max(OMPPlaybackEndObserver.duration(player),max(0,Double(player.media?.length.intValue ?? 0)/1000))
         if stableMusic,value.isFinite,value>0{
             musicDurationSample=(playbackGeneration,now,value)
         }else{musicDurationSample=nil}
+        if stableStream,value.isFinite,value>0{
+            streamDurationSample=(playbackGeneration,now,value,localPresentationVisible)
+        }else{streamDurationSample=nil}
         return value
     }
     private func configurePlaybackTimer(){
