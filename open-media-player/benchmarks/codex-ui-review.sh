@@ -38,7 +38,15 @@ if ! "$CODEX" --version > "$ARCHIVE/codex-version.txt" 2>&1; then note 'CODEX_UN
 note "$(head -1 "$ARCHIVE/codex-version.txt")"
 WORK="$ARCHIVE/source"
 export GIT_TERMINAL_PROMPT=0
-if ! run_guarded 180 /usr/bin/git -c core.hooksPath=/dev/null clone --quiet --depth 1 --no-tags --single-branch --branch experiment/open-media-player-self-optimize "$REPO" "$WORK" > "$ARCHIVE/clone.log" 2>&1; then note 'CODEX_CLONE_FAILED_OR_SUPERSEDED'; exit 0; fi
+echo 'OMP_CODEX_STAGE clone'
+# Avoid fetching hundreds of archived preview binaries. Only top-level
+# source files in the application directory are needed for Swift review.
+if ! run_guarded 180 /usr/bin/git -c core.hooksPath=/dev/null clone --quiet --filter=blob:none --no-checkout --depth 1 --no-tags --single-branch --branch experiment/open-media-player-self-optimize "$REPO" "$WORK" > "$ARCHIVE/clone.log" 2>&1; then note 'CODEX_CLONE_FAILED_OR_SUPERSEDED'; echo 'OMP_CODEX_STAGE fallback'; exit 0; fi
+if ! run_guarded 90 /usr/bin/git -C "$WORK" sparse-checkout init --no-cone >> "$ARCHIVE/clone.log" 2>&1 ||
+   ! run_guarded 90 /usr/bin/git -C "$WORK" sparse-checkout set --no-cone "/open-media-player/*.swift" "/open-media-player/version.sh" "/open-media-player/Info.plist" "/open-media-player/Package.swift" "/open-media-player/build-latest-mac.sh" >> "$ARCHIVE/clone.log" 2>&1 ||
+   ! run_guarded 180 /usr/bin/git -C "$WORK" -c core.hooksPath=/dev/null checkout --quiet --detach "$REV" >> "$ARCHIVE/clone.log" 2>&1; then
+  note 'CODEX_SPARSE_CHECKOUT_FAILED_OR_SUPERSEDED'; echo 'OMP_CODEX_STAGE fallback'; exit 0
+fi
 [ "$(git -C "$WORK" rev-parse HEAD)" = "$REV" ] || { note 'CODEX_BASE_MISMATCH'; exit 0; }
 # Input is already sanitized by the parent; never include environment credentials.
 cp "$REPORT" "$ARCHIVE/benchmark.txt" || exit 1
@@ -50,11 +58,13 @@ printf '\nBase SHA: %s\n===== BENCHMARK EVIDENCE =====\n' "$REV"
 cat "$ARCHIVE/benchmark.txt"
 } > "$ARCHIVE/prompt.txt"
 cd "$WORK" || exit 1
+echo 'OMP_CODEX_STAGE analyze'
 run_guarded 1200 "$CODEX" exec --sandbox workspace-write --ask-for-approval never --config 'sandbox_workspace_write.network_access=false' --output-last-message "$ARCHIVE/proposal.txt" - < "$ARCHIVE/prompt.txt" > "$ARCHIVE/codex.log" 2>&1
 RC=$?
 cd "$DIR" || exit 1
 note "CODEX_EXIT=$RC"
-[ "$RC" = 0 ] || { note 'CODEX_FAILED: no candidate approved; ChatGPT may independently diagnose.'; exit 0; }
+[ "$RC" = 0 ] || { note 'CODEX_FAILED: no candidate approved; ChatGPT may independently diagnose.'; echo 'OMP_CODEX_STAGE fallback'; exit 0; }
+echo 'OMP_CODEX_STAGE validate'
 [ "$(git -C "$WORK" rev-parse HEAD)" = "$REV" ] || { note 'CODEX_REJECTED: HEAD changed'; exit 0; }
 git -C "$WORK" diff --check "$REV" > "$ARCHIVE/validation.txt" 2>&1 || { note 'CODEX_REJECTED: git diff --check failed'; exit 0; }
 git -C "$WORK" status --porcelain --untracked-files=all > "$ARCHIVE/status.txt"

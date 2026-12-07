@@ -30,7 +30,7 @@ while :; do
   fi
   sleep 2
 done
-printf 'OMP Codex + ChatGPT | HEAD %s | UI-only\n' "$SHA"
+if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf 'OMP Codex + ChatGPT | HEAD %s | UI-only\n' "$SHA"; fi
 if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
 # The upstream launcher owns the existing shared benchmark lock and handles all hot reloads.
 /bin/bash "$LAUNCHER" "$@"

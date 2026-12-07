@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v12.1 — one-click generation handoff, fixed three-line identity and progress, full disk log.
+# OMP persistent Git bootstrap v12.1 — one-click generation handoff, compact identity, progress and Codex detail, full disk log.
 # OMP_ONECLICK_CONTROLLER_PROTOCOL=1
 set -u
 umask 077
@@ -66,7 +66,10 @@ if [ -n "${OMP_ONECLICK_SESSION:-}" ] && [ -s "$OMP_ONECLICK_SESSION/round-count
 if [ "${OMP_VERBOSE:-0}" != 1 ]; then
   exec > >(/usr/bin/perl -e '
     use strict; use warnings; use utf8;
+    use IO::Select; use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
     my ($path,$version,$appsha,$headsha,$round)=@ARGV;
+    my $codex=($ENV{OMP_CODEX_MODE}//"0") eq "1";
+    my $since=clock_gettime(CLOCK_MONOTONIC);
     $version="?" unless $version=~/^\d+(?:\.\d+){1,3}$/;
     $appsha="?" unless $appsha=~/^[0-9a-f]{40}$/;
     $headsha="?" unless $headsha=~/^[0-9a-f]{40}$/;
@@ -87,15 +90,23 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       return unless $screen;
       my $header="Open Media Player v$version | App ".substr($appsha,0,8);
       $header.=" | HEAD ".substr($headsha,0,8) if $headsha ne $appsha;
-      my $display="$header\nVòng lặp: $round\n$stage | $pct%";
+      my $elapsed=int(clock_gettime(CLOCK_MONOTONIC)-$since);
+      my $status=$stage=~/^Đang chờ/?"Đang chờ":$stage=~/^Gặp lỗi|^Báo cáo chờ/?"Chờ thử lại":$stage eq "Đã dừng"?"Đã dừng":"Đang xử lý";
+      my @lines=($header,"Vòng lặp: $round",$codex?"$status | $pct%":"$stage | $pct%");
+      push @lines,sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60) if $codex;
+      my $width=$ENV{COLUMNS}//80;
+      $width=80 unless $width=~/^\d+$/ && $width>1;
+      @lines=map{substr($_,0,$width-1)}@lines;
+      my $display=join("\n",@lines);
       return if $display eq $last;
       my $first=($last eq ""); $last=$display;
       print $screen "\e[2J" if $first;
-      print $screen "\e[H\e[2K$header\e[2;1H\e[2KVòng lặp: $round\e[3;1H\e[2K$stage | $pct%\e[K";
+      for my $i(0..$#lines){printf $screen "\e[%d;1H\e[2K%s",$i+1,$lines[$i];}
     };
     my $show=sub {
       my ($p,$m)=@_;
       $p=0 if $p<0; $p=100 if $p>100;
+      $since=clock_gettime(CLOCK_MONOTONIC) if $p!=$pct || $m ne $stage;
       ($pct,$stage)=($p,$m); $draw->();
     };
     my $handle=sub {
@@ -125,10 +136,15 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
         if($m=~/kiem tra he thong/){$show->($p,"Đang kiểm tra hệ thống và media");return;}
         if($m=~/test UI baseline/){$show->($p,"Đang test UI baseline");return;}
         if($m=~/dung phat/){$show->($p,"Đang dừng phát và ẩn OMP");return;}
-        if($m=~/gui/){$show->($p,"Đang gửi báo cáo");return;}
+        if($m=~/Codex dang phan tich/){$show->($p,"Codex chuẩn bị mã nguồn");return;}
+        if($m=~/gui/){$show->($p,"Đang gửi báo cáo ChatGPT");return;}
         if($m=~/trang thai/){$show->($p,"Đang kiểm tra trạng thái");return;}
         $show->($p,"Đang xử lý");return;
       }
+      if($l=~/^OMP_CODEX_STAGE clone$/){$show->(93,"Codex tải mã nguồn");return;}
+      if($l=~/^OMP_CODEX_STAGE analyze$/){$show->(93,"Codex phân tích UI và tạo patch");return;}
+      if($l=~/^OMP_CODEX_STAGE validate$/){$show->(93,"Codex kiểm tra patch");return;}
+      if($l=~/^OMP_CODEX_STAGE fallback$/){$show->(93,"Codex lỗi - chuyển sang ChatGPT");return;}
       if($l=~/Build:\s*(\d+)%/){$show->(10+int($1*0.30),"Đang cài đặt");return;}
       if($l=~/HEAD moi|HEAD changed|HEAD vua doi|HEAD da thay doi/){$show->(0,"Đang tìm commit hoặc runner");return;}
       if($l=~/Dang tai bai test GitHub/){$show->(5,"Đang tải runner");return;}
@@ -140,13 +156,17 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       # Raw cache, signatures, IPC, build and benchmark output are log-only.
     };
     $draw->();
-    while(sysread(STDIN,my $chunk,4096)){
+    my $select=IO::Select->new(\*STDIN);
+    while(1){
+      if(!$select->can_read(1)){ $draw->() if $codex; next; }
+      my $n=sysread(STDIN,my $chunk,4096);
+      last unless defined($n) && $n>0;
       print $log $chunk; $buf.=$chunk;
       while($buf=~s/^(.*?)[\r\n]//s){$handle->($1);}
     }
     $handle->($buf) if length($buf);
     $show->($pct,"Đã dừng") unless $reload;
-    print $screen "\e[4;1H\e[0m" if $screen;
+    printf $screen "\e[%d;1H\e[0m",$codex?5:4 if $screen;
   ' "$CONSOLE" "$DISPLAY_VERSION" "$DISPLAY_APP_SHA" "$DISPLAY_HEAD" "$DISPLAY_ROUND") 2>&1
 else
   exec > >(/usr/bin/tee -a "$CONSOLE") 2>&1
