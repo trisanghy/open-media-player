@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.1: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.2: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -139,6 +139,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
         if($m=~/tai runner/){$show->($p,"Đang tải runner");return;}
         if($m=~/kiem tra chu ky/){$show->($p,"Đang kiểm tra bản cài");return;}
         if($m=~/kiem tra ket qua/){$show->($p,"Đang kiểm tra kết quả");return;}
+        if($m=~/cho tai lai chat moi|tai lai trang chat moi|cho chat moi OMP/){$show->($p,"Đang khôi phục chat mới");return;}
         if($m=~/mo chat OMP/){$show->($p,"Đang mở chat OMP");return;}
         if($m=~/kiem tra runner/){$show->($p,"Đang kiểm tra runner");return;}
         if($m=~/cai dat/){$show->($p,"Đang cài đặt");return;}
@@ -838,22 +839,42 @@ project_composer_url_ok(){
   [ "$u" = "$project" ]
 }
 rotation_retry_once(){
-  local actual state
-  # One bounded recovery if Chrome really stayed on the same explicitly
-  # archived/full conversation. Never retry for quota or a different tab.
-  [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'retry-used' "$ROTATION_FILE" &&
+  local actual state now until remaining
+  # Durable cooldown, one recovery only; no retry on account/model quota.
+  [ -s "$ROTATION_FILE" ] &&
+    ! grep -Fxq 'recovery-v132-used' "$ROTATION_FILE" &&
     ! grep -Fxq 'paste-started' "$ROTATION_FILE" || return 1
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
-  same_chat_route "$actual" "$ROTATED_FROM" &&
-    project_chat_scope_ok "$actual" "$ROTATED_PROJECT" || return 1
+  if ! project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
+    same_chat_route "$actual" "$ROTATED_FROM" &&
+      project_chat_scope_ok "$actual" "$ROTATED_PROJECT" || return 1
+  fi
   CHROME_URL="$actual"
-  state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-  case "$state" in CHAT_ARCHIVED|THREAD_FULL) ;; *) return 1;; esac
+  state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+  case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
+  until=$(sed -n 's/^recovery-v132-after=//p' "$ROTATION_FILE" | tail -1)
+  if ! [[ "$until" =~ ^[0-9]+$ ]]; then
+    until=$(($(date +%s)+120))
+    { cat "$ROTATION_FILE"; printf 'recovery-v132-after=%s\n' "$until"; } > "$ROTATION_FILE.tmp.$$" &&
+      mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+  fi
+  while :; do
+    check_superseded
+    [ "$INTERRUPTED" = 0 ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+    if [ "$(chrome_url)" != "$actual" ]; then return 0; fi
+    now=$(date +%s); remaining=$((until-now))
+    [ "$remaining" -gt 0 ] || break
+    echo "OMP_PROGRESS 95 Dang cho tai lai chat moi ($remaining s)"
+    if [ "$remaining" -gt 5 ]; then sleep 5; else sleep "$remaining"; fi
+  done
+  state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+  case "$state" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;; esac
+  if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = READY ]; then return 0; fi
   verify_delivery_head || return 1
-  { cat "$ROTATION_FILE"; printf '%s\n' retry-used; } > "$ROTATION_FILE.tmp.$$" &&
+  { cat "$ROTATION_FILE"; printf '%s\n' recovery-v132-used; } > "$ROTATION_FILE.tmp.$$" &&
     mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
-  echo 'OMP_ROTATION_RETRY_ONCE: same archived/full tab, verified project' >> "$DIR/chrome-error.txt"
+  echo 'OMP_PROGRESS 95 Dang tai lai trang chat moi OMP'
   bounded 8 /usr/bin/osascript - "$actual" "$CHROME_TAB" "$ROTATED_PROJECT" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -861,44 +882,56 @@ on run argv
     set t to active tab of front window
     if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
     if ((URL of t) as text) is not (item 1 of argv) then error "Conversation changed"
-    set URL of t to (item 3 of argv)
+    if (item 1 of argv) is (item 3 of argv) then
+      tell t to reload
+    else
+      set URL of t to (item 3 of argv)
+    end if
   end tell
 end run
 APPLE
 }
 rotation_wait(){
-  local i actual state token deadline=$((SECONDS+45))
+  local i actual state token pass
   if grep -Fxq 'paste-started' "$ROTATION_FILE" 2>/dev/null; then
     echo 'OMP_ROTATION_PENDING: an earlier paste may have occurred; manual verification required, no duplicate send' >> "$DIR/chrome-error.txt"
     return 1
   fi
-  echo 'OMP_PROGRESS 95 Dang cho chat moi OMP san sang'
-  for i in $(seq 1 45); do
-    check_superseded
-    [ "$SECONDS" -lt "$deadline" ] || break
-    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || break
-    actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
-    if project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
-      CHROME_URL="$actual"
-      state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
-      case "$state" in
-        QUOTA_OR_RATE_LIMIT) echo 'QUOTA_OR_RATE_LIMIT: rotation paused' >> "$DIR/chrome-error.txt"; return 1;;
-        DRAFT_EXISTS) echo 'OMP_ROTATION_PENDING: existing draft; no duplicate paste' >> "$DIR/chrome-error.txt"; return 1;;
-        READY)
-          token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=""
-          if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
-            CHROME_DOC_TOKEN="$token"
-            echo 'OMP_ROTATION_COMPOSER_READY' >> "$DIR/chrome-error.txt"
-            return 0
-          fi;;
-      esac
-    elif ! same_chat_route "$actual" "$ROTATED_FROM"; then
-      # Unknown destination: never paste, click or redirect it.
-      echo 'OMP_ROTATION_PENDING: waiting for verified project URL' >> "$DIR/chrome-error.txt"
-    fi
-    sleep 1
+  for pass in 1 2; do
+    echo 'OMP_PROGRESS 95 Dang cho chat moi OMP san sang'
+    for i in $(seq 1 45); do
+      check_superseded
+      [ "$INTERRUPTED" = 0 ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+      actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+      if project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
+        CHROME_URL="$actual"
+        state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+        case "$state" in
+          QUOTA_OR_RATE_LIMIT) echo 'QUOTA_OR_RATE_LIMIT: rotation paused' >> "$DIR/chrome-error.txt"; return 1;;
+          DRAFT_EXISTS) echo 'OMP_ROTATION_PENDING: existing draft; no duplicate paste' >> "$DIR/chrome-error.txt"; return 1;;
+          CONVERSATION_LOAD_TEMPORARY|CHAT_ARCHIVED|THREAD_FULL) break;;
+          READY)
+            token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=""
+            if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
+              CHROME_DOC_TOKEN="$token"
+              echo 'OMP_ROTATION_COMPOSER_READY' >> "$DIR/chrome-error.txt"
+              return 0
+            fi;;
+        esac
+      elif same_chat_route "$actual" "$ROTATED_FROM" && project_chat_scope_ok "$actual" "$ROTATED_PROJECT"; then
+        CHROME_URL="$actual"
+        state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+        case "$state" in
+          QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY) return 1;;
+          CHAT_ARCHIVED|THREAD_FULL|CONVERSATION_LOAD_TEMPORARY) break;;
+        esac
+      else
+        echo 'OMP_ROTATION_PENDING: waiting for verified project URL' >> "$DIR/chrome-error.txt"
+      fi
+      sleep 1
+    done
+    [ "$pass" = 1 ] && rotation_retry_once || break
   done
-  rotation_retry_once || true
   echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal, no repeated navigation' >> "$DIR/chrome-error.txt"
   return 1
 }
@@ -1229,13 +1262,16 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
   const full=/maximum length (for|of) (this|the) conversation|conversation (has reached|reached|is at) (its |the )?(maximum|length limit)|this conversation is (too long|full)|conversation length limit|maximum conversation length|ban da dat (den )?(thoi luong|do dai|gioi han do dai) toi da (cua|cho) cuoc tro chuyen|cuoc tro chuyen (nay )?(da dat|da den|da vuot|qua dai)|do dai toi da (cua )?cuoc tro chuyen|(?:maximum|limit) (?:number of )?(?:messages|turns) (?:in|for) this (?:chat|conversation)|(?:gioi han|so luot|so tin nhan|do dai) (?:toi da |cho phep )?(?:cua|cho|trong) (?:cuoc tro chuyen|doan chat) nay|(?:cuoc tro chuyen|doan chat) nay (?:da |bi )?(?:het luot|het gioi han|dat gioi han)/;
+  const conversationLoadError=/(?:khong the|khong) tai (?:duoc )?cuoc tro chuyen (?:nay )?(?:do|vi) gioi han tam thoi|(?:unable|failed|could not|cannot) to load (?:this |the )?conversation (?:due to|because of) (?:a )?temporary (?:limit|restriction)/;
+  const explicitQuota=/usage limit|rate limit|message limit|model limit|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan/;
+  const archivedNotice=/this (chat|conversation) (is|has been) archived|(?:cuoc tro chuyen|doan chat) (?:nay )?da (?:duoc )?luu tru/;
   const outside=e=>!e.closest('[data-message-author-role],pre,code,[contenteditable="true"]');
   const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"],[data-sonner-toast],[data-testid*="toast"]')].filter(e=>visible(e)&&outside(e));
   const leafNotices=[];
   for(const e of document.querySelectorAll('main p,main span,main div')){
     if(e.childElementCount!==0||!outside(e)||e.closest('[data-testid*="conversation-turn"],[data-turn],[data-message-id]'))continue;
     const t=norm(e.textContent);
-    if(t.length>8&&t.length<500&&(full.test(t)||quota.test(t))&&visible(e))leafNotices.push(t);
+    if(t.length>8&&t.length<500&&(full.test(t)||quota.test(t)||conversationLoadError.test(t)||archivedNotice.test(t))&&visible(e))leafNotices.push(t);
   }
   const uiCopy=form?.cloneNode(true);
   uiCopy?.querySelectorAll('#prompt-textarea,[contenteditable],textarea,input').forEach(e=>e.remove());
@@ -1255,6 +1291,10 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(full.test(t)){threadNotice=true;break;}
     }
   }
+  const visibleNotices=[text,...leafNotices,...notices.map(e=>norm(e.innerText))];
+  if(visibleNotices.some(t=>explicitQuota.test(t)&&!full.test(t)&&!conversationLoadError.test(t)))return 'QUOTA_OR_RATE_LIMIT';
+  if(visibleNotices.some(t=>conversationLoadError.test(t)))return 'CONVERSATION_LOAD_TEMPORARY';
+  if(visibleNotices.some(t=>archivedNotice.test(t)))return 'CHAT_ARCHIVED';
   const threadFull=full.test(text)||threadNotice||leafNotices.some(t=>full.test(t));
   const accountQuota=quotaNotice||notices.some(e=>{const t=norm(e.innerText);return quota.test(t)&&!full.test(t)})||leafNotices.some(t=>quota.test(t)&&!full.test(t));
   if(accountQuota||(quota.test(text)&&!threadFull))return 'QUOTA_OR_RATE_LIMIT';
@@ -1454,15 +1494,15 @@ return_and_send(){
   [ "$focused" = 1 ] || return 1
   if [ "$ROTATED_CHAT" = 1 ]; then ensure_high_reasoning || return 1; fi
   send_report_once; rc=$?
-  if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
+  if [ "$rc" = 17 ] || [ "$rc" = 19 ] || [ "$rc" = 20 ]; then
     local rotate_state
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     [ "$ROTATED_CHAT" = 0 ] || { echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; }
     if [ "$rc" = 17 ]; then
       [ "$rotate_state" = THREAD_FULL ] || return 1
     else
-      [ "$rotate_state" = CHAT_ARCHIVED ] || return 1
-      # Archived recovery is pre-paste only; never override a reserved submit.
+      if [ "$rc" = 19 ]; then [ "$rotate_state" = CHAT_ARCHIVED ] || return 1; else [ "$rotate_state" = CONVERSATION_LOAD_TEMPORARY ] || return 1; fi
+      # Archived and temporary load recovery are pre-paste only; never override a reserved submit.
       if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then return 1; fi
     fi
     echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
@@ -1475,7 +1515,7 @@ return_and_send(){
     ensure_high_reasoning || return 1
     CHROME_DOC_TOKEN=""
     send_report_once; rc=$?
-    if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
+    if [ "$rc" = 17 ] || [ "$rc" = 19 ] || [ "$rc" = 20 ]; then echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
   if [ "$rc" = 0 ]; then
     # The rotation helper only accepts a confirmed chat in the same project.
@@ -1576,6 +1616,7 @@ send_report_once(){
         sleep 1;;
       THREAD_FULL) return 17;;
       CHAT_ARCHIVED) return 19;;
+      CONVERSATION_LOAD_TEMPORARY) return 20;;
       BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
