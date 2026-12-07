@@ -1711,7 +1711,22 @@ private final class OMPPhotoWindowSnapshot{
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
     }
-    func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false){
+    // Animate the real window, not a fake fullscreen overlay or a copied
+    // video frame. AppKit retains the same content view and playback host.
+    private func transitionFrame(_ target:NSRect,in window:NSWindow,animated:Bool){
+        guard window.frame != target else{return}
+        if animated && window.isVisible && !window.isMiniaturized{
+            NSAnimationContext.runAnimationGroup{context in
+                context.duration=0.22
+                context.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
+                window.animator().setFrame(target,display:true)
+            }
+        }else{
+            window.setFrame(target,display:false,animate:false)
+            window.contentView?.needsDisplay=true
+        }
+    }
+    func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
         var phaseStart=ProcessInfo.processInfo.systemUptime
@@ -1747,10 +1762,7 @@ private final class OMPPhotoWindowSnapshot{
         markPhase("windowChrome", &phaseStart)
         // Let AppKit coalesce layout and display on its normal update cycle.
         // The geometry and fullscreen state still change in this transaction.
-        if window.frame != target{
-            window.setFrame(target,display:false,animate:false)
-            window.contentView?.needsDisplay=true
-        }
+        transitionFrame(target,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
         // AppKit's normal layout pass handles the changed frame; avoid a
@@ -1758,7 +1770,7 @@ private final class OMPPhotoWindowSnapshot{
         window.contentView?.needsLayout=true
         markPhase("layoutAndFocus", &phaseStart)
     }
-    func restore(){
+    func restore(animated:Bool=false){
         var phaseStart=ProcessInfo.processInfo.systemUptime
         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
@@ -1778,10 +1790,7 @@ private final class OMPPhotoWindowSnapshot{
             if let button=window.standardWindowButton(type),button.isHidden != buttonsHidden[index]{button.isHidden=buttonsHidden[index]}
         }
         markPhase("windowChrome", &phaseStart)
-        if window.frame != frame{
-            window.setFrame(frame,display:false,animate:false)
-            window.contentView?.needsDisplay=true
-        }
+        transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         window.contentView?.needsLayout=true
         if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
@@ -6565,12 +6574,16 @@ private final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
         guard let host=view,let origin,
               let touch=event.touches(matching:.ended,in:nil).first(where:{$0.type == .direct}) else{state = .failed;return}
         latest=touch.location(in:host)
-        let dx=latest.x-origin.x,dy=(latest.y-origin.y)*(host.isFlipped ? -1:1)
+        // Window coordinates are consistently y-up, including flipped hosts.
+        let start=host.convert(origin,to:nil),end=host.convert(latest,to:nil)
+        let dx=end.x-start.x,dy=end.y-start.y
         guard let enter=Self.direction(dx:dx,dy:dy) else{state = .failed;return}
         state = .recognized
         onSwipe?(enter)
     }
-    // The normalized audit exercises this same classifier, not fabricated touch hardware.
+    // Both inputs normalize to physical window coordinates: positive y is
+    // an upward finger motion (enter fullscreen); negative y exits.
+    // The normalized audit exercises this classifier, not fabricated touch hardware.
     static func direction(dx:CGFloat,dy:CGFloat)->Bool?{
         guard abs(dy)>=64,abs(dy)>abs(dx)*1.5 else{return nil}
         return dy>0
@@ -6652,15 +6665,17 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
                 if consumed{
                     // Balance the existing horizontal recognizer's initial phase.
                     finishHorizontal()
-                    if !phase.contains(.cancelled),abs(verticalY)>=64,abs(verticalY)>abs(verticalX)*1.5,regionAllows(p){
-                        // Natural and traditional scrolling map to the same physical finger direction.
-                        fullscreenSwipe?(verticalY>0)
+                    if !phase.contains(.cancelled),regionAllows(p),
+                       let enter=OMPDirectFullscreenSwipe.direction(dx:verticalX,dy:verticalY){
+                        fullscreenSwipe?(enter)
                     }
                 }
                 return consumed
             }
             guard phase.contains(.began) || phase.contains(.changed),verticalAxis != -1 else{return false}
-            let sign:CGFloat=inverted ? 1:-1
+            // A physical upward swipe yields negative scrollingDeltaY in
+            // natural scrolling and positive in traditional scrolling.
+            let sign:CGFloat=inverted ? -1:1
             verticalX+=dx*sign;verticalY+=dy*sign
             if verticalAxis==0{
                 if abs(verticalY)>=12,abs(verticalY)>abs(verticalX)*1.5{verticalAxis=1}
@@ -10772,10 +10787,10 @@ struct PlayerView: View {
         let request=UUID();videoFullscreenRequest=request
         let snapshot=OMPPhotoWindowSnapshot(window);videoFullscreenSnapshot=snapshot
         videoFullscreenFallback=true
-        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
         NSCursor.setHiddenUntilMouseMoves(true)
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+        DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
             guard videoFullscreen,videoFullscreenRequest==request,videoFullscreenWindow === window else{return}
             if let screen=window.screen,
                abs(window.frame.width-screen.frame.width)>1 || abs(window.frame.height-screen.frame.height)>1 ||
@@ -10791,7 +10806,7 @@ struct PlayerView: View {
         showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;fullscreenHover=false;videoFullscreenRequest=UUID()
         NSCursor.setHiddenUntilMouseMoves(false)
         if ownsVideoFullscreen,let window=videoFullscreenWindow{
-            if videoFullscreenFallback{videoFullscreenSnapshot?.restore()}
+            if videoFullscreenFallback{videoFullscreenSnapshot?.restore(animated:!reduceMotion)}
             else if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         }
         ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
@@ -12043,9 +12058,9 @@ struct PlayerView: View {
         guard musicFullscreenFallback else{refreshNotchInset();return}
         let request=UUID();musicFullscreenRequest=request
         let snapshot=OMPPhotoWindowSnapshot(window);musicFullscreenSnapshot=snapshot
-        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+        DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
             guard musicFullscreen,musicFullscreenRequest==request,musicFullscreenWindow === window else{return}
             if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true,hideSystemChrome:true)}
             refreshNotchInset()
@@ -12064,7 +12079,7 @@ struct PlayerView: View {
     private func leaveMusicFullscreen(){
         let window=musicFullscreenWindow,snapshot=musicFullscreenSnapshot,fallback=musicFullscreenFallback
         resetMusicFullscreenState()
-        if fallback{snapshot?.restore()}
+        if fallback{snapshot?.restore(animated:!reduceMotion)}
         else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         applyAlwaysOnTop()
     }
@@ -12162,9 +12177,9 @@ struct PlayerView: View {
         let snapshot=OMPPhotoWindowSnapshot(window);photoWindowSnapshot=snapshot
         // Use the same in-place fullscreen mechanism as music and video so
         // changing media cannot race an asynchronous native Space transition.
-        snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+        snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+        DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
             guard photoFullscreen,photoFullscreenRequest==request,photoFullscreenWindow === window else{return}
             if let screen=window.screen,window.frame != screen.frame{snapshot.fillScreen(borderless:true,hideSystemChrome:true)}
             refreshNotchInset()
@@ -12176,7 +12191,7 @@ struct PlayerView: View {
         if ownsPhotoWindowFullscreen,let window=photoFullscreenWindow{
             if window.styleMask.contains(.fullScreen){
                 window.toggleFullScreen(nil)
-            }else{photoWindowSnapshot?.restore()}
+            }else{photoWindowSnapshot?.restore(animated:!reduceMotion)}
         }
         ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
         applyAlwaysOnTop()
@@ -16008,7 +16023,9 @@ struct PlayerView: View {
                     if device=="trackpad"{
                         // Cover both natural and traditional scroll settings.
                         let natural=enter
-                        let delta:CGFloat=(enter ? 1:-1)*(natural ? 1:-1)*36
+                        // Physical up: natural scroll delta negative; physical
+                        // down: traditional scroll delta negative.
+                        let delta:CGFloat=(enter ? 1:-1)*(natural ? -1:1)*36
                         _=coordinator.verticalScroll(phase:.began,inverted:natural,dy:delta,p:p)
                         _=coordinator.verticalScroll(phase:.changed,inverted:natural,dy:delta,p:p)
                         consumed=coordinator.verticalScroll(phase:.ended,inverted:natural,p:p)
