@@ -465,7 +465,11 @@ struct OMPSpectrumView:View,Equatable{
                 .mask{Self.edgeMask(style)}
         }else if #available(macOS 14.0,*){
             if style==24,let gpu=OMPMistMetalResources.shared{
-                if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink"){
+                // A/B the current renderer through the existing MTKView display link.
+                // Both paths use the same shader, resolution and requested frame rate.
+                // Keep the direct path opt-in and respect the original force-legacy flag.
+                if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink") ||
+                    !UserDefaults.standard.bool(forKey:"media.mistPreferDirectDisplayLink"){
                     OMPMistMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu)
                 }else{
                     OMPMistDirectMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu){
