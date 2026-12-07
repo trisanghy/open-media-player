@@ -482,7 +482,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 82 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -1272,9 +1272,15 @@ UI_PASS=0
 FULL_PASS=0
 SYSTEM_PASS=0
 FINISH_VERIFIED=0
-OMP_CPU_REGRESSION="${OMP_CPU_REGRESSION:-1}"
-OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-1}"
-export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS
+# User selection (2026-12-07): UI-only by default; previous CPU/media
+# measurements remain history. Explicit opt-in is required for system tests.
+OMP_CPU_REGRESSION="${OMP_CPU_REGRESSION:-0}"
+OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-0}"
+OMP_UI_RETEST_ALL=1
+export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS OMP_UI_RETEST_ALL
+AUDIT_SCOPE=ui_only
+if [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
+log "AUDIT_SCOPE=$AUDIT_SCOPE reason=user_requested_UI_only_default"
 SYSTEM_RESULTS="$DIR/system-audit-v21.tsv"
 printf 'phase\tstatus\tgoal_cpu_pct\tcpu_avg\tcpu_p95\tcpu_peak\tn\trss_start_kib\trss_end_kib\tclock_delta_s\treason\n' > "$SYSTEM_RESULTS"
 log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$OMP_FULL_DIAGNOSTICS old_cpu_goals=unchanged idle_new_goals_visible1.5_hidden0.6_minimized0.6_soak0.6 soak_seconds=60"
@@ -1282,7 +1288,7 @@ log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
-log "Audit V2.1 MODE: fresh UI + system/media, 10 CPU samples per ordinary phase, 60 samples hidden soak; full diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+log "Audit V2.1 MODE: $AUDIT_SCOPE; baseline + 82 fresh UI actions; optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
 echo 'OMP_PROGRESS 10 Dang cai dat'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
@@ -1986,8 +1992,8 @@ audit_transition(){
   printf 'SYSTEM_RECOVERY cycle=%s status=%s show_to_verified_ms=%s reason=%s\n' "$cycle" "$status" "$latency" "$reason" | tee -a "$REPORT" "$SUMMARY"
   printf '%s\t%s\t%s\n' "$cycle" "$status" "$latency" >> "$DIR/system-recovery-v21.tsv"
 }
-echo 'OMP_PROGRESS 86 Dang kiem tra he thong va media'
-if [ "${OMP_CPU_REGRESSION:-1}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
+if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
+  echo 'OMP_PROGRESS 86 Dang kiem tra he thong va media'
   log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
   for mode in music video iptv; do
     if ! select_media "$mode"; then
@@ -2021,8 +2027,13 @@ if [ "${OMP_CPU_REGRESSION:-1}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   if awk -F '\t' 'NR==FNR{g[$1]=1;next} FNR==1{next} {n++;if(!($1 in g)||seen[$1]++||$2!="PASS")bad=1} END{for(k in g)if(!seen[k])bad=1;exit !(n==20&&!bad)}' <(cat "$GOALS"; printf 'idle_visible\t1.5\nidle_hidden\t0.6\nidle_minimized\t0.6\nidle_hidden_soak\t0.6\n') "$SYSTEM_RESULTS" &&
      awk -F '\t' '{if($2!="PASS"||seen[$1]++)bad=1}END{exit !(NR==3&&!bad)}' "$DIR/system-recovery-v21.tsv"; then SYSTEM_PASS=1; fi
 else
-  log 'SYSTEM_AUDIT SKIP: disabled or IPC unavailable; comprehensive PASS not possible'
+  if [ "$OMP_CPU_REGRESSION" = 1 ]; then
+    log 'SYSTEM_AUDIT INVALID: IPC unavailable'
+  else
+    log 'SYSTEM_AUDIT NOT_REQUESTED: UI-only scope; prior system results unchanged'
+  fi
 fi
+if [ "$OMP_CPU_REGRESSION" = 1 ]; then
 log '===== SYSTEM AUDIT V2.1 SUMMARY ====='
 { /usr/bin/vm_stat; /usr/bin/pmset -g batt; /usr/bin/pmset -g therm; /usr/sbin/sysctl -n vm.loadavg; } >> "$REPORT" 2>&1
 if [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
@@ -2032,6 +2043,9 @@ fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
 awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
 printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
+else
+  printf 'SYSTEM_CURRENT_RESULT NOT_REQUESTED scope=ui_only\n' | tee -a "$SUMMARY" "$REPORT"
+fi
 check_superseded
 if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sent if possible'; fi
 # Stop playback in finish(), including recoverable error/interrupt paths.
@@ -2039,7 +2053,7 @@ if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sen
 finish
 if [ "${1:-}" = "--iteration" ]; then
   if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$SEND_OK" = 1 ]; then
-    if [ "$SYSTEM_PASS" = 1 ] && [ "$FINISH_VERIFIED" = 1 ]; then exit 42; fi
+    if [ "$FINISH_VERIFIED" = 1 ] && { [ "$AUDIT_SCOPE" = ui_only ] || [ "$SYSTEM_PASS" = 1 ]; }; then exit 42; fi
   fi
   case "$SEND_OK" in 1) exit 0;; 2) exit 43;; *) exit 1;; esac
 fi
