@@ -276,8 +276,17 @@ struct OMPQuarterTurnSnap{
         return (Self.wrapped(output-current),snapped)
     }
 }
+// A vertical gesture moves exactly one level. The caller checks the mounted
+// media canvas, modal state, zoom, and transition readiness first.
+enum OMPVerticalPlayerNavigation:Equatable{
+    case enterFullscreen,exitFullscreen,returnToLibrary,none
+    static func action(up:Bool,fullscreen:Bool)->Self{
+        if up{return fullscreen ? .none:.enterFullscreen}
+        return fullscreen ? .exitFullscreen:.returnToLibrary
+    }
+}
 struct OMPViewportTransform:Equatable{
-    static let maximumZoom=10.0
+    static let maximumZoom=30.0
     var zoom=1.0
     var degrees=0.0
     var x=0.0

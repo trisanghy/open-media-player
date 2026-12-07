@@ -12286,8 +12286,18 @@ struct PlayerView: View {
         return mediaViewport.zoom<=1 && !fullscreenHover && !photoControlsHover && ProcessInfo.processInfo.systemUptime>=rotationSession.ignoreScrollUntil
     }
     private func swipePlayerFullscreen(_ enter:Bool){
-        guard canSwipePlayerFullscreen,enter != anyFullscreen else{return}
-        toggleFullscreen()
+        guard canSwipePlayerFullscreen else{return}
+        switch OMPVerticalPlayerNavigation.action(up:enter,fullscreen:anyFullscreen){
+        case .enterFullscreen,.exitFullscreen:
+            toggleFullscreen()
+        case .returnToLibrary:
+            // Do not collapse the player during the preceding fullscreen
+            // animation. A fresh downward gesture returns to the remembered
+            // library context; existing playback is not stopped.
+            guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
+            _=navigateEscape()
+        case .none:break
+        }
     }
     private func toggleFullscreen(){
         guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
