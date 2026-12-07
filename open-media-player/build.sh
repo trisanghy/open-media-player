@@ -175,6 +175,8 @@ cp licenses/*.txt "$APP/Contents/Resources/licenses/"
 cp localization/catalog.json "$APP/Contents/Resources/catalog.json"
 cp build-latest-mac.sh "$APP/Contents/Resources/omp-updater.sh"
 cp assets/OpenMediaPlayer.icns "$APP/Contents/Resources/OpenMediaPlayer.icns"
+cp assets/DJCat.png "$APP/Contents/Resources/DJCat.png"
+test -s "$APP/Contents/Resources/DJCat.png"
 test -s "$APP/Contents/Resources/OpenMediaPlayer.icns"
 cp dist/VLCKIT-ARCHIVE-SHA256.txt "$APP/Contents/Resources/"
 otool -L "$APP/Contents/MacOS/OpenMediaPlayer" | grep VLCKit

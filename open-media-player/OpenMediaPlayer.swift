@@ -6433,33 +6433,73 @@ private struct OMPInteractiveMusicArtwork<Content:View>:View{
     @ViewBuilder var content:(NSImage?)->Content
     @OMPState private var cat:NSImage?
     @OMPState private var revealedSongID:String?
+    @GestureState private var gestureDown=false
+    @OMPState private var pressToken:UUID?
+    @OMPState private var pressSongID:String?
+    @OMPState private var pressStarted:TimeInterval?
+    @OMPState private var pressCancelled=false
+    @OMPState private var longPressConsumed=false
     private var visibleCat:NSImage?{revealedSongID==songID ? cat:nil}
+    private var pressed:Bool{gestureDown && !pressCancelled && !longPressConsumed && visibleCat==nil && !reduceMotion}
     private func reveal(){
         guard let songID,visibleCat==nil else{return}
         let bundled=Bundle.main.url(forResource:"DJCat",withExtension:"png")
         let local=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
             .appendingPathComponent("Open Media Player/DJCat.png")
-        guard let image=[bundled,local].compactMap({$0}).compactMap({NSImage(contentsOf:$0)}).first else{return}
+        // Prefer the original high-resolution local asset. The bundled PNG is
+        // the same supplied artwork at reduced resolution for zero-setup use.
+        guard let image=[local,bundled].compactMap({$0}).compactMap({NSImage(contentsOf:$0)}).first else{return}
         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.65)){cat=image;revealedSongID=songID}
     }
-    private func reset(){cat=nil;revealedSongID=nil}
+    private func clearPress(){
+        pressToken=nil;pressSongID=nil;pressStarted=nil;pressCancelled=false;longPressConsumed=false
+    }
+    private func reset(){clearPress();cat=nil;revealedSongID=nil}
     var body:some View{
         content(visibleCat)
-            // Reset the input recognizer, not the artwork subtree. Preserve
-            // the normal sleeve crossfade across track changes.
+            .scaleEffect(pressed ? 0.975:1)
+            .brightness(pressed ? -0.075:0)
+            .animation(reduceMotion ? nil:.easeOut(duration:pressed ? 0.08:0.16),value:pressed)
             .overlay{
                 Rectangle().fill(Color.clear).contentShape(Rectangle())
-                    .gesture(LongPressGesture(minimumDuration:5,maximumDistance:12)
-                        .exclusively(before:TapGesture())
-                        .onEnded{value in
-                            switch value{
-                            case .first(true):reveal()
-                            case .second:playback()
-                            default:break
+                    .gesture(DragGesture(minimumDistance:0)
+                        .updating($gestureDown){_,state,_ in state=true}
+                        .onChanged{value in
+                            if pressStarted==nil{
+                                pressStarted=ProcessInfo.processInfo.systemUptime
+                                pressSongID=songID;pressToken=UUID()
                             }
+                            if hypot(value.translation.width,value.translation.height)>12{
+                                if !pressCancelled{pressCancelled=true;pressToken=nil}
+                            }
+                        }
+                        .onEnded{value in
+                            guard let start=pressStarted else{return}
+                            let valid=pressSongID==songID && !pressCancelled && hypot(value.translation.width,value.translation.height)<=12
+                            let consumed=longPressConsumed
+                            clearPress()
+                            guard valid,!consumed else{return}
+                            if ProcessInfo.processInfo.systemUptime-start>=5{reveal()}
+                            else{playback()}
                         })
                     .id(songID)
                     .accessibilityHidden(true)
+            }
+            .task(id:pressToken){
+                guard let token=pressToken else{return}
+                try? await Task.sleep(nanoseconds:5_000_000_000)
+                guard !Task.isCancelled,pressToken==token,gestureDown,!pressCancelled,pressSongID==songID else{return}
+                longPressConsumed=true
+                reveal()
+            }
+            .onChange(of:gestureDown){down in
+                // Gesture cancellation may not call onEnded. Defer cleanup
+                // until after the normal mouse-up handler has had its turn.
+                if !down,let start=pressStarted{
+                    DispatchQueue.main.async{
+                        if !gestureDown,pressStarted==start{clearPress()}
+                    }
+                }
             }
             .accessibilityElement(children:.ignore)
             .accessibilityAddTraits(.isButton)
@@ -9968,7 +10008,7 @@ private enum OMPCoverBackdropTexture{
         guard let small=bitmap.makeImage() else{return nil}
         let input=CIImage(cgImage:small)
         let filtered=input.clampedToExtent().applyingFilter("CIGaussianBlur",
-            parameters:[kCIInputRadiusKey:light ? 6.0:9.0]).cropped(to:input.extent)
+            parameters:[kCIInputRadiusKey:Double(max(width,height))*(light ? 0.18:0.21)]).cropped(to:input.extent)
         return context.createCGImage(filtered,from:input.extent)
     }
     @MainActor static func prepare(_ cover:NSImage,light:Bool) async ->NSImage?{
@@ -9991,16 +10031,30 @@ private struct OMPCoverBackdrop:View,Equatable{
         lhs.cover === rhs.cover && lhs.songID==rhs.songID &&
             lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible
     }
-    @OMPState private var retained:NSImage?
-    @OMPState private var incoming:NSImage?
-    @OMPState private var incomingOpacity:Double=0
-    private var preparationKey:String{
-        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(light)+"|"+String(visible)+"|"+String(reduceMotion)
+    private struct TextureKey:Hashable{
+        let songID:String?
+        let coverID:ObjectIdentifier?
+        let light:Bool
+    }
+    private struct PreparationKey:Hashable{
+        let texture:TextureKey
+        let visible:Bool
+        let reduceMotion:Bool
+    }
+    @OMPState private var prepared:NSImage?
+    @OMPState private var preparedKey:TextureKey?
+    @OMPState private var textureOpacity:Double=1
+    private var textureKey:TextureKey{
+        TextureKey(songID:songID,coverID:cover.map{ObjectIdentifier($0)},light:light)
+    }
+    private var preparationKey:PreparationKey{
+        PreparationKey(texture:textureKey,visible:visible,reduceMotion:reduceMotion)
     }
     private func layer(_ image:NSImage,size:CGSize)->some View{
-        Image(nsImage:image).resizable().interpolation(.high).scaledToFill()
+        // Preserve the complete color field of the cover across any aspect
+        // ratio. The expensive blur is already baked into a tiny texture.
+        Image(nsImage:image).resizable().interpolation(.high)
             .frame(width:size.width,height:size.height)
-            .clipped().scaleEffect(1.24)
     }
     var body:some View{
         Group{
@@ -10008,50 +10062,54 @@ private struct OMPCoverBackdrop:View,Equatable{
                 GeometryReader{geo in
                     ZStack{
                         Color(white:light ? 0.94:0.075)
-                        // On first presentation or remount, render the cached
-                        // texture immediately; never wait for onAppear to populate it.
-                        if let base=retained ?? OMPCoverBackdropTexture.cached(cover,light:light){
-                            layer(base,size:geo.size)
-                        }else if let cover{
-                            // Color-correct placeholder during the short preparation,
-                            // not a blank black frame or an unblurred full-size cover.
-                            LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing)
+                        if let cover{
+                            // Never show a retained texture belonging to a
+                            // different song, image revision or theme.
+                            let current=preparedKey==textureKey ? prepared:nil
+                            if let current{
+                                if textureOpacity<1{
+                                    LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing)
+                                }
+                                layer(current,size:geo.size).opacity(textureOpacity)
+                            }else if let cached=OMPCoverBackdropTexture.cached(cover,light:light){
+                                layer(cached,size:geo.size)
+                            }else{
+                                LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing)
+                            }
                         }
-                        if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
                         if light{
-                            Color.white.opacity(0.58)
+                            Color.white.opacity(0.50)
                             LinearGradient(colors:[.white.opacity(0.02),.white.opacity(0.10)],startPoint:.top,endPoint:.bottom)
                         }else{
-                            Color.black.opacity(0.48)
-                            LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+                            Color.black.opacity(0.34)
+                            LinearGradient(colors:[.black.opacity(0.06),.black.opacity(0.20)],startPoint:.top,endPoint:.bottom)
                         }
                     }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 }
-            }else{
-                // Retain the small texture, but mount no blurred surface while browsing.
-                Color.clear
-            }
+            }else{Color.clear}
         }.allowsHitTesting(false).accessibilityHidden(true)
         .task(id:preparationKey){
-            guard let cover else{return}
-            guard let prepared=await OMPCoverBackdropTexture.prepare(cover,light:light),
-                  !Task.isCancelled else{return}
-            if retained === prepared && incoming==nil{return}
+            let key=textureKey
             var tx=Transaction(animation:nil);tx.disablesAnimations=true
-            if reduceMotion || !visible || retained==nil{
-                withTransaction(tx){retained=prepared;incoming=nil;incomingOpacity=0}
+            guard visible else{return}
+            guard let cover else{
+                withTransaction(tx){prepared=nil;preparedKey=nil;textureOpacity=1}
                 return
             }
-            withTransaction(tx){
-                if let incoming,incomingOpacity>=0.5{retained=incoming}
-                incoming=prepared;incomingOpacity=0
+            if preparedKey==key,prepared != nil{
+                withTransaction(tx){textureOpacity=1}
+                return
             }
+            if let cached=OMPCoverBackdropTexture.cached(cover,light:light){
+                withTransaction(tx){prepared=cached;preparedKey=key;textureOpacity=1}
+                return
+            }
+            guard let image=await OMPCoverBackdropTexture.prepare(cover,light:light),!Task.isCancelled else{return}
+            withTransaction(tx){prepared=image;preparedKey=key;textureOpacity=reduceMotion ? 1:0}
+            guard !reduceMotion else{return}
             try? await Task.sleep(nanoseconds:16_000_000)
             guard !Task.isCancelled else{return}
-            withAnimation(.easeInOut(duration:0.48)){incomingOpacity=1}
-            try? await Task.sleep(nanoseconds:500_000_000)
-            guard !Task.isCancelled else{return}
-            withTransaction(tx){retained=prepared;incoming=nil;incomingOpacity=0}
+            withAnimation(.easeInOut(duration:0.36)){textureOpacity=1}
         }
     }
 }
