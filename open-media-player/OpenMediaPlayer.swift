@@ -1455,7 +1455,9 @@ private final class OMPPhotoWindowSnapshot{
         titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;movable=window.isMovable
         // Infer the SDK's separator enum from the property rather than naming a nonexistent nested type.
         let separator=window.titlebarSeparatorStyle
-        restoreTitlebarSeparator={target in target.titlebarSeparatorStyle=separator}
+        restoreTitlebarSeparator={target in
+            if target.titlebarSeparatorStyle != separator{target.titlebarSeparatorStyle=separator}
+        }
         shadow=window.hasShadow;backgroundColor=window.backgroundColor ?? .windowBackgroundColor
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
@@ -6623,6 +6625,7 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         private var generation=0
         private var connectQueued=false
         private var saveWork:DispatchWorkItem?
+        private var lastScrollChange:TimeInterval=0
         private var dirty=false
         func update(key:String,ready:Bool){
             if self.key != key{
@@ -6685,12 +6688,20 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             guard !restored,ready,let view=scroll,let doc=view.documentView else{return}
             let clip=view.contentView
             guard clip.bounds.height>0,doc.frame.height>0 else{return}
-            guard let y=pending,y.isFinite else{restored=true;lastOffset=Double(clip.bounds.origin.y);return}
-            var requested=clip.bounds;requested.origin.y=CGFloat(y)
+            // A reused native scroller can retain the preceding tab's offset.
+            // A context without a stored offset must start at its own top.
+            var requested=clip.bounds
+            if let y=pending,y.isFinite{requested.origin.y=CGFloat(y)}
+            else{requested.origin.y=doc.isFlipped ? -1_000_000_000:1_000_000_000}
+            if pending==nil || pending?.isFinite==false{
+                requested=clip.constrainBoundsRect(requested)
+            }
             let constrained=clip.constrainBoundsRect(requested)
             guard allowClamp || abs(constrained.origin.y-requested.origin.y)<1 else{return}
             pending=nil;restored=true;lastOffset=Double(constrained.origin.y)
-            clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
+            if clip.bounds.origin != constrained.origin{
+                clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
+            }
         }
         private func boundsChanged(){
             guard ready,window != nil,let view=scroll else{return}
@@ -6700,10 +6711,22 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             lastOffset=offset
             guard let doc=view.documentView,doc.frame.height>view.contentView.bounds.height else{return}
             dirty=true
-            saveWork?.cancel()
-            let work=DispatchWorkItem{[weak self] in self?.flushOffset()}
+            lastScrollChange=ProcessInfo.processInfo.systemUptime
+            // At most one pending save callback instead of allocating and
+            // cancelling a work item for every native bounds notification.
+            scheduleOffsetSave(after:0.30)
+        }
+        private func scheduleOffsetSave(after delay:Double){
+            guard saveWork==nil else{return}
+            let work=DispatchWorkItem{[weak self] in
+                guard let self else{return}
+                self.saveWork=nil
+                let remaining=0.30-(ProcessInfo.processInfo.systemUptime-self.lastScrollChange)
+                if remaining>0{self.scheduleOffsetSave(after:remaining)}
+                else{self.flushOffset()}
+            }
             saveWork=work
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.30,execute:work)
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)
         }
         private func flushOffset(){
             saveWork?.cancel();saveWork=nil
@@ -13409,7 +13432,10 @@ struct PlayerView: View {
                 }
                 .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-            }.id(libraryScrollKey).frame(width:geo.size.width,height:geo.size.height).clipped()
+            // The scroll memory probe handles context changes and restoration.
+            // Keep the native scroll view mounted across library tab/filter
+            // changes so SwiftUI can reuse rows with the same stable IDs.
+            }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 .background(libraryDensityGesture)
             }.frame(maxHeight:.infinity)
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(libraryBackground)
@@ -14303,7 +14329,13 @@ struct PlayerView: View {
         }
         )
         let displayEvents = AnyView(attached
-        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didChangeScreenNotification)){note in
+            // Sheet/PiP/TV window changes do not change the main player's
+            // screen. Display topology notifications remain global below.
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                refreshNotchInset();refreshExternalDisplays()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
         }
