@@ -21,7 +21,9 @@ trap 'exit 130' INT TERM
 run_guarded(){
   local limit="$1" deadline rc; shift
   deadline=$((SECONDS+limit))
-  /usr/bin/perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!"; exec @ARGV or die "exec: $!"' "$@" &
+  # Non-interactive Bash otherwise redirects asynchronous stdin to /dev/null.
+  # Preserve the caller\x27s input before forking (Codex exec - reads its prompt).
+  /usr/bin/perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!"; exec @ARGV or die "exec: $!"' "$@" <&3 3<&- &
   CHILD=$!
   while kill -0 "$CHILD" 2>/dev/null; do
     if [ -s "$DIR/superseded" ]; then note 'CODEX_SUPERSEDED'; cleanup; CHILD=""; return 44; fi
@@ -30,7 +32,7 @@ run_guarded(){
   done
   wait "$CHILD"; rc=$?; CHILD=""
   return "$rc"
-}
+} 3<&0
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 CODEX=$(command -v codex 2>/dev/null || true)
 if [ -z "$CODEX" ]; then note 'CODEX_UNAVAILABLE: install Codex CLI and sign in once; ChatGPT can analyze the benchmark directly.'; exit 0; fi
