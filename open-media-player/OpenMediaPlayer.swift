@@ -15330,27 +15330,47 @@ struct PlayerView: View {
             effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
-    private func managedRow(_ item:MediaEntry)->some View{
-        HStack(spacing:7){
+    // Resolve invariant IPTV/collection styling and source lookup once per
+    // lazy roster, rather than for every materialized channel row.
+    private struct ManagedRowStyle{
+        let accent:Color
+        let iconSize:CGFloat
+        let effects:Bool
+        let normalFill:LinearGradient
+        let selectedFill:LinearGradient
+        let canMove:Bool
+        let currentID:String?
+        let keyboardID:String?
+    }
+    private var managedRowStyle:ManagedRowStyle{
+        let color=accent
+        return ManagedRowStyle(accent:color,iconSize:34*CGFloat(safeFileDensity),effects:effectsEnabled,
+            normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),
+            canMove:selectedSaved != nil || selectedSource != nil,currentID:state.current?.id,keyboardID:keyboardItemID)
+    }
+    private func managedRow(_ item:MediaEntry,style:ManagedRowStyle)->some View{
+        let playing=style.currentID==item.id
+        let selected=playing || style.keyboardID==item.id
+        return HStack(spacing:7){
             Button{managePlay(item)}label:{
                 HStack(spacing:10){
-                    Image(systemName:item.kind.icon).foregroundStyle(accent).frame(width:34*CGFloat(safeFileDensity),height:34*CGFloat(safeFileDensity)).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                    Image(systemName:item.kind.icon).foregroundStyle(style.accent).frame(width:style.iconSize,height:style.iconSize).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
                     VStack(alignment:.leading,spacing:3){
                         Text(state.mediaDisplay(item)).font(.system(size:13,weight:.medium)).lineLimit(1)
                         Text(item.group ?? (item.url.isFileURL ? item.url.deletingLastPathComponent().lastPathComponent:item.url.host ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength:0)
-                    if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent)}
+                    if playing{Image(systemName:"speaker.wave.2.fill").foregroundStyle(style.accent)}
                 }.contentShape(Rectangle())
-            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:style.effects))
             icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}
-            if selectedSaved != nil || selectedSource != nil{
+            if style.canMove{
                 icon("chevron.up","Move up"){if let id=savedListID{state.moveSavedEntry(id,item,-1)}else{state.moveSourceEntry(sourceID,item,-1)}}
                 icon("chevron.down","Move down"){if let id=savedListID{state.moveSavedEntry(id,item,1)}else{state.moveSourceEntry(sourceID,item,1)}}
             }
         }.padding(.horizontal,8).padding(.vertical,2)
-        .background(libraryCardFill(selected:state.current?.id==item.id || keyboardItemID==item.id),in:RoundedRectangle(cornerRadius:8))
-        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(accent.opacity(state.current?.id==item.id || keyboardItemID==item.id ? 0.60:0.15),lineWidth:1).allowsHitTesting(false))
+        .background(selected ? style.selectedFill:style.normalFill,in:RoundedRectangle(cornerRadius:8))
+        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(style.accent.opacity(selected ? 0.60:0.15),lineWidth:1).allowsHitTesting(false))
         .contextMenu{
             songMenu(item,play:{managePlay(item)})
             if let id=savedListID{Button(I18n.text("Remove from saved playlist")){state.removeSavedEntry(id,item)}}
@@ -15385,7 +15405,10 @@ struct PlayerView: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
                     ScrollViewReader{proxy in
-                        OMPScrollView{LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item)}}}
+                        OMPScrollView{
+                            let style=managedRowStyle
+                            LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item,style:style)}}
+                        }
                         .background(libraryDensityGesture)
                         .onChange(of:keyboardItemID){id in if let id{proxy.scrollTo(id,anchor:.center)}}
                     }
@@ -15481,6 +15504,7 @@ struct PlayerView: View {
         let grid=iptvGrid
         let list=grid ? []:fileFacts.rowsForChannels(key:presentation.key,folders:presentation.folders,open:openGroups,forceOpen:forceOpen)
         let gridMinimum=215*CGFloat(safeFileDensity)
+        let style=managedRowStyle
         return ScrollViewReader{proxy in
             OMPScrollView{
                 LazyVStack(alignment:.leading,spacing:6){
@@ -15489,7 +15513,7 @@ struct PlayerView: View {
                             let open=openGroups.contains(folder.id) || forceOpen
                             iptvGroupHeader(folder,expanded:open)
                             if open{
-                                LazyVGrid(columns:[GridItem(.adaptive(minimum:gridMinimum),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:gridMinimum),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item,style:style)}}
                                     .padding(.leading,12)
                             }
                         }
@@ -15497,7 +15521,7 @@ struct PlayerView: View {
                         ForEach(list){row in
                             switch row{
                             case .header(let folder,let expanded):iptvGroupHeader(folder,expanded:expanded)
-                            case .channel(let item):managedRow(item).padding(.leading,12)
+                            case .channel(let item):managedRow(item,style:style).padding(.leading,12)
                             }
                         }
                     }
