@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.1: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -64,7 +64,7 @@ if [ "${OMP_GIT_LAUNCH_LOCKED:-0}" != 1 ]; then
   ' "$STATE_DIR/auto-git.lock" "$0" "$@"
 fi
 unset OMP_GIT_LAUNCH_LOCKED
-CONSOLE="$STATE_DIR/console/$(date +%Y%m%d-%H%M%S)-$.log"
+CONSOLE="$STATE_DIR/console/$(date +%Y%m%d-%H%M%S)-$$.log"
 # Installed metadata is distinct from the runner/target HEAD.
 APP_PLIST="$HOME/Applications/Open Media Player.app/Contents/Info.plist"
 DISPLAY_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST" 2>/dev/null) || DISPLAY_VERSION=-
@@ -351,7 +351,7 @@ run_remote_iteration(){
   # could do so, create a diagnostic report rather than silently stopping.
   if [ -n "${OMP_PENDING_REPORT_FILE:-}" ] && [ ! -s "$OMP_PENDING_REPORT_FILE" ] &&
      { [ ! -s "$OMP_HOLD_SHA_FILE" ] || [ "$(cat "$OMP_HOLD_SHA_FILE")" != "$sha" ]; }; then
-    retained="$STATE_DIR/outbox/runner-error-$(date +%Y%m%d-%H%M%S)-$"
+    retained="$STATE_DIR/outbox/runner-error-$(date +%Y%m%d-%H%M%S)-$$"
     if mkdir -p "$retained"; then
       { echo '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
         echo "Target commit: $sha"
@@ -382,7 +382,7 @@ GOALS="$STATE_DIR/goals.tsv"
 init_ledger(){
   mkdir -p "$STATE_DIR" || return 1
   # V17 goals are CPU average in percent, all 16 phases.
-  cat > "$GOALS.tmp.$" <<'GOALS17'
+  cat > "$GOALS.tmp.$$" <<'GOALS17'
 music_visible_playing	10
 music_hidden_playing	3.5
 music_minimized_playing	3.5
@@ -400,9 +400,9 @@ iptv_minimized_playing	3.5
 iptv_hidden_paused	0.7
 iptv_resumed	12.5
 GOALS17
-  mv "$GOALS.tmp.$" "$GOALS" || return 1
+  mv "$GOALS.tmp.$$" "$GOALS" || return 1
   if [ ! -e "$STATE" ]; then
-    cat > "$STATE.tmp.$" <<'SEED17'
+    cat > "$STATE.tmp.$$" <<'SEED17'
 music_visible_playing	28.825	32.60	32.60	8	c745774b95842c251213979c193f5a38c45c325a	valid
 music_hidden_playing	2.975	4.30	4.30	8	c745774b95842c251213979c193f5a38c45c325a	valid
 music_minimized_playing	2.562	3.50	3.50	8	c745774b95842c251213979c193f5a38c45c325a	valid
@@ -420,7 +420,7 @@ iptv_minimized_playing	3.788	6.00	6.00	8	c745774b95842c251213979c193f5a38c45c325
 iptv_hidden_paused	-	-	-	0	c745774b95842c251213979c193f5a38c45c325a	skip
 iptv_resumed	11.813	15.20	15.20	8	c745774b95842c251213979c193f5a38c45c325a	valid
 SEED17
-    mv "$STATE.tmp.$" "$STATE" || return 1
+    mv "$STATE.tmp.$$" "$STATE" || return 1
   fi
 }
 phase_passed(){
@@ -437,7 +437,7 @@ record_phase(){
   local name="$1" valid="$2" line="$3" entry
   entry=$(printf '%s\n' "$line" | awk -v n="$name" -v r="$REV" -v ok="$valid" '$1==n && $2~/^CPU_AVG=/ {a=$2;b=$3;c=$4;d=$5;sub(/^CPU_AVG=/,"",a);sub(/^P95=/,"",b);sub(/^PEAK=/,"",c);sub(/^N=/,"",d);gsub(/%/,"",a);gsub(/%/,"",b);gsub(/%/,"",c);printf "%s\t%s\t%s\t%s\t%s\t%s\t%s",n,a,b,c,d,r,ok}')
   [ -n "$entry" ] || return 0
-  { awk -F '\t' -v n="$name" '$1!=n' "$STATE"; printf '%s\n' "$entry"; } > "$STATE.tmp.$" && mv "$STATE.tmp.$" "$STATE" || return 1
+  { awk -F '\t' -v n="$name" '$1!=n' "$STATE"; printf '%s\n' "$entry"; } > "$STATE.tmp.$$" && mv "$STATE.tmp.$$" "$STATE" || return 1
 }
 installed_head(){
   local sha
@@ -1330,7 +1330,7 @@ chrome_paste(){
   # Reserve once a paste might occur. An uncertain paste must not start a
   # fresh attempt on a reloaded page; only explicit thread-full may release it.
   if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$" && mv "$OMP_HOLD_SHA_FILE.tmp.$" "$OMP_HOLD_SHA_FILE" || return 1
+    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
   fi
   bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
@@ -1594,7 +1594,7 @@ JS
       verify_delivery_head || return 18
       # Reserve this SHA immediately before the only submit action.
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-        printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$" && mv "$OMP_HOLD_SHA_FILE.tmp.$" "$OMP_HOLD_SHA_FILE" || return 1
+        printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
       fi
       result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
       case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
@@ -1632,122 +1632,7 @@ JS
       if grep -Eq 'Chrome tab changed|WRONG_SITE' "$DIR/chrome-error.txt"; then return 1; fi
       stable_key=""; sleep 1; continue
     fi
-    case "$probe" in *
-REPO='https://github.com/trisanghy/open-media-player.git'
-REF='refs/heads/experiment/open-media-player-self-optimize'
-ROOT='open-media-player/benchmarks'
-STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
-head_sha(){
-  local s
-  s=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
-  [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$s"
-}
-fetch_script(){
-  local sha="$1" path="$2" dest="$3" marker="$4"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
-    rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
-  fi
-  mv -f "$dest.tmp.$$" "$dest"
-}
-# The worker is the actual, freshly downloaded .command. No recursion.
-if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
-  SHA="${OMP_ONECLICK_GENERATION_SHA:-}"
-  WORK="${OMP_ONECLICK_SESSION:-}"
-  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  AUTO="$WORK/oneclick-auto-$SHA.sh"
-  EMBED="$WORK/embedded-runner-$SHA.sh"
-  omp_emit_controller > "$AUTO.tmp.$" && omp_emit_runner > "$EMBED.tmp.$" || exit 45
-  /bin/bash -n "$AUTO.tmp.$" && /bin/bash -n "$EMBED.tmp.$" || exit 45
-  mv -f "$AUTO.tmp.$" "$AUTO" && mv -f "$EMBED.tmp.$" "$EMBED" || exit 45
-  export OMP_EMBEDDED_RUNNER="$EMBED"
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
-  exec /bin/bash "$AUTO" "$@"
-fi
-mkdir -p "$STATE_DIR" || exit 1
-# Acquire once. During V10 migration the existing parent already owns this lock.
-ADOPT=0
-if [ "${OMP_ONECLICK_ADOPT_EXISTING:-0}" = 1 ]; then
-  WORK="${OMP_SUPERVISOR_DIR:-}"
-  case "$WORK" in /tmp/OMP-AutoGit-*) ;; *) echo 'Không xác minh được phiên V10.' >&2; exit 130;; esac
-  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 130
-  ADOPT=1
-elif [ "${OMP_ONECLICK_LOCKED:-0}" != 1 ]; then
-  export OMP_ONECLICK_LOCKED=1
-  exec /usr/bin/perl -MFcntl=:flock -e '
-    my $path=shift;open my $lock,">>",$path or die "Cannot open lock: $!\n";
-    flock($lock,LOCK_EX|LOCK_NB) or die "OMP auto test already running; do not start a second copy.\n";
-    my $s=system {"/bin/bash"} "/bin/bash", @ARGV;
-    exit($s==-1?1:($s&127?128+($s&127):$s>>8));
-  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
-else
-  WORK=$(mktemp -d /tmp/OMP-OneClick-XXXXXX) || exit 1
-fi
-unset OMP_ONECLICK_ADOPT_EXISTING OMP_GIT_LAUNCH_LOCKED
-export OMP_ONECLICK_SESSION="$WORK"
-export OMP_ONECLICK_SUPERVISOR=1
-cleanup(){ [ "$ADOPT" = 1 ] || rm -rf "$WORK"; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
-CONTINUOUS=0
-[ "${1:-}" != --loop ] || CONTINUOUS=1
-LAST_SHA=""
-FIRST=1
-# Keep compact rows during supervisor download/retry.
-launcher_stage(){
-  local stage="$1" target="$2" ver app rnd header status
-  ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
-  app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
-  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
-  [[ "$app" =~ ^[0-9a-f]{40}$ ]] || app="?"
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target="?"
-  rnd=1
-  if [ -s "$WORK/round-count" ]; then rnd=$(cat "$WORK/round-count"); fi
-  [[ "$rnd" =~ ^[0-9]{1,8}$ ]] || rnd=1
-  header="Open Media Player v$ver | App ${app:0:8}"
-  [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
-  printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
-  status="Đang xử lý"
-  case "$stage" in *"thử lại"*) status="Chờ thử lại";; esac
-  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00"; return; fi
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H\033[2K' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
-}
-while :; do
-  SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
-  LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
-  launcher_stage "Đang tải launcher" "$SHA"
-  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
-  NOW=$(head_sha) || { sleep 2; continue; }
-  [ "$NOW" = "$SHA" ] || continue
-  launcher_stage "Đang nạp bộ kiểm thử thống nhất" "$SHA"
-  if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
-  OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
-  RC=$?
-  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh" "$WORK/embedded-runner-$SHA.sh"
-  LAST_SHA="$SHA"; FIRST=0
-  case "$RC" in
-    130|143) exit 130;;
-    44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
-  esac
-  [ "$CONTINUOUS" = 1 ] || exit "$RC"
-  launcher_stage "Gặp lỗi - tự thử lại" "$SHA"
-  # Keep listening during retries; do not blindly sleep for a full minute.
-  deadline=$((SECONDS+10))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    NOW=$(head_sha) || NOW=""
-    [ -z "$NOW" ] || [ "$NOW" = "$LAST_SHA" ] || break
-    sleep 2
-  done
-done
-\n'*) probe=$(printf '%s' "$probe" | tr -d '\r');; *) probe=$(printf '%s' "$probe" | tr '\r' '\n');; esac
+    case "$probe" in *$'\n'*) probe=$(printf '%s' "$probe" | tr -d '\r');; *) probe=$(printf '%s' "$probe" | tr '\r' '\n');; esac
     next_url=$(printf '%s\n' "$probe" | sed -n '1p')
     ui=$(printf '%s\n' "$probe" | sed -n '2p')
     result=$(printf '%s\n' "$probe" | sed -n '3p')
@@ -1778,7 +1663,7 @@ done
       # cannot make a confirmed delivery eligible for a second submission.
       if [ "$ROTATED_CHAT" = 1 ]; then save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" || true; fi
       chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || log 'CHROME_POST_SEND_CLEANUP_PENDING: delivery confirmed, no resend'
-      if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then printf '%s\n' "$CHROME_URL" > "$OMP_CHAT_ROUTE_FILE.tmp.$" && mv "$OMP_CHAT_ROUTE_FILE.tmp.$" "$OMP_CHAT_ROUTE_FILE" || return 1; fi
+      if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then printf '%s\n' "$CHROME_URL" > "$OMP_CHAT_ROUTE_FILE.tmp.$$" && mv "$OMP_CHAT_ROUTE_FILE.tmp.$$" "$OMP_CHAT_ROUTE_FILE" || return 1; fi
       echo 'SEND_CONFIRMED_UI: report visible; proceeding to HEAD watch' | tee -a "$DIR/chrome-error.txt"; return 0
     fi
     if new_head_during_delivery; then return 18; fi
@@ -1839,7 +1724,7 @@ finish(){
     # Never mark an ambiguous submission as confirmed or retry it automatically.
     local outbox="$STATE_DIR/outbox" outpath persisted=0
     if mkdir -p "$outbox"; then
-      outpath="$outbox/$(date +%Y%m%d-%H%M%S)-$"
+      outpath="$outbox/$(date +%Y%m%d-%H%M%S)-$$"
       if mkdir "$outpath"; then
         if cp "$DIR/report-sanitized.txt" "$outpath/report-sanitized.txt"; then persisted=1; fi
         [ ! -f "$DIR/chrome-error.txt" ] || cp "$DIR/chrome-error.txt" "$outpath/chrome-error.txt"
@@ -1881,235 +1766,13 @@ if [ "${1:-}" = "--resend" ]; then
   fi
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
-  if grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====
-REPO='https://github.com/trisanghy/open-media-player.git'
-REF='refs/heads/experiment/open-media-player-self-optimize'
-ROOT='open-media-player/benchmarks'
-STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
-head_sha(){
-  local s
-  s=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
-  [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$s"
-}
-fetch_script(){
-  local sha="$1" path="$2" dest="$3" marker="$4"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
-    rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
-  fi
-  mv -f "$dest.tmp.$$" "$dest"
-}
-# The worker is the actual, freshly downloaded .command. No recursion.
-if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
-  SHA="${OMP_ONECLICK_GENERATION_SHA:-}"
-  WORK="${OMP_ONECLICK_SESSION:-}"
-  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  AUTO="$WORK/oneclick-auto-$SHA.sh"
-  fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
-  exec /bin/bash "$AUTO" "$@"
-fi
-mkdir -p "$STATE_DIR" || exit 1
-# Acquire once. During V10 migration the existing parent already owns this lock.
-ADOPT=0
-if [ "${OMP_ONECLICK_ADOPT_EXISTING:-0}" = 1 ]; then
-  WORK="${OMP_SUPERVISOR_DIR:-}"
-  case "$WORK" in /tmp/OMP-AutoGit-*) ;; *) echo 'Không xác minh được phiên V10.' >&2; exit 130;; esac
-  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 130
-  ADOPT=1
-elif [ "${OMP_ONECLICK_LOCKED:-0}" != 1 ]; then
-  export OMP_ONECLICK_LOCKED=1
-  exec /usr/bin/perl -MFcntl=:flock -e '
-    my $path=shift;open my $lock,">>",$path or die "Cannot open lock: $!\n";
-    flock($lock,LOCK_EX|LOCK_NB) or die "OMP auto test already running; do not start a second copy.\n";
-    my $s=system {"/bin/bash"} "/bin/bash", @ARGV;
-    exit($s==-1?1:($s&127?128+($s&127):$s>>8));
-  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
-else
-  WORK=$(mktemp -d /tmp/OMP-OneClick-XXXXXX) || exit 1
-fi
-unset OMP_ONECLICK_ADOPT_EXISTING OMP_GIT_LAUNCH_LOCKED
-export OMP_ONECLICK_SESSION="$WORK"
-export OMP_ONECLICK_SUPERVISOR=1
-cleanup(){ [ "$ADOPT" = 1 ] || rm -rf "$WORK"; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
-CONTINUOUS=0
-[ "${1:-}" != --loop ] || CONTINUOUS=1
-LAST_SHA=""
-FIRST=1
-# Keep compact rows during supervisor download/retry.
-launcher_stage(){
-  local stage="$1" target="$2" ver app rnd header status
-  ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
-  app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
-  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
-  [[ "$app" =~ ^[0-9a-f]{40}$ ]] || app="?"
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target="?"
-  rnd=1
-  if [ -s "$WORK/round-count" ]; then rnd=$(cat "$WORK/round-count"); fi
-  [[ "$rnd" =~ ^[0-9]{1,8}$ ]] || rnd=1
-  header="Open Media Player v$ver | App ${app:0:8}"
-  [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
-  printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
-  status="Đang xử lý"
-  case "$stage" in *"thử lại"*) status="Chờ thử lại";; esac
-  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00"; return; fi
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H\033[2K' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
-}
-while :; do
-  SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
-  LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
-  launcher_stage "Đang tải launcher" "$SHA"
-  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
-  NOW=$(head_sha) || { sleep 2; continue; }
-  [ "$NOW" = "$SHA" ] || continue
-  launcher_stage "Đang nạp controller và runner" "$SHA"
-  if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
-  OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
-  RC=$?
-  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh"
-  LAST_SHA="$SHA"; FIRST=0
-  case "$RC" in
-    130|143) exit 130;;
-    44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
-  esac
-  [ "$CONTINUOUS" = 1 ] || exit "$RC"
-  launcher_stage "Gặp lỗi - tự thử lại" "$SHA"
-  # Keep listening during retries; do not blindly sleep for a full minute.
-  deadline=$((SECONDS+10))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    NOW=$(head_sha) || NOW=""
-    [ -z "$NOW" ] || [ "$NOW" = "$LAST_SHA" ] || break
-    sleep 2
-  done
-done
- "$SOURCE"; then
+  if grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
     cp "$SOURCE" "$REPORT" || exit 1
   else
     { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
   fi
   awk '/^===== COMPARISON =====/{on=1;next}/^===== FINAL SYSTEM =====/{on=0}on' "$REPORT" > "$SUMMARY"
-  if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK
-REPO='https://github.com/trisanghy/open-media-player.git'
-REF='refs/heads/experiment/open-media-player-self-optimize'
-ROOT='open-media-player/benchmarks'
-STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
-head_sha(){
-  local s
-  s=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
-  [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$s"
-}
-fetch_script(){
-  local sha="$1" path="$2" dest="$3" marker="$4"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
-    rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
-  fi
-  mv -f "$dest.tmp.$$" "$dest"
-}
-# The worker is the actual, freshly downloaded .command. No recursion.
-if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
-  SHA="${OMP_ONECLICK_GENERATION_SHA:-}"
-  WORK="${OMP_ONECLICK_SESSION:-}"
-  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  AUTO="$WORK/oneclick-auto-$SHA.sh"
-  fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
-  exec /bin/bash "$AUTO" "$@"
-fi
-mkdir -p "$STATE_DIR" || exit 1
-# Acquire once. During V10 migration the existing parent already owns this lock.
-ADOPT=0
-if [ "${OMP_ONECLICK_ADOPT_EXISTING:-0}" = 1 ]; then
-  WORK="${OMP_SUPERVISOR_DIR:-}"
-  case "$WORK" in /tmp/OMP-AutoGit-*) ;; *) echo 'Không xác minh được phiên V10.' >&2; exit 130;; esac
-  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 130
-  ADOPT=1
-elif [ "${OMP_ONECLICK_LOCKED:-0}" != 1 ]; then
-  export OMP_ONECLICK_LOCKED=1
-  exec /usr/bin/perl -MFcntl=:flock -e '
-    my $path=shift;open my $lock,">>",$path or die "Cannot open lock: $!\n";
-    flock($lock,LOCK_EX|LOCK_NB) or die "OMP auto test already running; do not start a second copy.\n";
-    my $s=system {"/bin/bash"} "/bin/bash", @ARGV;
-    exit($s==-1?1:($s&127?128+($s&127):$s>>8));
-  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
-else
-  WORK=$(mktemp -d /tmp/OMP-OneClick-XXXXXX) || exit 1
-fi
-unset OMP_ONECLICK_ADOPT_EXISTING OMP_GIT_LAUNCH_LOCKED
-export OMP_ONECLICK_SESSION="$WORK"
-export OMP_ONECLICK_SUPERVISOR=1
-cleanup(){ [ "$ADOPT" = 1 ] || rm -rf "$WORK"; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
-CONTINUOUS=0
-[ "${1:-}" != --loop ] || CONTINUOUS=1
-LAST_SHA=""
-FIRST=1
-# Keep compact rows during supervisor download/retry.
-launcher_stage(){
-  local stage="$1" target="$2" ver app rnd header status
-  ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
-  app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
-  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
-  [[ "$app" =~ ^[0-9a-f]{40}$ ]] || app="?"
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target="?"
-  rnd=1
-  if [ -s "$WORK/round-count" ]; then rnd=$(cat "$WORK/round-count"); fi
-  [[ "$rnd" =~ ^[0-9]{1,8}$ ]] || rnd=1
-  header="Open Media Player v$ver | App ${app:0:8}"
-  [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
-  printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
-  status="Đang xử lý"
-  case "$stage" in *"thử lại"*) status="Chờ thử lại";; esac
-  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00"; return; fi
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H\033[2K' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
-}
-while :; do
-  SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
-  LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
-  launcher_stage "Đang tải launcher" "$SHA"
-  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
-  NOW=$(head_sha) || { sleep 2; continue; }
-  [ "$NOW" = "$SHA" ] || continue
-  launcher_stage "Đang nạp controller và runner" "$SHA"
-  if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
-  OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
-  RC=$?
-  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh"
-  LAST_SHA="$SHA"; FIRST=0
-  case "$RC" in
-    130|143) exit 130;;
-    44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
-  esac
-  [ "$CONTINUOUS" = 1 ] || exit "$RC"
-  launcher_stage "Gặp lỗi - tự thử lại" "$SHA"
-  # Keep listening during retries; do not blindly sleep for a full minute.
-  deadline=$((SECONDS+10))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    NOW=$(head_sha) || NOW=""
-    [ -z "$NOW" ] || [ "$NOW" = "$LAST_SHA" ] || break
-    sleep 2
-  done
-done
- "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
+  if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
   if return_and_send; then echo "Report visible in chat: $SOURCE"; exit 0; fi
@@ -2868,118 +2531,7 @@ if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   for mode in music video iptv; do
     if ! select_media "$mode"; then
       log "SYSTEM_SOURCE $mode $SELECT_REASON"
-      while IFS=
-REPO='https://github.com/trisanghy/open-media-player.git'
-REF='refs/heads/experiment/open-media-player-self-optimize'
-ROOT='open-media-player/benchmarks'
-STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
-head_sha(){
-  local s
-  s=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 8 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
-  [[ "$s" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$s"
-}
-fetch_script(){
-  local sha="$1" path="$2" dest="$3" marker="$4"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
-    rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
-  fi
-  mv -f "$dest.tmp.$$" "$dest"
-}
-# The worker is the actual, freshly downloaded .command. No recursion.
-if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
-  SHA="${OMP_ONECLICK_GENERATION_SHA:-}"
-  WORK="${OMP_ONECLICK_SESSION:-}"
-  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  AUTO="$WORK/oneclick-auto-$SHA.sh"
-  fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
-  NOW=$(head_sha) || exit 45
-  [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
-  exec /bin/bash "$AUTO" "$@"
-fi
-mkdir -p "$STATE_DIR" || exit 1
-# Acquire once. During V10 migration the existing parent already owns this lock.
-ADOPT=0
-if [ "${OMP_ONECLICK_ADOPT_EXISTING:-0}" = 1 ]; then
-  WORK="${OMP_SUPERVISOR_DIR:-}"
-  case "$WORK" in /tmp/OMP-AutoGit-*) ;; *) echo 'Không xác minh được phiên V10.' >&2; exit 130;; esac
-  [ -d "$WORK" ] && [ -O "$WORK" ] || exit 130
-  ADOPT=1
-elif [ "${OMP_ONECLICK_LOCKED:-0}" != 1 ]; then
-  export OMP_ONECLICK_LOCKED=1
-  exec /usr/bin/perl -MFcntl=:flock -e '
-    my $path=shift;open my $lock,">>",$path or die "Cannot open lock: $!\n";
-    flock($lock,LOCK_EX|LOCK_NB) or die "OMP auto test already running; do not start a second copy.\n";
-    my $s=system {"/bin/bash"} "/bin/bash", @ARGV;
-    exit($s==-1?1:($s&127?128+($s&127):$s>>8));
-  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
-else
-  WORK=$(mktemp -d /tmp/OMP-OneClick-XXXXXX) || exit 1
-fi
-unset OMP_ONECLICK_ADOPT_EXISTING OMP_GIT_LAUNCH_LOCKED
-export OMP_ONECLICK_SESSION="$WORK"
-export OMP_ONECLICK_SUPERVISOR=1
-cleanup(){ [ "$ADOPT" = 1 ] || rm -rf "$WORK"; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
-CONTINUOUS=0
-[ "${1:-}" != --loop ] || CONTINUOUS=1
-LAST_SHA=""
-FIRST=1
-# Keep compact rows during supervisor download/retry.
-launcher_stage(){
-  local stage="$1" target="$2" ver app rnd header status
-  ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
-  app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
-  [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
-  [[ "$app" =~ ^[0-9a-f]{40}$ ]] || app="?"
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target="?"
-  rnd=1
-  if [ -s "$WORK/round-count" ]; then rnd=$(cat "$WORK/round-count"); fi
-  [[ "$rnd" =~ ^[0-9]{1,8}$ ]] || rnd=1
-  header="Open Media Player v$ver | App ${app:0:8}"
-  [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
-  printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
-  status="Đang xử lý"
-  case "$stage" in *"thử lại"*) status="Chờ thử lại";; esac
-  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00"; return; fi
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H\033[2K' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
-}
-while :; do
-  SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
-  LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
-  launcher_stage "Đang tải launcher" "$SHA"
-  if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
-  NOW=$(head_sha) || { sleep 2; continue; }
-  [ "$NOW" = "$SHA" ] || continue
-  launcher_stage "Đang nạp controller và runner" "$SHA"
-  if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
-  OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
-  RC=$?
-  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh"
-  LAST_SHA="$SHA"; FIRST=0
-  case "$RC" in
-    130|143) exit 130;;
-    44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
-  esac
-  [ "$CONTINUOUS" = 1 ] || exit "$RC"
-  launcher_stage "Gặp lỗi - tự thử lại" "$SHA"
-  # Keep listening during retries; do not blindly sleep for a full minute.
-  deadline=$((SECONDS+10))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    NOW=$(head_sha) || NOW=""
-    [ -z "$NOW" ] || [ "$NOW" = "$LAST_SHA" ] || break
-    sleep 2
-  done
-done
-\t' read -r phase goal; do
+      while IFS=$'\t' read -r phase goal; do
         [ "${phase%%_*}" != "$mode" ] || audit_missing "$phase" SKIP "$SELECT_REASON"
       done < "$GOALS"
       continue
@@ -3041,7 +2593,15 @@ fi
 OMP_UNIFIED_RUNNER_PAYLOAD_20261207
 }
 if [ "${1:-}" = --verify-unified ]; then
-  /bin/bash -n <(omp_emit_controller) && /bin/bash -n <(omp_emit_runner)
+  verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/OMP-verify-XXXXXX") || exit 1
+  trap 'rm -rf "$verify_dir"' EXIT
+  trap 'exit 130' INT TERM
+  omp_emit_controller > "$verify_dir/controller.sh" &&
+    omp_emit_runner > "$verify_dir/runner.sh" &&
+    grep -Fxq '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' "$verify_dir/controller.sh" &&
+    grep -Fxq '# OMP_REMOTE_RUNNER_PROTOCOL=1' "$verify_dir/runner.sh" &&
+    /bin/bash -n "$verify_dir/controller.sh" &&
+    /bin/bash -n "$verify_dir/runner.sh"
   exit $?
 fi
 
@@ -3060,7 +2620,7 @@ fetch_script(){
   local sha="$1" path="$2" dest="$3" marker="$4"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/$ROOT/$path" -o "$dest.tmp.$$" || { rm -f "$dest.tmp.$$"; return 1; }
-  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$$"; then
+  if ! /bin/bash -n "$dest.tmp.$$" || ! /usr/bin/grep -Fxq "$marker" "$dest.tmp.$$" || ! /usr/bin/grep -Fq "$REF" "$dest.tmp.$" || ! /bin/bash "$dest.tmp.$" --verify-unified; then
     rm -f "$dest.tmp.$$"; echo "Không xác minh được $path tại $sha" >&2; return 1
   fi
   mv -f "$dest.tmp.$$" "$dest"
@@ -3073,10 +2633,14 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
   AUTO="$WORK/oneclick-auto-$SHA.sh"
-  fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
+  EMBED="$WORK/embedded-runner-$SHA.sh"
+  omp_emit_controller > "$AUTO.tmp.$" && omp_emit_runner > "$EMBED.tmp.$" || exit 45
+  /bin/bash -n "$AUTO.tmp.$" && /bin/bash -n "$EMBED.tmp.$" || exit 45
+  mv -f "$AUTO.tmp.$" "$AUTO" && mv -f "$EMBED.tmp.$" "$EMBED" || exit 45
+  export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf '%s Active launcher SHA: %s (V13 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
@@ -3136,11 +2700,11 @@ while :; do
   if ! fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1; then launcher_stage "Lỗi tải launcher - tự thử lại" "$SHA"; sleep 2; continue; fi
   NOW=$(head_sha) || { sleep 2; continue; }
   [ "$NOW" = "$SHA" ] || continue
-  launcher_stage "Đang nạp controller và runner" "$SHA"
+  launcher_stage "Đang nạp bộ kiểm thử thống nhất" "$SHA"
   if [ "$FIRST" = 0 ] && [ "$CONTINUOUS" = 1 ]; then set -- --loop --reuse-first; fi
   OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "$@"
   RC=$?
-  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh"
+  rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh" "$WORK/embedded-runner-$SHA.sh"
   LAST_SHA="$SHA"; FIRST=0
   case "$RC" in
     130|143) exit 130;;
