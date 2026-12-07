@@ -6400,29 +6400,54 @@ private struct OMPRecordSurface:View,Equatable{
 // No timer or image decoding runs until a five-second press succeeds.
 // Text is laid out on the existing record's lower arc, not a new disc.
 // No clock subscription or animation loop; this view exists only in DJ mode.
+// Embedded offline artwork. Decode once at startup; no file lookup,
+// network request or per-frame drawing when the secret is revealed.
+private enum OMPDJAssets{
+    static let address="trisanghy.github.io"
+    static let homepageURL=URL(string:"https://trisanghy.github.io/")!
+    private static let catPNG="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"
+    static let cat:NSImage?={
+        guard let bytes=Data(base64Encoded:catPNG),
+              let source=CGImageSourceCreateWithData(bytes as CFData,nil),
+              let cg=CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else{return nil}
+        return NSImage(cgImage:cg,size:NSSize(width:CGFloat(cg.width),height:CGFloat(cg.height)))
+    }()
+    static let homepage:NSImage={
+        let width:CGFloat=760,height:CGFloat=250
+        let image=NSImage(size:NSSize(width:width,height:height))
+        image.lockFocus()
+        defer{image.unlockFocus()}
+        guard let ctx=NSGraphicsContext.current?.cgContext else{return image}
+        ctx.clear(CGRect(x:0,y:0,width:width,height:height))
+        let letters=Array(address)
+        let font=NSFont.monospacedSystemFont(ofSize:49,weight:.semibold)
+        for (index,letter) in letters.enumerated(){
+            let fraction=CGFloat(index)/CGFloat(max(1,letters.count-1))
+            let angle=(fraction-0.5)*1.64
+            let color=NSColor(calibratedHue:0.91-fraction*0.40,saturation:0.82,brightness:1,alpha:1)
+            let text=NSAttributedString(string:String(letter),attributes:[.font:font,.foregroundColor:color])
+            let bounds=text.size()
+            ctx.saveGState()
+            ctx.translateBy(x:width/2+360*sin(angle),y:height-32-360*(cos(angle)-cos(0.82)))
+            ctx.rotate(by:angle)
+            ctx.setShadow(offset:.zero,blur:9,color:color.withAlphaComponent(0.55).cgColor)
+            text.draw(at:NSPoint(x:-bounds.width/2,y:-bounds.height/2))
+            ctx.restoreGState()
+        }
+        return image
+    }()
+    static func preload(){_ = cat;_ = homepage}
+}
 private struct OMPDJHomepageLink:View{
     let size:CGFloat
-    private let address="trisanghy.github.io"
-    private var letters:[String]{address.map{String($0)}}
     var body:some View{
-        Link(destination:URL(string:"https://trisanghy.github.io/")!){
-            ZStack{
-                ForEach(Array(letters.enumerated()),id:\.offset){index,letter in
-                    let fraction=Double(index)/Double(max(1,letters.count-1))
-                    let angle=(fraction-0.5)*1.64
-                    let radius=size*0.36
-                    Text(letter).font(.system(size:size*0.049,weight:.semibold,design:.monospaced))
-                        .foregroundStyle(Color(hue:0.91-fraction*0.40,saturation:0.82,brightness:1))
-                        .shadow(color:Color(hue:0.91-fraction*0.40,saturation:0.9,brightness:1).opacity(0.55),radius:size*0.009)
-                        .rotationEffect(.radians(-angle))
-                        .position(x:size*0.38+radius*CGFloat(sin(angle)),y:size*0.02+radius*CGFloat(cos(angle)-cos(0.82)))
-                }
-            }.frame(width:size*0.76,height:size*0.25)
-                .contentShape(Rectangle())
-                .accessibilityHidden(true)
+        Link(destination:OMPDJAssets.homepageURL){
+            Image(nsImage:OMPDJAssets.homepage).resizable()
+                .frame(width:size*0.76,height:size*0.25)
+                .contentShape(Rectangle()).accessibilityHidden(true)
         }.buttonStyle(.plain)
-            .accessibilityLabel(address)
-            .help(address)
+            .accessibilityLabel(OMPDJAssets.address)
+            .help(OMPDJAssets.address)
     }
 }
 private struct OMPInteractiveMusicArtwork<Content:View>:View{
@@ -6443,12 +6468,7 @@ private struct OMPInteractiveMusicArtwork<Content:View>:View{
     private var pressed:Bool{gestureDown && !pressCancelled && !longPressConsumed && visibleCat==nil && !reduceMotion}
     private func reveal(){
         guard let songID,visibleCat==nil else{return}
-        let bundled=Bundle.main.url(forResource:"DJCat",withExtension:"png")
-        let local=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
-            .appendingPathComponent("Open Media Player/DJCat.png")
-        // Prefer the original high-resolution local asset. The bundled PNG is
-        // the same supplied artwork at reduced resolution for zero-setup use.
-        guard let image=[local,bundled].compactMap({$0}).compactMap({NSImage(contentsOf:$0)}).first else{return}
+        guard let image=OMPDJAssets.cat else{return}
         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.65)){cat=image;revealedSongID=songID}
     }
     private func clearPress(){
@@ -11740,7 +11760,7 @@ struct PlayerView: View {
             if consumed{
                 session.suppressMomentum=true
                 let releaseWidth=state.current?.kind == .music || session.photoEdgePaging ? min(width,420):width
-                let direction=session.tracker.releaseDirection(width:Double(releaseWidth))
+                let direction=session.tracker.releaseDirection(width:Double(releaseWidth),distanceScale:state.current?.kind == .music ? 0.60:1)
                 finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
             }else{session.active=false}
             session.photoEdgePaging=false
@@ -14566,7 +14586,7 @@ struct PlayerView: View {
             Button(action:toggleMusicCoverPlayback){
                 artwork(size).contentShape(Rectangle())
             }.buttonStyle(OMPCoverPressStyle(effectsEnabled:effectsEnabled))
-                .help(I18n.text("Play / Pause")).accessibilityLabel(I18n.text("Play / Pause"))
+                .accessibilityLabel(I18n.text("Play / Pause"))
         }else{artwork(size)}
     }
     private func reopenNowPlayingFromTransport(){
@@ -14690,7 +14710,6 @@ struct PlayerView: View {
                             OMPInteractiveMusicArtwork(songID:state.current?.id,size:m.artSize,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
                                 musicArtwork(m.artSize,djCat:cat)
                             }
-                                .help(I18n.text("Play / Pause"))
                                 .contextMenu{if let item=state.current{songMenu(item)}}
                         } actions:{
                             trackActions.scaleEffect(m.actionScale).frame(height:40*m.actionScale)
@@ -17349,6 +17368,7 @@ private final class OMPAppPlayerOwner:ObservableObject{
         let player=playerOwner.player
         let _=menuLanguage
         Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
+            OMPDJAssets.preload()
             if OMPLaunchFlags.ci,let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
             }

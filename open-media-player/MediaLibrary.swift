@@ -223,8 +223,8 @@ struct OMPHorizontalSwipe{
         let fraction=max(-1,min(1,x/width))
         return hasNeighbor ? fraction:fraction*0.16
     }
-    func releaseDirection(width:Double)->Int{
-        guard axis==1,width.isFinite,width>0,abs(x)>=max(40,min(90,width*0.17)) else{return 0}
+    func releaseDirection(width:Double,distanceScale:Double=1)->Int{
+        guard axis==1,width.isFinite,width>0,distanceScale.isFinite,distanceScale>0,abs(x)>=max(40,min(90,width*0.17))*distanceScale else{return 0}
         return x<0 ? 1:-1
     }
 }
