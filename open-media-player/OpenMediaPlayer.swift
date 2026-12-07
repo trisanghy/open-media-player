@@ -1468,9 +1468,11 @@ private final class OMPPhotoWindowSnapshot{
         }
         window.isMovable=false
         for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{window.standardWindowButton(type)?.isHidden=true}
-        window.setFrame(target,display:true,animate:false)
-        window.makeKeyAndOrderFront(nil)
-        window.contentView?.layoutSubtreeIfNeeded()
+        if window.frame != target{window.setFrame(target,display:true,animate:false)}
+        if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
+        // AppKit's normal layout pass handles the changed frame; avoid a
+        // second forced synchronous SwiftUI layout in the input callback.
+        window.contentView?.needsLayout=true
     }
     func restore(){
         NSApp.presentationOptions=presentation
@@ -1479,9 +1481,9 @@ private final class OMPPhotoWindowSnapshot{
         window.titleVisibility=titleVisibility;window.titlebarAppearsTransparent=titlebarTransparent;restoreTitlebarSeparator(window);window.isMovable=movable
         window.hasShadow=shadow;window.backgroundColor=backgroundColor
         for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){window.standardWindowButton(type)?.isHidden=buttonsHidden[index]}
-        window.setFrame(frame,display:true,animate:false)
-        window.contentView?.layoutSubtreeIfNeeded()
-        if window.canBecomeKey{window.makeKeyAndOrderFront(nil)}
+        if window.frame != frame{window.setFrame(frame,display:true,animate:false)}
+        window.contentView?.needsLayout=true
+        if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
     }
 }
 private struct OMPLayoutTestWindow: NSViewRepresentable {
@@ -2550,12 +2552,13 @@ final class PlayerState: ObservableObject {
             NSLog("OMP: background music native EOF")
             photoMusicEndHandled=true;nextPhotoMusic(automatic:true)
         }else if current != nil,!endHandled{
-            // A stale native event or a stopped renderer is not a finished song.
-            if current?.kind == .music,current?.url.isFileURL == true,!casting{
+            // A stale native event or a stopped renderer is not a finished
+            // local media item. Video switches also replace the native vout.
+            if let item=current,[MediaKind.music,.video].contains(item.kind),item.url.isFileURL,!casting{
                 let length=max(duration,lastPlayingLength,OMPPlaybackEndObserver.duration(player))
                 let position=max(lastPlayingPosition,audioClockPosition,Double(player.time.intValue)/1000)
                 guard observedPlayback,seekTarget==nil,pendingResume==nil,Date()>=audioSeekUntil,player.state == .ended || player.state == .stopped else{return}
-                if length>0,!LibraryTools.nearEnd(position,length){debugEvent("Ignored premature native music EOF");return}
+                if length>0,!LibraryTools.nearEnd(position,length){debugEvent("Ignored premature native local EOF");return}
             }
             NSLog("OMP: native EOF")
             handlePlaybackEnd()
@@ -3812,8 +3815,9 @@ final class PlayerState: ObservableObject {
         }
         let finiteLocal=(current?.url.isFileURL == true) && (current?.kind == .video || current?.kind == .music) && lastPlayingLength>0
         let localMusic=current?.kind == .music && current?.url.isFileURL == true && !casting
-        let prematureMusicEnd=localMusic && lastPlayingLength>0 && !LibraryTools.nearEnd(max(lastPlayingPosition,audioClockPosition,actual),lastPlayingLength)
-        let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended && !prematureMusicEnd,stopped:state == .stopped && !prematureMusicEnd,localFinite:finiteLocal && !localMusic,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
+        let localVideo=current?.kind == .video && current?.url.isFileURL == true && !casting
+        let prematureLocalEnd=(localMusic || localVideo) && lastPlayingLength>0 && !LibraryTools.nearEnd(max(lastPlayingPosition,audioClockPosition,actual),lastPlayingLength)
+        let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended && !prematureLocalEnd,stopped:state == .stopped && !prematureLocalEnd,localFinite:finiteLocal && !localMusic,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
         let stalled=audioClockStalled(actual)
         let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
@@ -6003,7 +6007,10 @@ final class OMPVideoHost: NSView {
     let native = VLCVideoView(frame:.zero)
     var sizingMode="fit"
     var nativeOutput=true
-    weak var sizingPlayer:VLCMediaPlayer?
+    weak var sizingPlayer:VLCMediaPlayer?{
+        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing="";viewportKey=""}}
+    }
+    private(set) var gestureVideoSize:CGSize?
     private var lastSizing=""
     private var viewportTransform=OMPViewportTransform()
     private var sharedViewport:OMPSharedMediaViewport?
@@ -6019,6 +6026,7 @@ final class OMPVideoHost: NSView {
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
         let size=sizingPlayer?.videoSize ?? .zero
+        if size.width>0,size.height>0{gestureVideoSize=size}
         let key="\(viewportTransform)|\(String(describing:sharedViewport))|\(bounds.width)|\(bounds.height)|\(size)|\(sizingMode)|\(layer.bounds)|\(layer.anchorPoint)|\(isFlipped)"
         guard key != viewportKey else{return};viewportKey=key
         var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
@@ -9838,7 +9846,14 @@ struct PlayerView: View {
         var tx=Transaction();tx.disablesAnimations=true
         swipeSession.token=UUID()
         swipeSession.pendingMusic=nil;swipeSession.pendingOrigin=nil
-        withTransaction(tx){swipeFraction=0;swipePreview=nil;swipePreviewDirection=0;swipeOutgoingPhoto=nil;swipeOutgoingMedia=nil;videoDragSnapshot=nil}
+        withTransaction(tx){
+            if swipeFraction != 0{swipeFraction=0}
+            if swipePreview != nil{swipePreview=nil}
+            if swipePreviewDirection != 0{swipePreviewDirection=0}
+            if swipeOutgoingPhoto != nil{swipeOutgoingPhoto=nil}
+            if swipeOutgoingMedia != nil{swipeOutgoingMedia=nil}
+            if videoDragSnapshot != nil{videoDragSnapshot=nil}
+        }
     }
     private func cancelMediaSwipe(){
         let session=swipeSession
@@ -10170,7 +10185,9 @@ struct PlayerView: View {
     private func handleViewportGesture(_ event:OMPGestureInput,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,(!state.casting || photo) else{return false}
         guard !(videoFullscreen && fullscreenHover),!(photoFullscreen && photoControlsHover) else{return false}
-        let dimensions=state.player.videoSize
+        // Photo transforms never need to query the native VLC decoder.
+        // Video geometry may use the last valid size sampled by its mounted host.
+        let dimensions=photo ? CGSize.zero:(state.videoHost?.gestureVideoSize ?? state.player.videoSize)
         let fitted=photo ? photoFittedSize(size):OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
         var next=mediaViewport
         let zoomSession=zoomAnchorSession
@@ -14598,9 +14615,18 @@ struct PlayerView: View {
             let maxGap=gaps.max() ?? 0
             let over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
             let pass=matched && !gaps.isEmpty && handler<=8.33 && p95(gaps)<=16.67 && maxGap<=50 && over<=1
-            rows.append(["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
+            var row:[String:Any]=["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
-                         "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count])
+                         "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
+            if name.hasPrefix("video_"){
+                // Only aggregate playback state, no filenames or URLs.
+                row["videoElapsed"]=state.elapsed.isFinite ? state.elapsed:0
+                row["videoDuration"]=state.duration.isFinite ? state.duration:0
+                row["videoPlaying"]=state.player.isPlaying
+                row["videoEngineState"]=String(describing:state.player.state)
+                row["videoRecoveryCount"]=state.debugRecoveryCount
+            }
+            rows.append(row)
         }
         func wait(_ predicate:()->Bool,limit:Double=4) async -> Bool{
             let end=ProcessInfo.processInfo.systemUptime+limit
@@ -14731,10 +14757,23 @@ struct PlayerView: View {
                         if i<=11{_ = handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.changed,dx:CGFloat(direction)*size.width*0.07),width:size.width)}
                         else if i==12{_ = handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.ended),width:size.width)}
                     },check:{state.current?.id==target.id && state.current?.id != origin})
+                    if kind == .video,!rows.isEmpty{
+                        rows[rows.count-1]["expectedIndex"]=items.firstIndex(where:{$0.id==target.id}) ?? -1
+                        rows[rows.count-1]["actualIndex"]=items.firstIndex(where:{$0.id==state.current?.id}) ?? -1
+                        rows[rows.count-1]["originIndex"]=items.firstIndex(where:{$0.id==origin}) ?? -1
+                    }
                 }
                 if let target=state.swipeNeighbor(1){
                     await measure(name+"_next_button",seconds:1.4,action:{state.next()},check:{state.current?.id==target.id})
-                    if let previous=state.swipeNeighbor(-1){await measure(name+"_previous_button",seconds:1.4,action:{state.previous()},check:{state.current?.id==previous.id})}
+                    if let previous=state.swipeNeighbor(-1){
+                        let origin=state.current?.id
+                        await measure(name+"_previous_button",seconds:1.4,action:{state.previous()},check:{state.current?.id==previous.id})
+                        if kind == .video,!rows.isEmpty{
+                            rows[rows.count-1]["expectedIndex"]=items.firstIndex(where:{$0.id==previous.id}) ?? -1
+                            rows[rows.count-1]["actualIndex"]=items.firstIndex(where:{$0.id==state.current?.id}) ?? -1
+                            rows[rows.count-1]["originIndex"]=items.firstIndex(where:{$0.id==origin}) ?? -1
+                        }
+                    }
                 }
             }else{skip(name+"_swipes","no_neighbor_or_gesture_disabled")}
             if !anyFullscreen{
