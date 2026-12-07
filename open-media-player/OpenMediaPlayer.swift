@@ -829,8 +829,14 @@ private struct OMPMediaThumbnail:View {
     let online:Bool
     var revision:Int=0
     @OMPState private var artworkEvent:UInt64=0
-    @OMPState private var image:NSImage?
-    @OMPState private var duration:Double?
+    // One coherent presentation update per completed thumbnail, rather than
+    // invalidating the lazy cell separately for identity, image and duration.
+    private struct Snapshot{
+        let id:String
+        let image:NSImage?
+        let duration:Double?
+    }
+    @OMPState private var snapshot:Snapshot?
     private static let cache:NSCache<NSString,NSImage>={
         let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
     }()
@@ -841,7 +847,6 @@ private struct OMPMediaThumbnail:View {
     @MainActor private static var completedDurations:[String:Double]=[:]
     @MainActor private static var localMisses:[String:Double]=[:]
     @MainActor private static var coverStamps:[String:String]=[:]
-    @OMPState private var loadedID:String?
     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
     static func remember(_ image:NSImage,id:String){
         let pixels=image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)}.max() ?? 102400
@@ -861,7 +866,9 @@ private struct OMPMediaThumbnail:View {
         rememberSongArtwork(NSImage(cgImage:cg,size:.zero),id:id)
     }
     var body:some View{
-        let shown=loadedID==item.id ? (image ?? Self.cached(item.id)):Self.cached(item.id)
+        let current=snapshot?.id==item.id ? snapshot:nil
+        let shown=current?.image ?? Self.cached(item.id)
+        let duration=current?.duration
         return GeometryReader{geo in
             ZStack(alignment:.bottomTrailing){
                 LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
@@ -882,17 +889,17 @@ private struct OMPMediaThumbnail:View {
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
         }.onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
         .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
-            let cached=Self.cached(item.id)
-            if loadedID != item.id{
-                loadedID=item.id
-                if image !== cached{image=cached}
-                if duration != nil{duration=nil}
-            }else if let cached,image !== cached{image=cached}
+            let id=item.id
+            // body can already show a RAM hit without an intermediate state
+            // write; the shared prepare task still owns decoding and duration.
             let result=await Self.prepare(item)
-            guard !Task.isCancelled,loadedID==item.id else{return}
-            let nextImage=result.0 ?? Self.cached(item.id) ?? image
-            if image !== nextImage{image=nextImage}
-            if let nextDuration=result.1,duration != nextDuration{duration=nextDuration}
+            guard !Task.isCancelled else{return}
+            let previous=snapshot?.id==id ? snapshot:nil
+            let nextImage=result.0 ?? Self.cached(id) ?? previous?.image
+            let nextDuration=result.1 ?? previous?.duration
+            if previous==nil || previous?.image !== nextImage || previous?.duration != nextDuration{
+                snapshot=Snapshot(id:id,image:nextImage,duration:nextDuration)
+            }
         }
     }
     @MainActor static func invalidate(_ id:String){
@@ -6573,14 +6580,19 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
                 restored=false;lastOffset=nil
             }
             self.ready=ready
-            connectSoon()
+            if !restored || scroll==nil{connectSoon()}
         }
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
             if window == nil{detach()}else{connectSoon()}
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();connectSoon()}
-        override func layout(){super.layout();connectSoon()}
+        override func layout(){
+            super.layout()
+            // The clip observer handles offset changes after restoration.
+            // Do not enqueue a new main-queue lookup on every scrolling layout.
+            if !restored || scroll==nil{connectSoon()}
+        }
         // Locate the exact library scroller instead of guessing from window size.
         func benchmarkScroll(for contextKey:String)->NSScrollView?{
             guard key==contextKey,ready,window != nil else{return nil}
