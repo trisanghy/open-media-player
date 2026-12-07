@@ -2266,8 +2266,27 @@ memory_guard_snapshot POST_SETTLE
 log '===== BASELINE OMP CLOSED ====='
 watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 { grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
-if awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$DIR/baseline.txt"; then
-  log 'ENV_WARNING: background process used >=100% CPU; compare latency cautiously; no app killed.'
+# Avoid scoring during concurrent heavy work; bounded wait, never stop another app.
+background_hot(){
+  awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$1"
+}
+if background_hot "$DIR/baseline.txt"; then
+  log 'ENV_WARNING: background process used >=100% CPU; waiting for quieter baseline; no app killed.'
+  for attempt in $(seq 1 12); do
+    check_superseded
+    echo 'OMP_PROGRESS 35 Dang cho tai CPU nen giam'
+    sleep 5
+    check_superseded
+    watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline-recheck.txt" 2>&1
+    if ! background_hot "$DIR/baseline-recheck.txt"; then
+      log "ENV_BASELINE_RECOVERED attempt=$attempt"
+      break
+    fi
+  done
+  { grep 'CPU usage:' "$DIR/baseline-recheck.txt"; tail -15 "$DIR/baseline-recheck.txt"; } >> "$REPORT"
+  if background_hot "$DIR/baseline-recheck.txt"; then
+    log 'ENV_WARNING: sustained background CPU >=100% after bounded wait; scores remain measured, environment confounded.'
+  fi
 fi
 check_superseded
 open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
