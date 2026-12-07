@@ -3686,6 +3686,14 @@ final class PlayerState: ObservableObject {
         if current?.kind == .streams,!casting{
             if streamStartupTimedOut{
                 playing=false;status="libVLC could not play this media"
+            }else if !UserDefaults.standard.bool(forKey:"media.transport.legacyStreamClockReads"),
+                      running,playing,!userPausedPlayback,!startupPausePending,!pendingVideo,
+                      pendingResume==nil,seekTarget==nil,pausedMusicSeek==nil,pendingTrack==nil,
+                      castResume==nil,videoRestoreRetry==nil,videoOutputRetryPosition==nil,
+                      fadePhase==0,streamOpeningDeadline==nil,actual.isFinite,actual>=0{
+                // Stable IPTV already sampled VLC's clock and running state.
+                // Do not query the same native values again for Now Playing.
+                nowPlayingSample=(actual,running)
             }
             return
         }
@@ -5389,8 +5397,9 @@ final class PlayerSystemControls: NSObject {
         }
         let title=state.songDisplay(item)
         let artist=state.songArtist(item)
-        // Explicit/forced publications and non-music paths retain live reads.
-        let shared = !force && !photos && item.kind == .music ? sample:nil
+        // Only steady local music/IPTV can provide a validated clock sample.
+        // Forced publications, transitions and all other paths retain live reads.
+        let shared = !force && !photos && (item.kind == .music || item.kind == .streams) ? sample:nil
         let rate=(photos ? state.photoMusicPlaying:(shared?.running ?? state.player.isPlaying)) ? Double(state.speed):0
         let time=shared?.time ?? max(0,Double(state.player.time.intValue)/1000)
         let length=photos ? max(0,Double(state.player.media?.length.intValue ?? 0)/1000):state.duration
