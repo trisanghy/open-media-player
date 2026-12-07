@@ -56,6 +56,7 @@ run_remote_iteration(){
     rm -f "$temp"; return 1
   fi
   if [ "$(latest_head)" != "$sha" ]; then rm -f "$temp"; return 44; fi
+  echo "OMP_PROGRESS 5 Dang tai runner ${sha:0:8}"
   echo "Test runner SHA: $sha"
   local console="$ROUTE_DIR/iteration-console.txt" retained
   OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@" 2>&1 | tee "$console"
@@ -185,18 +186,12 @@ if [ "${1:-}" = "--loop" ]; then
   trap 'exit 130' INT TERM
   ORIGINAL_CHAT=""
   if [ -s "$ROUTE_DIR/pinned-chat" ]; then ORIGINAL_CHAT=$(cat "$ROUTE_DIR/pinned-chat"); fi
-  while ! chat_route_key "$ORIGINAL_CHAT" >/dev/null 2>&1; do
-    ORIGINAL_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
-    if ! chat_route_key "$ORIGINAL_CHAT" >/dev/null 2>&1; then
-      echo 'Mo dung cuoc tro chuyen ChatGPT; launcher van cho.'
-      sleep 10
-    fi
-  done
   printf '%s\n' "$ORIGINAL_CHAT" > "$ROUTE_DIR/pinned-chat"
   export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
   ROUND=0
   FAILURES=0
   while :; do
+    echo 'OMP_PROGRESS 0 Dang tim commit moi'
     CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
     # Refresh the controller itself, not just the test child, on new HEAD.
     # The local supervisor keeps the route, queue and lock across this exit.
@@ -209,12 +204,7 @@ if [ "${1:-}" = "--loop" ]; then
     if [ "$HOLD" = "$CURRENT" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
-      echo "Dang cho commit moi (HEAD ${CURRENT:0:8}); Ctrl+C de dung."
-      sleep 10; continue
-    fi
-    NOW_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
-    if ! same_chat_route "$NOW_CHAT" "$ORIGINAL_CHAT"; then
-      echo 'Dang cho dung tab ChatGPT da xac minh; khong gui nham.'
+      echo "OMP_PROGRESS 100 Dang cho commit moi (${CURRENT:0:8})"
       sleep 10; continue
     fi
     # A report that was definitely not submitted can be retried, without
@@ -336,7 +326,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Kiểm tra FINISH_HIDDEN_ACK sau khi phát nhạc; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -396,9 +386,6 @@ APPLESCRIPT
 prepare_chrome(){
   local state
   CHROME_URL=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
-  if [ -n "${OMP_ORIGINAL_CHAT:-}" ] && ! same_chat_route "$CHROME_URL" "$OMP_ORIGINAL_CHAT"; then
-    echo 'Original conversation changed' >> "$DIR/chrome-error.txt"; CHROME_URL=""; return 1
-  fi
   chat_route_key "$CHROME_URL" >/dev/null || { echo 'Active tab is not a ChatGPT conversation' >> "$DIR/chrome-error.txt"; return 1; }
   CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
   [ -n "$CHROME_TAB" ] || return 1
@@ -539,8 +526,10 @@ APPLE
 }
 return_and_send(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
-  chat_route_key "$CHROME_URL" >/dev/null || { echo 'No original ChatGPT conversation URL' >> "$DIR/chrome-error.txt"; return 1; }
   [ -s "$DIR/report-sanitized.txt" ] || return 1
+  # Select current chat only at delivery time; freeze route for this send.
+  prepare_chrome || return 1
+  OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
   local rc
   send_report_once; rc=$?
@@ -791,7 +780,8 @@ finish(){
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
   pbcopy < "$DIR/report-sanitized.txt"
   cat "$SUMMARY"
-  echo "Raw logs: $DIR"; printf '\a'
+  echo "Raw logs: $DIR"
+  echo 'OMP_PROGRESS 95 Dang gui va xac minh bao cao'
   if return_and_send; then
     SEND_OK=1
     if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ]; then
@@ -834,6 +824,7 @@ finish(){
   fi
   pbcopy < "$DIR/report-sanitized.txt"
   echo "Full report saved: $DIR/report-sanitized.txt"
+  echo 'OMP_PROGRESS 100 Da luu bao cao; dang theo doi HEAD'
 }
 # Resend a completed benchmark without sudo, install or playback.
 if [ "${1:-}" = "--resend" ]; then
@@ -875,20 +866,12 @@ log "V17 ledger: prior passing results are carried across commits; not proof of 
 ledger_report | tee -a "$REPORT"
 UI_PASS=0
 FULL_PASS=0
-if ! prepare_chrome; then
-  echo 'Chrome preflight chua dat; se kiem tra lai truoc khi gui.'
-  cat "$DIR/chrome-error.txt" 2>/dev/null || true
-  if [ -n "${OMP_ORIGINAL_CHAT:-}" ]; then echo 'Chrome preflight failed; loop stopped before installation.'; exit 1; fi
-  echo 'Van tiep tuc cai app, test va copy log.'
-fi
-if [ "$AUTO_SEND" = 1 ]; then
-  preflight_ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { echo 'Chrome preflight UI check failed; stopped.'; exit 1; }
-  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY|NO_EDITOR|EDITOR_DISABLED) echo "$preflight_ui; wait without starting a new benchmark."; exit 47;; WRONG_SITE) echo "$preflight_ui; no delivery."; exit 47;; esac
-fi
+# Build and benchmark never depend on Chrome, chat route, or composer state.
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
 log "SelfOptimize-Full-3 MODE: 10 CPU samples, 3-second settling, 3-second stack only for failed CPU goals; full diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+echo 'OMP_PROGRESS 10 Dang cai dat'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
 if ! [[ "$OMP_SIGN_IDENTITY" =~ ^[A-Fa-f0-9]{40}$ ]]; then
@@ -986,6 +969,7 @@ else
   log 'Apple Development migration completed; macOS may ask for permissions once'
 fi
 if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
+echo 'OMP_PROGRESS 40 Dang kiem tra chu ky va ban cai'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
 if [ "$INSTALLED_ONLY" = 1 ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
 { date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
@@ -1142,6 +1126,7 @@ measure(){
   fi
   [ ! -f "$DIR/response.json" ] || { cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; }
 }
+echo 'OMP_PROGRESS 50 Dang test UI baseline'
 log '===== UI BENCHMARK ====='
 # Make the app foreground; no concurrent user input during this short test.
 if request show; then
@@ -1163,6 +1148,7 @@ if request show; then
 fi
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
+echo 'OMP_PROGRESS 60 Dang test Full UI'
 log '===== FULL UI BENCHMARK ====='
 if [ "$IPC_FAILED" = 0 ] && request show; then
   sleep 2
@@ -1182,6 +1168,7 @@ else
   log 'FULL_UI SKIP: app IPC unavailable'; echo 'FULL_UI SKIP' >> "$SUMMARY"
 fi
 # Collect competing process load outside the timed measurement windows.
+echo 'OMP_PROGRESS 85 Dang kiem tra ket qua'
 log '===== ENVIRONMENT AFTER FULL UI ====='
 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
