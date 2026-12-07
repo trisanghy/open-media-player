@@ -4807,6 +4807,21 @@ final class PlayerState: ObservableObject {
             }catch{if !Task.isCancelled,self.current?.id==item.id{self.metadataStatus="Subtitle download: "+error.localizedDescription}}
         }
     }
+    // An explicit Pause must not become Play or disappear when HLS briefly
+    // reports buffering. Only accept an established local stream; leave
+    // startup, terminal errors and channel replacement on their existing path.
+    @discardableResult
+    fileprivate func requestActiveStreamPause()->Bool{
+        guard current?.kind == .streams,!casting,streamSwitchTarget==nil,
+              !pendingVideo,!startupPausePending,!streamStartupTimedOut else{return false}
+        let state=player.state
+        if state == .paused{userPausedPlayback=true;return true}
+        guard state == .playing ||
+              (state == .buffering && (player.isPlaying || videoOutputReady || backgroundVideoAudioOnly)) else{return false}
+        userPausedPlayback=true
+        player.pause()
+        return true
+    }
     func toggle() {
         // A repeated Play press during channel selection must not restart the
         // outgoing player. The queued destination will start automatically.
@@ -4821,11 +4836,9 @@ final class PlayerState: ObservableObject {
             if streamStartupTimedOut || state == .error || state == .ended || state == .stopped{
                 queueStreamSwitch(item);return
             }
-            // A running stream can keep reporting .buffering. Allow pause
-            // once an actual output exists; do not interrupt initial startup.
-            if player.isPlaying && (state == .playing || videoOutputReady || backgroundVideoAudioOnly){
-                userPausedPlayback=true;player.pause();return
-            }
+            // A running stream can briefly report buffering without
+            // isPlaying. A paused stream must still take the resume path.
+            if state != .paused,requestActiveStreamPause(){return}
             if state == .opening || state == .buffering{return}
             if state == .paused,userPausedPlayback{
                 userPausedPlayback=false;player.play();return
@@ -5301,6 +5314,7 @@ final class PlayerSystemControls: NSObject {
         }
         register(center.pauseCommand){state,_ in
             if state.current?.kind == .photos{if state.photoMusicPlaying{state.togglePhotoMusic()}}
+            else if state.current?.kind == .streams,!state.casting{state.requestActiveStreamPause()}
             else if state.player.isPlaying{state.toggle()}
         }
         register(center.togglePlayPauseCommand){state,_ in
@@ -14246,7 +14260,12 @@ struct PlayerView: View {
                     NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
                 case "hide":NSApp.hide(nil)
                 case "minimize":playerHostWindow?.miniaturize(nil)
-                case "pause":if state.player.isPlaying{state.toggle()}
+                case "pause":
+                    if state.current?.kind == .streams,!state.casting{
+                        // Explicit intent, not a transient isPlaying gate.
+                        // The benchmark still verifies actual paused state.
+                        state.requestActiveStreamPause()
+                    }else if state.player.isPlaying{state.toggle()}
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
                 case "status":break
                 case "stop":state.stop()
