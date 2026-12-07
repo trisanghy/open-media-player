@@ -9300,16 +9300,16 @@ private struct OMPMusicPalette {
     }
 
 }
-// The library backdrop has no dependence on navigation, scroll position,
-// or playback. Keep its original SwiftUI gradient in a separate composited
-// leaf so a tab switch does not recreate a CPU-drawn radial shading surface.
+// Keep one stable gradient across library tabs. The .114 drawingGroup
+// experiment coincided with higher RSS and no new passing interactions.
+// Avoid allocating a separate full-size offscreen render surface; preserve
+// the original gradient, colors and transition in the shared leaf.
 private struct OMPLibraryBackdrop:View,Equatable {
     let theme:String
     var body:some View {
         let palette=OMPMusicPalette(theme:theme)
         RadialGradient(colors:[palette.accent.opacity(0.17),palette.dark],
                        center:.topLeading,startRadius:0,endRadius:700)
-            .drawingGroup(opaque:false,colorMode:.nonLinear)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -16405,8 +16405,9 @@ struct PlayerView: View {
                     }
                 }
             }
+        // The explicit frame already supplies the sheet's fixed dimensions.
+        // Avoid an additional ideal-size layout negotiation at attachment.
         }.frame(width:760,height:500)
-            .fixedSize(horizontal:true,vertical:true)
             .background(dark)
             .foregroundStyle(Color.primary)
             .tint(accent)
