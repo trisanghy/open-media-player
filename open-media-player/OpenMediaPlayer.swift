@@ -1806,7 +1806,18 @@ private struct OMPMediaViewportReader<Content:View>:View{
 // Artwork is independent of the playback engine, library and navigation.
 // Observe only actual artwork/backdrop consumers, including external TV.
 fileprivate final class OMPCoverState:ObservableObject{
-    @Published var image:NSImage?
+    let objectWillChange=ObservableObjectPublisher()
+    private(set) var image:NSImage?
+    func setImage(_ next:NSImage?){
+        guard image !== next else{return}
+        // Same synchronous will-change semantics as @Published. Measure the
+        // notification separately from replacing/retaining the actual image.
+        var phase=OMPVideoSwipePhases.clock()
+        objectWillChange.send()
+        OMPVideoSwipePhases.mark("coverNotify",&phase)
+        image=next
+        OMPVideoSwipePhases.mark("coverStore",&phase)
+    }
 }
 private struct OMPCoverReader<Content:View>:View{
     @ObservedObject var model:OMPCoverState
@@ -3308,7 +3319,7 @@ final class PlayerState: ObservableObject {
     fileprivate let coverState=OMPCoverState()
     var cover:NSImage?{
         get{coverState.image}
-        set{if coverState.image !== newValue{coverState.image=newValue}}
+        set{coverState.setImage(newValue)}
     }
     @Published var lyrics: [TimedLyric] = []
     @Published var plainLyrics = ""
@@ -4256,7 +4267,14 @@ final class PlayerState: ObservableObject {
             let fresh=accepted && !items.contains(where:{$0.id==item.id})
             OMPVideoSwipePhases.mark("enqueueLookup",&phase)
             guard fresh else{return}
-            items.append(item)
+            // Separate array copy/append from the published assignment,
+            // retaining the aggregate enqueuePublish timing as before.
+            var copyPhase=OMPVideoSwipePhases.clock()
+            var next=items
+            next.append(item)
+            OMPVideoSwipePhases.mark("enqueueArrayAppend",&copyPhase)
+            items=next
+            OMPVideoSwipePhases.mark("enqueueAssign",&copyPhase)
             OMPVideoSwipePhases.mark("enqueuePublish",&phase)
             return
         }
@@ -13713,7 +13731,7 @@ struct PlayerView: View {
         }.frame(width:width,height:tileHeight)
             .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:dense ? 5:12))
             .overlay(RoundedRectangle(cornerRadius:dense ? 5:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
-            .clipped().help(item.name).id(item.id)
+            .clipped().help(item.name)
             .contextMenu{songMenu(item)}
         }
     }
@@ -13731,7 +13749,7 @@ struct PlayerView: View {
             Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:17,weight:.medium)).frame(width:40,height:40).contentShape(Rectangle())}
                 .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Favorites")).accessibilityLabel(I18n.text("Favorites"))
                 .opacity(hovered || favorite ? 1:0).allowsHitTesting(hovered || favorite)
-        }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().id(item.id).contextMenu{songMenu(item)}
+        }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().contextMenu{songMenu(item)}
         }
     }
     private func managedRow(_ item:MediaEntry)->some View{
@@ -14029,6 +14047,8 @@ struct PlayerView: View {
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             ScrollViewReader{proxy in
                 ScrollView{
+                    // ForEach already supplies MediaEntry.id to ScrollViewReader.
+                    // Do not add a second identity boundary to each lazy cell.
                     if gridView{
                         LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
                     }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(rows){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
