@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.4: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.5: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -837,7 +837,7 @@ project_composer_url_ok(){
   local u="${1%%\#*}" project="$2"
   u="${u%%\?*}"; u="${u%/}"
   project_url_valid "$project" || return 1
-  [ "$u" = "$project" ]
+  [ "$u" = "$project" ] || [ "$u" = "${project%/project}" ]
 }
 # The earlier working launcher created a genuinely new Chrome tab.
 # Never navigate the archived document in place. Keep its draft untouched.
@@ -958,7 +958,9 @@ rotation_wait(){
               echo 'OMP_ROTATION_COMPOSER_READY' | tee -a "$DIR/chrome-error.txt"
               touch "$ROTATION_POLICY_FILE"
               return 0
-            fi;;
+            fi
+            if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "OMP_PROJECT_COMPOSER_WAIT: $token" | tee -a "$DIR/chrome-error.txt"; fi;;
+          *) if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "OMP_PROJECT_COMPOSER_STATE: $state" | tee -a "$DIR/chrome-error.txt"; fi;;
         esac
       elif same_chat_route "$actual" "$ROTATED_FROM" && project_chat_scope_ok "$actual" "$ROTATED_PROJECT"; then
         CHROME_URL="$actual"
@@ -1355,7 +1357,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
 (()=>{
   if(location.hostname!=='chatgpt.com'&&location.hostname!=='chat.openai.com')return 'WRONG_SITE';
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
   const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
@@ -1433,12 +1435,15 @@ JS
 IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
 (()=>{
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
-  const main=document.querySelector('main,[role="main"]');
-  const busy=main&&[...main.querySelectorAll('[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"],[aria-busy="true"],[class*="animate-pulse"]')].some(e=>visible(e)&&!e.closest('[data-message-author-role],[data-message-id],form,[contenteditable]'));
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
+  const projectHome=/^\/g\/g-p-[A-Za-z0-9_-]+(?:\/project)?\/?$/.test(location.pathname);
+  const main=document.querySelector('main,[role="main"]')||(projectHome&&editor?.closest('form,[data-type="unified-composer"]'))||(projectHome?document.body:null);
+  // Project cards and sidebar animations are unrelated to composer hydration.
+  const loadingSelector=projectHome?'[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"]':'[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"],[aria-busy="true"],[class*="animate-pulse"]';
+  const busy=main&&[...main.querySelectorAll(loadingSelector)].some(e=>visible(e)&&!e.closest('[data-message-author-role],[data-message-id],form,[contenteditable]'));
   const existing=/\/c\/[A-Za-z0-9_-]+\/?$/.test(location.pathname);
   const transcript=!existing||!!main&&[...main.querySelectorAll('[data-message-author-role],[data-testid^="conversation-turn-"],[data-turn="user"],[data-turn="assistant"]')].some(e=>visible(e)&&((e.textContent||'').trim().length>0||e.querySelector('img,video,[data-testid*="attachment"]')));
-  if(document.readyState!=='complete'||!main||!editor||busy||!transcript||editor.disabled||editor.getAttribute('aria-disabled')==='true'||editor.getAttribute('contenteditable')==='false'){window.__ompComposerStable=null;return 'LOADING';}
+  if((document.readyState!=='complete'&&!(projectHome&&document.readyState==='interactive'))||!main||!editor||busy||!transcript||editor.disabled||editor.getAttribute('aria-disabled')==='true'||editor.getAttribute('contenteditable')==='false'){window.__ompComposerStable=null;return !editor?'NO_EDITOR':busy?'CONVERSATION_LOADING':!main?'NO_MAIN':!transcript?'NO_TRANSCRIPT':'LOADING';}
   const token=String(Math.floor(performance.timeOrigin));
   const prev=window.__ompComposerStable;
   if(!prev||prev.editor!==editor||prev.href!==location.href||prev.token!==token){window.__ompComposerStable={editor,href:location.href,token,since:performance.now()};return 'STABILIZING';}
@@ -1476,29 +1481,35 @@ APPLE
 # New conversation only after explicit thread-full or pre-paste archived UI.
 # Select high reasoning only on a newly rotated, positively pinned project composer.
 ensure_high_reasoning(){
-  local state i
-  for i in $(seq 1 12); do
+  local state i effort_js actual
+  # Prefer High, but a renamed or unavailable setting must not block delivery.
+  IFS= read -r -d '' effort_js <<'JS' || true
+(()=>{
+  const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').toLowerCase().trim().replace(/\s+/g,' ');
+  const vis=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+  const labels=e=>[e.getAttribute('aria-label'),e.getAttribute('title'),e.innerText].map(n).filter(Boolean);
+  const high=x=>/^(high|cao)(?:\s|$)/.test(x);
+  const options=[...document.querySelectorAll('[role=menuitemradio],[role=option],[role=radio],[role=menuitem]')].filter(e=>vis(e)&&labels(e).some(high));
+  if(options.length===1){const e=options[0];if(e.matches('[aria-checked=true],[aria-selected=true],[data-state=checked]'))return 'HIGH_VERIFIED';e.click();return 'HIGH_CLICKED';}
+  const buttons=[...document.querySelectorAll('button,[role=button]')].filter(vis);
+  const effort=buttons.filter(e=>labels(e).some(x=>/^(thinking effort|reasoning effort|muc suy luan|muc do suy luan)([: ]|$)/.test(x)||/^(vua|medium|cao|high|extra high|rat cao)$/.test(x)));
+  if(effort.length===1){const e=effort[0];if(labels(e).some(x=>/^(cao|high)$/.test(x)||/[: ](cao|high)$/.test(x)))return 'HIGH_VERIFIED';if(e.getAttribute('aria-expanded')!=='true'){e.click();return 'EFFORT_OPENED';}}
+  return 'HIGH_UNVERIFIED';
+})()
+JS
+  for i in $(seq 1 6); do
     check_superseded
-    state=$(chrome_js '(()=>{
-const norm=s=>(s||'\'''\'').normalize('\''NFD'\'').replace(/[\u0300-\u036f]/g,'\'''\'').replace(/đ/g,'\''d'\'').toLowerCase().trim().replace(/\s+/g,'\'' '\'');
-const vis=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='\''hidden'\'';
-const label=e=>norm([e.getAttribute('\''aria-label'\''),e.getAttribute('\''title'\'')].filter(Boolean).join('\'' '\'')||e.innerText);
-const exactHigh=x=>/^(high|cao)$/.test(x);
-const choices=[...document.querySelectorAll('\''[role=menuitemradio],[role=option],[role=radio],[role=menuitem]'\'')].filter(e=>vis(e)&&exactHigh(label(e)));
-if(choices.length===1){const e=choices[0];if(e.matches('\''[aria-checked=true],[aria-selected=true],[data-state=checked]'\''))return '\''HIGH_VERIFIED'\'';e.click();return '\''HIGH_CLICKED'\'';}
-const buttons=[...document.querySelectorAll('\''button,[role=button]'\'')].filter(vis);
-const effort=buttons.filter(e=>/^(thinking effort|reasoning effort|muc suy luan|muc do suy luan)([: ]|$)/.test(label(e)));
-if(effort.length===1){if(/(?:^|[: ])(cao|high)$/.test(label(effort[0])))return '\''HIGH_VERIFIED'\'';effort[0].click();return '\''EFFORT_OPENED'\'';}
-const pick=buttons.filter(e=>/model-switcher|model-picker/.test(e.getAttribute('\''data-testid'\'')||'\'''\'')||/^(choose model|select model|chon mo hinh)$/.test(label(e)));
-if(pick.length===1&&pick[0].getAttribute('\''aria-expanded'\'')!=='\''true'\''){pick[0].click();return '\''MODEL_OPENED'\'';}
-return '\''HIGH_UNVERIFIED'\'';
-})()' 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$state" != HIGH_VERIFIED ] || { echo 'OMP_REASONING_HIGH_VERIFIED' >> "$DIR/chrome-error.txt"; return 0; }
+    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+    actual=$(chrome_url) || return 1
+    project_composer_url_ok "$actual" "$ROTATED_PROJECT" || return 1
+    CHROME_URL="$actual"
+    state=$(chrome_js "$effort_js" 2>>"$DIR/chrome-error.txt") || state=HIGH_UNVERIFIED
+    echo "OMP_REASONING_STATE: $state" | tee -a "$DIR/chrome-error.txt"
+    case "$state" in HIGH_VERIFIED|HIGH_CLICKED) return 0;; esac
     sleep 1
   done
-  echo 'OMP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao in the same new chat.' >> "$DIR/chrome-error.txt"
-  echo 'OMP_ROTATION_PENDING: High/Cao not verified; do not reopen old chat.'
-  return 1
+  echo 'OMP_REASONING_FALLBACK: High unavailable/unverified; retain current effort and continue report' | tee -a "$DIR/chrome-error.txt"
+  return 0
 }
 new_chat(){
   local before="$CHROME_URL" destination
@@ -1524,7 +1535,7 @@ chrome_paste(){
     [ "$token" = "$CHROME_DOC_TOKEN" ] || { echo 'PASTE_BLOCKED: document/composer changed' >> "$DIR/chrome-error.txt"; return 1; }
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
-    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     [ "$focus" != FOCUSED ] || break
     sleep .5
   done
@@ -1636,7 +1647,7 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   const snap=turns.length+':'+signature(last);
   if(!marker)return snap;
   if(turns.some(e=>text(e).includes(marker)))return 'USER_MESSAGE_VISIBLE';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
   if(!editor||text(editor).trim()||(editor.value||'').trim())return 'NOT_YET';
   const composer=editor.closest('form')||editor.closest('[data-type="unified-composer"]')||editor.parentElement?.parentElement;
   if(composer&&[...composer.querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)/.test(norm((e.getAttribute('aria-label')||'')+' '+(e.title||'')))))return 'NOT_YET';
@@ -1690,8 +1701,11 @@ send_report_once(){
       actualURL=$(chrome_url) || return 1
       [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
       if [ "$actualURL" != "$CHROME_URL" ]; then
-        [ "$ROTATED_CHAT" = 0 ] && same_chat_route "$actualURL" "$CHROME_URL" &&
-          project_chat_scope_ok "$actualURL" "$(cat "$PROJECT_URL_FILE")" || return 1
+        if [ "$ROTATED_CHAT" = 1 ]; then
+          project_composer_url_ok "$actualURL" "$ROTATED_PROJECT" || return 1
+        else
+          same_chat_route "$actualURL" "$CHROME_URL" && project_chat_scope_ok "$actualURL" "$(cat "$PROJECT_URL_FILE")" || return 1
+        fi
         CHROME_URL="$actualURL"
         echo 'CHROME_CANONICAL_ROUTE_REBOUND' >> "$DIR/chrome-error.txt"
       fi
@@ -1715,20 +1729,22 @@ send_report_once(){
   done
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
-  echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" >> "$DIR/chrome-error.txt"
+  echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" | tee -a "$DIR/chrome-error.txt"
+  echo 'OMP_PROGRESS 95 Dang dan bao cao vao chat'
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
   marker="OMP-SELFOPT3-$(date +%s)-$$"
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
-  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
   # Paste report first, then its independent short instruction. This avoids
   # converting the marker itself into the pasted-text attachment.
   { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
-  chrome_paste || return 1
+  chrome_paste || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
+  echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
   local pasted=0 paste_start=$SECONDS token
   while [ $((SECONDS-paste_start)) -lt 90 ]; do
@@ -1749,11 +1765,13 @@ send_report_once(){
     fi
     sleep 1
   done
-  [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' >> "$DIR/chrome-error.txt"; return 1; }
-  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  echo 'OMP_REPORT_PASTE_CONFIRMED'
+  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
-  chrome_paste || return 1
+  chrome_paste || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
+  echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
   # Locate the actual visible composer, not an arbitrary nested form. Some
   # layouts place pasted-text cards above the editor, outside its immediate parent.
   # All labels use ASCII escapes so AppleScript cannot corrupt Vietnamese text.
@@ -1763,14 +1781,15 @@ send_report_once(){
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
   const sent=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')].some(e=>((e.innerText||'')+"\n"+(e.textContent||'')).includes(marker)&&!e.closest('form,[contenteditable=true]'));
   if(sent)return 'USER_MESSAGE_VISIBLE';
-  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
   if(!e)return 'NO_EDITOR';
   const t=e.innerText||e.value||'';
   if(!t.includes(marker))return 'MARKER_MISSING';
   const label=b=>norm([b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' '));
   const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
   let root=e.parentElement,button=null;
-  for(let n=0;root&&n<14&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
+  for(let n=0;root&&n<14&&root!==document.body;n++,root=root.parentElement){
+    if(root.querySelector('[data-message-author-role]'))break;
     const candidates=[...root.querySelectorAll('button')].filter(b=>visible(b)&&isSend(b));
     if(candidates.length===1){button=candidates[0];break;}
     if(candidates.length>1)return 'AMBIGUOUS_SEND';
@@ -1813,6 +1832,7 @@ JS
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
       fi
+      echo 'OMP_PROGRESS 95 Dang bam nut Gui bao cao'
       result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
       case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
       ;;
@@ -2889,8 +2909,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.4 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.4 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.5 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.5 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
