@@ -6534,10 +6534,56 @@ private struct OMPSwipePreview:View{
         }
     }
 }
+// One-finger direct screen touch only; never interpret a mouse drag as touch.
+private final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
+    var canStart:((NSPoint)->Bool)?
+    var onSwipe:((Bool)->Void)?
+    private var origin:NSPoint?
+    private var latest=NSPoint.zero
+    override func location(in view:NSView?)->NSPoint{
+        guard let host=self.view else{return .zero}
+        return host.convert(latest,to:view)
+    }
+    override func mouseDown(with event:NSEvent){state = .failed}
+    override func touchesBegan(with event:NSEvent){
+        guard origin==nil,let host=view else{state = .failed;return}
+        let touches=event.touches(matching:.began,in:nil).filter{$0.type == .direct}
+        guard touches.count==1,let touch=touches.first else{state = .failed;return}
+        let p=touch.location(in:host)
+        guard canStart?(host.convert(p,to:nil))==true else{state = .failed;return}
+        origin=p;latest=p
+    }
+    override func touchesMoved(with event:NSEvent){
+        guard let host=view,let origin else{state = .failed;return}
+        let touches=event.touches(matching:.touching,in:nil).filter{$0.type == .direct}
+        guard touches.count==1,let touch=touches.first else{state = .failed;return}
+        latest=touch.location(in:host)
+        let dx=latest.x-origin.x,dy=latest.y-origin.y
+        if abs(dx)>18 && abs(dx)>abs(dy)*1.25{state = .failed}
+    }
+    override func touchesEnded(with event:NSEvent){
+        guard let host=view,let origin,
+              let touch=event.touches(matching:.ended,in:nil).first(where:{$0.type == .direct}) else{state = .failed;return}
+        latest=touch.location(in:host)
+        let dx=latest.x-origin.x,dy=(latest.y-origin.y)*(host.isFlipped ? -1:1)
+        guard abs(dy)>=64,abs(dy)>abs(dx)*1.5 else{state = .failed;return}
+        // Direct screen: finger up enters, finger down exits.
+        state = .recognized
+        onSwipe?(dy>0)
+    }
+    override func touchesCancelled(with event:NSEvent){state = .failed}
+    override func reset(){super.reset();origin=nil;latest = .zero}
+}
 private struct OMPViewportGestureProbe:NSViewRepresentable{
     let enabled:Bool
     let handle:(NSEvent,CGSize,CGPoint)->Bool
     var fullscreenFallback=false
+    var fullscreenRegion:((CGSize,CGPoint)->Bool)?=nil
+    var fullscreenSwipe:((Bool)->Void)?=nil
+    final class ProbeView:NSView{
+        var windowChanged:(()->Void)?
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();windowChanged?()}
+    }
     final class Coordinator{
         weak var view:NSView?
         var enabled=false
@@ -6545,13 +6591,80 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         var handle:((NSEvent,CGSize,CGPoint)->Bool)?
         var monitor:Any?
         var trackingGesture=false
-        func detach(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
+        var fullscreenRegion:((CGSize,CGPoint)->Bool)?
+        var fullscreenSwipe:((Bool)->Void)?
+        var directSwipe:OMPDirectFullscreenSwipe?
+        private var verticalAxis=0 // 0 undecided, 1 vertical, -1 horizontal/ineligible
+        private var verticalX:CGFloat=0
+        private var verticalY:CGFloat=0
+        private var verticalActive=false
+        private var suppressVerticalMomentum=false
+        func regionAllows(_ p:NSPoint)->Bool{
+            guard enabled,let view,let window=view.window,window.isKeyWindow,
+                  window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  !view.isHiddenOrHasHiddenAncestor,view.bounds.contains(p) else{return false}
+            let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
+            return fullscreenRegion?(view.bounds.size,anchor)==true
+        }
+        func attachDirect(){
+            if let directSwipe{directSwipe.view?.removeGestureRecognizer(directSwipe);self.directSwipe=nil}
+            guard #available(macOS 27.0,*),fullscreenSwipe != nil,let host=view?.window?.contentView else{return}
+            let recognizer=OMPDirectFullscreenSwipe(target:nil,action:nil)
+            recognizer.allowedTouchTypes = .direct
+            recognizer.canStart={[weak self] location in
+                guard let self,let view=self.view else{return false}
+                return self.regionAllows(view.convert(location,from:nil))
+            }
+            recognizer.onSwipe={[weak self] enter in self?.fullscreenSwipe?(enter)}
+            host.addGestureRecognizer(recognizer);directSwipe=recognizer
+        }
+        func verticalScroll(_ event:NSEvent,p:NSPoint,size:CGSize,anchor:CGPoint)->Bool{
+            guard fullscreenSwipe != nil,event.type == .scrollWheel,event.hasPreciseScrollingDeltas else{return false}
+            if !event.momentumPhase.isEmpty{return suppressVerticalMomentum}
+            let phase=event.phase
+            if phase.contains(.mayBegin){
+                verticalAxis=0;verticalX=0;verticalY=0;verticalActive=false;suppressVerticalMomentum=false
+                return false
+            }
+            if phase.contains(.began){
+                verticalAxis=regionAllows(p) ? 0:-1;verticalX=0;verticalY=0
+                verticalActive=true;suppressVerticalMomentum=false
+            }
+            guard verticalActive else{return false}
+            if phase.contains(.ended) || phase.contains(.cancelled){
+                let consumed=verticalAxis==1
+                verticalActive=false;suppressVerticalMomentum=consumed
+                if consumed{
+                    // Balance the existing horizontal recognizer's initial phase.
+                    _=handle?(event,size,anchor)
+                    if !phase.contains(.cancelled),abs(verticalY)>=64,abs(verticalY)>abs(verticalX)*1.5,regionAllows(p){
+                        // Natural and traditional scrolling map to the same physical finger direction.
+                        fullscreenSwipe?(verticalY>0)
+                    }
+                }
+                return consumed
+            }
+            guard phase.contains(.began) || phase.contains(.changed),verticalAxis != -1 else{return false}
+            let sign:CGFloat=event.isDirectionInvertedFromDevice ? 1:-1
+            verticalX+=event.scrollingDeltaX*sign;verticalY+=event.scrollingDeltaY*sign
+            if verticalAxis==0{
+                if abs(verticalY)>=12,abs(verticalY)>abs(verticalX)*1.5{verticalAxis=1}
+                else if abs(verticalX)>=12,abs(verticalX)>=abs(verticalY){verticalAxis = -1}
+            }
+            return verticalAxis==1
+        }
+        func detach(){
+            if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
+            if let directSwipe{directSwipe.view?.removeGestureRecognizer(directSwipe);self.directSwipe=nil}
+        }
         deinit{detach()}
     }
     func makeCoordinator()->Coordinator{Coordinator()}
     func makeNSView(context:Context)->NSView{
-        let view=NSView(frame:.zero),c=context.coordinator
+        let view=ProbeView(frame:.zero),c=context.coordinator
         c.view=view;c.enabled=enabled;c.handle=handle;c.fullscreenFallback=fullscreenFallback
+        c.fullscreenRegion=fullscreenRegion;c.fullscreenSwipe=fullscreenSwipe
+        view.windowChanged={[weak c] in c?.attachDirect()}
         c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
             guard let c,c.enabled,let view=c.view,let window=view.window,
                   window.attachedSheet==nil,NSApp.modalWindow==nil,
@@ -6567,14 +6680,19 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             let continuing=c.trackingGesture && !event.phase.contains(.began)
             guard view.bounds.contains(p) || continuing else{if ending{c.trackingGesture=false};return event}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            let handled=c.handle?(event,view.bounds.size,anchor)==true
+            let handled=c.verticalScroll(event,p:p,size:view.bounds.size,anchor:anchor) || c.handle?(event,view.bounds.size,anchor)==true
             if ending{c.trackingGesture=false}
             else if handled && !event.phase.isEmpty{c.trackingGesture=true}
             return handled ? nil:event
         }
         return view
     }
-    func updateNSView(_ view:NSView,context:Context){context.coordinator.enabled=enabled;context.coordinator.handle=handle;context.coordinator.fullscreenFallback=fullscreenFallback}
+    func updateNSView(_ view:NSView,context:Context){
+        let c=context.coordinator;c.enabled=enabled;c.handle=handle;c.fullscreenFallback=fullscreenFallback
+        let changed=(c.fullscreenSwipe==nil) != (fullscreenSwipe==nil)
+        c.fullscreenRegion=fullscreenRegion;c.fullscreenSwipe=fullscreenSwipe
+        if changed{c.attachDirect()}
+    }
     static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.detach()}
 }
 final class OMPVideoHost: NSView {
@@ -11229,7 +11347,7 @@ struct PlayerView: View {
                 videoSwipeSurface
                     .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive && !state.casting,handle:{event,size,anchor in
                         handleViewportGesture(event,size:size,anchor:anchor,photo:false)
-                    }).allowsHitTesting(false))
+                    },fullscreenFallback:videoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
                     .overlay{
                         if state.casting{
                             VStack(spacing:10){
@@ -11845,6 +11963,15 @@ struct PlayerView: View {
         DispatchQueue.main.async{
             if isVideo,let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}
         }
+    }
+    private var canSwipePlayerFullscreen:Bool{
+        guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,state.current != nil,!swipeSession.settling else{return false}
+        if state.current?.kind == .music{return !showingTrackList && !showEditMetadata && !showLyricTypography && !musicControlsHover}
+        return mediaViewport.zoom<=1 && !fullscreenHover && !photoControlsHover && ProcessInfo.processInfo.systemUptime>=rotationSession.ignoreScrollUntil
+    }
+    private func swipePlayerFullscreen(_ enter:Bool){
+        guard canSwipePlayerFullscreen,enter != anyFullscreen else{return}
+        toggleFullscreen()
     }
     private func toggleFullscreen(){
         guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
@@ -13802,10 +13929,14 @@ struct PlayerView: View {
                 lyricsCard.opacity(reduceMotion ? 1:max(0,1-Double(abs(swipeFraction))*1.7))
                     .allowsHitTesting(abs(swipeFraction)<0.05)
             }
-            .background(OMPViewportGestureProbe(enabled:trackpadGestures && horizontalMediaSwipe && !showingTrackList && !browsing,handle:{event,size,_ in
+            .background(OMPViewportGestureProbe(enabled:trackpadGestures && !showingTrackList && !browsing,handle:{event,size,_ in
                 let artworkWidth=max(1,size.width-(m.compact ? 16:36)-(m.showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
                 return handleMusicSwipe(event,width:artworkWidth)
-            },fullscreenFallback:musicFullscreen).allowsHitTesting(false))
+            },fullscreenFallback:musicFullscreen,fullscreenRegion:{size,anchor in
+                guard canSwipePlayerFullscreen else{return false}
+                // Exclude the complete lyric column, including its scroll/spectrum area.
+                return !m.showCard || anchor.x+size.width/2 < size.width-(m.compact ? 8:18)-m.lyricWidth-16
+            },fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
         }
 
     }
@@ -14280,7 +14411,7 @@ struct PlayerView: View {
                             }
                             .background(OMPViewportGestureProbe(enabled:trackpadGestures,handle:{event,size,anchor in
                                 handleViewportGesture(event,size:size,anchor:anchor,photo:true)
-                            }).allowsHitTesting(false))
+                            },fullscreenFallback:photoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
                             .contentShape(Rectangle())
                             .contextMenu{if let item=state.current,item.kind == .photos{viewedPhotoMenu(item)}}
                             if photoFullscreen{photoControlOverlay}
