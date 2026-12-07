@@ -6417,16 +6417,22 @@ private struct OMPInteractiveMusicArtwork<Content:View>:View{
     private func reset(){cat=nil;revealedSongID=nil}
     var body:some View{
         content(visibleCat)
-            .contentShape(Rectangle())
-            .gesture(LongPressGesture(minimumDuration:5,maximumDistance:12)
-                .exclusively(before:TapGesture())
-                .onEnded{value in
-                    switch value{
-                    case .first(true):reveal()
-                    case .second:playback()
-                    default:break
-                    }
-                })
+            // Reset the input recognizer, not the artwork subtree. Preserve
+            // the normal sleeve crossfade across track changes.
+            .overlay{
+                Rectangle().fill(Color.clear).contentShape(Rectangle())
+                    .gesture(LongPressGesture(minimumDuration:5,maximumDistance:12)
+                        .exclusively(before:TapGesture())
+                        .onEnded{value in
+                            switch value{
+                            case .first(true):reveal()
+                            case .second:playback()
+                            default:break
+                            }
+                        })
+                    .id(songID)
+                    .accessibilityHidden(true)
+            }
             .accessibilityElement(children:.ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(I18n.text("Play / Pause"))
@@ -14583,7 +14589,7 @@ struct PlayerView: View {
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
                             OMPInteractiveMusicArtwork(songID:state.current?.id,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
                                 musicArtwork(m.artSize,djCat:cat)
-                            }.id(state.current?.id)
+                            }
                                 .help(I18n.text("Play / Pause"))
                                 .contextMenu{if let item=state.current{songMenu(item)}}
                         } actions:{
