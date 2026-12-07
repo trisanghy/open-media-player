@@ -12243,6 +12243,25 @@ struct PlayerView: View {
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
         default:
+            // An unfiltered Name-sorted Home snapshot is also a correctly
+            // ordered source for its individual media kinds: filtering a
+            // total order preserves the same localized comparison and ID
+            // tie-break. Reuse it only with an exact revision, live music
+            // metadata and sort direction match. Search, folder filtering,
+            // history, favorites and other sort modes retain their own path.
+            if mediaSort=="Name",query.isEmpty,folderFilter.isEmpty,
+               section != "home" || mediaFilter != "all"{
+                let homeMusic=state.current?.kind == .music
+                let homeKey=OMPVisibleLibraryKey(revision:key.revision,historyRevision:0,recommendationRevision:0,
+                    section:"home",currentID:homeMusic ? state.current?.id:nil,
+                    title:homeMusic ? state.trackTitle:"",artist:homeMusic ? state.artist:"",
+                    mediaFilter:"all",folderFilter:"",query:"",sort:"Name",descending:mediaSortDescending)
+                if let home=fileFacts.cachedView(homeKey){
+                    let rows=mediaFilter=="all" ? home:home.filter{$0.kind.rawValue==mediaFilter}
+                    fileFacts.visibleKey=key;fileFacts.visible=rows;fileFacts.rememberView(key,rows)
+                    return rows
+                }
+            }
             entries=fileFacts.baseLibrary(revision:state.libraryRevision,filter:mediaFilter,
                 build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
                 allows:{state.isVisibleInLibrary($0)})
