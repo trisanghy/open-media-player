@@ -893,12 +893,27 @@ private struct OMPMediaThumbnail:View,Equatable {
         let image:NSImage?
         let duration:Double?
         let durationLabel:String?
-        init(id:String,image:NSImage?,duration:Double?){
+        @MainActor init(id:String,image:NSImage?,duration:Double?){
             self.id=id;self.image=image;self.duration=duration
-            if let duration,duration.isFinite,duration>0,duration<8640000{
-                durationLabel=String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)
-            }else{durationLabel=nil}
+            durationLabel=OMPMediaThumbnail.formattedDuration(duration)
         }
+    }
+    // Recreated lazy cells and shared thumbnail subscribers often format the
+    // same integer duration. Keep the original text and a bounded RAM cache.
+    @MainActor private static var durationLabels:[Int:String]=[:]
+    @MainActor private static func formattedDuration(_ duration:Double?)->String?{
+        guard let duration,duration.isFinite,duration>0,duration<8640000 else{return nil}
+        let seconds=Int(duration)
+        if let label=durationLabels[seconds]{return label}
+        let label=String(format:"%02d:%02d",seconds/60,seconds%60)
+        if durationLabels.count>=4096{durationLabels.removeAll(keepingCapacity:true)}
+        durationLabels[seconds]=label
+        return label
+    }
+    private struct RequestIdentity:Hashable{
+        let id:String
+        let revision:Int
+        let artworkEvent:UInt64
     }
     @OMPState private var snapshot:Snapshot?
     // A recreated lazy cell often already has a complete RAM result. Seed its
@@ -1051,7 +1066,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         }.frame(width:width,height:height).clipped()
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
-        .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
+        .task(id:RequestIdentity(id:item.id,revision:revision,artworkEvent:artworkEvent)){
             let id=item.id
             // Remote channels have no local thumbnail work or duration to
             // publish. For a complete RAM hit, avoid a needless async worker
@@ -1086,8 +1101,12 @@ private struct OMPMediaThumbnail:View,Equatable {
             if let task=pending[id]{return await task.value}
             if background{
                 guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
+                // A visible cell may have completed while the background
+                // subscriber was waiting for idle. Recheck the finished
+                // result before reserving a slot or repeating disk work.
+                if let result=completedResult(id){return(result.0,result.1)}
+                if let task=pending[id]{return await task.value}
                 // Idle indexing never occupies all of the visible-cell slots.
-                if pending[id] != nil{continue}
             }
             if activeLoads<4 && (!background || (backgroundLoads<1 && activeLoads<2)){
                 let generation=generations[id]
