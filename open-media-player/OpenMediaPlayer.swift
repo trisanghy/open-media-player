@@ -2513,7 +2513,9 @@ final class PlayerState: ObservableObject {
     @Published var library: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
     @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey:"media.favorites") ?? []) {didSet{libraryRevision &+= 1}}
     @Published var scanning = false
-    @Published var resumePositions: [String:Double] = UserDefaults.standard.dictionary(forKey:"media.resumePositions") as? [String:Double] ?? [:]
+    // Recovery bookkeeping has no SwiftUI consumer. A periodic video
+    // checkpoint must not invalidate every observer of the player.
+    private var resumePositions: [String:Double] = UserDefaults.standard.dictionary(forKey:"media.resumePositions") as? [String:Double] ?? [:]
     @Published var savedHistory: [MediaEntry] = {
         guard let data=UserDefaults.standard.data(forKey:"media.history"),let list=try? JSONDecoder().decode([MediaEntry].self,from:data) else{return []}
         return list
@@ -6794,6 +6796,9 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
     let ready:Bool
     final class Probe:NSView{
         private static let storage="media.view.scrollOffsets.v2"
+        // All probes run on AppKit's main thread and share this preference.
+        // Decode the dictionary once per process, not on each tab transition.
+        private static var offsets=UserDefaults.standard.dictionary(forKey:storage) ?? [:]
         private weak var scroll:NSScrollView?
         private var observers:[NSObjectProtocol]=[]
         private var key=""
@@ -6809,7 +6814,7 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         func update(key:String,ready:Bool){
             if self.key != key{
                 detach();self.key=key
-                pending=(UserDefaults.standard.dictionary(forKey:Self.storage)?[key] as? NSNumber)?.doubleValue
+                pending=(Self.offsets[key] as? NSNumber)?.doubleValue
                 restored=false;lastOffset=nil
             }
             self.ready=ready
@@ -6911,10 +6916,12 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             saveWork?.cancel();saveWork=nil
             guard dirty,!key.isEmpty,let offset=lastOffset else{return}
             dirty=false
-            var offsets=UserDefaults.standard.dictionary(forKey:Self.storage) ?? [:]
-            if offsets.count>=100,offsets[key]==nil,let old=offsets.keys.sorted().first{offsets.removeValue(forKey:old)}
-            offsets[key]=offset
-            UserDefaults.standard.set(offsets,forKey:Self.storage)
+            // Preserve the existing 100-context eviction order and
+            // persistence timing. Avoid rewriting an unchanged offset.
+            if (Self.offsets[key] as? NSNumber)?.doubleValue == offset{return}
+            if Self.offsets.count>=100,Self.offsets[key]==nil,let old=Self.offsets.keys.sorted().first{Self.offsets.removeValue(forKey:old)}
+            Self.offsets[key]=offset
+            UserDefaults.standard.set(Self.offsets,forKey:Self.storage)
         }
     }
     func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.update(key:key,ready:ready);return p}
