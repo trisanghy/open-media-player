@@ -8282,9 +8282,28 @@ private final class OMPFileFacts {
     private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
     private var viewOrder:[OMPVisibleLibraryKey]=[]
     private var cachedRevision:UInt64?
+    // Share the deduplicated, visibility-checked base library across tabs.
+    // The revision already covers library/queue membership, hidden folders
+    // and source masks. Preserve the first occurrence in the original order.
+    private var baseRevision:UInt64?
+    private var baseRows:[MediaEntry]=[]
+    private var baseKinds:[String:[MediaEntry]]=[:]
+    func baseLibrary(revision:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
+        if baseRevision != revision{
+            var seen=Set<String>(),rows=[MediaEntry](),kinds=[String:[MediaEntry]]()
+            for item in build(){
+                guard seen.insert(item.id).inserted,allows(item) else{continue}
+                rows.append(item)
+                kinds[item.kind.rawValue,default:[]].append(item)
+            }
+            baseRows=rows;baseKinds=kinds;baseRevision=revision
+        }
+        return filter=="all" ? baseRows:(baseKinds[filter] ?? [])
+    }
     func invalidateViews(){
         visibleKey=nil;visible=[]
         views.removeAll();viewOrder.removeAll();cachedRevision=nil
+        baseRevision=nil;baseRows=[];baseKinds=[:]
     }
     func cachedView(_ key:OMPVisibleLibraryKey)->[MediaEntry]?{
         // Old revisions cannot match any future lookup. Retain the LRU
@@ -12179,24 +12198,36 @@ struct PlayerView: View {
         if let cached=fileFacts.cachedView(key){fileFacts.visibleKey=key;fileFacts.visible=cached;return cached}
         let started=ProcessInfo.processInfo.systemUptime
         let entries:[MediaEntry]
+        let basePrepared:Bool
         switch section {
-        case "queue" where state.current != nil:entries=state.nowPlayingEntries
-        case "recent":entries=state.history
-        case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)}
+        case "queue" where state.current != nil:entries=state.nowPlayingEntries;basePrepared=false
+        case "recent":entries=state.history;basePrepared=false
+        case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
-        default:entries=state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}
+        default:
+            entries=fileFacts.baseLibrary(revision:state.libraryRevision,filter:mediaFilter,
+                build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
+                allows:{state.isVisibleInLibrary($0)})
+            basePrepared=true
         }
-        var seen=Set<String>(), ranks=[String:Int]()
+        let filter=mediaFilter,search=query
+        let folderPrefix=folderFilter.isEmpty ? nil:(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/")
+        var seen=Set<String>(), ranks=[String:Int](), names=[String:String]()
         let filtered=entries.filter{item in
-            guard seen.insert(item.id).inserted && (mediaFilter=="all" || item.kind.rawValue==mediaFilter) && state.isVisibleInLibrary(item) &&
-            (folderFilter.isEmpty || (item.url.isFileURL && item.url.standardizedFileURL.path.hasPrefix(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/"))) else{return false}
-            if query.isEmpty{return true}
-            guard let rank=LibraryTools.matchRank(item.name+" "+state.mediaDisplay(item)+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,query) else{return false}
-            ranks[item.id]=rank;return true
+            if !basePrepared{
+                guard seen.insert(item.id).inserted && (filter=="all" || item.kind.rawValue==filter) && state.isVisibleInLibrary(item) else{return false}
+            }
+            if let folderPrefix{
+                guard item.url.isFileURL,item.url.standardizedFileURL.path.hasPrefix(folderPrefix) else{return false}
+            }
+            if search.isEmpty{return true}
+            let name=state.mediaDisplay(item)
+            guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,search) else{return false}
+            ranks[item.id]=rank;names[item.id]=name;return true
         }
         let recommendation=mediaSort=="Recommended for you" ? state.recommendationScores(filtered):[:]
-        // Compute expensive metadata/title keys once per item, not for every comparison.
-        let names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})
+        // Search already resolved each matched title; reuse it for sorting.
+        if search.isEmpty{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
         let dates=mediaSort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
         let sizes=mediaSort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
         let sorted=filtered.sorted{a,b in
