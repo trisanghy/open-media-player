@@ -4,14 +4,14 @@ cd "$(dirname "$0")"
 base=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 ref="${1:-HEAD}"
 # Explicit release series, read from the selected source revision (historical previews keep 0.9.x).
-release_version=0.10.2
-selected_version="$({ git show "$ref:open-media-player/version.sh" 2>/dev/null || true; } | sed -n 's/^release_version=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | head -n 1)"
+release_version=0.10.2.1
+selected_version="$({ git show "$ref:open-media-player/version.sh" 2>/dev/null || true; } | sed -nE 's/^release_version=([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p' | head -n 1)"
 if [[ -n "$selected_version" ]]; then printf '%s\n' "$selected_version"; exit 0; fi
 # Older desktop launchers used --depth 1. Fetch commit/tree history only;
 # do not checkout another revision or fetch any archived app/DMG blobs.
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
   echo "Expanding shallow Git history to calculate the preview version..." >&2
-  git -c protocol.version=2 fetch --unshallow --filter=blob:none --no-tags origin refs/heads/experiment/open-media-player-lab >&2
+  git -c protocol.version=2 fetch --unshallow --filter=blob:none --no-tags origin refs/heads/experiment/open-media-player-self-optimize >&2
 fi
 git merge-base --is-ancestor "$base" "$ref" || { echo "Version anchor is not an ancestor of the selected source commit." >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
