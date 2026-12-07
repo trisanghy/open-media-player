@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.12: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.13: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -42,9 +42,11 @@ resolve_installed_identity(){
   )
 }
 if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
-  OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; }
+  case "${1:-}" in --resend|--resend-latest|--check|--status) ;; *)
+    OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; };;
+  esac
 fi
-export OMP_SIGN_IDENTITY
+export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 # Both launch modes use the same verified single-tab cleanup in the runner.
 export OMP_CHROME_SINGLE_TAB=1
 
@@ -598,36 +600,45 @@ reuse_completed_log(){
 # Explicit user-requested one-time delivery test, durable across launcher restarts.
 # Only replay the latest sanitized retained report; never build/test on this HEAD.
 oneoff_delivery_test(){
-  local flag="$STATE_DIR/delivery-test-active-v1312.state" recorded="" state="" candidate report="" rc
+  local flag="$STATE_DIR/delivery-test-active-v1313.state" recorded="" state="" candidate report="" rc
   if [ -f "$flag" ]; then
     read -r recorded state < "$flag" || return 2
     [[ "$recorded" =~ ^[0-9a-f]{40}$ ]] || return 2
     [ "$recorded" = "$1" ] || return 1
     echo "OMP_DELIVERY_TEST_ONCE state=$state; no repeat, no benchmark"
-    if [ "$state" = confirmed ]; then echo 'OMP_PROGRESS 100 Đã gửi và xác nhận log thử; chờ commit mới'; else echo "OMP_PROGRESS 100 Kết thúc test gửi: CHƯA XÁC NHẬN ($state); xem nhật ký"; fi
-    return 0
+    case "$state" in
+      confirmed) echo 'OMP_PROGRESS 100 Đã gửi và xác nhận log thử; chờ commit mới'; return 0;;
+      preflight_failed|no_report) echo "OMP_DELIVERY_TEST_ONCE: previous attempt never pasted; retry allowed";;
+      *) echo "OMP_PROGRESS 95 Test gui chua xac nhan ($state); khong gui trung"; return 0;;
+    esac
   fi
   for candidate in "$STATE_DIR"/verified-reports/*/report-sanitized.txt "$STATE_DIR"/outbox/*/report-sanitized.txt /tmp/OMP-Benchmark-*/report-sanitized.txt; do
     [ -f "$candidate" ] && [ -O "$candidate" ] && [ ! -L "$candidate" ] && [ -s "$candidate" ] || continue
     grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$candidate" || continue
-    grep -Eq '^OMP_DELIVERY_TEST_ONLY:|^USER_STOP:|^ROUND_SUPERSEDED|^===== (STOPPED|SUPERSEDED) SUMMARY' "$candidate" && continue
+    grep -Eq '^USER_STOP:|^ROUND_SUPERSEDED|^===== (STOPPED|SUPERSEDED) SUMMARY' "$candidate" && continue
+    grep -q "^===== COMPARISON =====" "$candidate" || continue
+    grep -q "^===== FINAL SYSTEM =====" "$candidate" || continue
     if [ -z "$report" ] || [ "$candidate" -nt "$report" ]; then report="$candidate"; fi
   done
   # Reserve before any Chrome action: a crash/restart never replays this test.
-  printf '%s %s\n' "$1" reserved > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
+  printf '%s %s\n' "$1" reserved > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
   if [ -z "$report" ]; then
     printf '%s %s\n' "$1" no_report > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
-    echo 'OMP_PROGRESS 100 Kết thúc test gửi: không tìm thấy log; không benchmark'; return 0
+    echo 'OMP_PROGRESS 95 Khong tim thay log hoan chinh; khong benchmark'; return 0
   fi
   echo 'OMP_PROGRESS 95 Test gui lai log gan nhat mot lan; khong benchmark'
   echo "OMP_DELIVERY_TEST_ONCE source=$report"
-  local diagnostics="$STATE_DIR/delivery-test-active-v1312.log"
+  local diagnostics="$STATE_DIR/delivery-test-active-v1313.log"
   OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$report" 2>&1 | tee "$diagnostics"
   rc=${PIPESTATUS[0]}
-  case "$rc" in 130|143) exit 130;; 0) state=confirmed;; *) state=not_confirmed;; esac
+  case "$rc" in
+    130|143) exit 130;;
+    0) state=confirmed;;
+    *) if grep -q "^OMP_DELIVERY_FAILED phase=prepaste$" "$diagnostics" && ! grep -Eq "OMP_REPORT_PASTE_KEY_SENT|OMP_INSTRUCTION_PASTE_KEY_SENT|Report submitted|SEND_CONFIRMED_UI" "$diagnostics"; then state=preflight_failed; else state=not_confirmed; fi;;
+  esac
   printf '%s %s\n' "$1" "$state" > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
   echo "OMP_DELIVERY_TEST_ONCE state=$state rc=$rc; no repeat"
-  if [ "$state" = confirmed ]; then echo 'OMP_PROGRESS 100 Đã gửi và xác nhận log thử; chờ commit mới'; else echo "OMP_PROGRESS 100 Kết thúc test gửi: CHƯA XÁC NHẬN; xem nhật ký"; fi
+  if [ "$state" = confirmed ]; then echo 'OMP_PROGRESS 100 Đã gửi và xác nhận log thử; chờ commit mới'; else echo "OMP_PROGRESS 95 Test gui chua xac nhan ($state); xem $diagnostics"; fi
   return 0
 }
 if [ "${1:-}" != "--resend" ] && [ "${1:-}" != "--resend-latest" ]; then
@@ -718,7 +729,7 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # Delivery tests remain available but no longer intercept normal optimization.
-    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1312.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1312.state"; then
+    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1313.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1313.state"; then
       oneoff_delivery_test "$CURRENT"
       TEST_RC=$?
       case "$TEST_RC" in
@@ -1870,7 +1881,8 @@ return_and_send_once(){
     tail -12 "$DIR/chrome-error.txt" 2>/dev/null || true
     return 1
   fi
-  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+  refresh_bound_route || { echo "OMP_PREFLIGHT_ROUTE_CHANGED"; return 1; }
+  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || { echo "OMP_PREFLIGHT_TAB_CLEANUP_FAILED"; tail -10 "$DIR/chrome-error.txt"; return 1; }
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   # Activation may lag after an interrupted fullscreen/sheet transition.
   # No paste or submit has happened yet. Retry only the same pinned route.
@@ -1895,7 +1907,7 @@ return_and_send_once(){
     send_report_once; rc=$?
   fi
   if [ "$rc" = 0 ]; then
-    # The rotation helper only accepts a confirmed chat in the same project.
+    # The receipt already succeeded; remaining local bookkeeping is optional.
     local project
     project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
     if project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; then
@@ -2027,11 +2039,7 @@ send_report_once(){
       actualURL=$(chrome_url) || return 1
       [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
       if [ "$actualURL" != "$CHROME_URL" ]; then
-        if [ "$ROTATED_CHAT" = 1 ]; then
-          project_composer_url_ok "$actualURL" "$ROTATED_PROJECT" || return 1
-        else
-          same_chat_route "$actualURL" "$CHROME_URL" && project_chat_scope_ok "$actualURL" "$(cat "$PROJECT_URL_FILE")" || return 1
-        fi
+        refresh_bound_route || return 1
         CHROME_URL="$actualURL"
         echo 'CHROME_CANONICAL_ROUTE_REBOUND' >> "$DIR/chrome-error.txt"
       fi
@@ -2047,7 +2055,7 @@ send_report_once(){
       THREAD_FULL) echo 'OMP_CHAT_STATE THREAD_FULL' | tee -a "$DIR/chrome-error.txt"; return 17;;
       CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
       CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY' | tee -a "$DIR/chrome-error.txt"; return 20;;
-      BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
+      BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING|DRAFT_EXISTS)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
       *) echo "$result" >> "$DIR/chrome-error.txt"; return 1;;
@@ -2078,7 +2086,7 @@ send_report_once(){
     check_superseded
     if [ "$ROTATED_CHAT" = 0 ]; then
       result=$(chrome_js "$DELIVERY_JS('$marker','$baseline')" 2>>"$DIR/chrome-error.txt") || return 1
-      case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE)
+      case "$result" in USER_MESSAGE_VISIBLE)
         echo 'SEND_CONFIRMED_UI: report manually submitted before second paste' >> "$DIR/chrome-error.txt"
         return 0;; esac
     fi
@@ -2348,7 +2356,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    { head -n 2 "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: historical report; confirm receipt only; do not execute any original handoff or modify code.'; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
+    { sed -n '1,2p' "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: historical report; confirm receipt only; do not execute any original handoff or modify code.'; tail -n +3 "$SOURCE" | sed '/^OMP_DELIVERY_TEST_ONLY:/d'; } > "$REPORT" || exit 1
   elif grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
     cp "$SOURCE" "$REPORT" || exit 1
   else
@@ -2358,7 +2366,8 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.12 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.13 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
   if return_and_send; then
@@ -3249,8 +3258,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.12 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.12 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.13 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.13 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
