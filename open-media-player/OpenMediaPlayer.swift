@@ -9128,17 +9128,43 @@ private struct OMPSidebarNavLabel:View,Equatable{
 private final class OMPSettingsPresentation:ObservableObject{
     @Published var presented=OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
 }
-private struct OMPSettingsSheetHost<Sheet:View>:ViewModifier{
+// A tiny sibling owns presentation observation instead of wrapping the
+// complete player content in the observing modifier. Keep the native sheet,
+// dismissal semantics and environment unchanged.
+private struct OMPSettingsSheetAnchor<Sheet:View>:View{
     @ObservedObject var presentation:OMPSettingsPresentation
     let onOpen:()->Void
     @ViewBuilder var sheet:(Binding<Bool>)->Sheet
+    var body:some View{
+        Color.clear.frame(width:0,height:0)
+            .accessibilityHidden(true)
+            .sheet(isPresented:$presentation.presented){
+                sheet($presentation.presented)
+            }
+            .onChange(of:presentation.presented){shown in
+                if shown{onOpen()}
+            }
+    }
+}
+private struct OMPSettingsSheetHost<Sheet:View>:ViewModifier{
+    let presentation:OMPSettingsPresentation
+    let onOpen:()->Void
+    @ViewBuilder var sheet:(Binding<Bool>)->Sheet
     func body(content:Content)->some View{
-        content.sheet(isPresented:$presentation.presented){
-            sheet($presentation.presented)
-        }.onChange(of:presentation.presented){shown in
-            if shown{onOpen()}
+        content.background(alignment:.topLeading){
+            OMPSettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
         }
     }
+}
+// Page selection is consumed by the sheet only. Switching pages should not
+// invalidate the library, player canvas or unrelated window observers.
+private final class OMPSettingsPageSelection:ObservableObject{
+    @Published var page="general"
+}
+private struct OMPSettingsPageHost<Settings:View>:View{
+    @ObservedObject var selection:OMPSettingsPageSelection
+    @ViewBuilder var settings:()->Settings
+    var body:some View{settings()}
 }
 struct PlayerView: View {
     @OMPState private var localVisualsVisible=true
@@ -13564,7 +13590,13 @@ struct PlayerView: View {
             settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
         }
     }
-    @OMPState private var settingsPage="general"
+    @OMPState private var settingsPageSelection=OMPSettingsPageSelection()
+    private var settingsPage:String{
+        get{settingsPageSelection.page}
+        nonmutating set{
+            if settingsPageSelection.page != newValue{settingsPageSelection.page=newValue}
+        }
+    }
     @OMPState private var settingsShortcutRecording=false
     @OMPState private var updater=OMPVersionUpdater()
     private var updateSettings:some View{
@@ -15106,9 +15138,11 @@ struct PlayerView: View {
         }
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
-            metadataSheet
-                .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
-                .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
+            OMPSettingsPageHost(selection:settingsPageSelection){
+                metadataSheet
+                    .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
+                    .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
+            }
         })
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet.ompDismissibleSheet($showSubtitles)
