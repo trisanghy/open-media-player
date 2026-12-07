@@ -9736,6 +9736,32 @@ private struct OMPSettingsPageHost<Settings:View>:View{
     @ViewBuilder var settings:()->Settings
     var body:some View{settings()}
 }
+// Login service results belong to the General settings controls, not to
+// the main player. Publish one coherent snapshot, only to that mounted row.
+private final class OMPLoginItemStatus:ObservableObject{
+    struct Snapshot:Equatable{
+        var enabled=false
+        var approval=false
+        var error=""
+    }
+    static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.login-status",qos:.userInitiated)
+    var generation=0
+    @Published private(set) var snapshot=Snapshot()
+    func update(enabled:Bool,approval:Bool){
+        var next=snapshot
+        next.enabled=enabled;next.approval=approval
+        if next != snapshot{snapshot=next}
+    }
+    func setError(_ error:String){
+        guard snapshot.error != error else{return}
+        var next=snapshot;next.error=error;snapshot=next
+    }
+}
+private struct OMPLoginItemStatusHost<Content:View>:View{
+    @ObservedObject var status:OMPLoginItemStatus
+    @ViewBuilder var content:(OMPLoginItemStatus.Snapshot)->Content
+    var body:some View{content(status.snapshot)}
+}
 struct PlayerView: View {
     @OMPState private var localVisualsVisible=true
     // Only suspend the main window. External media surfaces are independent.
@@ -14154,39 +14180,30 @@ struct PlayerView: View {
     }
 
     @AppStorage("media.alwaysOnTop") private var alwaysOnTop=false
-    @OMPState private var loginItemEnabled=false
-    @OMPState private var loginItemApproval=false
-    @OMPState private var loginItemError=""
-    // ServiceManagement status may cross a system-service boundary. Do not
-    // perform that read in the sheet presentation/activation transaction.
-    private final class LoginItemStatusQuery{
-        static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.login-status",qos:.userInitiated)
-        var generation=0
-    }
-    @OMPState private var loginItemStatusQuery=LoginItemStatusQuery()
+    // ServiceManagement status may cross a system-service boundary. Keep
+    // that read off main, and its result outside PlayerView's observed state.
+    @OMPState private var loginItemStatusQuery=OMPLoginItemStatus()
     private func refreshLoginItem(){
         let query=loginItemStatusQuery
         query.generation &+= 1
         let generation=query.generation
         guard #available(macOS 13.0,*),installed else{
-            if loginItemEnabled{loginItemEnabled=false}
-            if loginItemApproval{loginItemApproval=false}
+            query.update(enabled:false,approval:false)
             return
         }
-        LoginItemStatusQuery.queue.async{
+        OMPLoginItemStatus.queue.async{
             let status=SMAppService.mainApp.status
             let enabled=status == .enabled
             let approval=status == .requiresApproval
             DispatchQueue.main.async{
                 guard query.generation==generation else{return}
-                if loginItemEnabled != enabled{loginItemEnabled=enabled}
-                if loginItemApproval != approval{loginItemApproval=approval}
+                query.update(enabled:enabled,approval:approval)
             }
         }
     }
     private func setLoginItem(_ enabled:Bool){
         guard #available(macOS 13.0,*),installed else{return}
-        loginItemError=""
+        loginItemStatusQuery.setError("")
         do{
             let service=SMAppService.mainApp
             if enabled{
@@ -14195,7 +14212,7 @@ struct PlayerView: View {
             }else if service.status == .enabled || service.status == .requiresApproval{
                 try service.unregister()
             }
-        }catch{loginItemError=error.localizedDescription}
+        }catch{loginItemStatusQuery.setError(error.localizedDescription)}
         refreshLoginItem()
     }
     private func applyAlwaysOnTop(_ window:NSWindow?=nil){
@@ -14205,17 +14222,21 @@ struct PlayerView: View {
     }
     private var loginAndWindowOptions:some View{
         VStack(alignment:.leading,spacing:0){
-            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemEnabled},set:setLoginItem))
+            OMPLoginItemStatusHost(status:loginItemStatusQuery){snapshot in
+                VStack(alignment:.leading,spacing:0){
+            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem))
                 .disabled(!installed)
             if !installed{
                 Text(I18n.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-            if loginItemApproval{
+            if snapshot.approval{
                 settingsAction{Button(I18n.text("Approve in Login Items")){
                     if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
                 }}.padding(.bottom,8)
             }
-            if !loginItemError.isEmpty{Text(loginItemError).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            if !snapshot.error.isEmpty{Text(snapshot.error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                }
+            }
             Divider()
             settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
         }
