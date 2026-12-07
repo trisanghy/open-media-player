@@ -11184,7 +11184,10 @@ struct PlayerView: View {
     @OMPNavigationPreference("media.view.sidebar.v1") private var sidebar = true
     @OMPNavigationPreference("media.view.section.v1") private var section = "home"
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
+    // PlayerState owns this preference and persists every settings change.
+    // The root already observes PlayerState; do not subscribe to the same
+    // preference again through AppStorage or read defaults during layout.
+    private var effectsEnabled:Bool{state.effectsEnabled}
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled || !localVisualsVisible}
     @AppStorage("media.playerShortcuts.v1") private var shortcutData=Data()
     @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
@@ -11205,7 +11208,7 @@ struct PlayerView: View {
     @AppStorage("media.cc.background") private var ccBackground="000000"
     @AppStorage("media.cc.opacity") private var ccOpacity=0
     @AppStorage("media.cc.bold") private var ccBold=false
-    private var notchActive:Bool{avoidNotch && videoFullscreen && isVideo && localVisualsVisible}
+    private var notchActive:Bool{videoFullscreen && isVideo && localVisualsVisible && avoidNotch}
     private func refreshNotchInset(){
         // Refresh rate also applies to music; don't tie it to notch avoidance.
         updateSpectrumRefreshRate()
@@ -13254,8 +13257,8 @@ struct PlayerView: View {
         let width=window?.contentView?.bounds.width ?? playerHostWindow?.contentView?.bounds.width ?? 1280
         return min(transportPreference(true),max(1,width/860))
     }
-    private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat,fullscreen:Bool=false)->some View{
-        let height=transportBaseHeight(fullscreen)
+    private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat,fullscreen:Bool=false,baseHeight:CGFloat?=nil)->some View{
+        let height=baseHeight ?? transportBaseHeight(fullscreen)
         return playbackControls(height:height)
             .frame(width:max(1,width/scale),height:height)
             .scaleEffect(scale)
@@ -16521,7 +16524,7 @@ struct PlayerView: View {
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicMode{
                     Group{
-                        if showTransport{adaptivePlaybackControls(width:width,scale:controlScale)}
+                        if showTransport{adaptivePlaybackControls(width:width,scale:controlScale,baseHeight:baseHeight)}
                         else{Color.clear.accessibilityHidden(true)}
                     }.frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()
                 }
@@ -16546,7 +16549,7 @@ struct PlayerView: View {
                 // navigation; browsing itself still has the original solid theme.
                 ZStack{
                     dark
-                    OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:reduceMotion,
+                    OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:motionReduced,
                         light:themeScheme == .light,visible:musicBackdropActive).equatable()
                 }.ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
@@ -16556,7 +16559,7 @@ struct PlayerView: View {
             }
         }
         .transaction{tx in
-            if reduceMotion{tx.animation=nil;tx.disablesAnimations=true}
+            if motionReduced{tx.animation=nil;tx.disablesAnimations=true}
         }
         .ompLayoutReport()
         )
