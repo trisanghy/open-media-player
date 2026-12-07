@@ -2491,7 +2491,7 @@ final class PlayerState: ObservableObject {
         if sessionEntryData==nil{sessionEntryData=try? JSONEncoder().encode(item)}
         guard let data=sessionEntryData else{return}
         let time=sampledTime ?? max(0,Double(player.time.intValue)/1000)
-        let pos=item.kind == .photos ? 0:(pendingResume ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
+        let pos=item.kind == .photos ? 0:(pendingResume ?? pausedLocalSeek ?? seekTarget ?? (duration>0 && time>=duration-0.5 ? 0:time))
         OMPPlaybackSessionStore.save(data,position:pos,asynchronously:periodic && item.kind == .music)
     }
     func saveProgress(periodic:Bool=false) {
@@ -3000,7 +3000,7 @@ final class PlayerState: ObservableObject {
     }
     @Published private(set) var seekTarget:Double?
     private var seekDeadline=Date.distantPast
-    private var pausedMusicSeek:Double?
+    private var pausedLocalSeek:Double?
     private var seekFadeTimer:Timer?
     private var seekGain=1.0
     private var fadeRequested:Double?
@@ -3055,7 +3055,10 @@ final class PlayerState: ObservableObject {
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
-        pausedMusicSeek=current?.kind == .music && !player.isPlaying ? target:nil
+        // A paused native video may report its old clock until playback resumes.
+        // Preserve the requested target across unrelated UI actions just as for music.
+        let localSeek=current.map{[MediaKind.music,.video].contains($0.kind) && $0.url.isFileURL} ?? false
+        pausedLocalSeek=localSeek && !casting && !player.isPlaying ? target:nil
         player.position=Float(target/duration)
         if !startupPausePending{saveSession()}
     }
@@ -3571,7 +3574,7 @@ final class PlayerState: ObservableObject {
     private func reportedPlaybackLength(at actual:Double)->Double{
         let stableMusic=current?.kind == .music && current?.url.isFileURL == true &&
             playing && !casting && !startupPausePending && pendingResume==nil &&
-            seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil &&
+            seekTarget==nil && pausedLocalSeek==nil && pendingTrack==nil &&
             actual>0 && lastPlayingLength>0 && actual<lastPlayingLength-5
         let now=ProcessInfo.processInfo.systemUptime
         if stableMusic,let sample=musicDurationSample,
@@ -3584,7 +3587,7 @@ final class PlayerState: ObservableObject {
             current?.kind == .streams && playing && !casting && !videoHostAway &&
             tvPresentationWindow==nil && !userPausedPlayback && !pendingVideo &&
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
-            pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
+            pausedLocalSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             castResume==nil && videoRestoreRetry==nil && videoOutputRetryPosition==nil &&
             streamOpeningDeadline==nil && !streamStartupTimedOut && fadePhase==0 &&
             player.state == .playing
@@ -3611,9 +3614,9 @@ final class PlayerState: ObservableObject {
         let quiet = !localPresentationVisible && !casting && !videoHostAway && tvPresentationWindow==nil &&
             (current==nil || current?.kind == .music || backgroundVideoAudioOnly) && !pendingVideo &&
             !startupPausePending && pendingResume==nil && seekTarget==nil &&
-            pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
+            pausedLocalSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             !OMPLaunchFlags.ci
-        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !playing && !player.isPlaying && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
+        let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !playing && !player.isPlaying && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedLocalSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
         // Confirm that the local picture is already suspended and VLC has
         // actually paused. Keep startup, playback, recovery and external
         // outputs on their original polling intervals.
@@ -3656,11 +3659,11 @@ final class PlayerState: ObservableObject {
         }
         let actual=max(0,Double(player.time.intValue) / 1000)
         var shown=actual
-        if let target=pausedMusicSeek{
+        if let target=pausedLocalSeek{
             shown=target
             if player.isPlaying && !userPausedPlayback && !startupPausePending && canSeek{
-                pausedMusicSeek=nil;seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
-                if abs(actual-target)>0.15{player.position=Float(target/duration)}
+                pausedLocalSeek=nil;seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
+                if abs(actual-target)>(current?.kind == .music ? 0.15:0.6){player.position=Float(target/duration)}
             }
         }else if let target=seekTarget{
             if fadePhase != 1 && (abs(actual-target)<(current?.kind == .music ? 0.15:0.6) || Date()>=seekDeadline){seekTarget=nil}else{shown=target}
@@ -3681,7 +3684,7 @@ final class PlayerState: ObservableObject {
                 !pendingVideo && !startupPausePending && pendingResume==nil &&
                 pendingTrack==nil && castResume==nil && videoOutputRetryPosition==nil &&
                 !userPausedPlayback && fadePhase==0 && !endHandled
-            if (current?.kind == .music || quietVideoClock || steadyVideoClock) && playing && seekTarget==nil && pausedMusicSeek==nil{
+            if (current?.kind == .music || quietVideoClock || steadyVideoClock) && playing && seekTarget==nil && pausedLocalSeek==nil{
                 playbackClock.elapsed=shown
             }else{elapsed=shown}
         }
@@ -3712,7 +3715,7 @@ final class PlayerState: ObservableObject {
             lastSaved=Date()
             // Reuse the clock read at the start of this tick for steady
             // local music only. Explicit saves and other media query VLC.
-            let sample:Double? = current?.kind == .music && !casting && seekTarget==nil && pausedMusicSeek==nil ? actual:nil
+            let sample:Double? = current?.kind == .music && !casting && seekTarget==nil && pausedLocalSeek==nil ? actual:nil
             saveProgress(periodic:true,sampledTime:sample)
         }
         if pendingVideo { startVideoIfReady() }
@@ -3787,7 +3790,7 @@ final class PlayerState: ObservableObject {
                 playing=false;status="libVLC could not play this media"
             }else if !UserDefaults.standard.bool(forKey:"media.transport.legacyStreamClockReads"),
                       running,playing,!userPausedPlayback,!startupPausePending,!pendingVideo,
-                      pendingResume==nil,seekTarget==nil,pausedMusicSeek==nil,pendingTrack==nil,
+                      pendingResume==nil,seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,
                       castResume==nil,videoRestoreRetry==nil,videoOutputRetryPosition==nil,
                       fadePhase==0,streamOpeningDeadline==nil,actual.isFinite,actual>=0{
                 // Stable IPTV already sampled VLC's clock and running state.
@@ -3844,7 +3847,7 @@ final class PlayerState: ObservableObject {
             handlePlaybackEnd()
         }else if localMusic,running,playing,state == .playing || state == .buffering,
                   !startupPausePending,!userPausedPlayback,!endHandled,!pendingVideo,
-                  seekTarget==nil,pausedMusicSeek==nil,pendingResume==nil,pendingTrack==nil,
+                  seekTarget==nil,pausedLocalSeek==nil,pendingResume==nil,pendingTrack==nil,
                   castResume==nil,fadePhase==0,actual>0,length>0,actual<length-5,
                   actual.isFinite,Date()>=audioSeekUntil{
             // Only a completed, steady local music tick may share its
@@ -4545,7 +4548,7 @@ final class PlayerState: ObservableObject {
         restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus=""
         artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
         trackTitle=item.kind == .streams ? mediaDisplay(item):(savedSong(item.id)?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
-        seekTarget=nil;pausedMusicSeek=nil;playbackGeneration = UUID(); pendingVideo = false
+        seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
         softwareDecode = OMPLaunchFlags.smokeReport != nil
@@ -5250,7 +5253,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -14613,13 +14616,18 @@ struct PlayerView: View {
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
-            var gaps:[Double]=[]
+            var gaps:[Double]=[],tickHandlers:[Double]=[]
             var last=start,tickIndex=0
             while ProcessInfo.processInfo.systemUptime-start<seconds && focused(){
                 try? await Task.sleep(nanoseconds:8_333_333)
                 let now=ProcessInfo.processInfo.systemUptime
                 gaps.append((now-last)*1000);last=now
-                if gaps.count.isMultiple(of:2){tickIndex+=1;tick?(tickIndex)}
+                if gaps.count.isMultiple(of:2),let tick{
+                    tickIndex+=1
+                    let tickStart=ProcessInfo.processInfo.systemUptime
+                    tick(tickIndex)
+                    tickHandlers.append((ProcessInfo.processInfo.systemUptime-tickStart)*1000)
+                }
             }
             let valid=focused()
             if !valid{interrupted=true}
@@ -14630,9 +14638,14 @@ struct PlayerView: View {
             var row:[String:Any]=["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
+            if !tickHandlers.isEmpty{
+                row["gestureTickP95Ms"]=p95(tickHandlers)
+                row["gestureTickMaxMs"]=tickHandlers.max() ?? 0
+            }
             if name.hasPrefix("video_"){
                 // Only aggregate playback state, no filenames or URLs.
                 row["videoElapsed"]=state.elapsed.isFinite ? state.elapsed:0
+                row["videoNativeElapsed"]=max(0,Double(state.player.time.intValue)/1000)
                 row["videoDuration"]=state.duration.isFinite ? state.duration:0
                 row["videoPlaying"]=state.player.isPlaying
                 row["videoEngineState"]=String(describing:state.player.state)
@@ -14804,7 +14817,20 @@ struct PlayerView: View {
                 if state.canSeek && state.duration>5{
                     let target=state.duration*0.4
                     await measure(name+"_seek",seconds:1.2,action:{state.seek(target)},check:{abs(state.elapsed-target)<3})
-                }else{skip(name+"_seek","not_seekable")}
+                    if kind == .video{
+                        // Verify beyond the original 2s optimistic seek window,
+                        // then verify the decoder clock rather than only UI state.
+                        await measure("video_seek_hold",seconds:2.2,action:{},check:{!state.player.isPlaying && abs(state.elapsed-target)<3})
+                        await measure("video_seek_resume_native",seconds:3.0,action:{if !state.player.isPlaying{state.toggle()}},check:{
+                            let actual=Double(state.player.time.intValue)/1000
+                            return state.player.isPlaying && actual>=target-3 && actual<=target+5
+                        })
+                        if state.player.isPlaying{state.toggle()}
+                    }
+                }else{
+                    skip(name+"_seek","not_seekable")
+                    if kind == .video{skip("video_seek_hold","not_seekable");skip("video_seek_resume_native","not_seekable")}
+                }
                 let volume=state.volume>0.5 ? 0.35:0.65
                 await measure(name+"_volume",action:{state.volume=volume},check:{abs(state.volume-volume)<0.01})
                 await measure(name+"_mute",action:{state.volume=0},check:{state.volume==0})
