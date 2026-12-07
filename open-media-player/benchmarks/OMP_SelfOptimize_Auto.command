@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.11: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.12: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -158,6 +158,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/Dang tai bai test GitHub/){$show->(5,"Đang tải runner");return;}
       if($l=~/Da xac minh cu phap runner/){$show->(8,"Đang kiểm tra runner");return;}
       if($l=~/Dang cho commit (?:moi|hoac runner moi)/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
+      if($l=~/SEND_CONFIRMED_UI:/){$show->(100,"Đã gửi và xác nhận báo cáo");return;}
       if($l=~/Checking delivery|Report submitted/){$show->(95,"Đang gửi báo cáo");return;}
       if($l=~/SIGNING_CERTIFICATE_UNAVAILABLE|Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
       if($l=~/QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|NO_EDITOR|EDITOR_DISABLED/){$show->($pct,"Báo cáo chờ gửi");return;}
@@ -597,7 +598,7 @@ reuse_completed_log(){
 # Explicit user-requested one-time delivery test, durable across launcher restarts.
 # Only replay the latest sanitized retained report; never build/test on this HEAD.
 oneoff_delivery_test(){
-  local flag="$STATE_DIR/delivery-test-recovery-v1310-project.state" recorded="" state="" candidate report="" rc
+  local flag="$STATE_DIR/delivery-test-active-v1312.state" recorded="" state="" candidate report="" rc
   if [ -f "$flag" ]; then
     read -r recorded state < "$flag" || return 2
     [[ "$recorded" =~ ^[0-9a-f]{40}$ ]] || return 2
@@ -620,8 +621,8 @@ oneoff_delivery_test(){
   fi
   echo 'OMP_PROGRESS 95 Test gui lai log gan nhat mot lan; khong benchmark'
   echo "OMP_DELIVERY_TEST_ONCE source=$report"
-  local diagnostics="$STATE_DIR/delivery-test-recovery-v1310-project.log"
-  OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_DELIVERY_TEST_PROJECT_HOME=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$report" 2>&1 | tee "$diagnostics"
+  local diagnostics="$STATE_DIR/delivery-test-active-v1312.log"
+  OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$report" 2>&1 | tee "$diagnostics"
   rc=${PIPESTATUS[0]}
   case "$rc" in 130|143) exit 130;; 0) state=confirmed;; *) state=not_confirmed;; esac
   printf '%s %s\n' "$1" "$state" > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
@@ -717,7 +718,7 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # Delivery tests remain available but no longer intercept normal optimization.
-    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ]; then
+    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1312.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1312.state"; then
       oneoff_delivery_test "$CURRENT"
       TEST_RC=$?
       case "$TEST_RC" in
@@ -978,7 +979,7 @@ Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng r
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 đo lại baseline và 118 bài khi app hoặc chính sách kiểm thử thay đổi; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 118 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 118 bài UI khi mã ứng dụng hoặc chính sách đo thay đổi; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 118 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab đích OMP đã xác minh, đóng các tab/cửa sổ Chrome khác trước khi chờ composer; không xóa dữ liệu duyệt web. Chờ composer thực sự sẵn sàng, phân biệt trang tải chậm với chat đã lưu trữ. Chỉ mở chat mới trong chính project OMP đã xác minh nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
-Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán sau khi DOM và composer ổn định; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển trong OMP khi có bằng chứng rõ ràng, không luân chuyển do quota tài khoản/model.
+Sang yêu cầu mới nhất: dùng chat ChatGPT đang mở, không cần kiểm tra tên chat hoặc dự án trước khi gửi; đóng các tab/cửa sổ Chrome khác ngay trước khi gửi. Chỉ mở chat mới nếu chat đầy hoặc đã lưu trữ; không chuyển chat do quota hoặc trang tải chậm. Xác nhận gửi ngay khi mã báo cáo xuất hiện trong tin nhắn người dùng. Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán sau khi DOM và composer ổn định; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển trong OMP khi có bằng chứng rõ ràng, không luân chuyển do quota tài khoản/model.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -1023,18 +1024,17 @@ chrome_tab_id(){
 # Query strings, fragments, trailing slash and scoped/unscoped canonical aliases
 # may change while Chrome hydrates. Never follow a different conversation.
 refresh_bound_route(){
-  local actual project
+  local actual a b
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   actual=$(chrome_url) || return 1
+  [[ "$actual" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
   [ "$actual" != "$CHROME_URL" ] || return 0
-  project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
-  if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$CHROME_URL" "$project"; then
-    project_composer_url_ok "$actual" "$project" || return 1
-  else
-    same_chat_route "$actual" "$CHROME_URL" && project_chat_scope_ok "$actual" "$project" || return 1
+  a="${actual%%\?*}"; a="${a%%\#*}"; a="${a%/}"
+  b="${CHROME_URL%%\?*}"; b="${b%%\#*}"; b="${b%/}"
+  if same_chat_route "$actual" "$CHROME_URL" || [ "$a" = "$b" ] || { [[ "$a" =~ /g/g-p-[A-Za-z0-9_-]+(/project)?$ ]] && [ "${a%/project}" = "${b%/project}" ]; }; then
+    CHROME_URL="$actual"; return 0
   fi
-  CHROME_URL="$actual"
-  echo 'CHROME_CANONICAL_ROUTE_REBOUND' >> "$DIR/chrome-error.txt"
+  return 1
 }
 chrome_js(){
   refresh_bound_route || return 1
@@ -1060,7 +1060,7 @@ PROJECT_URL_FILE="$STATE_DIR/omp-project-url"
 PROJECT_CHAT_FILE="$STATE_DIR/omp-project-chat-url"
 # Persist the rotation across controller reloads, retries and app restarts.
 # This journal is private local state, not a report or a submit confirmation.
-ROTATION_FILE="$STATE_DIR/omp-rotation-pending"
+ROTATION_FILE="$STATE_DIR/omp-rotation-v1312-pending"
 ROTATION_POLICY_FILE="$STATE_DIR/omp-rotation-v134-ready"
 # User explicitly requested a new delivery attempt. Separate its journal from
 # prior ambiguous sends; preserve the old journal and existing draft.
@@ -1603,18 +1603,15 @@ APPLE
   echo "$result"
 }
 prepare_chrome(){
-  ensure_project_chat || return 1
-  if [ "$ROTATED_CHAT" = 1 ]; then
-    project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" || return 1
-  else
-    project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
+  # Prefer the user-selected current ChatGPT tab. Do not reopen saved routes.
+  if ! chrome_bind; then
+    chrome_focus_any_chatgpt || chrome_open_exact 'https://chatgpt.com/' || return 1
+    for _ in $(seq 1 15); do chrome_bind && break; sleep 1; done
   fi
-  refresh_bound_route || return 1
-  # Do not close the old tab while rotating: it may contain an unsent draft.
-  # Normal single-tab cleanup resumes on a later confirmed conversation.
-  if [ "$ROTATED_CHAT" = 0 ] && [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then
-    chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
-  fi
+  [ -n "$CHROME_TAB" ] && [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
+  ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""
+  if ! chat_route_key "$CHROME_URL" >/dev/null; then ROTATED_CHAT=1; fi
+  echo 'OMP_ACTIVE_CHAT: using open ChatGPT tab; no project route lookup' | tee -a "$DIR/chrome-error.txt"
   AUTO_SEND=1
 }
 # Inspect only visible UI controls / notices, not conversation prose.
@@ -1780,19 +1777,28 @@ JS
   return 0
 }
 new_chat(){
-  local before="$CHROME_URL" destination
-  destination=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
-  if ! project_url_valid "$destination" || ! project_chat_scope_ok "$before" "$destination"; then
-    echo 'CHAT_SCOPE_NOT_VERIFIED: no new chat opened.' | tee -a "$DIR/chrome-error.txt"
-    return 1
-  fi
+  # Called only for an explicitly full or archived chat before any paste.
+  local before="$CHROME_URL" destination='https://chatgpt.com/' clean project="" i
   verify_delivery_head || return 1
-  [ ! -s "$ROTATION_FILE" ] || { echo 'OMP_ROTATION_PENDING: already requested; no second navigation' | tee -a "$DIR/chrome-error.txt"; return 1; }
-  printf '%s\n' "$destination" "$CHROME_TAB" "$before" fresh-v134-requested > "$ROTATION_FILE.tmp.$$" &&
-    mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
-  ROTATED_CHAT=1; ROTATED_FROM="$before"; ROTATED_PROJECT="$destination"
-  rotation_open_fresh_tab "$before" || return 1
-  rotation_wait
+  clean="${before%%\?*}"; clean="${clean%%\#*}"
+  if [[ "$clean" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then
+    destination="${BASH_REMATCH[1]}/project"
+  elif [ -s "$PROJECT_URL_FILE" ] && [ -s "$PROJECT_CHAT_FILE" ] && same_chat_route "$before" "$(cat "$PROJECT_CHAT_FILE")"; then
+    project=$(cat "$PROJECT_URL_FILE")
+    if project_url_valid "$project"; then destination="$project"; fi
+  fi
+  chrome_open_exact "$destination" || return 1
+  for i in $(seq 1 30); do
+    if chrome_bind && { [ "${CHROME_URL%%\?*}" = "$destination" ] || [ "${CHROME_URL%%\?*}" = "${destination%/project}" ]; }; then
+      ROTATED_CHAT=1; ROTATED_FROM="$before"; ROTATED_PROJECT=""
+      CHROME_DOC_TOKEN=""
+      chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+      echo 'OMP_ROTATION: full or archived chat; opened new composer' | tee -a "$DIR/chrome-error.txt"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
@@ -1864,6 +1870,7 @@ return_and_send_once(){
     tail -12 "$DIR/chrome-error.txt" 2>/dev/null || true
     return 1
   fi
+  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   # Activation may lag after an interrupted fullscreen/sheet transition.
   # No paste or submit has happened yet. Retry only the same pinned route.
@@ -1876,31 +1883,16 @@ return_and_send_once(){
     check_superseded
   done
   [ "$focused" = 1 ] || return 1
-  if [ "$ROTATED_CHAT" = 1 ] && [ "${OMP_DELIVERY_TEST_PROJECT_HOME:-0}" != 1 ]; then ensure_high_reasoning || echo "OMP_REASONING_FALLBACK: continue with selected effort"; fi
+  # Preserve the currently selected reasoning effort.
   send_report_once; rc=$?
-  if [ "$rc" = 17 ] || [ "$rc" = 19 ] || [ "$rc" = 20 ]; then
-    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return 1; fi
+  if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
+    [ "$DELIVERY_PHASE" = prepaste ] && [ "$ROTATED_CHAT" = 0 ] || return 1
     local rotate_state
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$ROTATED_CHAT" = 0 ] || { echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; }
-    if [ "$rc" = 17 ]; then
-      [ "$rotate_state" = THREAD_FULL ] || return 1
-    else
-      if [ "$rc" = 19 ]; then [ "$rotate_state" = CHAT_ARCHIVED ] || return 1; else [ "$rotate_state" = CONVERSATION_LOAD_TEMPORARY ] || return 1; fi
-      # Archived and temporary load recovery are pre-paste only; never override a reserved submit.
-      if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then return 1; fi
-    fi
+    case "$rotate_state" in THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
     echo "OMP_CHAT_ROTATION reason=$rotate_state" | tee -a "$DIR/chrome-error.txt"
-    local navigation_rc=0
-    new_chat || navigation_rc=$?
-    # Explicit rejection only; a durable pending journal prevents navigating
-    # back to the old chat if the new composer is not ready yet.
-    if [ "$rc" = 17 ] && [ -s "$ROTATION_FILE" ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
-    [ "$navigation_rc" = 0 ] || return 1
-    ensure_high_reasoning || echo "OMP_REASONING_FALLBACK: continue with selected effort"
-    CHROME_DOC_TOKEN=""
+    new_chat || return 1
     send_report_once; rc=$?
-    if [ "$rc" = 17 ] || [ "$rc" = 19 ] || [ "$rc" = 20 ]; then echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
   if [ "$rc" = 0 ]; then
     # The rotation helper only accepts a confirmed chat in the same project.
@@ -1949,7 +1941,7 @@ return_and_send(){
     return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
     rc=$?
     echo "OMP_DELIVERY_ATTEMPT attempt=$attempt phase=$DELIVERY_PHASE rc=$rc" | tee -a "$DIR/chrome-error.txt"
-    if [ "${OMP_DELIVERY_TEST_PROJECT_HOME:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return "$rc"; fi
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return "$rc"; fi
     if [ "$DELIVERY_PHASE" = paste ]; then prove_empty_after_paste || return "$rc"; fi
     [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
     [ "$INTERRUPTED" = 0 ] || return 1
@@ -2152,9 +2144,8 @@ send_report_once(){
 })
 JS
   verify_js="$DELIVERY_JS('$marker','$baseline')"
-  if [ "${OMP_DELIVERY_TEST_PROJECT_HOME:-0}" = 1 ]; then
-    verify_js="(()=>{const evidence=($verify_js);return evidence==='USER_MESSAGE_VISIBLE'?evidence:'NOT_YET'})()"
-  fi
+  # Require the unique marker in the submitted user turn, not a generic file card.
+  verify_js="(()=>{const evidence=($verify_js);return evidence==='USER_MESSAGE_VISIBLE'?evidence:'NOT_YET'})()"
   for i in $(seq 1 90); do
     check_superseded
     result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt") || return 1
@@ -2168,7 +2159,7 @@ JS
     sleep 2
   done
   case "$result" in
-    USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) echo 'Report already sent; checking delivery...';;
+    USER_MESSAGE_VISIBLE) echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
       verify_delivery_head || return 18
       # Reserve this SHA immediately before the only submit action.
@@ -2186,74 +2177,38 @@ JS
   # several temporary URLs while the server assigns the final conversation ID.
   # Accept exact marker or validated new attachment evidence on the pinned tab.
   # Temporary route changes do not abort read-only verification.
-  local delivery_budget=12 delivery_start=$SECONDS
-  local probe probe_js expected_key old_key route_key stable_key="" stable_since=0
-  local rotate_js=false
-  expected_key=$(chat_route_key "$CHROME_URL") || expected_key=""
-  old_key=$(chat_route_key "$ROTATED_FROM") || old_key=""
-  if [ "$ROTATED_CHAT" = 1 ]; then delivery_budget=90; rotate_js=true; fi
-  probe_js="(()=>{const u=location.href,p=location.pathname.replace(/\\/$/,''),host=location.hostname;
-    const allowed=location.protocol==='https:'&&(host==='chatgpt.com'||host==='chat.openai.com');
-    const m=p.match(/^(?:\\/g\\/g-p-[A-Za-z0-9_-]+)?\\/c\\/([A-Za-z0-9_-]+)$/),key=m?m[1]:'';
-    const pack=(state,evidence)=>[u,state,evidence].join('\\n');
-    if(!allowed)return pack('WRONG_SITE','NOT_YET');
-    if($rotate_js){if(!key||key==='$old_key')return pack(($CHROME_UI_JS)==='QUOTA_OR_RATE_LIMIT'?'QUOTA_OR_RATE_LIMIT':'ROUTE_PENDING','NOT_YET');
-      const project='$ROTATED_PROJECT';
-      if(project){const pp=new URL(project).pathname.replace(/\\/project$/,'');const inProject=p.startsWith(pp+'/c/')||[...document.querySelectorAll('header a[href],main header a[href]')].some(a=>a.getClientRects().length&&a.href.replace(/\\/$/,'')===project);if(!inProject)return pack('ROUTE_PENDING','NOT_YET');}
-      else if(p.startsWith('/g/'))return pack('ROUTE_MISMATCH','NOT_YET');}
-    else if(!key||key!=='$expected_key')return pack('ROUTE_MISMATCH','NOT_YET');
-    return pack(($CHROME_UI_JS),($verify_js));})()"
+  local delivery_budget=60 delivery_start=$SECONDS
+  local probe probe_js
+  # Positive exact-marker evidence takes precedence over URL canonicalization,
+  # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
+  probe_js="(()=>{const evidence=($verify_js);return location.href+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
-    check_superseded
     i=$((i+1))
     echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (no wait for AI response)"
-    if ! probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
-      # A transient navigation may interrupt JS. Never retry a submission.
-      if grep -Eq 'Chrome tab changed|WRONG_SITE' "$DIR/chrome-error.txt"; then return 1; fi
-      stable_key=""; sleep 1; continue
-    fi
-    case "$probe" in *$'\n'*) probe=$(printf '%s' "$probe" | tr -d '\r');; *) probe=$(printf '%s' "$probe" | tr '\r' '\n');; esac
-    next_url=$(printf '%s\n' "$probe" | sed -n '1p')
-    ui=$(printf '%s\n' "$probe" | sed -n '2p')
-    result=$(printf '%s\n' "$probe" | sed -n '3p')
-    case "$ui" in
-      THREAD_FULL)
-        case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) ;; *) echo 'THREAD_FULL after submission; explicit rejection, rotating once' >> "$DIR/chrome-error.txt"; return 17;; esac;;
-      QUOTA_OR_RATE_LIMIT|WRONG_SITE) echo "$ui after submission; no retry" >> "$DIR/chrome-error.txt"; return 1;;
-      ROUTE_PENDING) stable_key=""; sleep 1; continue;;
-      ROUTE_MISMATCH) echo 'Conversation changed after send' >> "$DIR/chrome-error.txt"; return 1;;
-      '') stable_key=""; sleep 1; continue;;
-    esac
-    printf 'Delivery check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
-    route_key=$(chat_route_key "$next_url") || route_key=""
-    if [ "$ROTATED_CHAT" = 1 ]; then
-      if [ -n "$route_key" ] && { [ "$result" = USER_MESSAGE_VISIBLE ] || [ "$result" = USER_ATTACHMENT_VISIBLE ]; }; then
-        if [ "$stable_key" != "$route_key" ]; then
-          stable_key="$route_key"; stable_since=$SECONDS
-          echo 'New conversation has report evidence; verifying stable route.'
+    if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
+      next_url="${probe%|*}"; result="${probe##*|}"
+      printf 'Delivery check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
+      if [ "$result" = USER_MESSAGE_VISIBLE ]; then
+        DELIVERY_PHASE=confirmed
+        CHROME_URL="$next_url"
+        # The receipt is final. Route persistence and cleanup are best effort.
+        if chat_route_key "$CHROME_URL" >/dev/null; then
+          if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then save_private_route "$OMP_CHAT_ROUTE_FILE" "$CHROME_URL" || true; fi
+          if [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/c/ ]]; then
+            save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" || true
+          fi
         fi
-        if [ $((SECONDS-stable_since)) -lt 3 ]; then sleep 1; continue; fi
-      else
-        stable_key=""; sleep 1; continue
+        if [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then
+          rm -f "$ROTATION_FILE" "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending" || true
+        fi
+        echo 'SEND_CONFIRMED_UI: exact marker visible in user message; no duplicate' | tee -a "$DIR/chrome-error.txt"
+        echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao'
+        return 0
       fi
     fi
-    if [ -n "$route_key" ] && { [ "$result" = USER_MESSAGE_VISIBLE ] || [ "$result" = USER_ATTACHMENT_VISIBLE ]; }; then
-      CHROME_URL="$next_url"
-      # Only after the report and final route are verified. Cleanup failure
-      # cannot make a confirmed delivery eligible for a second submission.
-      if [ "$ROTATED_CHAT" = 1 ]; then
-        save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" && rm -f "$ROTATION_FILE" || true
-        if [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then rm -f "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"; fi
-      fi
-      if [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then
-        chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || log 'CHROME_POST_SEND_CLEANUP_PENDING: delivery confirmed, no resend'
-      fi
-      if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then printf '%s\n' "$CHROME_URL" > "$OMP_CHAT_ROUTE_FILE.tmp.$$" && mv "$OMP_CHAT_ROUTE_FILE.tmp.$$" "$OMP_CHAT_ROUTE_FILE" || return 1; fi
-      echo 'SEND_CONFIRMED_UI: report visible; proceeding to HEAD watch' | tee -a "$DIR/chrome-error.txt"; return 0
-    fi
-    if new_head_during_delivery; then return 18; fi
-    [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ] || break
+    # After submit, finish read-only confirmation even if HEAD changes.
+    # Never paste or click again in this loop.
     sleep 1
   done
   echo 'Delivery not confirmed; report retained, no automatic duplicate.' >> "$DIR/chrome-error.txt"
@@ -2403,7 +2358,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.11 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.12 SHA=${OMP_RUNNER_SHA:-unknown}"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
   if return_and_send; then
@@ -3294,8 +3249,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.11 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.11 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.12 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.12 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
