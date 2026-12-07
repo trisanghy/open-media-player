@@ -996,16 +996,29 @@ private struct OMPMediaThumbnail:View,Equatable {
         // Disk hits are deliberately not delayed by scroll-idle checks.
         // Resolve file facts and read the matching cache record in one
         // worker hop instead of waking the main actor between disk accesses.
-        let (facts,disk)=await Task.detached(priority:priority){
+        // Cache validation and its JPEG decode use the same worker. A
+        // complete disk hit no longer resumes the main actor twice for each
+        // lazy cell. Decode at the same resolution and preserve RAM priority.
+        let needsImage=cached(id)==nil
+        let (facts,disk,decoded)=await Task.detached(priority:priority){
             let facts=knownFacts ?? OMPCachedFile.read(item)
-            return (facts,OMPThumbnailDisk.read(id,facts:facts))
+            let disk=OMPThumbnailDisk.read(id,facts:facts)
+            let decoded=needsImage ? disk?.jpeg.flatMap{OMPLocalThumb.fromData($0)}:nil
+            return (facts,disk,decoded)
         }.value
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         var found=cached(id)
         var length=completedDurations[id]
         if let disk{
             length=disk.duration
-            if found==nil,let bytes=disk.jpeg,let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(bytes)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            if found==nil{
+                if let decoded{found=NSImage(cgImage:decoded,size:.zero)}
+                else if !needsImage,let bytes=disk.jpeg,
+                        let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(bytes)}).value{
+                    // The RAM hit was evicted while the worker was reading.
+                    found=NSImage(cgImage:cg,size:.zero)
+                }
+            }
         }else if item.kind == .music {
             let url=item.url
             if found==nil,let cg=await Task.detached(priority:priority,operation:{

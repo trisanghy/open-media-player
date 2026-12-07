@@ -1313,6 +1313,30 @@ retry_ui_focus(){
       log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
       # Retain the app's own validity check as the final authority.
     fi
+    if [ "$action" = ui_benchmark ]; then
+      # Navigation baseline is a paused/idle-media test; playback performance
+      # belongs to the full interaction suite and optional CPU phases.
+      # Verify two consecutive paused statuses outside the timed window.
+      local stable=0 probe
+      for probe in 1 2 3 4 5 6 7 8; do
+        request status || return 1
+        if [ "$(json playing)" = true ]; then
+          stable=0
+          request pause || return 1
+        elif [ "$(json playing)" = false ]; then
+          stable=$((stable+1))
+          [ "$stable" -lt 2 ] || break
+        else
+          stable=0
+        fi
+        sleep .5
+      done
+      if [ "$stable" -lt 2 ]; then
+        log 'UI_BASELINE_SETUP_NOT_READY: paused state not verified'
+        return 1
+      fi
+      log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
+    fi
     request "$action" || return 1
     [ "$(json "$valid_key")" != true ] || return 0
     reason=$(json "$reason_key")
@@ -1353,7 +1377,7 @@ elif [ "$IPC_FAILED" = 0 ]; then
       log "UI INVALID: $(json uiReason)"; echo 'UI INVALID' >> "$SUMMARY"
     fi
   else
-    log 'UI IPC failed'; echo 'UI INVALID IPC' >> "$SUMMARY"
+    log 'UI setup or IPC failed'; echo 'UI INVALID SETUP_OR_IPC' >> "$SUMMARY"
   fi
 fi
 memory_guard_snapshot AFTER_UI_BASELINE
