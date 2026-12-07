@@ -13103,19 +13103,20 @@ struct PlayerView: View {
         showingTrackList=false
         if state.slideshowRunning{state.stopSlideshow()}
         clearMediaSelection()
-        var tx=Transaction(animation:nil);tx.disablesAnimations=true
-        withTransaction(tx){
-            if let previous=libraryReturnContext{
-                section=previous.section;mediaFilter=previous.mediaFilter;folderFilter=previous.folderFilter
-                gridView=previous.grid;mediaSort=previous.sort;mediaSortDescending=previous.descending
-                savedListID=previous.savedListID;sourceID=previous.sourceID;channelGroup=previous.channelGroup
-                iptvFolder=previous.iptvFolder;channelFavorites=previous.channelFavorites
-                if query != previous.query{restoredReturnQuery=previous.query;query=previous.query}
-            }else if let item=state.current{
-                changeSection(item.kind.rawValue)
-            }else{changeSection("home")}
-            expandedPlayer=false
-        }
+        // Restore navigation atomically without a global animation. Only the
+        // player/library boundary owns the same reversible fade as file open.
+        // Disabling animations in this transaction used to suppress the fade
+        // on a downward swipe (and Escape/Show media list).
+        if let previous=libraryReturnContext{
+            section=previous.section;mediaFilter=previous.mediaFilter;folderFilter=previous.folderFilter
+            gridView=previous.grid;mediaSort=previous.sort;mediaSortDescending=previous.descending
+            savedListID=previous.savedListID;sourceID=previous.sourceID;channelGroup=previous.channelGroup
+            iptvFolder=previous.iptvFolder;channelFavorites=previous.channelFavorites
+            if query != previous.query{restoredReturnQuery=previous.query;query=previous.query}
+        }else if let item=state.current{
+            changeSection(item.kind.rawValue)
+        }else{changeSection("home")}
+        expandedPlayer=false
     }
     private func clearMediaSelection(){
         if !selectedMedia.isEmpty{selectedMedia=[]}
@@ -15816,10 +15817,22 @@ struct PlayerView: View {
                     GeometryReader{geometry in
                         let available=geometry.size.height
                         ZStack{
-                            if state.current != nil && (isVideo || (localVisualsVisible && !browsing)){displayPanel.allowsHitTesting(!browsing).accessibilityHidden(browsing)}
-                            if browsing && localVisualsVisible{ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}.transition(isVideo ? .identity:.opacity)}
+                            if state.current != nil && (isVideo || (localVisualsVisible && !browsing)){
+                                // VLC remains mounted below the fading library.
+                                // Never animate its native drawable or window geometry.
+                                displayPanel
+                                    .transition(isVideo ? .identity:.opacity)
+                                    .transaction{tx in if isVideo{tx.animation=nil;tx.disablesAnimations=true}}
+                                    .allowsHitTesting(!browsing).accessibilityHidden(browsing)
+                                    .zIndex(0)
+                            }
+                            if browsing && localVisualsVisible{
+                                ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}
+                                    .transition(.opacity)
+                                    .zIndex(1)
+                            }
                         }.frame(width:geometry.size.width,height:available).clipped()
-                            .animation(reduceMotion || isVideo ? nil:.easeInOut(duration:0.22),value:browsing)
+                            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:browsing)
                     }
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicFullscreen{
