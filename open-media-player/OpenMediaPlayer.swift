@@ -9653,6 +9653,26 @@ private struct OMPSidebarNavLabel:View,Equatable{
             .contentShape(Rectangle())
     }
 }
+// Hover only changes one sidebar row, never the library/player hierarchy.
+// Keep actions in the parent closure so they still use the live context.
+private struct OMPSidebarNavButton:View{
+    let text:String
+    let symbol:String
+    let selected:Bool
+    let accent:Color
+    let reduceMotion:Bool
+    let effectsEnabled:Bool
+    let action:()->Void
+    @OMPState private var hovered=false
+    var body:some View{
+        Button(action:action){
+            OMPSidebarNavLabel(text:text,symbol:symbol,selected:selected,
+                hovered:hovered,accent:accent,reduceMotion:reduceMotion).equatable()
+        }
+        .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+        .onHover{inside in if hovered != inside{hovered=inside}}
+    }
+}
 // Present the native settings sheet from its own observed state. The
 // large PlayerView need not invalidate its library/player for a modal toggle.
 private final class OMPSettingsPresentation:ObservableObject{
@@ -9769,14 +9789,16 @@ struct PlayerView: View {
         OMPTransportSymbol(name:name).equatable()
     }
     private func transportIcon(_ name:String,_ label:String,action:@escaping()->Void)->some View{
-        Button(action:action){transportSymbol(name)}.buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+        let title=I18n.text(label)
+        return Button(action:action){transportSymbol(name)}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
     private func transportModeIcon(_ name:String,_ label:String,active:Bool,action:@escaping()->Void)->some View{
-        Button(action:action){
+        let title=I18n.text(label)
+        return Button(action:action){
             OMPTransportModeSymbol(name:name,active:active).equatable()
                 .foregroundStyle(active ? accent:Color.secondary)
-        }.buttonStyle(OMPPressFadeStyle())
-            .help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            .help(title).accessibilityLabel(title)
             .accessibilityAddTraits(active ? .isSelected:[])
     }
     private func videoSizingMenu(fullscreen:Bool=false)->some View{
@@ -11047,7 +11069,6 @@ struct PlayerView: View {
         String(describing:[section,mediaFilter,folderFilter,gridView ? "grid":"list",mediaSort,mediaSortDescending ? "desc":"asc",query])
     }
     @OMPState private var hoveredItemID: String?
-    @OMPState private var hoveredNav: String?
     @AppStorage("media.theme") private var theme = "Graphite Purple"
     @OMPState private var query = ""
     @OMPState private var showURL = false
@@ -11416,7 +11437,7 @@ struct PlayerView: View {
     @ViewBuilder private var photoMusicMenu:some View{
         if state.photoMusic==nil{
             Button(action:openPhotoMusicPicker){transportSymbol("music.note.list").foregroundStyle(Color.secondary)}
-                .buttonStyle(OMPPressFadeStyle()).help(I18n.text("Choose background music…"))
+                .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Choose background music…"))
         }else{
         Menu{
             Button(I18n.text("Choose background music…"),action:openPhotoMusicPicker)
@@ -12409,20 +12430,18 @@ struct PlayerView: View {
         }
     }
     func nav(_ value:String,_ label:String,_ symbol:String)->some View {
-        // Keep the action on PlayerView so it always sees the current library
-        // context. Only the expensive, immutable label subtree is equatable.
-        Button { changeSection(value) } label: {
-            OMPSidebarNavLabel(text:I18n.text(label),symbol:symbol,selected:section==value,
-                hovered:hoveredNav==value,accent:accent,reduceMotion:reduceMotion).equatable()
-        }.buttonStyle(OMPPressFadeStyle()).onHover{hoveredNav=$0 ? value:nil}
+        OMPSidebarNavButton(text:I18n.text(label),symbol:symbol,selected:section==value,
+            accent:accent,reduceMotion:reduceMotion,effectsEnabled:effectsEnabled,
+            action:{changeSection(value)})
     }
     func time(_ value: Double) -> String {
         let seconds = Int(max(0,min(value.isFinite ? value : 0, 999999)))
         return String(format:"%02d:%02d",seconds/60,seconds%60)
     }
     func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: name).font(.system(size: 17, weight: .medium)).frame(width: 40,height: 40).contentShape(Rectangle()) }
-            .buttonStyle(OMPPressFadeStyle()).help(I18n.text(label)).accessibilityLabel(I18n.text(label))
+        let title=I18n.text(label)
+        return Button(action: action) { Image(systemName: name).font(.system(size: 17, weight: .medium)).frame(width: 40,height: 40).contentShape(Rectangle()) }
+            .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
     private var librarySidebar: some View {
         VStack(alignment:.leading,spacing:6) {
@@ -12448,8 +12467,8 @@ struct PlayerView: View {
                                             HStack { Image(systemName:item.kind.icon); VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);if let group=item.group{Text(group).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}; Spacer(minLength:0) }
                                                 .font(.system(size:12)).padding(.horizontal,7)
                                                 .frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle())
-                                        }.buttonStyle(OMPPressFadeStyle()).help(item.name)
-                                        Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").foregroundStyle(accent).frame(width:36,height:36).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle())
+                                        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(item.name)
+                                        Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").foregroundStyle(accent).frame(width:36,height:36).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                                     }
                                     .background(keyboardItemID==item.id ? accent.opacity(0.28):(state.current?.id==item.id ? accent.opacity(0.18):(hoveredItemID==item.id ? accent.opacity(0.08):Color.clear)),in:RoundedRectangle(cornerRadius:7))
                                     .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(keyboardItemID==item.id ? accent.opacity(0.8):Color.clear,lineWidth:1).allowsHitTesting(false))
@@ -12538,7 +12557,7 @@ struct PlayerView: View {
                                 Text(row.title.isEmpty ? " ":row.title).font(.caption).lineLimit(1).frame(height:16)
                                 Text(row.artist.isEmpty ? " ":row.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1).frame(height:14)
                             }.frame(maxWidth:.infinity).padding(5).contentShape(Rectangle())
-                        }.buttonStyle(OMPPressFadeStyle()).disabled(coverBusy)
+                        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).disabled(coverBusy)
                     }
                 }
             }
@@ -12991,7 +13010,7 @@ struct PlayerView: View {
             .frame(maxWidth:.infinity,alignment:.leading)
             .background(lyricSelectedID==row.id ? accent.opacity(0.15):Color.secondary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
             .contentShape(Rectangle())
-        }.buttonStyle(OMPPressFadeStyle())
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
     }
 
     private func chooseCommunityLyricsFile(){
@@ -13339,7 +13358,7 @@ struct PlayerView: View {
                                     Spacer(minLength:0)
                                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
                                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                            }.buttonStyle(OMPPressFadeStyle())
+                            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                             icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0)
                         }.padding(5).background(state.current?.id==item.id ? accent.opacity(themeScheme == .light ? 0.16:0.24):Color.clear,in:RoundedRectangle(cornerRadius:9))
                         .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}
@@ -13392,7 +13411,7 @@ struct PlayerView: View {
                     Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(.borderedProminent).tint(accent)
                     Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(.bordered)
                     Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(.bordered)
-                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPPressFadeStyle())}
+                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)
         }
@@ -13412,7 +13431,7 @@ struct PlayerView: View {
                 .opacity(spectrumEnabled ? 1:0.52)
             Button{showSpectrumPicker.toggle();wakeMusicControls()}label:{
                 Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold)).frame(width:22,height:40).contentShape(Rectangle())
-            }.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Spectrum style"))
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Spectrum style"))
                 .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker}
 
         }
@@ -13497,7 +13516,7 @@ struct PlayerView: View {
         Button{mediaFilter=key;clearMediaSelection()}label:{
             Label(I18n.text(label),systemImage:glyph).font(.system(size:12,weight:.medium)).padding(.horizontal,9).frame(height:34)
                 .background(mediaFilter==key ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
-        }.buttonStyle(OMPPressFadeStyle())
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
     }
     private func selectMediaSort(_ key:String,_ descending:Bool){
         mediaSort=key;mediaSortDescending=descending
@@ -13536,7 +13555,7 @@ struct PlayerView: View {
                 if state.scanning{ProgressView().controlSize(.small)}
                 else{Image(systemName:"arrow.clockwise").font(.system(size:16,weight:.medium))}
             }.frame(width:34,height:34).contentShape(Rectangle())
-        }.buttonStyle(OMPPressFadeStyle()).disabled(state.scanning)
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).disabled(state.scanning)
             .help(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
             .accessibilityLabel(I18n.text(state.scanning ? "Scanning library…":"Rescan"))
     }
@@ -13626,7 +13645,7 @@ struct PlayerView: View {
                     Spacer(minLength:0)
                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent)}
                 }.contentShape(Rectangle())
-            }.buttonStyle(OMPPressFadeStyle())
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
             icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}
             if selectedSaved != nil || selectedSource != nil{
                 icon("chevron.up","Move up"){if let id=savedListID{state.moveSavedEntry(id,item,-1)}else{state.moveSourceEntry(sourceID,item,-1)}}
@@ -14015,7 +14034,7 @@ struct PlayerView: View {
                 HStack(spacing:5){
                     transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
                     transportIcon("backward.end.fill","Previous",action:state.previous)
-                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).help(I18n.text("Play / Pause"))
+                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
                     transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 }.frame(height:48).offset(y:navigationDrop)
@@ -14595,7 +14614,7 @@ struct PlayerView: View {
                                     Spacer(minLength:4)
                                     Image(systemName:"play.circle").foregroundStyle(accent)
                                 }.padding(6).contentShape(Rectangle())
-                            }.buttonStyle(OMPPressFadeStyle())
+                            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                         }
                     }.ompThinScrollIndicator()
                 }.frame(maxHeight:380)
@@ -14610,7 +14629,7 @@ struct PlayerView: View {
                 Image(systemName:"sparkles")
                 Text(I18n.text("What to watch today?")).lineLimit(1).font(compact ? .caption:.body)
             }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
-        }.buttonStyle(OMPPressFadeStyle()).help(I18n.text("What to watch today?"))
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("What to watch today?"))
             .accessibilityLabel(I18n.text("What to watch today?"))
             .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel}
     }
