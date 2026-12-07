@@ -5143,6 +5143,7 @@ final class PlayerSystemControls: NSObject {
         let length:Double
     }
     private var nowPlayingKey:NowPlayingKey?
+    private let legacyStreamDurationPublishing=UserDefaults.standard.bool(forKey:"media.nowPlaying.legacyStreamDurationPublishing")
     private var lastNowPlayingTime=0.0
     private var lastNowPlayingRate = -1.0
     private var lastCommandActive:Bool?
@@ -5430,7 +5431,18 @@ final class PlayerSystemControls: NSObject {
             publishedArtworkTrack=item.id;publishedArtworkIdentity=identity;publishedArtworkRevision=revision
         }
         let key=NowPlayingKey(track:item.id,title:title,artist:artist,revision:revision,length:length.isNaN ? -.infinity:length)
-        let changed=key != nowPlayingKey
+        var changed=key != nowPlayingKey
+        // HLS reports a moving window length with small fractional jitter.
+        // Avoid a full MediaRemote publication for that alone. Keep the exact
+        // player duration, immediate metadata/seek/rate changes, and a bounded
+        // refresh of the exact system snapshot if the window length differs.
+        if changed,!force,!legacyStreamDurationPublishing,!photos,item.kind == .streams,
+           let previous=nowPlayingKey,previous.track==key.track,previous.title==key.title,
+           previous.artist==key.artist,previous.revision==key.revision,
+           previous.length.isFinite,key.length.isFinite,previous.length>0,key.length>0,
+           abs(previous.length-key.length)<0.25,uptime-lastNowPlayingUptime<5{
+            changed=false
+        }
         let expected=lastNowPlayingTime+max(0,uptime-lastNowPlayingUptime)*max(0,lastNowPlayingRate)
         // Now Playing extrapolates elapsed time itself. Re-publish for a
         // real seek, rate/metadata change or a new route, not every second.
