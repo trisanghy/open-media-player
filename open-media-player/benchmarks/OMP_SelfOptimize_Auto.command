@@ -71,7 +71,7 @@ LAST_SHA=""
 FIRST=1
 # Keep compact rows during supervisor download/retry.
 launcher_stage(){
-  local stage="$1" target="$2" ver app rnd header
+  local stage="$1" target="$2" ver app rnd header status
   ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
   app=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || app="?"
   [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ver="?"
@@ -83,8 +83,10 @@ launcher_stage(){
   header="Open Media Player v$ver | App ${app:0:8}"
   [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
   printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
-  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$stage | 0%"; return; fi
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H' "$header" "Vòng lặp: $rnd" "$stage | 0%" > /dev/tty; } 2>/dev/null || true
+  status="Đang xử lý"
+  case "$stage" in *"thử lại"*) status="Chờ thử lại";; esac
+  if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00"; return; fi
+    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H\033[2K' "$header" "Vòng lặp: $rnd" "$status | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
 }
 while :; do
   SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
