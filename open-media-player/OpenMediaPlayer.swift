@@ -885,6 +885,7 @@ private struct OMPMediaThumbnail:View,Equatable {
     // directly rather than instantiating an additional geometry reader per cell.
     let width:CGFloat
     let height:CGFloat
+    let cornerRadius:CGFloat
     @OMPState private var artworkEvent:UInt64=0
     // One coherent presentation update per completed thumbnail, rather than
     // invalidating the lazy cell separately for identity, image and duration.
@@ -919,9 +920,9 @@ private struct OMPMediaThumbnail:View,Equatable {
     // A recreated lazy cell often already has a complete RAM result. Seed its
     // State before its first body instead of forcing a second layout pass
     // merely to copy that result into State after the task starts.
-    @MainActor init(item:MediaEntry,accent:Color,online:Bool,revision:Int=0,width:CGFloat,height:CGFloat){
+    @MainActor init(item:MediaEntry,accent:Color,online:Bool,revision:Int=0,width:CGFloat,height:CGFloat,cornerRadius:CGFloat=0){
         self.item=item;self.accent=accent;self.online=online;self.revision=revision
-        self.width=width;self.height=height
+        self.width=width;self.height=height;self.cornerRadius=cornerRadius
         let id=item.id
         // A fresh negative cache entry is a completed result too. Avoid a
         // second cell layout just to publish the same placeholder/duration.
@@ -935,7 +936,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         lhs.item==rhs.item && lhs.item.url==rhs.item.url &&
         lhs.item.kind==rhs.item.kind && lhs.item.name==rhs.item.name &&
         lhs.accent==rhs.accent && lhs.online==rhs.online &&
-        lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height
+        lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius
     }
     private static let cache:NSCache<NSString,NSImage>={
         let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
@@ -1056,14 +1057,14 @@ private struct OMPMediaThumbnail:View,Equatable {
             }
             if let image=shown {
                 Image(nsImage:image).resizable().scaledToFill()
-                    .frame(width:width,height:height).clipped()
+                    .frame(width:width,height:height)
                     .id(ObjectIdentifier(image))
             }
             if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
             if let durationLabel{
                 Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
             }
-        }.frame(width:width,height:height).clipped()
+        }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:cornerRadius))
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
         .task(id:RequestIdentity(id:item.id,revision:revision,artworkEvent:artworkEvent)){
@@ -8509,8 +8510,7 @@ private struct OMPLibraryCellLabel:View,Equatable{
     let grid:Bool
     let dense:Bool
     private var thumbnail:some View{
-        OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight).equatable()
-            .clipShape(RoundedRectangle(cornerRadius:grid ? (dense ? 4:9):6))
+        OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight,cornerRadius:grid ? (dense ? 4:9):6).equatable()
     }
     var body:some View{
         if grid{
@@ -14039,7 +14039,7 @@ struct PlayerView: View {
                         HStack(spacing:5){
                             Button{state.playFromList(item)}label:{
                                 HStack(spacing:9){
-                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:58,height:42).equatable().clipShape(RoundedRectangle(cornerRadius:6))
+                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:58,height:42,cornerRadius:6).equatable()
                                     VStack(alignment:.leading,spacing:3){Text(state.songDisplay(item)).lineLimit(1).font(.system(size:13,weight:.medium));if !state.songArtist(item).isEmpty{Text(state.songArtist(item)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}
                                     Spacer(minLength:0)
                                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
@@ -15008,7 +15008,7 @@ struct PlayerView: View {
             transportSizeSettings
         case "playback":
             Text(I18n.text("Playback")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:0){
+            LazyVStack(alignment:.leading,spacing:0){
                 settingsToggle("Show last media on startup",value:$state.reopenLastFile)
                 Divider()
                 settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
@@ -15034,7 +15034,7 @@ struct PlayerView: View {
             }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
         case "slideshow":
             Text(I18n.text("Slideshow")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:10){
+            LazyVStack(alignment:.leading,spacing:10){
                 slideshowStartupOptions
                 Divider()
                 settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
@@ -15085,7 +15085,7 @@ struct PlayerView: View {
             }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         default:
             Text(I18n.text("General")).font(.title2.bold())
-            VStack(alignment:.leading,spacing:8){
+            LazyVStack(alignment:.leading,spacing:8){
                 settingsControl("Interface language"){
                     Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
                 }
@@ -15190,7 +15190,8 @@ struct PlayerView: View {
             Divider()
             HStack(spacing:0){
                 ScrollView{
-                VStack(alignment:.leading,spacing:5){
+                    OMPSettingsPageHost(selection:settingsPageSelection){
+                        VStack(alignment:.leading,spacing:5){
                     settingsNav("general","General","slider.horizontal.3")
                     settingsNav("appearance","Appearance","paintpalette")
                     settingsNav("playback","Playback","play.circle")
@@ -15201,12 +15202,18 @@ struct PlayerView: View {
                     settingsNav("subtitles","Subtitles","captions.bubble")
                     settingsNav("updates","Updates","arrow.triangle.2.circlepath")
                     settingsNav("debug","Debug","ladybug")
-                }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+                        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+                    }
                 }.frame(width:206).background(panel.opacity(0.55))
                 Divider()
                 ScrollView{
-                    VStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
-                        .padding(26).frame(maxWidth:.infinity,alignment:.leading)
+                    // Keep sheet chrome and the native scroll container mounted.
+                    // Only the navigation selection and page contents observe
+                    // page changes. Offscreen controls mount as needed.
+                    OMPSettingsPageHost(selection:settingsPageSelection){
+                        LazyVStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
+                            .padding(26).frame(maxWidth:.infinity,alignment:.leading)
+                    }
                 }
             }
         }.frame(width:760,height:500).background(dark)
@@ -16686,11 +16693,9 @@ struct PlayerView: View {
         }
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
         .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
-            OMPSettingsPageHost(selection:settingsPageSelection){
-                metadataSheet
-                    .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
-                    .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
-            }
+            metadataSheet
+                .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
+                .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
         })
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet.ompDismissibleSheet($showSubtitles)
