@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.16: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.17: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2025,10 +2025,23 @@ JS
 # Passive receipt observer, reinstalled after a natural page reload.
 IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
 ((marker,stop)=>{
-  const key='__ompDeliveryReceiptV1316',old=window[key];
+  const key='__ompDeliveryReceiptV1317',old=window[key];
   if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
   if(!/^OMP-SELFOPT3-[0-9]+-[0-9]+$/.test(marker))return 'NOT_YET';
-  const nodes=role=>[...document.querySelectorAll('[data-message-author-role="'+role+'"],[data-testid="'+role+'-message"],[data-testid="conversation-turn-'+role+'"],[data-turn="'+role+'"]')].filter(e=>!e.closest('form,[contenteditable=true]'));
+  const nodes=role=>{
+    const selector='[data-message-author-role="'+role+'"],[data-testid="'+role+'-message"],[data-testid="conversation-turn-'+role+'"],[data-turn="'+role+'"]';
+    const result=[...document.querySelectorAll(selector)];
+    for(const turn of document.querySelectorAll('main article[data-testid^="conversation-turn-"],main [data-testid^="conversation-turn-"]')){
+      const explicit=turn.querySelector('[data-message-author-role="'+role+'"]');
+      if(explicit){result.push(explicit);continue}
+      if(turn.querySelector('[data-message-author-role]'))continue;
+      const heading=turn.querySelector('h5,h6,[role="heading"]');
+      const label=(heading?.textContent||'').trim().toLowerCase();
+      if(role==='assistant'&&/^(chatgpt (said|says|đã nói|nói)|chatgpt)$/.test(label))result.push(turn);
+      if(role==='user'&&/^(you (said|say)|bạn (đã nói|nói))$/.test(label))result.push(turn);
+    }
+    return [...new Set(result)].filter(e=>!e.closest('form,[contenteditable=true]'));
+  };
   const content=e=>e.innerText||e.textContent||'';
   const idOf=e=>{
     const id=e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||e.querySelector('[data-message-id]')?.getAttribute('data-message-id')||'';
@@ -2039,7 +2052,15 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     const users=nodes('user');
     for(const e of users)if(exact.test(content(e))||exact.test(e.textContent||''))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
     const assistants=nodes('assistant');
-    for(const e of assistants)if(content(e).trim().split(/\r?\n/,1)[0].trim()==='OMP_ACK: '+marker)return 'ASSISTANT_ACK~'+idOf(e);
+    const ack='OMP_ACK: '+marker;
+    const clean=t=>(t||'').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\u00A0/g,' ').trim();
+    for(const e of assistants){
+      const lines=content(e).split(/\r?\n/).map(clean);
+      if(lines.includes(ack))return 'ASSISTANT_ACK~'+idOf(e);
+      for(const p of e.querySelectorAll('p,pre,code')){
+        if(clean(p.innerText||p.textContent)===ack)return 'ASSISTANT_ACK~'+idOf(e);
+      }
+    }
     return 'NOT_YET';
   };
   if(old?.marker!==marker){
@@ -2064,16 +2085,28 @@ chrome_delivery_probe(){
 on run argv
   tell application "Google Chrome"
     if (count of windows) is 0 then error "No Chrome window"
-    repeat with w in windows
-      repeat with t in tabs of w
-        if ((id of t) as text) is (item 2 of argv) then
-          set actualURL to (URL of t) as text
-          if actualURL does not start with "https://chatgpt.com/" and actualURL does not start with "https://chat.openai.com/" then error "WRONG_SITE"
-          tell t to return (execute javascript (item 1 of argv))
-        end if
+    set jsCode to item 1 of argv
+    set wantedID to item 2 of argv
+    set t to active tab of front window
+    if ((id of t) as text) is not wantedID then
+      set foundTab to false
+      repeat with wi from 1 to count of windows
+        repeat with ti from 1 to count of tabs of window wi
+          set candidate to tab ti of window wi
+          if ((id of candidate) as text) is wantedID then
+            set t to candidate
+            set foundTab to true
+            exit repeat
+          end if
+        end repeat
+        if foundTab then exit repeat
       end repeat
-    end repeat
-    error "Pinned Chrome tab not found"
+      if not foundTab then error "Pinned Chrome tab not found"
+    end if
+    if ((id of t) as text) is not wantedID then error "Chrome tab changed"
+    set actualURL to (URL of t) as text
+    if actualURL does not start with "https://chatgpt.com/" and actualURL does not start with "https://chat.openai.com/" then error "WRONG_SITE"
+    tell t to execute javascript jsCode
   end tell
 end run
 APPLE
@@ -2264,14 +2297,15 @@ confirm_report_delivery(){
   local probe probe_js
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
-  probe_js="(()=>{const evidence=($DELIVERY_RECEIPT_JS('$marker',false));return location.href+'|'+evidence})()"
+  # Restore the original exact marker selector if the observer fails.
+  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}if(evidence==='NOT_YET'||evidence==='OBSERVER_ERROR'){try{if(($DELIVERY_JS('$marker',''))==='USER_MESSAGE_VISIBLE')evidence='USER_MESSAGE_VISIBLE~-'}catch(e){}}return location.href+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
     echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (UI marker or ACK; no resend)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
       next_url="${probe%|*}"; result="${probe##*|}"
-      printf 'Delivery check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
+      printf 'Delivery check %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
       if [[ "$result" == USER_MESSAGE_VISIBLE~* || "$result" == ASSISTANT_ACK~* ]]; then
         method="${result%%~*}"; message_id="${result#*~}"
         [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
@@ -2301,6 +2335,9 @@ confirm_report_delivery(){
         echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao'
         return 0
       fi
+    else
+      echo "OMP_DELIVERY_PROBE_ERROR attempt=$i; no resend" | tee -a "$DIR/chrome-error.txt"
+      tail -3 "$DIR/chrome-error.txt" 2>/dev/null || true
     fi
     # After submit, finish read-only confirmation even if HEAD changes.
     # Never paste or click again in this loop.
@@ -2454,7 +2491,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.16 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.17 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3345,8 +3382,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.16 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.16 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.17 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.17 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
