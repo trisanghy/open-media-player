@@ -16910,9 +16910,11 @@ struct PlayerView: View {
         let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK,"repeatedPiPReturns":repeatedPiPReturns]
         if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:URL(fileURLWithPath:result),options:.atomic)}
     }
-    // Bound SwiftUI generic inference at presentation boundaries for newer Swift compilers.
-    private var playerPrimaryPresentation: AnyView {
-        AnyView(AnyView(playerContentLifecycle)
+    // Keep the native presentation chain on a stable zero-size sibling,
+    // instead of wrapping the entire layout/content graph in sheet and alert
+    // modifiers. Use the same attachment pattern as OMPSettingsSheetAnchor.
+    private var playerPrimaryPresentationAnchor: AnyView {
+        AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
         .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompDismissibleSheet($showAirPlayGuide)}
         .alert(uiLanguage=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(I18n.text("OK"),role:.cancel){}} message:{Text(uiLanguage=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
         .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompDismissibleSheet($defaultPrompt) }
@@ -16952,9 +16954,13 @@ struct PlayerView: View {
             .sheet(isPresented:$showAdvancedPhotoMetadata){
                 if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)})}
             }
-        }
-        .allowsHitTesting(!showEditMetadata)
-        .overlay { songEditorOverlay })
+        })
+    }
+    private var playerPrimaryPresentation: AnyView {
+        AnyView(playerContentLifecycle
+            .background(alignment:.topLeading){playerPrimaryPresentationAnchor}
+            .allowsHitTesting(!showEditMetadata)
+            .overlay{songEditorOverlay})
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
     @MainActor private func benchmarkUI() async -> [String:Any]{
