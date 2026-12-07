@@ -7337,6 +7337,53 @@ private struct OMPSubscribedLyricRow:View{
             .onReceive(channel.removeDuplicates()){value in if selected != value{selected=value}}
     }
 }
+// Eager lyric rows have stable intrinsic height: selection only changes
+// opacity/blur. Cache their measurements for the same document, typography
+// and width, while keeping every row mounted for exact scrollTo anchors.
+@available(macOS 13.0,*)
+private struct OMPCachedTimedLyricLayout:Layout{
+    let typography:OMPLyricTypography
+    let lines:[TimedLyric]
+    struct Cache{
+        var measured=false
+        var width:CGFloat?
+        var typography:OMPLyricTypography?
+        var lines:[TimedLyric]=[]
+        var sizes:[CGSize]=[]
+        var total=CGSize.zero
+    }
+    static var layoutProperties:LayoutProperties{
+        var properties=LayoutProperties()
+        properties.stackOrientation = .vertical
+        return properties
+    }
+    func makeCache(subviews:Subviews)->Cache{Cache()}
+    func updateCache(_ cache:inout Cache,subviews:Subviews){cache.measured=false}
+    private func measure(_ width:CGFloat?,subviews:Subviews,cache:inout Cache){
+        let finiteWidth=width.flatMap{$0.isFinite ? max(0,$0):nil}
+        if cache.measured,cache.width==finiteWidth,cache.typography==typography,
+           cache.lines==lines,cache.sizes.count==subviews.count{return}
+        let proposal=ProposedViewSize(width:finiteWidth,height:nil)
+        cache.sizes=subviews.map{$0.sizeThatFits(proposal)}
+        let height=cache.sizes.reduce(CGFloat.zero){$0+$1.height}+CGFloat(max(0,subviews.count-1))*3
+        cache.total=CGSize(width:cache.sizes.map(\.width).max() ?? 0,height:height)
+        cache.width=finiteWidth;cache.typography=typography;cache.lines=lines;cache.measured=true
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
+        measure(proposal.width,subviews:subviews,cache:&cache)
+        return cache.total
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
+        measure(bounds.width,subviews:subviews,cache:&cache)
+        var y=bounds.minY
+        for (index,row) in subviews.enumerated(){
+            let size=cache.sizes[index]
+            row.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                proposal:ProposedViewSize(width:bounds.width,height:size.height))
+            y+=size.height+3
+        }
+    }
+}
 private struct OMPTimedLyricDocument:View,Equatable{
     let selection:OMPTimedLyricSelection
     let songID:String
@@ -7353,13 +7400,19 @@ private struct OMPTimedLyricDocument:View,Equatable{
         lhs.typography==rhs.typography && lhs.canSeek==rhs.canSeek && lhs.reduceMotion==rhs.reduceMotion &&
         lhs.blurAllowed==rhs.blurAllowed && lhs.viewportHeight==rhs.viewportHeight && lhs.helpText==rhs.helpText
     }
-    var body:some View{
-        VStack(alignment:.leading,spacing:3){
-            ForEach(lines.indices,id:\.self){i in
-                OMPSubscribedLyricRow(songID:songID,index:i,text:lines[i].text,typography:typography,
-                    canSeek:canSeek,reduceMotion:reduceMotion,blurAllowed:blurAllowed,
-                    viewportHeight:viewportHeight,helpText:helpText,seek:seek,channel:selection.channel(i)).id(i)
-            }
+    private static let legacyLayout=UserDefaults.standard.bool(forKey:"media.lyrics.legacyMeasuredLayout")
+    private var rows:some View{
+        ForEach(lines.indices,id:\.self){i in
+            OMPSubscribedLyricRow(songID:songID,index:i,text:lines[i].text,typography:typography,
+                canSeek:canSeek,reduceMotion:reduceMotion,blurAllowed:blurAllowed,
+                viewportHeight:viewportHeight,helpText:helpText,seek:seek,channel:selection.channel(i)).id(i)
+        }
+    }
+    @ViewBuilder var body:some View{
+        if #available(macOS 13.0,*),!Self.legacyLayout{
+            OMPCachedTimedLyricLayout(typography:typography,lines:lines){rows}
+        }else{
+            VStack(alignment:.leading,spacing:3){rows}
         }
     }
 }
