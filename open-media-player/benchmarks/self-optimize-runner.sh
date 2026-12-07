@@ -14,6 +14,7 @@ REF=refs/heads/experiment/open-media-player-self-optimize
 export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 # OMP_REMOTE_RUNNER_PROTOCOL=1
 # OMP_MEMORY_GUARD_REVISION=1
+# OMP_HOT_RELOAD_REVISION=2
 # The fixed local launcher supplies the machine-specific signing identity.
 bounded(){
   local seconds="$1"; shift
@@ -166,6 +167,18 @@ if [ "${1:-}" != "--resend" ] && [ "${1:-}" != "--resend-latest" ]; then
   init_ledger || { echo 'Cannot initialize V17 ledger'; exit 1; }
 fi
 if [ "${1:-}" = "--status" ]; then ledger_report; exit 0; fi
+# Interrupt backoff as soon as a different HEAD is observed; no Chrome dependency.
+wait_for_head_or_timeout(){
+  local old="$1" duration="$2" deadline=$((SECONDS+$2)) next
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    next=$(latest_head 2>/dev/null) || next=""
+    if [ -n "$next" ] && [ "$next" != "$old" ]; then
+      echo "HEAD changed during wait: ${old:0:8} -> ${next:0:8}"
+      return 0
+    fi
+    /bin/sleep 2
+  done
+}
 # Optional foreground loop: only builds the explicitly authorized experiment branch.
 # Never extracts or executes arbitrary shell commands from a chat page.
 if [ "${1:-}" = "--loop" ]; then
@@ -214,7 +227,7 @@ if [ "${1:-}" = "--loop" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
       echo "OMP_PROGRESS 100 Dang cho commit hoac runner moi (${CURRENT:0:8})"
-      sleep 10; continue
+      wait_for_head_or_timeout "$CURRENT" 10; continue
     fi
     # A report that was definitely not submitted can be retried, without
     # repeating the expensive build/benchmark. Ambiguous sends stay in outbox.
@@ -244,8 +257,8 @@ if [ "${1:-}" = "--loop" ]; then
             rm -f "$OMP_PENDING_REPORT_FILE"
             echo 'Delivery attempted; retained report, do not duplicate.'
           else
-            echo 'Delivery blocked; keep queued report and retry after 60s.'
-            sleep 60
+            echo 'Delivery blocked; keep queued report and retry after 60s or new HEAD.'
+            wait_for_head_or_timeout "$CURRENT" 60
           fi
           continue
         fi
@@ -284,16 +297,16 @@ if [ "${1:-}" = "--loop" ]; then
         if [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
           echo 'Da thu gui; cho commit moi, khong gui trung.'
         else
-          echo 'Chua gui; se quet lai runner sau 60s.'
-          sleep 60
+          echo 'Chua gui; se quet lai runner sau 60s hoac HEAD moi.'
+          wait_for_head_or_timeout "$CURRENT" 60
         fi;;
-      44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi.'; sleep 2;;
-      47) echo 'Chrome dang ban, co ban nhap hoac han muc; cho 30s va quet lai HEAD.'; sleep 30;;
+      44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi ngay.';;
+      47) echo 'Chrome dang ban, cho 30s hoac HEAD moi.'; wait_for_head_or_timeout "$CURRENT" 30;;
       *)
         FAILURES=$((FAILURES+1))
         DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
         echo "Runner loi (rc=$RC); quet lai HEAD va runner sau ${DELAY}s."
-        sleep "$DELAY";;
+        wait_for_head_or_timeout "$CURRENT" "$DELAY";;
     esac
   done
 fi
@@ -336,17 +349,18 @@ log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
 # A runner change is a HEAD change too: both are fetched from this one branch.
 # Watch in parallel, but never launch a second benchmark or interrupt signing.
 WATCH_PID=""
+ACTIVE_PROFILE_PID=""
 watch_revision(){
   [ "$ITERATION_MODE" = 1 ] || return 0
   (
     while :; do
-      sleep 5
-      new=$(latest_head 2>/dev/null) || continue
+      new=$(latest_head 2>/dev/null) || { /bin/sleep 2; continue; }
       if [ "$new" != "$REV" ]; then
         printf '%s\n' "$new" > "$DIR/superseded.tmp" &&
           mv "$DIR/superseded.tmp" "$DIR/superseded"
         exit 0
       fi
+      /bin/sleep 2
     done
   ) </dev/null >/dev/null 2>&1 &
   WATCH_PID=$!
@@ -366,6 +380,11 @@ check_superseded(){
   [[ "$next" =~ ^[0-9a-f]{40}$ ]] && [ "$next" != "$REV" ] || return 0
   echo 'OMP_PROGRESS 0 Dang chuyen commit hoac runner moi'
   log "ROUND_SUPERSEDED old=$REV observed_new=$next; partial results INVALID"
+  if [ -n "$ACTIVE_PROFILE_PID" ]; then
+    kill -TERM "$ACTIVE_PROFILE_PID" 2>/dev/null || true
+    wait "$ACTIVE_PROFILE_PID" 2>/dev/null || true
+    ACTIVE_PROFILE_PID=""
+  fi
   # Only the benchmark process launched by this iteration may be closed.
   # Normal quit first; never force-kill and never overlap old/new tests.
   if [ -n "$PID" ]; then
@@ -390,6 +409,40 @@ check_superseded(){
   FINISHED=1
   exit 44
 }
+# Long, non-mutating diagnostic subprocesses may be abandoned; installation
+# and signing are deliberately never run through this helper.
+watchable(){
+  local child rc
+  check_superseded
+  "$@" &
+  child=$!
+  while kill -0 "$child" 2>/dev/null; do
+    if [ "$ITERATION_MODE" = 1 ] && [ -s "$DIR/superseded" ]; then
+      kill -TERM "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+      check_superseded
+    fi
+    /bin/sleep .2
+  done
+  wait "$child"; rc=$?
+  check_superseded
+  return "$rc"
+}
+# Verify current remote HEAD at the last safe point before a send, even if
+# the background watcher has not published its marker yet.
+verify_delivery_head(){
+  [ "$ITERATION_MODE" = 1 ] || return 0
+  check_superseded
+  local head
+  head=$(latest_head) || { log 'DELIVERY_BLOCKED: cannot verify current HEAD'; return 1; }
+  if [ "$head" != "$REV" ]; then
+    printf '%s\n' "$head" > "$DIR/superseded.delivery.$"
+    mv "$DIR/superseded.delivery.$" "$DIR/superseded"
+    check_superseded
+    return 1
+  fi
+  return 0
+}
 # Self-contained user-requested handoff, included in every report.
 # This describes the ongoing task; the actual commit and measured evidence below take precedence.
 write_handoff(){
@@ -397,7 +450,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -675,8 +728,8 @@ end run
 APPLE
 }
 new_head_during_delivery(){
-  [ "$ITERATION_MODE" = 1 ] && [ "$ROTATED_CHAT" = 0 ] || return 1
-  [ -n "${OMP_ORIGINAL_CHAT:-}" ] && same_chat_route "$CHROME_URL" "$OMP_ORIGINAL_CHAT" || return 1
+  [ "$ITERATION_MODE" = 1 ] || return 1
+  check_superseded
   local head
   head=$(latest_head 2>/dev/null) || return 1
   [ "$head" != "$REV" ] || return 1
@@ -687,6 +740,7 @@ new_head_during_delivery(){
 send_report_once(){
   local result i marker next_url verify_js ready_js ui baseline
   for i in $(seq 1 90); do
+    check_superseded
     result=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$result" in
       READY) break;;
@@ -698,7 +752,8 @@ send_report_once(){
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
-  marker="OMP-SELFOPT3-$(date +%s)-$$"
+  verify_delivery_head || return 18
+  marker="OMP-SELFOPT3-$(date +%s)-$"
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
@@ -708,6 +763,7 @@ send_report_once(){
   # converting the marker itself into the pasted-text attachment.
   { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
   chrome_paste || return 1
+  check_superseded
   sleep 2
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
@@ -753,6 +809,7 @@ send_report_once(){
 JS
   verify_js="$DELIVERY_JS('$marker','$baseline')"
   for i in $(seq 1 90); do
+    check_superseded
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;; esac
     result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt") || return 1
@@ -766,6 +823,7 @@ JS
   case "$result" in
     USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
+      verify_delivery_head || return 18
       # Reserve this SHA immediately before the only submit action.
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
@@ -798,6 +856,7 @@ JS
     return pack(($CHROME_UI_JS),($verify_js));})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
+    check_superseded
     i=$((i+1))
     echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (no wait for AI response)"
     if ! probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
@@ -928,6 +987,8 @@ if [ "${1:-}" = "--resend" ]; then
     [ "$(latest_head)" = "$OMP_AUTO_REPORT_SHA" ] || exit 44
     grep -Fxq "Target commit: $OMP_AUTO_REPORT_SHA" "$SOURCE" || exit 1
     REV="$OMP_AUTO_REPORT_SHA"; ITERATION_MODE=1
+    trap 'stop_revision_watch' EXIT
+    watch_revision
   fi
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
@@ -1143,7 +1204,7 @@ memory_guard_snapshot PRE_SETTLE
 memory_guard_wait
 memory_guard_snapshot POST_SETTLE
 log '===== BASELINE OMP CLOSED ====='
-top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
+watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 { grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
 if awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$DIR/baseline.txt"; then
   log 'ENV_WARNING: background process used >=100% CPU; compare latency cautiously; no app killed.'
@@ -1479,6 +1540,7 @@ ui_profile_replay(){
   # The sampler is bounded by its own 12-second duration. Keep raw data local.
   /usr/bin/sample "$PID" 12 5 -file "$DIR/ui-replay-sample.txt" > "$DIR/ui-replay-sample-status.txt" 2>&1 &
   local sampler=$!
+  ACTIVE_PROFILE_PID="$sampler"
   if retry_ui_focus ui_benchmark uiValid uiReason 85; then
     cp "$DIR/response.json" "$DIR/ui-replay-benchmark.json"
     log "UI_PROFILE_REPLAY valid=$(json uiValid) reason=$(json uiReason) (not used for PASS)"
@@ -1487,6 +1549,7 @@ ui_profile_replay(){
     log 'UI_PROFILE_REPLAY setup or IPC failed (not used for PASS)'
   fi
   wait "$sampler" 2>/dev/null || true
+  ACTIVE_PROFILE_PID=""
   check_superseded
   if [ -s "$DIR/ui-replay-sample.txt" ]; then
     # Restrict the uploaded excerpt to main-thread call graph; raw stacks stay local.
@@ -1511,7 +1574,7 @@ fi
 echo 'OMP_PROGRESS 85 Dang kiem tra ket qua'
 memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
-/usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
+watchable bounded 8 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
 ui_profile_replay
 # Audit V2.1: same-iteration results only. Keep legacy ledger intact for historical comparisons.
@@ -1582,8 +1645,8 @@ audit_phase(){
   for j in $(seq 1 "$chunks"); do
     check_superseded
     chunk="$P/top-$j.txt"
-    if ! bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,idlew,power,time,command > "$chunk" 2>&1; then
-      bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$chunk" 2>&1 || { valid=0; reason=TOP_FAILED; break; }
+    if ! watchable bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,idlew,power,time,command > "$chunk" 2>&1; then
+      watchable bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$chunk" 2>&1 || { valid=0; reason=TOP_FAILED; break; }
     fi
     awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/)print v}' "$chunk" > "$P/cpu-$j.txt"
     cat "$P/cpu-$j.txt" >> "$P/cpu.txt"
@@ -1631,22 +1694,22 @@ audit_phase(){
   check_superseded
   if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
     if [ "$status" != PASS ]; then
-      bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
+      watchable bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
       if [ -s "$P/sample.txt" ]; then
         grep -E '^Physical footprint|^Physical footprint \(peak\)' "$P/sample.txt" >> "$REPORT"
         awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{l=$0;sub(/^[[:space:]+!|:]*/,"",l);n=l+0;sub(/^[0-9]+[[:space:]]+/,"",l);sub(/ \+ [0-9].*/,"",l);if(n>m[l])m[l]=n}END{for(k in m)print m[k],k}' "$P/sample.txt" | sort -nr | grep -Ei 'OpenMediaPlayer|SwiftUI|AttributeGraph|VideoToolbox|libVLC|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' | head -35 >> "$REPORT"
       else log "SYSTEM_PROFILE unavailable phase=$name"; fi
     fi
-    bounded 12 /usr/bin/vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1 || true
+    watchable bounded 12 /usr/bin/vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1 || true
     if [ -s "$P/vmmap.txt" ]; then
       grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -12 >> "$REPORT"
     else log "SYSTEM_VMMAP unavailable phase=$name"; fi
     # nettop process aggregation only: never upload endpoints, URLs, or raw socket rows.
-    if bounded 8 /usr/bin/nettop -P -n -d -L 2 -s 1 -p "$PID" -J bytes_in,bytes_out > "$P/net.txt" 2>&1; then
+    if watchable bounded 8 /usr/bin/nettop -P -n -d -L 2 -s 1 -p "$PID" -J bytes_in,bytes_out > "$P/net.txt" 2>&1; then
       awk -F, '/bytes_in.*bytes_out/{print;next} $1~/^[[:space:]]*OpenMediaPlayer([.][0-9]+)?[[:space:]]*$/ {print}' "$P/net.txt" | head -5 >> "$REPORT"
     else log "SYSTEM_NETWORK unavailable phase=$name"; fi
     if [ "$POWER" = 1 ]; then
-      if bounded 10 sudo -n /usr/bin/powermetrics --samplers tasks,cpu_power,gpu_power -i 1000 -n 2 > "$P/power.txt" 2>&1; then
+      if watchable bounded 10 sudo -n /usr/bin/powermetrics --samplers tasks,cpu_power,gpu_power -i 1000 -n 2 > "$P/power.txt" 2>&1; then
         grep -Ei 'OpenMediaPlayer|WindowServer|coreaudiod|VTDecoder|CPU Power|GPU Power|Combined Power|GPU.*residency|wakeups' "$P/power.txt" | head -35 >> "$REPORT"
       else log "SYSTEM_POWER unavailable phase=$name"; fi
     fi
@@ -1712,7 +1775,7 @@ log '===== SYSTEM AUDIT V2.1 SUMMARY ====='
 { /usr/bin/vm_stat; /usr/bin/pmset -g batt; /usr/bin/pmset -g therm; /usr/sbin/sysctl -n vm.loadavg; } >> "$REPORT" 2>&1
 if [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
   log 'SYSTEM_DISK_IO (system aggregate, unscored)'
-  bounded 5 /usr/sbin/iostat -d -w 1 -c 2 >> "$REPORT" 2>&1 || log 'SYSTEM_DISK_IO unavailable'
+  watchable bounded 5 /usr/sbin/iostat -d -w 1 -c 2 >> "$REPORT" 2>&1 || log 'SYSTEM_DISK_IO unavailable'
 fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
 awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"

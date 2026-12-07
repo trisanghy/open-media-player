@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v8 — fixed two-line display, full disk log.
+# OMP persistent Git bootstrap v9 — interruptible HEAD backoff, fixed two-line display, full disk log.
 set -u
 umask 077
 REPO='https://github.com/trisanghy/open-media-player.git'
@@ -84,7 +84,8 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
         if($m=~/kiem tra ket qua/){$show->($p,"Đang kiểm tra kết quả");return;}
         if($m=~/kiem tra runner/){$show->($p,"Đang kiểm tra runner");return;}
         if($m=~/cai dat/){$show->($p,"Đang cài đặt");return;}
-        if($m=~/test Full UI/){$show->($p,"Đang test Full UI");return;}
+        if($m=~/test Full UI|do Full UI/){$show->($p,"Đang test Full UI");return;}
+        if($m=~/kiem tra he thong/){$show->($p,"Đang kiểm tra hệ thống và media");return;}
         if($m=~/test UI baseline/){$show->($p,"Đang test UI baseline");return;}
         if($m=~/dung phat/){$show->($p,"Đang dừng phát và ẩn OMP");return;}
         if($m=~/gui/){$show->($p,"Đang gửi báo cáo");return;}
@@ -184,11 +185,18 @@ while :; do
   [ "$CONTINUOUS" = 1 ] || exit "$RC"
   case "$RC" in
     130|143) exit 130;;
-    46) FAILURES=0; echo 'HEAD moi; tai lai controller ngay.'; sleep 1; continue;;
+    46|44) FAILURES=0; echo 'HEAD moi; tai lai controller ngay.'; continue;;
     0) FAILURES=0;;
     *) record_boot_error "CONTROLLER_EXIT rc=$RC";;
   esac
   FAILURES=$((FAILURES+1)); DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
   echo "Runner ket thuc (ma $RC). Quet HEAD va tai lai sau ${DELAY}s."
-  sleep "$DELAY"
+  deadline=$((SECONDS+DELAY))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    next=$(head_sha 2>/dev/null) || next=""
+    if [ -n "$next" ] && [ "$next" != "${SHA:-}" ]; then
+      echo "HEAD moi trong backoff: $next"; break
+    fi
+    /bin/sleep 2
+  done
 done
