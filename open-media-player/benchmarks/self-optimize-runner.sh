@@ -260,7 +260,7 @@ write_handoff(){
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
-Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
+Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chờ HEAD khác tối đa 10 phút rồi dừng; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
@@ -1005,6 +1005,8 @@ if request show; then
     log 'UI IPC failed'; echo 'UI INVALID IPC' >> "$SUMMARY"
   fi
 fi
+log '===== ENVIRONMENT BEFORE FULL UI ====='
+{ /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
 log '===== FULL UI BENCHMARK ====='
 if [ "$IPC_FAILED" = 0 ] && request show; then
   sleep 2
@@ -1023,6 +1025,10 @@ if [ "$IPC_FAILED" = 0 ] && request show; then
 else
   log 'FULL_UI SKIP: app IPC unavailable'; echo 'FULL_UI SKIP' >> "$SUMMARY"
 fi
+# Collect competing process load outside the timed measurement windows.
+log '===== ENVIRONMENT AFTER FULL UI ====='
+/usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
+{ grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
 # Always measure UI anew for each SHA; optional media regression is separate.
 if [ "${OMP_CPU_REGRESSION:-0}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
 for mode in music video iptv; do
