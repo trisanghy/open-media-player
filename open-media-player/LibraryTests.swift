@@ -73,6 +73,14 @@ import Foundation
     precondition(LibraryTools.matchRank("Những bức tranh màu","nhung bc")==nil)
     precondition(!LibraryTools.matches("Những bức tranh màu","zzzz"))
     precondition(LibraryTools.matchRank("Đường về nhà","duon ve nha")==1)
+    // Prepared searches are reused across every candidate in the UI.
+    let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
+    for (query,rank) in preparedCases{
+        let prepared=LibraryTools.prepareSearch(query)
+        precondition(LibraryTools.matchRank("Những bức tranh màu",prepared)==rank)
+        precondition(LibraryTools.matches("Những bức tranh màu",prepared)==(rank != nil))
+        precondition(LibraryTools.matchRank("Những bức tranh màu",query)==rank)
+    }
     precondition(LibraryTools.resumable(15,60) && !LibraryTools.resumable(58,60))
     let music=MediaEntry(url:root.appendingPathComponent("b.mp3"))
     let music2=MediaEntry(url:root.appendingPathComponent("another.mp3"))

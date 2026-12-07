@@ -473,20 +473,40 @@ enum LibraryTools {
         }
         return true
     }
+    // Prepare the invariant query once for a whole list, not once per row.
+    // Keep the same normalization, literal/initial precedence and typo rules.
+    struct PreparedSearch {
+        fileprivate let needle:String
+        fileprivate let parts:[String]
+        fileprivate let abbreviation:String
+        fileprivate let abbreviationLength:Int
+        fileprivate let checksInitials:Bool
+    }
+    static func prepareSearch(_ query:String)->PreparedSearch{
+        let needle=normalized(query).trimmingCharacters(in:.whitespacesAndNewlines)
+        let parts=needle.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
+        let abbreviation=parts.joined()
+        return PreparedSearch(needle:needle,parts:parts,abbreviation:abbreviation,abbreviationLength:abbreviation.count,checksInitials:parts.count==1 || parts.allSatisfy{$0.count==1})
+    }
     // 0 = literal/initial match, 1 = one likely typo, nil = unrelated.
     static func matchRank(_ text:String,_ query:String)->Int? {
-        let haystack=normalized(text), needle=normalized(query).trimmingCharacters(in:.whitespacesAndNewlines)
-        if needle.isEmpty || haystack.contains(needle){return 0}
+        matchRank(text,prepareSearch(query))
+    }
+    static func matchRank(_ text:String,_ query:PreparedSearch)->Int? {
+        if query.needle.isEmpty{return 0}
+        let haystack=normalized(text)
+        if haystack.contains(query.needle){return 0}
+        let parts=query.parts
+        guard !parts.isEmpty else{return nil}
         let words=haystack.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
-        let parts=needle.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
-        guard !parts.isEmpty,!words.isEmpty else{return nil}
-        if parts.count==1 || parts.allSatisfy({$0.count==1}){
-            let abbreviation=parts.joined()
+        guard !words.isEmpty else{return nil}
+        if query.checksInitials{
+            let abbreviation=query.abbreviation
             let initials=String(words.compactMap{ $0.first })
-            if abbreviation.count>=2 && initials.contains(abbreviation){return 0}
+            if query.abbreviationLength>=2 && initials.contains(abbreviation){return 0}
             // Short acronyms are too ambiguous for fuzzy matching.
-            if abbreviation.count>=4 && abbreviation.count<=32{
-                for length in (abbreviation.count-1)...(abbreviation.count+1) where length<=words.count{
+            if query.abbreviationLength>=4 && query.abbreviationLength<=32{
+                for length in (query.abbreviationLength-1)...(query.abbreviationLength+1) where length<=words.count{
                     for start in 0...(words.count-length){
                         let candidate=String(words[start..<(start+length)].compactMap{$0.first})
                         if oneTypo(candidate,abbreviation){return 1}
@@ -494,7 +514,7 @@ enum LibraryTools {
                 }
             }
         }
-        guard parts.count<=words.count, parts.joined().count>=4 else{return nil}
+        guard parts.count<=words.count, query.abbreviationLength>=4 else{return nil}
         for start in 0...(words.count-parts.count){
             var errors=0,valid=true
             for (offset,part) in parts.enumerated(){
@@ -508,6 +528,7 @@ enum LibraryTools {
         return nil
     }
     static func matches(_ text:String,_ query:String)->Bool { matchRank(text,query) != nil }
+    static func matches(_ text:String,_ query:PreparedSearch)->Bool { matchRank(text,query) != nil }
     static func resumable(_ seconds:Double,_ duration:Double)->Bool {
         seconds.isFinite && duration.isFinite && seconds >= 5 && duration > 15 && seconds < duration - 8
     }

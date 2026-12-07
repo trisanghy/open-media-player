@@ -1240,7 +1240,8 @@ private struct OMPPhotoMusicPicker:View{
     @OMPState private var favoritesOnly=false
     @FocusState private var searchFocused:Bool
     private var visible:[OMPPhotoMusicChoice]{
-        rows.filter{(!favoritesOnly || $0.favorite) && (kindFilter=="all" || $0.entry.kind.rawValue==kindFilter) && LibraryTools.matches($0.searchText,query)}
+        let prepared=LibraryTools.prepareSearch(query)
+        return rows.filter{(!favoritesOnly || $0.favorite) && (kindFilter=="all" || $0.entry.kind.rawValue==kindFilter) && LibraryTools.matches($0.searchText,prepared)}
     }
     private func toggle(_ id:String){
         if let index=selected.firstIndex(of:id){selected.remove(at:index)}else{selected.append(id)}
@@ -11386,10 +11387,11 @@ struct PlayerView: View {
         return selectedSaved.entries.filter{($0.kind == .music || $0.kind == .video || $0.kind == .photos) && state.isVisibleInLibrary($0)}
     }
     private var filteredManagementRows:[MediaEntry]{
-        managementBase.filter{item in
+        let prepared=LibraryTools.prepareSearch(query)
+        return managementBase.filter{item in
             (!isIPTVManager || channelGroup.isEmpty || OMPChannelFolders.key(item)==channelGroup) &&
             (!isIPTVManager || !channelFavorites || state.favorites.contains(item.id)) &&
-            (query.isEmpty || LibraryTools.matches(state.mediaDisplay(item)+" "+(item.group ?? "")+" "+item.url.absoluteString,query))
+            (query.isEmpty || LibraryTools.matches(state.mediaDisplay(item)+" "+(item.group ?? "")+" "+item.url.absoluteString,prepared))
         }
     }
     private var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry]){
@@ -12211,6 +12213,7 @@ struct PlayerView: View {
             basePrepared=true
         }
         let filter=mediaFilter,search=query
+        let preparedSearch=LibraryTools.prepareSearch(search)
         let folderPrefix=folderFilter.isEmpty ? nil:(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/")
         var seen=Set<String>(), ranks=[String:Int](), names=[String:String]()
         let filtered=entries.filter{item in
@@ -12222,7 +12225,7 @@ struct PlayerView: View {
             }
             if search.isEmpty{return true}
             let name=state.mediaDisplay(item)
-            guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,search) else{return false}
+            guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,preparedSearch) else{return false}
             ranks[item.id]=rank;names[item.id]=name;return true
         }
         let recommendation=mediaSort=="Recommended for you" ? state.recommendationScores(filtered):[:]
@@ -13859,7 +13862,8 @@ struct PlayerView: View {
         }.id(item.id)
     }
     private var collectionRows:[OMPSavedPlaylist]{
-        let rows=state.savedPlaylists.filter{query.isEmpty || LibraryTools.matches($0.name,query) || $0.entries.contains{LibraryTools.matches(state.mediaDisplay($0),query)}}
+        let prepared=LibraryTools.prepareSearch(query)
+        let rows=state.savedPlaylists.filter{query.isEmpty || LibraryTools.matches($0.name,prepared) || $0.entries.contains{LibraryTools.matches(state.mediaDisplay($0),prepared)}}
         return collectionSort=="name" ? rows.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}:rows
     }
     private var collectionManager:some View{

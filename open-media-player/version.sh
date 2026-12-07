@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 base=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 ref="${1:-HEAD}"
 # Explicit release series, read from the selected source revision (historical previews keep 0.9.x).
-release_version=0.10.2.49
+release_version=0.10.2.50
 selected_version="$({ git show "$ref:open-media-player/version.sh" 2>/dev/null || true; } | sed -nE 's/^release_version=([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p' | head -n 1)"
 if [[ -n "$selected_version" ]]; then printf '%s\n' "$selected_version"; exit 0; fi
 # Older desktop launchers used --depth 1. Fetch commit/tree history only;
