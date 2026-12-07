@@ -2770,12 +2770,9 @@ final class PlayerState: ObservableObject {
             guard let self,self.current?.id==item.id,self.photo != nil,self.photoKeyboardTarget==nil || self.photoKeyboardTarget?.id==item.id else{return}
             self.photoHistoryTimer=nil
             self.lastRecordedPhotoID=item.id
-            self.history.removeAll{$0.id==item.id};self.history.insert(item,at:0)
+            self.recordRecentItem(item)
             guard !OMPLaunchFlags.ci,item.url.isFileURL else{return}
             self.noteHabit(item)
-            self.savedHistory.removeAll{$0.id==item.id};self.savedHistory.insert(item,at:0)
-            self.savedHistory=Array(self.savedHistory.prefix(200))
-            if let data=try? JSONEncoder().encode(self.savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
             if let data=try? JSONEncoder().encode(item){OMPPlaybackSessionStore.save(data,position:0)}
         }
         photoHistoryTimer=timer;RunLoop.main.add(timer,forMode:.common)
@@ -2979,8 +2976,16 @@ final class PlayerState: ObservableObject {
     }
     func stopSlideshow(){
         slideshowTimer?.invalidate();slideshowTimer=nil
-        slideshowRunning=false;slideshowRows=[];slideshowCount=0;slideshowIndex=0
-        slideshowCompanion=nil;slideshowFrameSpan=1;slideshowFrameStarts=[];slideshowPortraitCache=[:]
+        // Media selection can call this more than once even when no
+        // slideshow is active. Avoid publishing unchanged presentation values.
+        if slideshowRunning{slideshowRunning=false}
+        if !slideshowRows.isEmpty{slideshowRows=[]}
+        if slideshowCount != 0{slideshowCount=0}
+        if slideshowIndex != 0{slideshowIndex=0}
+        if slideshowCompanion != nil{slideshowCompanion=nil}
+        if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+        if !slideshowFrameStarts.isEmpty{slideshowFrameStarts=[]}
+        if !slideshowPortraitCache.isEmpty{slideshowPortraitCache=[:]}
     }
     private func stepSlideshow(_ delta:Int){
         guard slideshowRunning,!slideshowRows.isEmpty,current?.kind == .photos else{stopSlideshow();return}
@@ -3010,8 +3015,10 @@ final class PlayerState: ObservableObject {
     private var lyricOffsets = UserDefaults.standard.dictionary(forKey:"media.lyricOffsets.v1") as? [String:Double] ?? [:]
     private var subtitleOffsets = UserDefaults.standard.dictionary(forKey:"media.subtitleOffsets.v1") as? [String:Double] ?? [:]
     private func restoreTiming(_ item:MediaEntry){
-        lyricOffset = item.kind == .music ? (lyricOffsets[item.id] ?? 0) : 0
-        subtitleOffset = item.kind == .video ? (subtitleOffsets[item.id] ?? 0) : 0
+        let lyric=item.kind == .music ? (lyricOffsets[item.id] ?? 0):0
+        let subtitle=item.kind == .video ? (subtitleOffsets[item.id] ?? 0):0
+        if lyricOffset != lyric{lyricOffset=lyric}
+        if subtitleOffset != subtitle{subtitleOffset=subtitle}
     }
     func adjustLyricTiming(_ delta:Double,reset:Bool=false){
         guard let item=current,item.kind == .music else{return}
@@ -4571,17 +4578,34 @@ final class PlayerState: ObservableObject {
         }
         let warm=item.kind == .music ? warmMusicInfo[item.id]:nil
         let selection=item.kind == .music ? (selectedLyrics[item.id] ?? (warm==nil ? automaticLyrics[item.id]:nil)):nil
-        loadingSongInfo=item.kind == .music
-        // Publish the incoming presentation in the same main-runloop turn as current.
-        // Do not clear cached lyrics and then publish them again after the asset scan.
-        cover=(item.kind == .music ? (warm?.cover ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id)
-        musicArtworkPending=item.kind == .music && item.url.isFileURL && cover==nil
-        lyrics=warm?.timed ?? [];plainLyrics=warm?.plain ?? ""
-        if let selection{applySelectedLyrics(selection)}
-        else if !lyrics.isEmpty || !plainLyrics.isEmpty{loadingSongInfo=false}
-        restoreTiming(item);subtitleChoices=[];localSubtitles=[];selectedSubtitle="";metadataStatus=""
-        artist=savedSong(item.id).flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
-        trackTitle=item.kind == .streams ? mediaDisplay(item):(savedSong(item.id)?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
+        // Resolve the final incoming presentation once. Avoid publishing
+        // intermediate warm lyrics, loading flags or identical empty fields.
+        let nextCover=(item.kind == .music ? (warm?.cover ?? OMPSongArt.load(item.id) ?? OMPSongArt.loadFallback(item.id)):nil) ?? OMPMediaThumbnail.cached(item.id)
+        let nextTimed:[TimedLyric]
+        let nextPlain:String
+        if let selection{
+            nextTimed=selection.timed ? EnrichmentTools.lrc(selection.result.synced):[]
+            nextPlain=selection.result.displayText
+        }else{
+            nextTimed=warm?.timed ?? [];nextPlain=warm?.plain ?? ""
+        }
+        let nextLoading=item.kind == .music && selection==nil && nextTimed.isEmpty && nextPlain.isEmpty
+        let nextPending=item.kind == .music && item.url.isFileURL && nextCover==nil
+        if cover !== nextCover{cover=nextCover}
+        if lyrics != nextTimed{lyrics=nextTimed}
+        if plainLyrics != nextPlain{plainLyrics=nextPlain}
+        if loadingSongInfo != nextLoading{loadingSongInfo=nextLoading}
+        if musicArtworkPending != nextPending{musicArtworkPending=nextPending}
+        restoreTiming(item)
+        if !subtitleChoices.isEmpty{subtitleChoices=[]}
+        if !localSubtitles.isEmpty{localSubtitles=[]}
+        if !selectedSubtitle.isEmpty{selectedSubtitle=""}
+        if !metadataStatus.isEmpty{metadataStatus=""}
+        let saved=savedSong(item.id)
+        let nextArtist=saved.flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
+        let nextTitle=item.kind == .streams ? mediaDisplay(item):(saved?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
+        if artist != nextArtist{artist=nextArtist}
+        if trackTitle != nextTitle{trackTitle=nextTitle}
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
         videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
@@ -4630,15 +4654,22 @@ final class PlayerState: ObservableObject {
         if item.kind != .photos{
             if !OMPLaunchFlags.ci,let data=try? JSONEncoder().encode(item),item.url.isFileURL{OMPPlaybackSessionStore.save(data,position:pendingResume ?? 0)}
             noteHabit(item)
-            history.removeAll { $0.id == item.id }; history.insert(item, at: 0)
-            if !OMPLaunchFlags.ci,item.url.isFileURL {
-                savedHistory.removeAll{$0.id==item.id};savedHistory.insert(item,at:0)
-                savedHistory=Array(savedHistory.prefix(200))
-                if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
-            }
+            // Compute the final history before assigning @Published arrays.
+            // Preserve ordering, deduplication and the persistent 200-item cap.
+            recordRecentItem(item)
         }
         if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
         if item.kind == .music{scheduleMusicNeighborWarmup()}
+    }
+    private func recordRecentItem(_ item:MediaEntry){
+        let next=[item]+history.filter{$0.id != item.id}
+        if history != next{history=next}
+        guard !OMPLaunchFlags.ci,item.url.isFileURL else{return}
+        let saved=Array(([item]+savedHistory.filter{$0.id != item.id}).prefix(200))
+        if savedHistory != saved{
+            savedHistory=saved
+            if let data=try? JSONEncoder().encode(saved){UserDefaults.standard.set(data,forKey:"media.history")}
+        }
     }
     private func makeMedia(_ item: MediaEntry) -> VLCMedia {
         if item.kind == .music,preparedMusicURLs[item.id]==item.url,let prepared=preparedMusicMedia.removeValue(forKey:item.id){
@@ -11589,7 +11620,9 @@ struct PlayerView: View {
             }
             context=OMPPlaylistTools.searchPlayback(sorted,starting:first)
         }
-        state.enqueue(chosen)
+        // select() already enqueues the first item. Preserve multi-selection
+        // order, but skip the duplicate queue scan for the common single open.
+        if chosen.count>1{state.enqueue(chosen)}
         state.select(first,context:context)
         query="";clearMediaSelection()
         expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
