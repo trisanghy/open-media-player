@@ -7087,6 +7087,7 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         private static var offsets=UserDefaults.standard.dictionary(forKey:storage) ?? [:]
         private static let persistence=DispatchQueue(label:"org.openprojects.mediaplayer.libraryScrollOffsets",qos:.utility)
         private weak var scroll:NSScrollView?
+        private weak var observedClip:NSClipView?
         private var observers:[NSObjectProtocol]=[]
         private var key=""
         private var ready=false
@@ -7095,16 +7096,21 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         private var lastOffset:Double?
         private var generation=0
         private var connectQueued=false
+        private var restorationArmed=false
+        private var clampGeneration:Int?
         private var saveWork:DispatchWorkItem?
         private var lastScrollChange:TimeInterval=0
         private var dirty=false
         func update(key:String,ready:Bool){
             if self.key != key{
-                detach();self.key=key
+                flushOffset()
+                generation+=1;restorationArmed=false;clampGeneration=nil
+                self.key=key
                 pending=(Self.offsets[key] as? NSNumber)?.doubleValue
                 restored=false;lastOffset=nil
             }
             self.ready=ready
+            if key.isEmpty{detach();return}
             if !restored || scroll==nil{connectSoon()}
         }
         override func viewDidMoveToWindow(){
@@ -7135,28 +7141,36 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             flushOffset()
             generation+=1
             observers.forEach{NotificationCenter.default.removeObserver($0)}
-            observers.removeAll();scroll=nil
+            observers.removeAll();scroll=nil;observedClip=nil
+            restorationArmed=false;clampGeneration=nil
         }
         private func connect(){
             guard window != nil,ready,!key.isEmpty,let view=enclosingScrollView else{return}
-            if scroll !== view{
-                detach();scroll=view
-                let clip=view.contentView
+            let clip=view.contentView
+            // The same scroll view is reused across library tabs. Keep its
+            // observers rather than tearing down and reallocating them.
+            if scroll !== view || observedClip !== clip{
+                detach();scroll=view;observedClip=clip
                 clip.postsBoundsChangedNotifications=true
                 observers.append(NotificationCenter.default.addObserver(forName:NSView.boundsDidChangeNotification,object:clip,queue:.main){[weak self] _ in self?.boundsChanged()})
                 observers.append(NotificationCenter.default.addObserver(forName:NSScrollView.willStartLiveScrollNotification,object:view,queue:.main){[weak self] _ in
-                    self?.pending=nil;self?.restored=true
+                    guard let self,self.restorationArmed,self.ready else{return}
+                    self.pending=nil;self.restored=true
                 })
+            }
+            restorationArmed=true
+            if !restored,clampGeneration != generation{
                 let token=generation
+                clampGeneration=token
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.35){[weak self] in
-                    guard let self=self,self.generation==token else{return}
+                    guard let self,self.generation==token else{return}
                     self.restore(allowClamp:true)
                 }
             }
             restore(allowClamp:false)
         }
         private func restore(allowClamp:Bool){
-            guard !restored,ready,let view=scroll,let doc=view.documentView else{return}
+            guard restorationArmed,!restored,ready,let view=scroll,let doc=view.documentView else{return}
             let clip=view.contentView
             guard clip.bounds.height>0,doc.frame.height>0 else{return}
             // A reused native scroller can retain the preceding tab's offset.
@@ -7175,7 +7189,7 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             }
         }
         private func boundsChanged(){
-            guard ready,window != nil,let view=scroll else{return}
+            guard restorationArmed,ready,window != nil,let view=scroll else{return}
             if !restored{restore(allowClamp:false);return}
             let offset=Double(view.contentView.bounds.origin.y)
             guard offset.isFinite,abs(offset-(lastOffset ?? offset))>=0.5 || lastOffset==nil else{return}
