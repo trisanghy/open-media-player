@@ -335,7 +335,7 @@ write_handoff(){
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
-Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
+Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Kiểm tra FINISH_HIDDEN_ACK sau khi phát nhạc; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
@@ -774,9 +774,16 @@ JS
 finish(){
   [ "$FINISHED" -eq 0 ] || return; FINISHED=1
   if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then
-    request finish >/dev/null 2>&1 || true
-    if [ "$INTERRUPTED" -eq 0 ] && [ "$IPC_FAILED" -eq 0 ]; then
-      request hide >/dev/null 2>&1 || true
+    # finish terminates the IPC service. Hide and finish atomically;
+    # never issue a second IPC request after the terminal acknowledgement.
+    if [ "$INTERRUPTED" -eq 0 ]; then
+      if request finish_hidden; then
+        if [ "$(json result)" = ok ] && [ "$(json hidden)" = true ]; then
+          log 'FINISH_HIDDEN_ACK: IPC closed, OMP hidden without stopping playback'
+        else log 'FINISH_HIDDEN_NOT_VERIFIED'; touch "$DIR/finished"; fi
+      else log 'FINISH_HIDDEN_FAILED: external focus recovery will still run'; fi
+    else
+      request finish >/dev/null 2>&1 || true
     fi
   fi
   if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
