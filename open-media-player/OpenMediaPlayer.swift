@@ -17855,7 +17855,7 @@ struct PlayerView: View {
             subtitleSheet.ompDismissibleSheet($showSubtitles)
         }
         .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) }))
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
     }
     var body: some View {
         AnyView(playerPrimaryPresentation
@@ -17877,7 +17877,7 @@ struct PlayerView: View {
             AnyView(metadataSheet
                 .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme))
-        })
+        }))
     }
 }
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
