@@ -2548,10 +2548,18 @@ final class PlayerState: ObservableObject {
     private func saveProgress(periodic:Bool,sampledTime:Double?) {
         saveSession(periodic:periodic,sampledTime:sampledTime)
         guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
-        if LibraryTools.resumable(elapsed,duration) { resumePositions[item.id]=elapsed }
-        else if elapsed >= duration - 8 {resumePositions.removeValue(forKey:item.id)}
-        if resumePositions.count > 500 {resumePositions=resumePositions.filter{key,_ in savedHistory.contains{$0.id==key}}}
-        UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+        var changed=false
+        if LibraryTools.resumable(elapsed,duration){
+            if resumePositions[item.id] != elapsed{resumePositions[item.id]=elapsed;changed=true}
+        }else if elapsed >= duration - 8{
+            changed=resumePositions.removeValue(forKey:item.id) != nil
+        }
+        if resumePositions.count > 500{
+            let retained=Set(savedHistory.map(\.id))
+            let filtered=resumePositions.filter{retained.contains($0.key)}
+            if filtered.count != resumePositions.count{resumePositions=filtered;changed=true}
+        }
+        if changed{UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")}
     }
 
     @Published var hiddenFolders=Set(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []) {didSet{libraryRevision &+= 1}}
@@ -4769,17 +4777,35 @@ final class PlayerState: ObservableObject {
             if self.artist != performer{self.artist=performer}
             if self.trackTitle != title{self.trackTitle=title}
             if self.cover==nil {
-                let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first
-                let folder=item.url.deletingLastPathComponent()
-                // A shared folder may contain unrelated songs; only same-name sidecars are safe for music.
-                let candidates=item.kind == .music ? [side].compactMap{$0}:[side,folder.appendingPathComponent("cover.jpg"),folder.appendingPathComponent("folder.jpg"),folder.appendingPathComponent("poster.jpg")].compactMap{$0}
-                for candidate in candidates {
-                    if let image=NSImage(contentsOf:candidate){if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image};break}
+                let url=item.url,isMusic=item.kind == .music
+                // Directory enumeration and file reads may block on slow
+                // volumes. Keep NSImage creation/publication on the main actor,
+                // and never apply results to a track selected in the meantime.
+                let candidates=await Task.detached(priority:.userInitiated){
+                    let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first
+                    let folder=url.deletingLastPathComponent()
+                    return isMusic ? [side].compactMap{$0}:[side,folder.appendingPathComponent("cover.jpg"),folder.appendingPathComponent("folder.jpg"),folder.appendingPathComponent("poster.jpg")].compactMap{$0}
+                }.value
+                guard !Task.isCancelled,self.current?.id==id else{return}
+                for candidate in candidates{
+                    guard self.cover==nil else{break}
+                    let bytes=await Task.detached(priority:.userInitiated){try? Data(contentsOf:candidate)}.value
+                    guard !Task.isCancelled,self.current?.id==id else{return}
+                    guard self.cover==nil else{break}
+                    if let bytes,let image=NSImage(data:bytes){
+                        if isMusic{self.rememberArtwork(image,item)}else{self.cover=image}
+                        break
+                    }
                 }
             }
             if item.kind == .video {
-                self.localSubtitles=EnrichmentTools.sidecars(item.url,extensions:["srt","ass","ssa","vtt","sub"])
-                if !self.localSubtitles.isEmpty { self.metadataStatus="Local subtitles found" }
+                let url=item.url
+                let sidecars=await Task.detached(priority:.userInitiated){
+                    EnrichmentTools.sidecars(url,extensions:["srt","ass","ssa","vtt","sub"])
+                }.value
+                guard !Task.isCancelled,self.current?.id==id else{return}
+                if self.localSubtitles != sidecars{self.localSubtitles=sidecars}
+                if !sidecars.isEmpty && self.metadataStatus != "Local subtitles found"{self.metadataStatus="Local subtitles found"}
                 if self.onlineMetadata, !self.tmdbKey.isEmpty,self.cover==nil {
                     let (movie,year)=EnrichmentTools.titleYear(item.url)
                     var params=[("query",movie),("include_adult","false"),("language","en-US")]
@@ -4797,9 +4823,20 @@ final class PlayerState: ObservableObject {
                 return
             }
             if let selection=self.selectedLyrics[id]{self.applySelectedLyrics(selection)}
-            else if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let text=try? String(contentsOf:local,encoding:.utf8) {
-                self.lyrics=EnrichmentTools.lrc(text)
-            }else if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
+            else if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty{
+                let url=item.url
+                let localLyrics=await Task.detached(priority:.userInitiated){()->String? in
+                    guard let local=EnrichmentTools.sidecars(url,extensions:["lrc"]).first else{return nil}
+                    return try? String(contentsOf:local,encoding:.utf8)
+                }.value
+                guard !Task.isCancelled,self.current?.id==id else{return}
+                // A manual selection made during disk I/O takes precedence.
+                if let selection=self.selectedLyrics[id]{self.applySelectedLyrics(selection)}
+                else if self.lyrics.isEmpty,self.plainLyrics.isEmpty{
+                    if let localLyrics{self.lyrics=EnrichmentTools.lrc(localLyrics)}
+                    else if let cached=self.automaticLyrics[id]{self.applySelectedLyrics(cached)}
+                }
+            }
             if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,item.url.pathExtension.lowercased()=="mp3"{
                 let embedded=await Task.detached(priority:.utility){OMPMusicFileTags.readLyrics(item.url)}.value
                 guard !Task.isCancelled,self.current?.id==id else{return}
