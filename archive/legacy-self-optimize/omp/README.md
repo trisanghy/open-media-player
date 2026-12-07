@@ -1,0 +1,1 @@
+Archived pre-unification implementations. Active entry: open-media-player/benchmarks/OMP_SelfOptimize_Auto.command. Old paths are compatibility bridges only. Run bash OMP_SelfOptimize_Auto.command --verify-unified to validate embedded scripts without running a benchmark.
