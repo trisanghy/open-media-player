@@ -14388,6 +14388,58 @@ struct PlayerView: View {
         .allowsHitTesting(!showEditMetadata)
         .overlay { songEditorOverlay })
     }
+    // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
+    @MainActor private func benchmarkUI() async -> [String:Any]{
+        guard let window=playerHostWindow,window.isVisible,!window.isMiniaturized,
+              window.occlusionState.contains(.visible),NSApp.isActive,
+              !showMetadata,!showFolders,!showStreamSources,!showURL,!showSubtitles else{
+            return ["uiValid":false,"uiReason":"window_or_sheet_not_ready"]
+        }
+        let original=section,filter=mediaFilter,folder=folderFilter,expanded=expandedPlayer
+        defer{
+            showMetadata=false
+            changeSection(original)
+            mediaFilter=filter;folderFilter=folder;expandedPlayer=expanded
+        }
+        let steps=["home","music","video","photos","streams","favorites","recent",
+                   "home","music","video","photos","streams","favorites","recent",
+                   "settings_open","settings_close"]
+        var samples:[Double]=[],handlers:[Double]=[],rows:[[String:Any]]=[]
+        func p95(_ values:[Double])->Double{
+            let sorted=values.sorted()
+            guard !sorted.isEmpty else{return 0}
+            return sorted[min(sorted.count-1,Int(ceil(Double(sorted.count)*0.95))-1)]
+        }
+        for step in steps{
+            guard !Task.isCancelled,NSApp.isActive,window.occlusionState.contains(.visible) else{
+                return ["uiValid":false,"uiReason":"focus_lost_or_cancelled","uiSteps":rows]
+            }
+            let started=ProcessInfo.processInfo.systemUptime
+            if step=="settings_open"{showMetadata=true}
+            else if step=="settings_close"{showMetadata=false}
+            else{changeSection(step)}
+            let handler=(ProcessInfo.processInfo.systemUptime-started)*1000
+            handlers.append(handler)
+            var gaps:[Double]=[]
+            var last=started
+            while ProcessInfo.processInfo.systemUptime<started+0.48 && !Task.isCancelled{
+                try? await Task.sleep(nanoseconds:8_333_333)
+                let now=ProcessInfo.processInfo.systemUptime
+                gaps.append((now-last)*1000);last=now
+            }
+            samples.append(contentsOf:gaps)
+            let matched=step=="settings_open" ? showMetadata : (step=="settings_close" ? !showMetadata : section==step)
+            rows.append(["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
+                         "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched])
+        }
+        let valid = !Task.isCancelled && NSApp.isActive && window.occlusionState.contains(.visible) &&
+            samples.count>=200 && rows.allSatisfy{($0["stateMatched"] as? Bool)==true}
+        return ["uiValid":valid,"uiSamples":samples.count,"uiActionCount":rows.count,
+                "uiHandlerP95Ms":p95(handlers),"uiHandlerMaxMs":handlers.max() ?? 0,
+                "uiMainGapP95Ms":p95(samples),"uiMainGapMaxMs":samples.max() ?? 0,
+                "uiGapOver33MsPct":Double(samples.filter{$0>33.333}.count)*100/Double(max(1,samples.count)),
+                "uiSteps":rows,"uiMetric":"main_actor_wake_interval_not_rendered_fps"]
+    }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
         OMPSpectrumBenchmarkCounters.start()
@@ -14405,6 +14457,7 @@ struct PlayerView: View {
                 try? FileManager.default.removeItem(at:request)
                 let command=raw.trimmingCharacters(in:.whitespacesAndNewlines)
                 var result="ok"
+                var uiReport:[String:Any]=[:]
                 switch command{
                 case "music","video","video_native","iptv":
                     state.benchmarkPreferNativeVideo=command=="video_native"
@@ -14443,6 +14496,7 @@ struct PlayerView: View {
                     }else if state.player.isPlaying{state.toggle()}
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
                 case "status":break
+                case "ui_benchmark":uiReport=await benchmarkUI()
                 case "stop":state.stop()
                 case "finish":
                     state.benchmarkPreferNativeVideo=false
@@ -14453,7 +14507,7 @@ struct PlayerView: View {
                 let video=state.current?.kind == .video || state.current?.kind == .streams
                 let w=playerHostWindow
                 let size=video ? state.player.videoSize:.zero
-                let payload:[String:Any]=[
+                var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
@@ -14484,6 +14538,7 @@ struct PlayerView: View {
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
+                payload.merge(uiReport){_,new in new}
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
                     try? bytes.write(to:response,options:.atomic)
                 }
