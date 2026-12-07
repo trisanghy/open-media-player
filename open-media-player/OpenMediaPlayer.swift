@@ -1995,17 +1995,32 @@ final class PlayerState: ObservableObject {
     var casting:Bool{!castName.isEmpty}
     private var castScanTimer:Timer?
     private var castScanStarted=Date()
+    private(set) var castDiscoveryPollCount:UInt64=0
+    private var castDiscoveryStarted=false
+    private let legacyCastDiscoveryLifetime=UserDefaults.standard.bool(forKey:"media.cast.legacyDiscoveryLifetime")
     private var castPhotoURL:URL?
     private var castResume:Double?
     func scanCastDevices(){
         guard castScanTimer==nil else{return}
         guard castDiscovery.start() else{castStatus="Cast discovery unavailable";return}
+        castDiscoveryStarted=true
         castScanning=true;castScanStarted=Date()
         if !casting{castStatus="Searching for Cast devices"}
         let timer=Timer(timeInterval:1,repeats:true){[weak self] _ in self?.refreshCastDevices()}
         castScanTimer=timer;RunLoop.main.add(timer,forMode:.common);refreshCastDevices()
     }
+    // Discovery belongs to the chooser, not to ordinary local playback.
+    // Never stop a discoverer supporting an active or connecting renderer.
+    func suspendUnusedCastDiscovery(){
+        guard !legacyCastDiscoveryLifetime,!casting,!castConnecting,castDiscoveryStarted else{return}
+        castScanTimer?.invalidate();castScanTimer=nil
+        castDiscovery.stop();castDiscoveryStarted=false
+        if castScanning{castScanning=false}
+        if !castDevices.isEmpty{castDevices=[]}
+        if castStatus=="Searching for Cast devices" || castStatus=="Choose a Cast device"{castStatus=""}
+    }
     private func refreshCastDevices(){
+        castDiscoveryPollCount &+= 1
         let devices=castDiscovery.devices().compactMap{row -> CastDevice? in
             guard let id=row["id"],let name=row["name"] else{return nil}
             return CastDevice(id:id,name:name,flags:Int(row["flags"] ?? "0") ?? 0)
@@ -14137,6 +14152,12 @@ struct PlayerView: View {
         let mediaEvents = AnyView(searchEvents
         .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.invalidateViews()}}
         .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
+        .onChange(of:showCastPicker){shown in
+            if !shown{state.suspendUnusedCastDiscovery()}
+        }
+        .onChange(of:state.casting){active in
+            if !active && !showCastPicker{state.suspendUnusedCastDiscovery()}
+        }
         .onChange(of:horizontalMediaSwipe){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
         .onChange(of:trackpadGestures){enabled in if !enabled{completePendingMusicSwipe();cancelMediaSwipe()}}
          .onChange(of:state.current?.id){id in updatePhotoFilmstrip();arrowPlayback.mediaChanged(to:id,keyboardPhoto:id != nil && state.photoKeyboardPresentedID==id);if (swipeSession.active && !swipeSession.settling) || (swipeSession.pendingMusic != nil && state.current?.id != swipeSession.pendingOrigin){cancelMediaSwipe()};resetMediaViewport();if !isVideo && pipActive{pipController.close()};preserveFullscreenForCurrentMedia();if id != nil && !browsing{expandedPlayer=true}}
@@ -14451,6 +14472,8 @@ struct PlayerView: View {
                     "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
                     "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
                     "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
+                    "castDiscoveryPollCount":state.castDiscoveryPollCount,
+                    "castDiscoveryScanning":state.castScanning,
                     "spectrumRequestedHz":spectrumRefreshRate,
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
