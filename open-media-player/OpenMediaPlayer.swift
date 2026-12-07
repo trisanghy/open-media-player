@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import AppKit
 import CoreFoundation
+import CoreImage
 import VLCKit
 import UniformTypeIdentifiers
 import AVFoundation
@@ -9846,56 +9847,120 @@ setInterval(poll,140);requestAnimationFrame(frame);
 """#
 }
 
+// Prepare a tiny, cover-keyed blurred texture once instead of applying a
+// large SwiftUI blur to the whole window on every presentation or resize.
+private enum OMPCoverBackdropTexture{
+    private static func makeCache()->NSCache<NSImage,NSImage>{
+        let cache=NSCache<NSImage,NSImage>()
+        cache.countLimit=12;cache.totalCostLimit=1024*1024
+        return cache
+    }
+    private static let darkCache=makeCache()
+    private static let lightCache=makeCache()
+    private static let context=CIContext(options:[.useSoftwareRenderer:true,.cacheIntermediates:false])
+    static func cached(_ cover:NSImage?,light:Bool)->NSImage?{
+        guard let cover else{return nil}
+        return (light ? lightCache:darkCache).object(forKey:cover)
+    }
+    private static func render(_ source:CGImage,light:Bool)->CGImage?{
+        let scale=128.0/Double(max(source.width,source.height))
+        let width=max(1,Int((Double(source.width)*scale).rounded()))
+        let height=max(1,Int((Double(source.height)*scale).rounded()))
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let bitmap=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,
+                  bytesPerRow:width*4,space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil}
+        let bounds=CGRect(x:0,y:0,width:CGFloat(width),height:CGFloat(height))
+        bitmap.setFillColor(gray:light ? 0.94:0.075,alpha:1)
+        bitmap.fill(bounds)
+        bitmap.interpolationQuality = .medium
+        bitmap.draw(source,in:bounds)
+        guard let small=bitmap.makeImage() else{return nil}
+        let input=CIImage(cgImage:small)
+        let filtered=input.clampedToExtent().applyingFilter("CIGaussianBlur",
+            parameters:[kCIInputRadiusKey:light ? 6.0:9.0]).cropped(to:input.extent)
+        return context.createCGImage(filtered,from:input.extent)
+    }
+    @MainActor static func prepare(_ cover:NSImage,light:Bool) async ->NSImage?{
+        if let hit=cached(cover,light:light){return hit}
+        guard let source=cover.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
+        let rendered=await Task.detached(priority:.utility){render(source,light:light)}.value
+        guard let rendered else{return nil}
+        let image=NSImage(cgImage:rendered,size:NSSize(width:CGFloat(rendered.width),height:CGFloat(rendered.height)))
+        (light ? lightCache:darkCache).setObject(image,forKey:cover,cost:rendered.width*rendered.height*4)
+        return image
+    }
+}
 private struct OMPCoverBackdrop:View,Equatable{
     let cover:NSImage?
     let songID:String?
     let reduceMotion:Bool
     var light=false
+    var visible=true
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.cover === rhs.cover && lhs.songID==rhs.songID &&
-            lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light
+            lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible
     }
     @OMPState private var retained:NSImage?
     @OMPState private var incoming:NSImage?
     @OMPState private var incomingOpacity:Double=0
+    private var preparationKey:String{
+        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(light)+"|"+String(visible)+"|"+String(reduceMotion)
+    }
     private func layer(_ image:NSImage,size:CGSize)->some View{
-        Image(nsImage:image).resizable().scaledToFill()
+        Image(nsImage:image).resizable().interpolation(.high).scaledToFill()
             .frame(width:size.width,height:size.height)
-            .clipped().scaleEffect(1.24).blur(radius:light ? 58:85,opaque:true)
+            .clipped().scaleEffect(1.24)
     }
     var body:some View{
-        GeometryReader{geo in
-            ZStack{
-                Color(white:light ? 0.94:0.075)
-                if let retained{layer(retained,size:geo.size)}
-                if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
-                // Keep the album's colors visible in Light Minimal. The scrim
-                // lifts dark artwork without replacing it with an almost-white surface.
-                if light{
-                    Color.white.opacity(0.58)
-                    LinearGradient(colors:[.white.opacity(0.02),.white.opacity(0.10)],startPoint:.top,endPoint:.bottom)
-                }else{
-                    Color.black.opacity(0.48)
-                    LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+        Group{
+            if visible{
+                GeometryReader{geo in
+                    ZStack{
+                        Color(white:light ? 0.94:0.075)
+                        // On first presentation or remount, render the cached
+                        // texture immediately; never wait for onAppear to populate it.
+                        if let base=retained ?? OMPCoverBackdropTexture.cached(cover,light:light){
+                            layer(base,size:geo.size)
+                        }else if let cover{
+                            // Color-correct placeholder during the short preparation,
+                            // not a blank black frame or an unblurred full-size cover.
+                            LinearGradient(colors:OMPRecordTint.gradient(cover),startPoint:.topLeading,endPoint:.bottomTrailing)
+                        }
+                        if let incoming{layer(incoming,size:geo.size).opacity(incomingOpacity)}
+                        if light{
+                            Color.white.opacity(0.58)
+                            LinearGradient(colors:[.white.opacity(0.02),.white.opacity(0.10)],startPoint:.top,endPoint:.bottom)
+                        }else{
+                            Color.black.opacity(0.48)
+                            LinearGradient(colors:[.black.opacity(0.10),.black.opacity(0.32)],startPoint:.top,endPoint:.bottom)
+                        }
+                    }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 }
-            }.frame(width:geo.size.width,height:geo.size.height).clipped()
+            }else{
+                // Retain the small texture, but mount no blurred surface while browsing.
+                Color.clear
+            }
         }.allowsHitTesting(false).accessibilityHidden(true)
-        .onAppear{retained=cover}
-        .task(id:cover.map{ObjectIdentifier($0)}){
-            guard let cover else{return} // Keep the last background while artwork is loading.
-            if retained === cover && incoming==nil{return}
-            if reduceMotion || retained==nil{retained=cover;incoming=nil;incomingOpacity=0;return}
+        .task(id:preparationKey){
+            guard let cover else{return}
+            guard let prepared=await OMPCoverBackdropTexture.prepare(cover,light:light),
+                  !Task.isCancelled else{return}
+            if retained === prepared && incoming==nil{return}
             var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            if reduceMotion || !visible || retained==nil{
+                withTransaction(tx){retained=prepared;incoming=nil;incomingOpacity=0}
+                return
+            }
             withTransaction(tx){
-                if let incoming{retained=incoming}
-                incoming=cover;incomingOpacity=0
+                if let incoming,incomingOpacity>=0.5{retained=incoming}
+                incoming=prepared;incomingOpacity=0
             }
             try? await Task.sleep(nanoseconds:16_000_000)
             guard !Task.isCancelled else{return}
             withAnimation(.easeInOut(duration:0.48)){incomingOpacity=1}
             try? await Task.sleep(nanoseconds:500_000_000)
             guard !Task.isCancelled else{return}
-            withTransaction(tx){retained=cover;incoming=nil;incomingOpacity=0}
+            withTransaction(tx){retained=prepared;incoming=nil;incomingOpacity=0}
         }
     }
 }
@@ -15779,9 +15844,15 @@ struct PlayerView: View {
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
         .background{
-            if musicBackdropActive{
-                OMPCoverReader(model:state.coverState){cover in
-                    OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light).equatable()
+            if localVisualsVisible && state.current?.kind == .music{
+                // Keep the backdrop's preparation state across library/player
+                // navigation; browsing itself still has the original solid theme.
+                ZStack{
+                    dark
+                    OMPCoverReader(model:state.coverState){cover in
+                        OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion,
+                                         light:themeScheme == .light,visible:musicBackdropActive).equatable()
+                    }
                 }.ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
