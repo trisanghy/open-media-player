@@ -846,7 +846,26 @@ private struct OMPLibraryHover<Content:View>:View{
 // Artwork discovered for another track must not invalidate the entire
 // player. A mounted consumer receives only changes for its own media ID.
 private enum OMPArtworkChanges{
-    static let changed=PassthroughSubject<String,Never>()
+    // Route artwork events to the matching mounted consumers. Weak values
+    // keep the registry from retaining a publisher for every scanned file.
+    // The modifier/subscription retains the subject while a consumer exists.
+    private static let channels=NSMapTable<NSString,PassthroughSubject<Void,Never>>(keyOptions:.strongMemory,valueOptions:.weakMemory)
+    private static let lock=NSLock()
+    static func publisher(for id:String)->PassthroughSubject<Void,Never>{
+        lock.lock();defer{lock.unlock()}
+        let key=id as NSString
+        if let existing=channels.object(forKey:key){return existing}
+        let subject=PassthroughSubject<Void,Never>()
+        channels.setObject(subject,forKey:key)
+        return subject
+    }
+    static func send(_ id:String){
+        lock.lock()
+        let subject=channels.object(forKey:id as NSString)
+        lock.unlock()
+        // Do not hold the registry lock during synchronous UI notifications.
+        subject?.send(())
+    }
 }
 private struct OMPArtworkRevisionReader<Content:View>:View{
     let id:String
@@ -854,7 +873,7 @@ private struct OMPArtworkRevisionReader<Content:View>:View{
     @OMPState private var revision:UInt64=0
     var body:some View{
         let _=revision
-        content().onReceive(OMPArtworkChanges.changed.filter{$0==id}){_ in revision &+= 1}
+        content().onReceive(OMPArtworkChanges.publisher(for:id)){_ in revision &+= 1}
     }
 }
 private struct OMPMediaThumbnail:View,Equatable {
@@ -1020,7 +1039,7 @@ private struct OMPMediaThumbnail:View,Equatable {
             }
         }.frame(width:width,height:height).clipped()
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-            .onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
+            .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
         .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
             let id=item.id
             // Remote channels have no local thumbnail work or duration to
@@ -3459,7 +3478,7 @@ final class PlayerState: ObservableObject {
     private func bumpArtworkRevision(_ id:String,notifyPlayer:Bool=true){
         if notifyPlayer{objectWillChange.send()}
         artRevisions[id,default:0]+=1
-        if !notifyPlayer{OMPArtworkChanges.changed.send(id)}
+        if !notifyPlayer{OMPArtworkChanges.send(id)}
     }
     private var libraryMetadataTask:Task<Void,Never>?
     @Published var embedMusicMetadata=UserDefaults.standard.bool(forKey:"media.embedMusicMetadata.v1"){didSet{
@@ -4948,10 +4967,15 @@ final class PlayerState: ObservableObject {
         OMPVideoSwipePhases.mark("metadataPublishLoading",&publishPhase)
         restoreTiming(item)
         OMPVideoSwipePhases.mark("metadataRestoreTiming",&publishPhase)
+        var subtitlePhase=OMPVideoSwipePhases.clock()
         if !subtitleChoices.isEmpty{subtitleChoices=[]}
+        OMPVideoSwipePhases.mark("metadataResetSubtitleChoices",&subtitlePhase)
         if !localSubtitles.isEmpty{localSubtitles=[]}
+        OMPVideoSwipePhases.mark("metadataResetLocalSubtitles",&subtitlePhase)
         if !selectedSubtitle.isEmpty{selectedSubtitle=""}
+        OMPVideoSwipePhases.mark("metadataResetSelectedSubtitle",&subtitlePhase)
         if !metadataStatus.isEmpty{metadataStatus=""}
+        OMPVideoSwipePhases.mark("metadataResetStatus",&subtitlePhase)
         OMPVideoSwipePhases.mark("metadataResetSubtitleState",&publishPhase)
         OMPVideoSwipePhases.mark("metadataPublishCoverLyrics",&metadataPhase)
         let saved=savedSong(item.id)
