@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.5: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.6: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -131,6 +131,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       }
       if($l=~/^OMP_PROGRESS\s+(\d+)\s+(.+)$/){
         my ($p,$m)=($1,$2);
+        if($m=~/mo lai chat va dan|Chua gui xong|Bao cao chua/){$show->(95,"Đang chờ gửi lại báo cáo");return;}
         if($m=~/cho commit|theo doi HEAD/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
         if($m=~/tim commit/){$show->(0,"Đang tìm commit hoặc runner") unless $pct==100;return;}
         if($m=~/chuyen commit hoac runner/){$show->(0,"Đang chuyển sang vòng mới");return;}
@@ -503,7 +504,11 @@ if [ "${1:-}" = "--loop" ]; then
   fi
   export OMP_CHAT_ROUTE_FILE="$ROUTE_DIR/chat-url"
   export OMP_HOLD_SHA_FILE="$ROUTE_DIR/hold-sha"
-  export OMP_PENDING_REPORT_FILE="$ROUTE_DIR/pending-report"
+  export OMP_PENDING_REPORT_FILE="$STATE_DIR/pending-report"
+  export OMP_CONFIRMED_SHA_FILE="$ROUTE_DIR/confirmed-sha"
+  if [ ! -s "$OMP_PENDING_REPORT_FILE" ] && [ -s "$ROUTE_DIR/pending-report" ]; then
+    cp "$ROUTE_DIR/pending-report" "$OMP_PENDING_REPORT_FILE"
+  fi
   trap 'if [ "$OWN_ROUTE_DIR" = 1 ]; then rm -rf "$ROUTE_DIR"; fi' EXIT
   trap 'exit 130' INT TERM
   ORIGINAL_CHAT=""
@@ -534,7 +539,11 @@ if [ "${1:-}" = "--loop" ]; then
     if [ "$HOLD" = "$CURRENT" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
-      echo "OMP_PROGRESS 100 Dang cho commit hoac runner moi (${CURRENT:0:8})"
+      if [ -s "$OMP_CONFIRMED_SHA_FILE" ] && [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" = "$CURRENT" ]; then
+        echo "OMP_PROGRESS 100 Dang cho commit hoac runner moi (${CURRENT:0:8})"
+      else
+        echo 'OMP_PROGRESS 95 Bao cao chua xac nhan gui; bao toan trang thai'
+      fi
       wait_for_head_or_timeout "$CURRENT" 10; continue
     fi
     # A report that was definitely not submitted can be retried, without
@@ -560,6 +569,7 @@ if [ "${1:-}" = "--loop" ]; then
           fi
           if [ "$RETRY_RC" = 0 ]; then
             printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+            printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
             rm -f "$OMP_PENDING_REPORT_FILE"
           elif [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
             rm -f "$OMP_PENDING_REPORT_FILE"
@@ -599,13 +609,18 @@ if [ "${1:-}" = "--loop" ]; then
     case "$RC" in
       0|42)
         printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+        printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
         FAILURES=0
         echo "Vong $ROUND ket thuc (rc=$RC); tiep tuc theo doi HEAD, khong thoat.";;
       43|45)
         if [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
           echo 'Da thu gui; cho commit moi, khong gui trung.'
         else
-          echo 'Chua gui; se quet lai runner sau 60s hoac HEAD moi.'
+          echo 'OMP_PROGRESS 95 Chua gui xong; giu vong hien tai va thu lai bao cao'
+          if [ ! -s "$OMP_PENDING_REPORT_FILE" ]; then
+            # Do not start another benchmark when no recoverable report exists.
+            printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+          fi
           wait_for_head_or_timeout "$CURRENT" 60
         fi;;
       44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi ngay.';;
@@ -652,7 +667,7 @@ if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ 
   exit 1
 fi
 CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
-PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
+PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; DELIVERY_PHASE=prepaste; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
 log(){ printf '%s\n' "$*" >> "$REPORT"; printf '%s\n' "$*" || true; }
 # A runner change is a HEAD change too: both are fetched from this one branch.
 # Watch in parallel, but never launch a second benchmark or interrupt signing.
@@ -808,7 +823,25 @@ chrome_url(){
 chrome_tab_id(){
   bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get id of active tab of front window'
 }
+# Rebind only the same verified conversation/project on the pinned tab.
+# Query strings, fragments, trailing slash and scoped/unscoped canonical aliases
+# may change while Chrome hydrates. Never follow a different conversation.
+refresh_bound_route(){
+  local actual project
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+  actual=$(chrome_url) || return 1
+  [ "$actual" != "$CHROME_URL" ] || return 0
+  project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
+  if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$CHROME_URL" "$project"; then
+    project_composer_url_ok "$actual" "$project" || return 1
+  else
+    same_chat_route "$actual" "$CHROME_URL" && project_chat_scope_ok "$actual" "$project" || return 1
+  fi
+  CHROME_URL="$actual"
+  echo 'CHROME_CANONICAL_ROUTE_REBOUND' >> "$DIR/chrome-error.txt"
+}
 chrome_js(){
+  refresh_bound_route || return 1
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$CHROME_URL" "$1" "$CHROME_TAB" <<'APPLESCRIPT'
 on run argv
     set wantedURL to item 1 of argv
@@ -1453,6 +1486,7 @@ IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
 JS
 CHROME_DOC_TOKEN=""
 activate_chrome(){
+  refresh_bound_route || return 1
   bounded 15 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -1540,38 +1574,53 @@ chrome_paste(){
     sleep .5
   done
   [ "$focus" = FOCUSED ] || { echo "Paste cancelled: $focus" >> "$DIR/chrome-error.txt"; return 1; }
-  # Reserve once a paste might occur. An uncertain paste must not start a
-  # fresh attempt on a reloaded page; only explicit thread-full may release it.
-  if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
-  fi
+  # Do not mark a round delivered just because Cmd+V is about to run.
+  # A failed preflight can retry; uncertain native paste must preserve the draft.
+  local prior_phase="$DELIVERY_PHASE" paste_result added_paste_flag=0
+  refresh_bound_route || return 1
   # Record a possible paste durably before the native keypress. A crash or
   # restart must not make an uncertain report eligible for a fresh paste.
   if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'paste-started' "$ROTATION_FILE"; then
     { cat "$ROTATION_FILE"; printf '%s\n' paste-started; } > "$ROTATION_FILE.tmp.$$" &&
       mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+    added_paste_flag=1
   fi
-  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+  DELIVERY_PHASE=paste
+  paste_result=$(bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
     set t to active tab of front window
-    if ((URL of t) as text) is not (item 1 of argv) then error "Conversation changed"
-    if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    if ((URL of t) as text) is not (item 1 of argv) then return "PASTE_NOT_ATTEMPTED_ROUTE"
+    if ((id of t) as text) is not (item 2 of argv) then return "PASTE_NOT_ATTEMPTED_TAB"
     tell t
       set currentToken to (execute javascript (item 3 of argv)) as text
-      if currentToken is not (item 4 of argv) then error "Composer not stable"
+      if currentToken is not (item 4 of argv) then return "PASTE_NOT_ATTEMPTED_TOKEN"
       set focusResult to (execute javascript "(()=>{const e=window.__ompComposerStable?.editor;return !!e&&e.isConnected&&document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'YES':'NO'})()") as text
-      if focusResult is not "YES" then error "Composer focus lost"
+      if focusResult is not "YES" then return "PASTE_NOT_ATTEMPTED_FOCUS"
     end tell
   end tell
   tell application "System Events"
-    if (name of first application process whose frontmost is true) is not "Google Chrome" then error "Chrome not frontmost"
+    if (name of first application process whose frontmost is true) is not "Google Chrome" then return "PASTE_NOT_ATTEMPTED_FRONTMOST"
     keystroke "v" using command down
   end tell
+  return "PASTE_KEY_SENT"
 end run
 APPLE
+  ) || { echo 'OMP_PASTE_NATIVE_UNCERTAIN: retain draft' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  case "$paste_result" in
+    PASTE_KEY_SENT) return 0;;
+    PASTE_NOT_ATTEMPTED_*)
+      DELIVERY_PHASE="$prior_phase"
+      if [ "$added_paste_flag" = 1 ]; then
+        sed '/^paste-started$/d' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$" &&
+          mv "$ROTATION_FILE.tmp.$" "$ROTATION_FILE" || return 1
+      fi
+      echo "$paste_result" | tee -a "$DIR/chrome-error.txt"
+      return 1;;
+    *) echo 'OMP_PASTE_NATIVE_UNCERTAIN: retain draft' | tee -a "$DIR/chrome-error.txt"; return 1;;
+  esac
 }
-return_and_send(){
+return_and_send_once(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
   [ -s "$DIR/report-sanitized.txt" ] || return 1
   # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
@@ -1586,7 +1635,7 @@ return_and_send(){
   # No paste or submit has happened yet. Retry only the same pinned route.
   local rc focus_attempt focused=0
   for focus_attempt in 1 2 3; do
-    [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+    refresh_bound_route || return 1
     if activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then focused=1; break; fi
     echo "CHROME_ACTIVATION_RETRY attempt=$focus_attempt" >> "$DIR/chrome-error.txt"
     sleep 2
@@ -1628,6 +1677,26 @@ return_and_send(){
     fi
     return 0
   fi
+  return 1
+}
+# Retry the SAME report, not the benchmark, when nothing has been pasted.
+# Preserve an uncertain draft/submit; never paste over it or click send twice.
+return_and_send(){
+  local attempt rc project known
+  for attempt in 1 2 3; do
+    return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
+    rc=$?
+    [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
+    [ "$INTERRUPTED" = 0 ] || return 1
+    if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
+    [ "$attempt" -lt 3 ] || break
+    echo "OMP_PROGRESS 95 Dang mo lai chat va dan bao cao (lan $((attempt+1))/3)"
+    # On next attempt prefer a verified current project composer; otherwise
+    # recover the pinned route, never open an unrelated conversation.
+    ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; CHROME_DOC_TOKEN=""
+    sleep 5
+    check_superseded
+  done
   return 1
 }
 # A report can appear as a pasted-text attachment instead of a full message.
@@ -1829,6 +1898,7 @@ JS
     READY_TO_SEND)
       verify_delivery_head || return 18
       # Reserve this SHA immediately before the only submit action.
+      DELIVERY_PHASE=submit
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
       fi
@@ -1980,15 +2050,17 @@ finish(){
         else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
       fi
     fi
-    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|OMP_ROTATION_PENDING|OMP_REASONING_HIGH_UNVERIFIED|THREAD_FULL.*in new conversation|CHAT_ARCHIVED in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
-      # 2 means saved, not confirmed. Parent waits for a new commit, without a resend.
-      SEND_OK=2
-      echo 'SEND_UNCONFIRMED_AUTOMATIC_CONTINUE' | tee -a "$DIR/chrome-error.txt"
+    # Saved is not sent. Parent must retain this round and retry only the report.
+    SEND_OK=2
+    if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+      printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE"
+      echo 'OMP_DELIVERY_UNCERTAIN: draft or submit may exist; no duplicate action'
     fi
+    echo 'OMP_REPORT_NOT_CONFIRMED: round remains pending'
   fi
   pbcopy < "$DIR/report-sanitized.txt"
   echo "Full report saved: $DIR/report-sanitized.txt"
-  echo 'OMP_PROGRESS 100 Da luu bao cao; dang theo doi HEAD'
+  if [ "$SEND_OK" = 1 ]; then echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao; dang theo doi HEAD'; else echo 'OMP_PROGRESS 95 Bao cao chua gui xong; giu nguyen vong'; fi
 }
 # Intentional cancellation is independent of normal finish/delivery. Never
 # enter Chrome, clipboard, network diagnostics or the long IPC polling loop.
@@ -2928,8 +3000,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.5 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.5 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.6 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.6 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
