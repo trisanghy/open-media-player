@@ -7720,9 +7720,13 @@ private struct OMPScrollView<Content:View>:View{
     }
     var body:some View{
         ScrollView(axes,showsIndicators:showsIndicators){
-            if showsIndicators{
-                content.background(OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true))
-            }else{content}
+            // Keep one content branch; only the optional scroller probe changes.
+            // Large lazy grids and settings pages retain their concrete identity.
+            content.background{
+                if showsIndicators{
+                    OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
         }
     }
 }
@@ -10567,13 +10571,17 @@ private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
 // Preserve its original transition and avoid retaining a full PlayerView.
 // Observe cover changes inside the smallest transport-specific view.
 // No closure captures PlayerView or its navigation / playback dependencies.
-private struct OMPTransportCoverReader:View{
+private struct OMPTransportCoverReader:View,Equatable{
     @ObservedObject var model:OMPCoverState
     let size:CGFloat
     let accent:Color
     let panel:Color
     let light:Bool
     let reduceMotion:Bool
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.model === rhs.model && lhs.size==rhs.size && lhs.accent==rhs.accent &&
+        lhs.panel==rhs.panel && lhs.light==rhs.light && lhs.reduceMotion==rhs.reduceMotion
+    }
     var body:some View{
         OMPTransportArtwork(size:size,cover:model.image,accent:accent,panel:panel,
             light:light,reduceMotion:reduceMotion).equatable()
@@ -14809,7 +14817,7 @@ struct PlayerView: View {
     }
     private func artwork(_ size:CGFloat)->some View {
         OMPTransportCoverReader(model:state.coverState,size:size,accent:accent,panel:panel,
-            light:themeScheme == .light,reduceMotion:reduceMotion)
+            light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
     }
     private func toggleMusicCoverPlayback(){
         guard state.current?.kind == .music,!viewportModalOpen,!showEditMetadata,
@@ -15074,28 +15082,51 @@ struct PlayerView: View {
             }
         }
     }
-    private func mediaTile(_ item:MediaEntry,width:CGFloat)->some View {
+    // Immutable shared presentation inputs: compute once per library layout,
+    // not once for every cell SwiftUI materializes during scrolling or resizing.
+    private struct LibraryCellStyle{
+        let density:CGFloat
+        let accent:Color
+        let panel:Color
+        let online:Bool
+        let effects:Bool
+        let favoriteTitle:String
+        let normalFill:LinearGradient
+        let selectedFill:LinearGradient
+        let selectedRowFill:Color
+        var dense:Bool{density<0.60}
+    }
+    private struct LibraryGridGeometry{
+        let width:CGFloat
+        let thumbHeight:CGFloat
+        let tileHeight:CGFloat
+        let padding:CGFloat
+        let thumbWidth:CGFloat
+        init(width:CGFloat,dense:Bool){
+            self.width=width
+            let h=max(32,min(300,width*0.75))
+            let p:CGFloat=dense ? 3:6
+            thumbHeight=h;tileHeight=h+(dense ? 23:54);padding=p;thumbWidth=max(1,width-2*p)
+        }
+    }
+    private func mediaTile(_ item:MediaEntry,geometry:LibraryGridGeometry,style:LibraryCellStyle)->some View {
         let selected=selectedMedia.contains(item.id)
-        let dense=safeFileDensity<0.60
-        let thumbHeight=max(32,min(300,width*0.75))
-        let tileHeight=thumbHeight+(dense ? 23:54)
-        let tilePadding:CGFloat=dense ? 3:6
         let favorite=state.favorites.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:dense ? "":libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:max(1,width-2*tilePadding),thumbHeight:thumbHeight,grid:true,dense:dense)
-        return OMPLibraryGridTile(label:label,width:width,height:tileHeight,padding:tilePadding,
-            selected:selected,keyboardSelected:keyboardItemID==item.id,favorite:favorite,accent:accent,
-            fill:libraryCardFill(selected:selected),effectsEnabled:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense)
+        return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
+            selected:selected,keyboardSelected:keyboardItemID==item.id,favorite:favorite,accent:style.accent,
+            fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
     private func libraryCellDetail(_ item:MediaEntry)->String{
         item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
     }
-    private func browserRow(_ item:MediaEntry)->some View {
+    private func browserRow(_ item:MediaEntry,style:LibraryCellStyle)->some View {
         let favorite=state.favorites.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:84*CGFloat(safeFileDensity),thumbHeight:48*CGFloat(safeFileDensity),grid:false,dense:false)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:84*style.density,thumbHeight:48*style.density,grid:false,dense:false)
         return OMPLibraryListCell(label:label,favorite:favorite,
-            fill:selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,
-            effectsEnabled:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+            fill:selectedMedia.contains(item.id) || keyboardItemID==item.id ? style.selectedRowFill:style.panel,
+            effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
     private func managedRow(_ item:MediaEntry)->some View{
@@ -15385,20 +15416,24 @@ struct PlayerView: View {
     }
     private var homePanel:some View {
         let rows=visible
+        let style=LibraryCellStyle(density:CGFloat(safeFileDensity),accent:accent,panel:panel,
+            online:state.onlineMetadata,effects:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+            normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),selectedRowFill:accent.opacity(0.2))
         return VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
             let available=max(1,geo.size.width-32)
-            let gap:CGFloat=safeFileDensity<0.60 ? 4:10
-            let columns=max(1,Int((available+gap)/(158*CGFloat(safeFileDensity))))
+            let gap:CGFloat=style.dense ? 4:10
+            let columns=max(1,Int((available+gap)/(158*style.density)))
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
+            let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
             ScrollViewReader{proxy in
                 OMPScrollView{
                     // ForEach already supplies MediaEntry.id to ScrollViewReader.
                     // Do not add a second identity boundary to each lazy cell.
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
-                    }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(rows){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}}.padding(.horizontal,12).padding(.vertical,8)
+                    }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if rows.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0)
                         .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
