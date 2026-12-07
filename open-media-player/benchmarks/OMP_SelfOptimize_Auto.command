@@ -69,7 +69,7 @@ CONTINUOUS=0
 [ "${1:-}" != --loop ] || CONTINUOUS=1
 LAST_SHA=""
 FIRST=1
-# Keep compact rows during supervisor download/retry, including Codex detail.
+# Keep compact rows during supervisor download/retry.
 launcher_stage(){
   local stage="$1" target="$2" ver app rnd header
   ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$HOME/Applications/Open Media Player.app/Contents/Info.plist" 2>/dev/null) || ver="?"
@@ -84,11 +84,7 @@ launcher_stage(){
   [ "$app" = "$target" ] || header="$header | HEAD ${target:0:8}"
   printf '%s %s %s\n' "$(date +%FT%T)" "$stage" "$target" >> "$STATE_DIR/launcher-events.log"
   if [ "${OMP_VERBOSE:-0}" = 1 ]; then printf '%s\n' "$header" "Vòng lặp: $rnd" "$stage | 0%"; return; fi
-  if [ "${OMP_CODEX_MODE:-0}" = 1 ]; then
-    { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H\033[2K%s\033[5;1H' "$header" "Vòng lặp: $rnd" "Đang xử lý | 0%" "$stage | 00:00" > /dev/tty; } 2>/dev/null || true
-  else
     { printf '\033[H\033[2K%s\033[2;1H\033[2K%s\033[3;1H\033[2K%s\033[4;1H' "$header" "Vòng lặp: $rnd" "$stage | 0%" > /dev/tty; } 2>/dev/null || true
-  fi
 }
 while :; do
   SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { launcher_stage 'Mất kết nối - tự thử lại' "$LAST_SHA"; sleep 2; continue; }
