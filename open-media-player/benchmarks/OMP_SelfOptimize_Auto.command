@@ -837,8 +837,42 @@ project_composer_url_ok(){
   project_url_valid "$project" || return 1
   [ "$u" = "$project" ]
 }
+rotation_retry_once(){
+  local actual state
+  # One bounded recovery if Chrome really stayed on the same explicitly
+  # archived/full conversation. Never retry for quota or a different tab.
+  [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'retry-used' "$ROTATION_FILE" &&
+    ! grep -Fxq 'paste-started' "$ROTATION_FILE" || return 1
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+  actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
+  same_chat_route "$actual" "$ROTATED_FROM" &&
+    project_chat_scope_ok "$actual" "$ROTATED_PROJECT" || return 1
+  CHROME_URL="$actual"
+  state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$state" in CHAT_ARCHIVED|THREAD_FULL) ;; *) return 1;; esac
+  verify_delivery_head || return 1
+  { cat "$ROTATION_FILE"; printf '%s\n' retry-used; } > "$ROTATION_FILE.tmp.$$" &&
+    mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+  echo 'OMP_ROTATION_RETRY_ONCE: same archived/full tab, verified project' >> "$DIR/chrome-error.txt"
+  bounded 8 /usr/bin/osascript - "$actual" "$CHROME_TAB" "$ROTATED_PROJECT" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    set t to active tab of front window
+    if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    if ((URL of t) as text) is not (item 1 of argv) then error "Conversation changed"
+    set URL of t to (item 3 of argv)
+  end tell
+end run
+APPLE
+}
 rotation_wait(){
   local i actual state token deadline=$((SECONDS+45))
+  if grep -Fxq 'paste-started' "$ROTATION_FILE" 2>/dev/null; then
+    echo 'OMP_ROTATION_PENDING: an earlier paste may have occurred; manual verification required, no duplicate send' >> "$DIR/chrome-error.txt"
+    return 1
+  fi
+  echo 'OMP_PROGRESS 95 Dang cho chat moi OMP san sang'
   for i in $(seq 1 45); do
     check_superseded
     [ "$SECONDS" -lt "$deadline" ] || break
@@ -864,7 +898,8 @@ rotation_wait(){
     fi
     sleep 1
   done
-  echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal without reopening old chat' >> "$DIR/chrome-error.txt"
+  rotation_retry_once || true
+  echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal, no repeated navigation' >> "$DIR/chrome-error.txt"
   return 1
 }
 project_url_valid(){
@@ -1373,6 +1408,12 @@ chrome_paste(){
   # fresh attempt on a reloaded page; only explicit thread-full may release it.
   if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
     printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
+  fi
+  # Record a possible paste durably before the native keypress. A crash or
+  # restart must not make an uncertain report eligible for a fresh paste.
+  if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'paste-started' "$ROTATION_FILE"; then
+    { cat "$ROTATION_FILE"; printf '%s\n' paste-started; } > "$ROTATION_FILE.tmp.$$" &&
+      mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   fi
   bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
