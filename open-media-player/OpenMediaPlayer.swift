@@ -9077,6 +9077,18 @@ private struct OMPLibraryListCell<MenuContent:View>:View{
             }
     }
 }
+// The unfiltered IPTV roster depends on source masks, hidden folders and
+// the selected source/folder, all covered by these revisioned inputs.
+private struct OMPChannelBaseKey:Equatable{
+    let revision:UInt64
+    let sourceID:String
+    let folder:String
+}
+private struct OMPChannelBaseGroupsKey:Equatable{
+    let base:OMPChannelBaseKey
+    let sort:String
+    let order:Data
+}
 private struct OMPChannelPresentationKey:Equatable{
     let revision:UInt64
     let sourceID:String
@@ -9117,6 +9129,20 @@ private struct OMPLibraryGridRow:Identifiable{
     static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
 }
 private final class OMPFileFacts {
+    private var channelBase:(key:OMPChannelBaseKey,rows:[MediaEntry])?
+    private var channelBaseGroups:(key:OMPChannelBaseGroupsKey,groups:[OMPChannelFolder])?
+    func baseChannels(key:OMPChannelBaseKey,build:()->[MediaEntry])->[MediaEntry]{
+        if let cached=channelBase,cached.key==key{return cached.rows}
+        let rows=build()
+        channelBase=(key,rows);channelBaseGroups=nil
+        return rows
+    }
+    func baseChannelGroups(key:OMPChannelBaseGroupsKey,build:()->[OMPChannelFolder])->[OMPChannelFolder]{
+        if let cached=channelBaseGroups,cached.key==key{return cached.groups}
+        let groups=build()
+        channelBaseGroups=(key,groups)
+        return groups
+    }
     var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry])?
     private var channelListKey:OMPChannelPresentationKey?
     private var channelListOpen:Set<String>=[]
@@ -9178,6 +9204,7 @@ private final class OMPFileFacts {
         return filter=="all" ? baseRows:(baseKinds[filter] ?? [])
     }
     func invalidateViews(){
+        channelBase=nil;channelBaseGroups=nil
         channelPresentation=nil;channelListKey=nil;channelList=[];channelListOpen=[]
         visibleKey=nil;visible=[]
         clearGridViews()
@@ -12650,7 +12677,7 @@ struct PlayerView: View {
     }
     private var expandedGroups:Set<String>{
         if let stored=folderPreferences(iptvExpanded)[folderScope]{return Set(stored)}
-        return Set(sortedGroups(managementBase).map(\.id))
+        return Set(managementBaseGroups.map(\.id))
     }
     private func setExpandedGroups(_ ids:Set<String>){
         var values=folderPreferences(iptvExpanded);values[folderScope]=Array(ids)
@@ -12667,14 +12694,14 @@ struct PlayerView: View {
         return OMPChannelFolders.group(rows,order:order,alphabetical:iptvFolderSort=="name")
     }
     private func reorderGroup(_ from:String,_ to:String){
-        let keys=sortedGroups(managementBase).map(\.id)
+        let keys=managementBaseGroups.map(\.id)
         guard keys.contains(from),keys.contains(to),from != to else{return}
         var values=folderPreferences(iptvFolderOrder)
         values[folderScope]=OMPChannelFolders.moved(keys,from:from,to:to)
         if let data=try? JSONEncoder().encode(values){iptvFolderOrder=data;iptvFolderSort="custom"}
     }
     private func moveGroup(_ id:String,_ delta:Int){
-        let keys=sortedGroups(managementBase).map(\.id)
+        let keys=managementBaseGroups.map(\.id)
         guard let i=keys.firstIndex(of:id),keys.indices.contains(i+delta) else{return}
         reorderGroup(id,keys[i+delta])
     }
@@ -12687,17 +12714,32 @@ struct PlayerView: View {
     private var isListManager:Bool{section=="playlists" || isIPTVManager}
     private var selectedSaved:OMPSavedPlaylist?{state.savedPlaylists.first{$0.id==savedListID}}
     private var selectedSource:OMPStreamSource?{state.enabledStreamSources.first{$0.id==sourceID}}
+    private var channelBaseKey:OMPChannelBaseKey{
+        OMPChannelBaseKey(revision:state.libraryRevision,sourceID:sourceID,folder:iptvFolder)
+    }
+    private var managementBaseGroups:[OMPChannelFolder]{
+        guard isIPTVManager else{return sortedGroups(managementBase)}
+        let key=OMPChannelBaseGroupsKey(base:channelBaseKey,sort:iptvFolderSort,order:iptvFolderOrder)
+        return fileFacts.baseChannelGroups(key:key){
+            sortedGroups(managementBase)
+        }
+    }
     private var managementBase:[MediaEntry]{
         if isIPTVManager{
-            let sources=state.enabledStreamSources.filter{source in
-                if !sourceID.isEmpty{return source.id==sourceID}
-                if iptvFolder.isEmpty{return true}
-                return OMPChannelFolders.containsFile(source.url,in:iptvFolder)
-            }.filter{source in
-                !source.url.isFileURL || (state.folderVisible(source.url.deletingLastPathComponent().path) && !state.folderHiddenByParent(source.url.deletingLastPathComponent().path))
+            let key=channelBaseKey
+            return fileFacts.baseChannels(key:key){
+                let sources=state.enabledStreamSources.filter{source in
+                    if !key.sourceID.isEmpty{return source.id==key.sourceID}
+                    if key.folder.isEmpty{return true}
+                    return OMPChannelFolders.containsFile(source.url,in:key.folder)
+                }.filter{source in
+                    guard source.url.isFileURL else{return true}
+                    let path=source.url.deletingLastPathComponent().path
+                    return state.folderVisible(path) && !state.folderHiddenByParent(path)
+                }
+                let rows=OMPPlaylistTools.unique(sources.flatMap(\.entries))
+                return rows.filter{$0.kind == .streams && state.isVisibleInLibrary($0)}
             }
-            let rows=OMPPlaylistTools.unique(sources.flatMap(\.entries))
-            return rows.filter{$0.kind == .streams && state.isVisibleInLibrary($0)}
         }
         guard let selectedSaved else{return []}
         return selectedSaved.entries.filter{($0.kind == .music || $0.kind == .video || $0.kind == .photos) && state.isVisibleInLibrary($0)}
@@ -15397,7 +15439,7 @@ struct PlayerView: View {
             icon("square.grid.2x2","Grid view"){iptvGrid=true}.foregroundStyle(iptvGrid ? accent:Color.secondary)
             icon("list.bullet","List view"){iptvGrid=false}.foregroundStyle(!iptvGrid ? accent:Color.secondary)
             Spacer(minLength:0)
-            icon("chevron.down.circle","Expand all folders"){setExpandedGroups(Set(sortedGroups(managementBase).map(\.id)))}
+            icon("chevron.down.circle","Expand all folders"){setExpandedGroups(Set(managementBaseGroups.map(\.id)))}
             icon("chevron.up.circle","Collapse all folders"){setExpandedGroups([])}
         }
     }
@@ -15528,7 +15570,7 @@ struct PlayerView: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             HStack{
-                let groups=sortedGroups(managementBase).map(\.id)
+                let groups=managementBaseGroups.map(\.id)
                 Picker(I18n.text("Channel group"),selection:$channelGroup){
                     Text(I18n.text("All groups")).tag("")
                     ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
