@@ -4773,9 +4773,17 @@ final class PlayerState: ObservableObject {
             if artist != pair[1]{artist=pair[1]}
         }
     }
+    // Filename normalization is pure for a given input. Reuse it across
+    // sorting, search and lazy cells; live/edited metadata always takes priority.
+    private var fallbackSongTitles:[String:String]=[:]
     func songDisplay(_ item:MediaEntry)->String{
         if current?.id==item.id,!trackTitle.isEmpty{return trackTitle}
-        return savedSong(item.id)?.first ?? warmMusicInfo[item.id]?.title ?? EnrichmentTools.songTitle(item.name)
+        if let title=savedSong(item.id)?.first ?? warmMusicInfo[item.id]?.title{return title}
+        if let title=fallbackSongTitles[item.name]{return title}
+        let title=EnrichmentTools.songTitle(item.name)
+        if fallbackSongTitles.count>=8192{fallbackSongTitles.removeAll(keepingCapacity:true)}
+        fallbackSongTitles[item.name]=title
+        return title
     }
     func mediaDisplay(_ item:MediaEntry)->String{
         if item.kind == .music{return songDisplay(item)}
@@ -6748,9 +6756,32 @@ final class OMPVideoHost: NSView {
     var sizingMode="fit"
     var nativeOutput=true
     weak var sizingPlayer:VLCMediaPlayer?{
-        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing=nil;viewportKey=nil}}
+        didSet{if oldValue !== sizingPlayer{resetViewportGeometry();lastSizing=nil;viewportKey=nil}}
     }
+    private var sampledMedia:ObjectIdentifier?
+    private var sampledVout:Bool?
+    private var geometrySampleTime:TimeInterval=0
     private(set) var gestureVideoSize:CGSize?
+    private func resetViewportGeometry(){
+        gestureVideoSize=nil;sampledMedia=nil;sampledVout=nil;geometrySampleTime=0
+    }
+    // Multiple representable updates and native layout passes can occur in
+    // one gesture frame. Avoid repeated synchronous libVLC geometry queries.
+    // Never reuse dimensions across a different media, player or vout state.
+    // Refresh adaptive video dimensions during existing updates, not via a timer.
+    func currentGestureVideoSize()->CGSize{viewportVideoSize()}
+    private func viewportVideoSize()->CGSize{
+        guard let player=sizingPlayer else{resetViewportGeometry();return .zero}
+        let media=player.media.map{ObjectIdentifier($0)}
+        let vout=player.hasVideoOut
+        let now=ProcessInfo.processInfo.systemUptime
+        if media==sampledMedia,vout==sampledVout,let size=gestureVideoSize,
+           now-geometrySampleTime<0.10{return size}
+        let size=player.videoSize
+        sampledMedia=media;sampledVout=vout;geometrySampleTime=now
+        gestureVideoSize=size.width>0 && size.height>0 ? size:nil
+        return size
+    }
     private struct SizingKey:Equatable{
         let mode:String
         let width:Int
@@ -6783,10 +6814,19 @@ final class OMPVideoHost: NSView {
     }
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
-        let size=sizingPlayer?.videoSize ?? .zero
-        if size.width>0,size.height>0{gestureVideoSize=size}
+        let size=viewportVideoSize()
         let key=ViewportKey(transform:viewportTransform,shared:sharedViewport,bounds:bounds.size,video:size,mode:sizingMode,layerBounds:layer.bounds,anchor:layer.anchorPoint,flipped:isFlipped)
         guard key != viewportKey else{return};viewportKey=key
+        // Identity needs no geometry mapping, trig, clamping or CA commit.
+        // Reset a previously zoomed layer, including when reusing a video host.
+        if (sharedViewport?.transform ?? viewportTransform).isDefault{
+            if !CATransform3DIsIdentity(layer.sublayerTransform){
+                CATransaction.begin();CATransaction.setDisableActions(true)
+                layer.sublayerTransform=CATransform3DIdentity
+                CATransaction.commit()
+            }
+            return
+        }
         var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
         let w=Double(bounds.width),h=Double(bounds.height)
         let fitted=OMPViewportTransform.fittedSize(width:Double(size.width),height:Double(size.height),viewportWidth:w,viewportHeight:h,mode:sizingMode)
@@ -6808,7 +6848,7 @@ final class OMPVideoHost: NSView {
         layer.sublayerTransform=CATransform3DMakeAffineTransform(transform)
         CATransaction.commit()
     }
-    func invalidateSizing(){lastSizing=nil;viewportKey=nil;needsLayout=true;applySizingIfNeeded()}
+    func invalidateSizing(){lastSizing=nil;viewportKey=nil;resetViewportGeometry();needsLayout=true;applySizingIfNeeded()}
     func syncVideoSurface(forceRedraw:Bool=false){
         guard bounds.width>1,bounds.height>1 else{return}
         let children:[NSView]=[native,frames]
@@ -6830,7 +6870,7 @@ final class OMPVideoHost: NSView {
         CATransaction.commit()
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
-    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing=nil;viewportKey=nil;needsLayout=true;syncVideoSurface(forceRedraw:true)}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing=nil;viewportKey=nil;resetViewportGeometry();needsLayout=true;syncVideoSurface(forceRedraw:true)}
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         // Do not invoke VLCMedia.description or allocate a formatted key
@@ -11404,7 +11444,7 @@ struct PlayerView: View {
         guard !(videoFullscreen && fullscreenHover),!(photoFullscreen && photoControlsHover) else{return false}
         // Photo transforms never need to query the native VLC decoder.
         // Video geometry may use the last valid size sampled by its mounted host.
-        let dimensions=photo ? CGSize.zero:(state.videoHost?.gestureVideoSize ?? state.player.videoSize)
+        let dimensions=photo ? CGSize.zero:(state.videoHost?.currentGestureVideoSize() ?? state.player.videoSize)
         let fitted=photo ? photoFittedSize(size):OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
         var next=mediaViewport
         let zoomSession=zoomAnchorSession
