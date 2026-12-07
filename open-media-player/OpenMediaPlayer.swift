@@ -4800,6 +4800,7 @@ final class PlayerState: ObservableObject {
         if let previous=current,previous.kind == .music,previous.id != item.id,!loadingSongInfo{
             cacheWarmMusic(WarmMusicInfo(title:trackTitle,artist:artist,album:warmMusicInfo[previous.id]?.album ?? "",cover:cover,timed:lyrics,plain:plainLyrics),id:previous.id)
         }
+        var metadataPhase=OMPVideoSwipePhases.clock()
         let warm=item.kind == .music ? warmMusicInfo[item.id]:nil
         let selection=item.kind == .music ? (selectedLyrics[item.id] ?? (warm==nil ? automaticLyrics[item.id]:nil)):nil
         // Resolve the final incoming presentation once. Avoid publishing
@@ -4815,6 +4816,7 @@ final class PlayerState: ObservableObject {
         }
         let nextLoading=item.kind == .music && selection==nil && nextTimed.isEmpty && nextPlain.isEmpty
         let nextPending=item.kind == .music && item.url.isFileURL && nextCover==nil
+        OMPVideoSwipePhases.mark("metadataResolveCoverLyrics",&metadataPhase)
         if cover !== nextCover{cover=nextCover}
         if lyrics != nextTimed{lyrics=nextTimed}
         if plainLyrics != nextPlain{plainLyrics=nextPlain}
@@ -4825,13 +4827,17 @@ final class PlayerState: ObservableObject {
         if !localSubtitles.isEmpty{localSubtitles=[]}
         if !selectedSubtitle.isEmpty{selectedSubtitle=""}
         if !metadataStatus.isEmpty{metadataStatus=""}
+        OMPVideoSwipePhases.mark("metadataPublishCoverLyrics",&metadataPhase)
         let saved=savedSong(item.id)
         let nextArtist=saved.flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
         let nextTitle=item.kind == .streams ? mediaDisplay(item):(saved?.first ?? warm?.title ?? (item.kind == .music ? EnrichmentTools.songTitle(item.name):EnrichmentTools.cleanTitle(item.url)))
+        OMPVideoSwipePhases.mark("metadataResolveTitle",&metadataPhase)
         if artist != nextArtist{artist=nextArtist}
         if trackTitle != nextTitle{trackTitle=nextTitle}
+        OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
-        videoPendingSince=nil;videoRecoveryAttempts=0;videoStartupFailed=false
+        videoPendingSince=nil;videoRecoveryAttempts=0
+        if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
         softwareDecode = OMPLaunchFlags.smokeReport != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
@@ -4841,13 +4847,14 @@ final class PlayerState: ObservableObject {
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
         let liveStreamSession = !casting && (item.kind == .streams || current?.kind == .streams)
         if item.kind == .streams && !casting{lastStreamOpenAt=ProcessInfo.processInfo.systemUptime}
+        OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
         lastSaved=Date.distantPast
-        useFrameOutput=false
+        if useFrameOutput{useFrameOutput=false}
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         if photo != nil{photo=nil}
         current = item
@@ -15823,10 +15830,22 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         receive([URL(fileURLWithPath:filename)]);return true
     }
 }
+// Keep one process-lifetime player without subscribing the App/Scene to
+// every PlayerState publication. PlayerView and the other real consumers
+// continue to observe PlayerState directly. The owner is never mutated.
+private final class OMPAppPlayerOwner:ObservableObject{
+    let objectWillChange=ObservableObjectPublisher()
+    let player=PlayerState()
+}
 @main struct OpenMediaPlayerApp: App {
     @NSApplicationDelegateAdaptor(OMPFileOpenDelegate.self) private var fileOpenDelegate
-    @StateObject private var player = PlayerState()
+    @StateObject private var playerOwner=OMPAppPlayerOwner()
+    // Menu strings still update when the user changes language, independently
+    // of playback state and library mutations.
+    @AppStorage("media.uiLanguage") private var menuLanguage="en"
     var body: some Scene {
+        let player=playerOwner.player
+        let _=menuLanguage
         Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
             if OMPLaunchFlags.ci,let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
