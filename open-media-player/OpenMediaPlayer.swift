@@ -3538,7 +3538,7 @@ final class PlayerState: ObservableObject {
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
-        host.syncVideoSurface()
+        host.syncVideoSurface(forceRedraw:moved)
         if moved{host.invalidateSizing()}
         if localVideoDemand,suspendedVideo != nil{refreshBackgroundVideo()}
         if useFrameOutput{startVideoIfReady();return}
@@ -6119,20 +6119,28 @@ final class OMPVideoHost: NSView {
         CATransaction.commit()
     }
     func invalidateSizing(){lastSizing="";viewportKey="";needsLayout=true;applySizingIfNeeded()}
-    func syncVideoSurface(){
+    func syncVideoSurface(forceRedraw:Bool=false){
         guard bounds.width>1,bounds.height>1 else{return}
+        let children:[NSView]=[native,frames]
+        // Playback supplies its own frames. Repeated SwiftUI/AppKit updates
+        // with identical geometry should not schedule extra native draws.
+        let changed=children.contains{$0.superview !== self || $0.frame != bounds}
+            || native.isHidden != !nativeOutput || frames.isHidden != nativeOutput
+        guard changed || forceRedraw else{return}
         CATransaction.begin();CATransaction.setDisableActions(true)
-        for view in [native as NSView,frames as NSView]{
-            if view.superview !== self{view.removeFromSuperview();addSubview(view)}
+        for view in children{
+            let moved=view.superview !== self
+            let resized=view.frame != bounds
+            if moved{view.removeFromSuperview();addSubview(view)}
             if view.frame != bounds{view.frame=bounds}
-            view.needsDisplay=true
+            if moved || resized || forceRedraw{view.needsDisplay=true}
         }
-        if native.isHidden != !nativeOutput{native.isHidden = !nativeOutput}
-        if frames.isHidden != nativeOutput{frames.isHidden=nativeOutput}
+        if native.isHidden != !nativeOutput{native.isHidden = !nativeOutput;native.needsDisplay=true}
+        if frames.isHidden != nativeOutput{frames.isHidden=nativeOutput;frames.needsDisplay=true}
         CATransaction.commit()
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
-    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey="";needsLayout=true;syncVideoSurface()}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey="";needsLayout=true;syncVideoSurface(forceRedraw:true)}
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         let key=sizingMode+"|"+String(Int(bounds.width))+":"+String(Int(bounds.height))+"|"+String(nativeOutput)+"|"+String(player.hasVideoOut)+"|"+String(describing:player.media)
@@ -6161,13 +6169,15 @@ final class OMPVideoContainer:NSView{
         if attach{restoreHost()}
     }
     func restoreHost(){
-        if host.superview !== self{
+        let moved=host.superview !== self
+        if moved{
             host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
             host.autoresizingMask=[.width,.height];addSubview(host)
         }
-        if host.frame != bounds{host.frame=bounds}
-        host.syncVideoSurface()
-        needsLayout=true
+        let resized=host.frame != bounds
+        if resized{host.frame=bounds}
+        host.syncVideoSurface(forceRedraw:moved)
+        if moved || resized{needsLayout=true}
     }
     override func layout(){
         super.layout()
@@ -6196,6 +6206,7 @@ struct NativeVideo: NSViewRepresentable {
     final class Coordinator{
         weak var container:OMPVideoContainer?
         var provider:(()->NSMenu?)?
+        var reconnectQueued=false
         var monitor:Any?
         deinit{if let monitor{NSEvent.removeMonitor(monitor)}}
     }
@@ -6227,10 +6238,16 @@ struct NativeVideo: NSViewRepresentable {
         let host=container.host
         if !state.videoHostAway{container.restoreHost()}
         host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput;host.applySizingIfNeeded()
-        host.native.isHidden=state.useFrameOutput
-        host.frames.isHidden = !state.useFrameOutput
+        host.syncVideoSurface()
         if !state.videoHostAway{host.setViewportTransform(viewport)}
-        DispatchQueue.main.async{[weak host,weak container] in
+        let coordinator=context.coordinator
+        // Collapse repeated updates into one pending reconnect. The callback
+        // reads the latest player/host state instead of a stale render value.
+        guard !coordinator.reconnectQueued else{return}
+        coordinator.reconnectQueued=true
+        DispatchQueue.main.async{[weak host,weak container,weak coordinator] in
+            guard let coordinator else{return}
+            coordinator.reconnectQueued=false
             guard let host,let container,state.videoHost === host,state.mainVideoContainer === container,!state.videoHostOnTV else{return}
             if !state.videoHostAway{container.restoreHost()}
             state.reconnectVideoSurface(host)
@@ -14375,7 +14392,11 @@ struct PlayerView: View {
             guard !isBrowsing,isVideo,!state.videoHostAway else{return}
             DispatchQueue.main.async{
                 guard let host=state.videoHost,let container=state.mainVideoContainer,!state.videoHostAway else{return}
-                container.restoreHost();state.reconnectVideoSurface(host,afterWindowMove:true)
+                // Browsing covers the same mounted host, not a window move.
+                // Redraw on reveal; let reconnect detect real window/parent
+                // changes and retain its existing VLC recovery path.
+                container.restoreHost();host.syncVideoSurface(forceRedraw:true)
+                state.reconnectVideoSurface(host)
             }
         }
         )
