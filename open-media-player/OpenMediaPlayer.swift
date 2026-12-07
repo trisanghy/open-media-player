@@ -1895,10 +1895,44 @@ fileprivate final class OMPCoverState:ObservableObject{
         OMPVideoSwipePhases.mark("coverStore",&phase)
     }
 }
-private struct OMPCoverReader<Content:View>:View{
+// Observe artwork with explicit presentation inputs rather than a closure
+// capturing the entire player or TV view. Parent-driven layout can skip
+// unchanged readers; model notifications still update the reader itself.
+private struct OMPCoverBackdropReader:View,Equatable{
     @ObservedObject var model:OMPCoverState
-    @ViewBuilder var content:(NSImage?)->Content
-    var body:some View{content(model.image)}
+    let songID:String?
+    let reduceMotion:Bool
+    var light=false
+    var visible=true
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.model === rhs.model && lhs.songID==rhs.songID &&
+        lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible
+    }
+    var body:some View{
+        OMPCoverBackdrop(cover:model.image,songID:songID,reduceMotion:reduceMotion,light:light,visible:visible).equatable()
+    }
+}
+private struct OMPAlbumCoverReader:View,Equatable{
+    @ObservedObject var model:OMPCoverState
+    let size:CGFloat
+    let accent:Color
+    let panel:Color
+    let spectrum:OMPSpectrumView?
+    let songID:String?
+    let artworkPending:Bool
+    var skipTrackCrossfade=false
+    var djCat:NSImage?=nil
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.model === rhs.model && lhs.size==rhs.size && lhs.accent==rhs.accent &&
+        lhs.panel==rhs.panel && lhs.spectrum==rhs.spectrum && lhs.songID==rhs.songID &&
+        lhs.artworkPending==rhs.artworkPending && lhs.skipTrackCrossfade==rhs.skipTrackCrossfade &&
+        lhs.djCat === rhs.djCat
+    }
+    var body:some View{
+        OMPAlbumArtwork(size:size,cover:model.image,accent:accent,panel:panel,record:true,
+            spectrum:spectrum,songID:songID,artworkPending:artworkPending,
+            skipTrackCrossfade:skipTrackCrossfade,djCat:djCat).equatable()
+    }
 }
 // Volume changes need only invalidate the transport controls, not the
 // library, artwork, lyrics or video presentation. Every writer still goes
@@ -9321,14 +9355,12 @@ private struct OMPTVPresentation:View{
             ZStack{
                 Color.black
                 if state.current?.kind == .music{
-                    OMPCoverReader(model:state.coverState){cover in
-                        OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
-                    }
+                    OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
                     OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            OMPCoverReader(model:state.coverState){cover in
-                                OMPAlbumArtwork(size:m.artSize,cover:cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
-                            }
+                            OMPAlbumCoverReader(model:state.coverState,size:m.artSize,accent:palette.accent,panel:palette.panel,
+                                spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,
+                                songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -14799,9 +14831,10 @@ struct PlayerView: View {
         changeSection("queue")
     }
     private func musicArtwork(_ size:CGFloat,djCat:NSImage?=nil)->some View {
-        OMPCoverReader(model:state.coverState){cover in
-            OMPAlbumArtwork(size:size,cover:cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id,djCat:djCat).equatable()
-        }
+        OMPAlbumCoverReader(model:state.coverState,size:size,accent:accent,panel:panel,
+            spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,
+            songID:state.current?.id,artworkPending:state.musicArtworkPending,
+            skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id,djCat:djCat).equatable()
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
@@ -16227,10 +16260,8 @@ struct PlayerView: View {
                 // navigation; browsing itself still has the original solid theme.
                 ZStack{
                     dark
-                    OMPCoverReader(model:state.coverState){cover in
-                        OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion,
-                                         light:themeScheme == .light,visible:musicBackdropActive).equatable()
-                    }
+                    OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:reduceMotion,
+                        light:themeScheme == .light,visible:musicBackdropActive).equatable()
                 }.ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
