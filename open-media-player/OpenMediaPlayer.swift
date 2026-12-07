@@ -8885,6 +8885,79 @@ private struct OMPLibraryCellLabel:View,Equatable{
         }
     }
 }
+// Keep hover-driven cell layout independent of PlayerView. Only action and
+// context-menu closures capture its live bindings; visual values are explicit.
+private struct OMPLibraryGridTile<MenuContent:View>:View{
+    let label:OMPLibraryCellLabel
+    let width:CGFloat
+    let height:CGFloat
+    let padding:CGFloat
+    let selected:Bool
+    let keyboardSelected:Bool
+    let favorite:Bool
+    let accent:Color
+    let fill:LinearGradient
+    let effectsEnabled:Bool
+    let favoriteTitle:String
+    let open:()->Void
+    let toggleFavorite:()->Void
+    @ViewBuilder var menu:()->MenuContent
+    @OMPState private var hovered=false
+    var body:some View{
+        let dense=label.dense
+        let radius:CGFloat=dense ? 5:12
+        ZStack(alignment:.topTrailing){
+            Button(action:open){
+                label.equatable().padding(padding).frame(width:width,height:height,alignment:.topLeading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            if hovered || favorite{
+                Button(action:toggleFavorite){
+                    Image(systemName:favorite ? "heart.fill":"heart")
+                        .font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white)
+                        .frame(width:dense ? 20:34,height:dense ? 20:34)
+                        .background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).help(favoriteTitle)
+            }
+        }.frame(width:width,height:height)
+            .background(fill,in:RoundedRectangle(cornerRadius:radius))
+            .overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
+            .clipped().help(label.item.name)
+            .contextMenu{menu()}
+            .onHover{inside in
+                if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
+                else if hovered{hovered=false}
+            }
+    }
+}
+private struct OMPLibraryListCell<MenuContent:View>:View{
+    let label:OMPLibraryCellLabel
+    let favorite:Bool
+    let fill:Color
+    let effectsEnabled:Bool
+    let favoriteTitle:String
+    let open:()->Void
+    let toggleFavorite:()->Void
+    @ViewBuilder var menu:()->MenuContent
+    @OMPState private var hovered=false
+    var body:some View{
+        HStack(spacing:6){
+            Button(action:open){
+                label.equatable().frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            if hovered || favorite{
+                Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
+                    .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(favoriteTitle).accessibilityLabel(favoriteTitle)
+            }else{
+                Color.clear.frame(width:40,height:40).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
+            .contextMenu{menu()}
+            .onHover{inside in
+                if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
+                else if hovered{hovered=false}
+            }
+    }
+}
 private struct OMPChannelPresentationKey:Equatable{
     let revision:UInt64
     let sourceID:String
@@ -14970,23 +15043,10 @@ struct PlayerView: View {
         let tilePadding:CGFloat=dense ? 3:6
         let favorite=state.favorites.contains(item.id)
         let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:dense ? "":libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:max(1,width-2*tilePadding),thumbHeight:thumbHeight,grid:true,dense:dense)
-        return OMPLibraryHover{hovered in
-        ZStack(alignment:.topTrailing){
-            Button{openMediaSelection(item)}label:{
-                label.equatable().padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-            // Do not build a hidden ButtonBehavior/label graph for every
-            // non-favorite tile. The fixed tile geometry and visible control
-            // are unchanged; mount the heart only when it can be used.
-            if hovered || favorite{
-                Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).help(I18n.text("Favorites"))
-            }
-        }.frame(width:width,height:tileHeight)
-            .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:dense ? 5:12))
-            .overlay(RoundedRectangle(cornerRadius:dense ? 5:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
-            .clipped().help(item.name)
-            .contextMenu{songMenu(item)}
-        }
+        return OMPLibraryGridTile(label:label,width:width,height:tileHeight,padding:tilePadding,
+            selected:selected,keyboardSelected:keyboardItemID==item.id,favorite:favorite,accent:accent,
+            fill:libraryCardFill(selected:selected),effectsEnabled:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
     private func libraryCellDetail(_ item:MediaEntry)->String{
         item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
@@ -14994,20 +15054,10 @@ struct PlayerView: View {
     private func browserRow(_ item:MediaEntry)->some View {
         let favorite=state.favorites.contains(item.id)
         let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:84*CGFloat(safeFileDensity),thumbHeight:48*CGFloat(safeFileDensity),grid:false,dense:false)
-        return OMPLibraryHover{hovered in
-        HStack(spacing:6){
-            Button{openMediaSelection(item)}label:{
-                label.equatable().frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-            if hovered || favorite{
-                Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:17,weight:.medium)).frame(width:40,height:40).contentShape(Rectangle())}
-                    .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Favorites")).accessibilityLabel(I18n.text("Favorites"))
-            }else{
-                // Reserve the original space so hover never moves the row.
-                Color.clear.frame(width:40,height:40).allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().contextMenu{songMenu(item)}
-        }
+        return OMPLibraryListCell(label:label,favorite:favorite,
+            fill:selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,
+            effectsEnabled:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
+            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
     }
     private func managedRow(_ item:MediaEntry)->some View{
         HStack(spacing:7){
