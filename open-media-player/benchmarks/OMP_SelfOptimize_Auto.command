@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.13: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.14: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -600,7 +600,17 @@ reuse_completed_log(){
 # Explicit user-requested one-time delivery test, durable across launcher restarts.
 # Only replay the latest sanitized retained report; never build/test on this HEAD.
 oneoff_delivery_test(){
-  local flag="$STATE_DIR/delivery-test-active-v1313.state" recorded="" state="" candidate report="" rc
+  local flag="$STATE_DIR/delivery-test-active-v1314.state" recorded="" state="" candidate report="" rc
+  local prior="$STATE_DIR/delivery-test-active-v1313.state" priorlog="$STATE_DIR/delivery-test-active-v1313.log" prior_sha="" prior_state=""
+  # If the previous launcher actually sent while we were updating it, never replay.
+  if [ ! -f "$flag" ] && [ -s "$prior" ]; then
+    read -r prior_sha prior_state < "$prior" || true
+    if [ "$prior_state" = confirmed ] || grep -q "^SEND_CONFIRMED_UI:" "$priorlog" 2>/dev/null; then
+      printf '%s confirmed\n' "$1" > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
+    elif grep -Eq "OMP_REPORT_PASTE_KEY_SENT|OMP_INSTRUCTION_PASTE_KEY_SENT|Report submitted|OMP_PASTE_NATIVE_UNCERTAIN" "$priorlog" 2>/dev/null; then
+      printf '%s not_confirmed\n' "$1" > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
+    fi
+  fi
   if [ -f "$flag" ]; then
     read -r recorded state < "$flag" || return 2
     [[ "$recorded" =~ ^[0-9a-f]{40}$ ]] || return 2
@@ -628,7 +638,7 @@ oneoff_delivery_test(){
   fi
   echo 'OMP_PROGRESS 95 Test gui lai log gan nhat mot lan; khong benchmark'
   echo "OMP_DELIVERY_TEST_ONCE source=$report"
-  local diagnostics="$STATE_DIR/delivery-test-active-v1313.log"
+  local diagnostics="$STATE_DIR/delivery-test-active-v1314.log"
   OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$report" 2>&1 | tee "$diagnostics"
   rc=${PIPESTATUS[0]}
   case "$rc" in
@@ -729,7 +739,7 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # Delivery tests remain available but no longer intercept normal optimization.
-    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1313.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1313.state"; then
+    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ] || [ ! -f "$STATE_DIR/delivery-test-active-v1314.state" ] || grep -q "^$CURRENT " "$STATE_DIR/delivery-test-active-v1314.state"; then
       oneoff_delivery_test "$CURRENT"
       TEST_RC=$?
       case "$TEST_RC" in
@@ -1705,24 +1715,20 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   return 'READY';
 })()
 JS
-# The first visible editor can be a transient shell before conversation hydration.
-# Require one unchanged live DOM/editor for at least 3 seconds; no reload.
+# Use the live editable composer; do not wait for unrelated page hydration.
+# The same document token and focused composer are checked again before paste.
 IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
 (()=>{
-  const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
-  const projectHome=/^\/g\/g-p-[A-Za-z0-9_-]+(?:\/project)?\/?$/.test(location.pathname);
-  const main=document.querySelector('main,[role="main"]')||(projectHome&&editor?.closest('form,[data-type="unified-composer"]'))||(projectHome?document.body:null);
-  // Project cards and sidebar animations are unrelated to composer hydration.
-  const loadingSelector=projectHome?'[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"]':'[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"],[aria-busy="true"],[class*="animate-pulse"]';
-  const busy=main&&[...main.querySelectorAll(loadingSelector)].some(e=>visible(e)&&!e.closest('[data-message-author-role],[data-message-id],form,[contenteditable]'));
-  const existing=/\/c\/[A-Za-z0-9_-]+\/?$/.test(location.pathname);
-  const transcript=!existing||!!main&&[...main.querySelectorAll('[data-message-author-role],[data-testid^="conversation-turn-"],[data-turn="user"],[data-turn="assistant"]')].some(e=>visible(e)&&((e.textContent||'').trim().length>0||e.querySelector('img,video,[data-testid*="attachment"]')));
-  if((document.readyState!=='complete'&&!(projectHome&&document.readyState==='interactive'))||!main||!editor||busy||!transcript||editor.disabled||editor.getAttribute('aria-disabled')==='true'||editor.getAttribute('contenteditable')==='false'){window.__ompComposerStable=null;return !editor?'NO_EDITOR':busy?'CONVERSATION_LOADING':!main?'NO_MAIN':!transcript?'NO_TRANSCRIPT':'LOADING';}
+  // The composer itself is the readiness authority. Streaming, skeletons,
+  // late resources and transcript virtualization are not composer blockers.
+  const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea';
+  const editor=[...document.querySelectorAll(selectors)].find(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!e.readOnly);
+  if(!editor)return 'NO_EDITABLE_COMPOSER';
   const token=String(Math.floor(performance.timeOrigin));
-  const prev=window.__ompComposerStable;
-  if(!prev||prev.editor!==editor||prev.href!==location.href||prev.token!==token){window.__ompComposerStable={editor,href:location.href,token,since:performance.now()};return 'STABILIZING';}
-  if(performance.now()-prev.since<3000)return 'STABILIZING';
+  if(!/^[0-9]{10,}$/.test(token))return 'NO_DOCUMENT_TOKEN';
+  // Do not require window state to persist between AppleScript invocations
+  // or reject a React remount of the editor in the same live document.
   return token;
 })()
 JS
@@ -1846,7 +1852,7 @@ on run argv
     tell t
       set currentToken to (execute javascript (item 3 of argv)) as text
       if currentToken is not (item 4 of argv) then return "PASTE_NOT_ATTEMPTED_TOKEN"
-      set focusResult to (execute javascript "(()=>{const e=window.__ompComposerStable?.editor;return !!e&&e.isConnected&&document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'YES':'NO'})()") as text
+      set focusResult to (execute javascript "(()=>{const e=document.activeElement;return !!e&&e.isConnected&&document.hasFocus()&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!!e.closest('#prompt-textarea,form,[data-type=unified-composer]')?'YES':'NO'})()") as text
       if focusResult is not "YES" then return "PASTE_NOT_ATTEMPTED_FOCUS"
     end tell
   end tell
@@ -2047,10 +2053,13 @@ send_report_once(){
     fi
     case "$result" in
       READY)
-        CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN=""
-        if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then break; fi
+        CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN="JS_ERROR"
+        if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
+          echo "OMP_COMPOSER_TOKEN_READY"
+          break
+        fi
         result=STABILIZING
-        if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'Waiting for ChatGPT page hydration'; fi
+        echo "OMP_COMPOSER_NOT_READY reason=$CHROME_DOC_TOKEN" | tee -a "$DIR/chrome-error.txt"
         sleep 1;;
       THREAD_FULL) echo 'OMP_CHAT_STATE THREAD_FULL' | tee -a "$DIR/chrome-error.txt"; return 17;;
       CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
@@ -2095,7 +2104,7 @@ send_report_once(){
     token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
     if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
     if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
-      result=$(chrome_js '(()=>{const e=window.__ompComposerStable?.editor;if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
       if [ "$result" = PASTED ]; then pasted=1; break; fi
     fi
     sleep 1
@@ -2366,7 +2375,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.13 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.14 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3258,8 +3267,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.13 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.13 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.14 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.14 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
