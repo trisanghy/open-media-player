@@ -20,6 +20,22 @@ enum I18n {
         for (i,arg) in args.enumerated(){value=value.replacingOccurrences(of:"{\(i)}",with:arg)}
         return value
     }
+    // A view that already observes its language can share immutable lookup
+    // tables across its rows and presentation modifiers. Keep the original
+    // dynamic API for callers without a live language binding.
+    struct ViewTranslations {
+        fileprivate let selected:[String:String]
+        fileprivate let english:[String:String]
+        func text(_ key:String,_ args:String...)->String {
+            var value=selected[key] ?? english[key] ?? key
+            for (i,arg) in args.enumerated(){value=value.replacingOccurrences(of:"{\(i)}",with:arg)}
+            return value
+        }
+    }
+    static func viewTranslations(_ requested:String)->ViewTranslations {
+        let selected=catalog.enabled.contains(requested) ? requested:"en"
+        return ViewTranslations(selected:catalog.strings[selected] ?? [:],english:catalog.strings["en"] ?? [:])
+    }
     // The catalog is immutable for the lifetime of the process. Compile only
     // rules that can actually match dynamic messages, once per language.
     private struct MessageRule {

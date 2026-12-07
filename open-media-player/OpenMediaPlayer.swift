@@ -10939,10 +10939,11 @@ private struct OMPSettingsSidebar:View{
         ("debug","Debug","ladybug")
     ]
     var body:some View{
+        let strings=I18n.viewTranslations(language)
         VStack(alignment:.leading,spacing:5){
             ForEach(Self.pages.indices,id:\.self){index in
                 let page=Self.pages[index]
-                OMPSettingsNavRow(key:page.0,title:I18n.text(page.1),glyph:page.2,
+                OMPSettingsNavRow(key:page.0,title:strings.text(page.1),glyph:page.2,
                                   selected:selection.page==page.0,accent:accent,selection:selection).equatable()
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
@@ -14047,9 +14048,16 @@ struct PlayerView: View {
         default:return false
         }
     }
-    func nav(_ value:String,_ label:String,_ symbol:String)->some View {
-        OMPSidebarNavButton(text:I18n.text(label),symbol:symbol,selected:section==value,
-            accent:accent,reduceMotion:reduceMotion,effectsEnabled:effectsEnabled,
+    private struct SidebarStyle{
+        let section:String
+        let accent:Color
+        let reduceMotion:Bool
+        let effects:Bool
+        let strings:I18n.ViewTranslations
+    }
+    private func nav(_ value:String,_ label:String,_ symbol:String,style:SidebarStyle)->some View {
+        OMPSidebarNavButton(text:style.strings.text(label),symbol:symbol,selected:style.section==value,
+            accent:style.accent,reduceMotion:style.reduceMotion,effectsEnabled:style.effects,
             action:{changeSection(value)})
     }
     func time(_ value: Double) -> String {
@@ -14062,18 +14070,20 @@ struct PlayerView: View {
             .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
     private var librarySidebar: some View {
-        VStack(alignment:.leading,spacing:6) {
+        let style=SidebarStyle(section:section,accent:accent,reduceMotion:reduceMotion,effects:effectsEnabled,
+                               strings:I18n.viewTranslations(uiLanguage))
+        return VStack(alignment:.leading,spacing:6) {
             OMPScrollView {
                     VStack(alignment:.leading,spacing:6) {
-                        Text(I18n.text("LIBRARY")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
-                        nav("home","Home","house")
-                        nav("queue","Now playing","play.rectangle")
-                        nav("recent","Recently played","clock")
-                        nav("favorites","Favorites","heart")
-                        ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon)}
+                        Text(style.strings.text("LIBRARY")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
+                        nav("home","Home","house",style:style)
+                        nav("queue","Now playing","play.rectangle",style:style)
+                        nav("recent","Recently played","clock",style:style)
+                        nav("favorites","Favorites","heart",style:style)
+                        ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon,style:style)}
                     }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:.infinity)
-            Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
+            Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
         }.frame(width:218).frame(maxHeight:.infinity)
             // Let the blurred cover show through the navigation while music plays.
             .background(panel.opacity(musicBackdropActive ? (themeScheme == .light ? 0.12:0.20):0.70)).clipped()
@@ -16987,12 +16997,14 @@ struct PlayerView: View {
     // instead of wrapping the entire layout/content graph in sheet and alert
     // modifiers. Use the same attachment pattern as OMPSettingsSheetAnchor.
     private var playerPrimaryPresentationAnchor: AnyView {
-        AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
+        let language=uiLanguage
+        let strings=I18n.viewTranslations(language)
+        return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
         .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompDismissibleSheet($showAirPlayGuide)}
-        .alert(uiLanguage=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(I18n.text("OK"),role:.cancel){}} message:{Text(uiLanguage=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
+        .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
         .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompDismissibleSheet($defaultPrompt) }
-        .alert(I18n.text("Default media player"),isPresented:$showDefaultResult) {
-            Button(I18n.text("OK"),role:.cancel) {}
+        .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
+            Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
         .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompDismissibleSheet($showLyricTypography)}
         .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompDismissibleSheet($showSlideshow)}
@@ -17001,23 +17013,23 @@ struct PlayerView: View {
         }
         .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
         .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompDismissibleSheet($showListEditor)}
-        .alert(I18n.text("Delete saved playlist"),isPresented:$confirmListDelete){
-            Button(I18n.text("Cancel"),role:.cancel){}
-            Button(I18n.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
-        }message:{Text(I18n.text("Original files will not be deleted."))}
+        .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
+            Button(strings.text("Cancel"),role:.cancel){}
+            Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
+        }message:{Text(strings.text("Original files will not be deleted."))}
         .sheet(isPresented:$showEditMedia){
             VStack(alignment:.leading,spacing:12){
-                Text(I18n.text("Edit media information")).font(.headline)
-                TextField(I18n.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
+                Text(strings.text("Edit media information")).font(.headline)
+                TextField(strings.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
                 if let item=editingMedia{Text(item.url.isFileURL ? item.url.path:item.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)}
-                Text(I18n.text("Display name only; original file is unchanged.")).font(.caption).foregroundStyle(.secondary)
+                Text(strings.text("Display name only; original file is unchanged.")).font(.caption).foregroundStyle(.secondary)
                 HStack{
-                    Button(I18n.text("Cancel")){showEditMedia=false}
+                    Button(strings.text("Cancel")){showEditMedia=false}
                     if let item=editingMedia,item.kind == .photos,item.url.isFileURL{
-                        Button(I18n.text("Advanced…")){showAdvancedPhotoMetadata=true}
+                        Button(strings.text("Advanced…")){showAdvancedPhotoMetadata=true}
                     }
                     Spacer()
-                    Button(I18n.text("Save")){
+                    Button(strings.text("Save")){
                         if let item=editingMedia{state.editMediaInformation(item,title:mediaDisplayTitle)}
                         showEditMedia=false
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
