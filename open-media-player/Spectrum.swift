@@ -33,6 +33,9 @@ actor OMPSpectrumReader{
     private var file:AVAudioFile?
     private var lastURL:URL?
     private var pcmBuffer:AVAudioPCMBuffer?
+    // Lazily allocated only when a sequential refill overlaps the old block.
+    private var overlapReadBuffer:AVAudioPCMBuffer?
+    private let legacyOverlapRefill=UserDefaults.standard.bool(forKey:"media.spectrumLegacyOverlapRefill")
     private var cachedStart:AVAudioFramePosition = -1
     private var cachedFileLength:AVAudioFramePosition = 0
     // A/B: a larger contiguous PCM cache reduces decoder refills and
@@ -74,12 +77,43 @@ actor OMPSpectrumReader{
     private var cachedMonoValid=false
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
+    // Preserve the tail of the current PCM block and append sequentially
+    // decoded frames. Keep exact window positions and the full read-ahead
+    // capacity. Unsupported formats or failed/short reads use the old seek.
+    private func refillOverlappingPCM(_ file:AVAudioFile,buffer:AVAudioPCMBuffer,
+                                      position:AVAudioFramePosition,needed:AVAudioFramePosition,
+                                      priorEnd:AVAudioFramePosition)->Bool{
+        guard !legacyPCMRefill,!legacyOverlapRefill,cachedStart>=0,
+              position>cachedStart,position<priorEnd,position+needed>priorEnd,
+              file.framePosition==priorEnd,buffer.stride==1,
+              let output=buffer.floatChannelData else{return false}
+        let tail=Int(priorEnd-position)
+        let capacity=Int(buffer.frameCapacity)
+        guard tail>0,tail<capacity else{return false}
+        if overlapReadBuffer==nil{
+            overlapReadBuffer=AVAudioPCMBuffer(pcmFormat:buffer.format,frameCapacity:buffer.frameCapacity)
+        }
+        guard let next=overlapReadBuffer,let input=next.floatChannelData,next.stride==1 else{return false}
+        do{try file.read(into:next,frameCount:AVAudioFrameCount(capacity-tail))}
+        catch{return false}
+        let appended=Int(next.frameLength)
+        guard appended>0,appended<=capacity-tail,tail+appended>=Int(needed) else{return false}
+        let offset=Int(position-cachedStart)
+        let bytes=tail*MemoryLayout<Float>.stride
+        // memmove is overlap-safe even for a long retained tail.
+        buffer.frameLength=AVAudioFrameCount(tail+appended)
+        for channel in 0..<Int(buffer.format.channelCount){
+            memmove(output[channel],output[channel].advanced(by:offset),bytes)
+            output[channel].advanced(by:tail).update(from:input[channel],count:appended)
+        }
+        return true
+    }
     func bands(url:URL,time:Double)->[Double]{
         let count=32,n=2048
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
-            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoValid=false
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoValid=false
             if let file{
                 cachedFileLength=file.length
                 pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:Self.readAheadFrames)
@@ -102,7 +136,11 @@ actor OMPSpectrumReader{
             let sequential = !legacyPCMRefill && cachedStart>=0 &&
                 position>=priorEnd && position+needed<=priorEnd+capacity &&
                 file.framePosition==priorEnd
+            let reusedTail=refillOverlappingPCM(file,buffer:buffer,position:position,needed:needed,priorEnd:priorEnd)
             cachedStart = -1;cachedMonoValid=false
+            if reusedTail{
+                cachedStart=position
+            }else{
             var start=sequential ? priorEnd:position
             do{
                 if !sequential{file.framePosition=position}
@@ -119,6 +157,7 @@ actor OMPSpectrumReader{
                 do{try file.read(into:buffer,frameCount:Self.readAheadFrames)}catch{return zero}
             }
             cachedStart=start
+            }
         }
         guard let pcm=buffer.floatChannelData,buffer.frameLength>0 else{return zero}
         let offset=Int(position-cachedStart)
