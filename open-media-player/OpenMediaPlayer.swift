@@ -14579,16 +14579,18 @@ struct PlayerView: View {
             rows.append(["action":name,"status":"SKIP","reason":reason])
         }
         func measure(_ name:String,kind:String="production_action",seconds:Double=0.65,
-                     action:()->Void,check:()->Bool) async{
+                     action:()->Void,tick:((Int)->Void)?=nil,check:()->Bool) async{
             guard focused() else{interrupted=true;skip(name,"focus_lost");return}
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
-            var gaps:[Double]=[],last=start
+            var gaps:[Double]=[]
+            var last=start,tickIndex=0
             while ProcessInfo.processInfo.systemUptime-start<seconds && focused(){
                 try? await Task.sleep(nanoseconds:8_333_333)
                 let now=ProcessInfo.processInfo.systemUptime
                 gaps.append((now-last)*1000);last=now
+                if gaps.count.isMultiple(of:2){tickIndex+=1;tick?(tickIndex)}
             }
             let valid=focused()
             if !valid{interrupted=true}
@@ -14641,9 +14643,9 @@ struct PlayerView: View {
             let before=scroll.contentView.bounds.origin.y
             let maxY=max(0,(scroll.documentView?.frame.height ?? 0)-scroll.contentView.bounds.height)
             let delta:Int32=before>maxY/2 ? 180:-180
-            await measure("library_scroll",kind:"native_scroll_event",action:{wheel(scroll,delta)},check:{abs(scroll.contentView.bounds.origin.y-before)>1})
+            await measure("library_scroll",kind:"native_scroll_event",action:{wheel(scroll,delta/6)},tick:{i in if i<=5{wheel(scroll,delta/6)}},check:{abs(scroll.contentView.bounds.origin.y-before)>1})
             let after=scroll.contentView.bounds.origin.y
-            await measure("library_scroll_reverse",kind:"native_scroll_event",action:{wheel(scroll,-delta)},check:{abs(scroll.contentView.bounds.origin.y-after)>1})
+            await measure("library_scroll_reverse",kind:"native_scroll_event",action:{wheel(scroll,-delta/6)},tick:{i in if i<=5{wheel(scroll,-delta/6)}},check:{abs(scroll.contentView.bounds.origin.y-after)>1})
         }else{skip("library_scroll","no_scrollable_list");skip("library_scroll_reverse","no_scrollable_list")}
         await measure("grid_mode",action:{gridView=true},check:{gridView})
         if let item=visible.first{
@@ -14681,6 +14683,13 @@ struct PlayerView: View {
                 await measure(name+"_volume",action:{state.volume=volume},check:{abs(state.volume-volume)<0.01})
                 await measure(name+"_mute",action:{state.volume=0},check:{state.volume==0})
                 state.volume=oldVolume
+                let keyVolume=state.volume
+                let keyCode:UInt16=keyVolume>0.5 ? 125:126
+                var consumed=false
+                if let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:keyCode){
+                    await measure(name+"_volume_keyboard",kind:"native_key_event_router",action:{consumed=routeKey(event)},check:{consumed && abs(state.volume-keyVolume)>0.01})
+                }else{skip(name+"_volume_keyboard","event_creation_failed")}
+                state.volume=oldVolume
             }
             if kind == .music{
                 let lyrics=showLyrics,spectrum=spectrumEnabled
@@ -14692,8 +14701,10 @@ struct PlayerView: View {
                 let photo=kind == .photos
                 var handled=false
                 await measure(name+"_pinch_zoom",kind:"normalized_gesture",action:{
-                    handled=handleViewportGesture(OMPGestureInput(type:.magnify,phase:.began,magnification:0.8),size:size,anchor:CGPoint(x:20,y:12),photo:photo)
-                    _=handleViewportGesture(OMPGestureInput(type:.magnify,phase:.ended),size:size,anchor:.zero,photo:photo)
+                    handled=handleViewportGesture(OMPGestureInput(type:.magnify,phase:.began,magnification:0.08),size:size,anchor:CGPoint(x:20,y:12),photo:photo)
+                },tick:{i in
+                    if i<=8{_ = handleViewportGesture(OMPGestureInput(type:.magnify,phase:.changed,magnification:0.08),size:size,anchor:CGPoint(x:20,y:12),photo:photo)}
+                    else if i==9{_ = handleViewportGesture(OMPGestureInput(type:.magnify,phase:.ended),size:size,anchor:.zero,photo:photo)}
                 },check:{handled && mediaViewport.zoom>1.1})
                 let before=mediaViewport
                 await measure(name+"_pan",kind:"normalized_gesture",action:{
@@ -14702,8 +14713,10 @@ struct PlayerView: View {
                 },check:{handled && mediaViewport != before})
                 resetMediaViewport()
                 await measure(name+"_rotate",kind:"normalized_gesture",action:{
-                    handled=handleViewportGesture(OMPGestureInput(type:.rotate,phase:.began,rotation:-90),size:size,anchor:.zero,photo:photo)
-                    _=handleViewportGesture(OMPGestureInput(type:.rotate,phase:.ended),size:size,anchor:.zero,photo:photo)
+                    handled=handleViewportGesture(OMPGestureInput(type:.rotate,phase:.began,rotation:-10),size:size,anchor:.zero,photo:photo)
+                },tick:{i in
+                    if i<=8{_ = handleViewportGesture(OMPGestureInput(type:.rotate,phase:.changed,rotation:-10),size:size,anchor:.zero,photo:photo)}
+                    else if i==9{_ = handleViewportGesture(OMPGestureInput(type:.rotate,phase:.ended),size:size,anchor:.zero,photo:photo)}
                 },check:{handled && abs(mediaViewport.degrees)>45})
                 resetMediaViewport()
             }
@@ -14713,9 +14726,10 @@ struct PlayerView: View {
                     let origin=state.current?.id
                     let label=name+(direction>0 ? "_swipe_next":"_swipe_previous")
                     await measure(label,kind:"normalized_gesture",seconds:1.4,action:{
-                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.began,dx:CGFloat(direction)*size.width*0.22),width:size.width)
-                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.changed,dx:CGFloat(direction)*size.width*0.65),width:size.width)
-                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.ended),width:size.width)
+                        _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.began,dx:CGFloat(direction)*size.width*0.07),width:size.width)
+                    },tick:{i in
+                        if i<=11{_ = handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.changed,dx:CGFloat(direction)*size.width*0.07),width:size.width)}
+                        else if i==12{_ = handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.ended),width:size.width)}
                     },check:{state.current?.id==target.id && state.current?.id != origin})
                 }
                 if let target=state.swipeNeighbor(1){
