@@ -6933,6 +6933,44 @@ private final class OMPVideoMenuItem:NSMenuItem{
     @objc private func runAction(){invoke()}
     required init(coder:NSCoder){fatalError("init(coder:) is not supported")}
 }
+// Keep the photo context menu outside the SwiftUI update graph. A menu
+// instance and its submenu are retained for one complete AppKit tracking session.
+private struct OMPPhotoContextMenuProbe:NSViewRepresentable{
+    let provider:()->NSMenu?
+    final class Coordinator{
+        weak var anchor:NSView?
+        var provider:(()->NSMenu?)?
+        var monitor:Any?
+        var tracking=false
+        func stop(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
+        deinit{stop()}
+        func handle(_ event:NSEvent)->NSEvent?{
+            guard !tracking,
+                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+                  let anchor,let window=anchor.window,event.window === window,
+                  NSApp.isActive,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  !anchor.isHiddenOrHasHiddenAncestor,
+                  anchor.bounds.contains(anchor.convert(event.locationInWindow,from:nil)),
+                  let menu=provider?() else{return event}
+            tracking=true
+            defer{tracking=false}
+            NSMenu.popUpContextMenu(menu,with:event,for:anchor)
+            return nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->NSView{
+        let view=NSView(frame:.zero),c=context.coordinator
+        c.anchor=view;c.provider=provider
+        c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.rightMouseDown,.leftMouseDown]){[weak c] event in
+            guard let c else{return event}
+            return c.handle(event)
+        }
+        return view
+    }
+    func updateNSView(_ view:NSView,context:Context){context.coordinator.provider=provider}
+    static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.stop();coordinator.anchor=nil}
+}
 struct NativeVideo: NSViewRepresentable {
     @ObservedObject var state: PlayerState
     var sizingMode="fit"
@@ -14024,18 +14062,38 @@ struct PlayerView: View {
             }
         }
     }
-    @ViewBuilder private func viewedPhotoMenu(_ item:MediaEntry)->some View{
-        Button(I18n.text("Copy image")){state.copyPhotoToClipboard(item)}.disabled(!item.url.isFileURL)
-        if item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)}}
-        Button(I18n.text(state.favorites.contains(item.id) ? "Remove from favorites":"Favorites")){state.toggleFavorite(item)}
-        savedCollectionMenu(item,label:"Add to saved playlist")
-        Divider()
-        Button(I18n.text("Edit media information")){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
-        Button(I18n.text("View capture location")){state.openPhotoCaptureLocation(item)}.disabled(!item.url.isFileURL)
-        if item.url.isFileURL{Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
-        Button(I18n.text("Open file location")){state.revealSong(item)}.disabled(!item.url.isFileURL)
-        Divider()
-        Button(I18n.text("Delete file from device"),role:.destructive){state.trashSong(item)}.disabled(!item.url.isFileURL)
+    private func makeViewedPhotoMenu()->NSMenu?{
+        guard let item=state.current,item.kind == .photos,!browsing,!viewportModalOpen,!showEditMedia,!showIPTVFolders,!photoControlsHover else{return nil}
+        let menu=NSMenu();menu.autoenablesItems=false
+        // Capture the clicked media, not the live player selection. Defer
+        // mutations/presentation until AppKit has finished menu tracking.
+        func row(_ title:String,enabled:Bool=true,_ action:@escaping()->Void)->NSMenuItem{
+            OMPVideoMenuItem(title,enabled:enabled){DispatchQueue.main.async{action()}}
+        }
+        func add(_ key:String,enabled:Bool=true,_ action:@escaping()->Void){
+            menu.addItem(row(I18n.text(key),enabled:enabled,action))
+        }
+        add("Copy image",enabled:item.url.isFileURL){state.copyPhotoToClipboard(item)}
+        if item.url.isFileURL{add("Copy file"){state.copyMediaFile(item)}}
+        add(state.favorites.contains(item.id) ? "Remove from favorites":"Favorites"){state.toggleFavorite(item)}
+        let entry=NSMenuItem(title:I18n.text("Add to saved playlist"),action:nil,keyEquivalent:"")
+        let submenu=NSMenu(title:entry.title);submenu.autoenablesItems=false
+        let lists=state.savedPlaylists
+        for list in lists{
+            let id=list.id
+            submenu.addItem(row(list.name,enabled:!list.entries.contains(where:{$0.id==item.id})){state.appendSavedPlaylist(id,[item])})
+        }
+        if !lists.isEmpty{submenu.addItem(.separator())}
+        submenu.addItem(row(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true})
+        entry.submenu=submenu;entry.isEnabled=true;menu.addItem(entry)
+        menu.addItem(.separator())
+        add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
+        add("View capture location",enabled:item.url.isFileURL){state.openPhotoCaptureLocation(item)}
+        if item.url.isFileURL{add("Share file…"){state.shareMediaFile(item)}}
+        add("Open file location",enabled:item.url.isFileURL){state.revealSong(item)}
+        menu.addItem(.separator())
+        add("Delete file from device",enabled:item.url.isFileURL){state.trashSong(item)}
+        return menu
     }
     private func makeViewedVideoMenu()->NSMenu?{
         guard let item=state.current,item.kind == .video || item.kind == .streams,!browsing,!pipActive,!viewportModalOpen else{return nil}
@@ -14756,7 +14814,7 @@ struct PlayerView: View {
                                 handleViewportGesture(event,size:size,anchor:anchor,photo:true)
                             },fullscreenFallback:photoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
                             .contentShape(Rectangle())
-                            .contextMenu{if let item=state.current,item.kind == .photos{viewedPhotoMenu(item)}}
+                            .background(OMPPhotoContextMenuProbe(provider:makeViewedPhotoMenu).allowsHitTesting(false))
                             if photoFullscreen{photoControlOverlay}
                             photoFilmstripOverlay
                         }
