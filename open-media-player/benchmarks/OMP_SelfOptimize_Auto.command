@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.15: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.16: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2022,6 +2022,40 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   return 'NOT_YET';
 })
 JS
+# Passive receipt observer, reinstalled after a natural page reload.
+IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
+((marker,stop)=>{
+  const key='__ompDeliveryReceiptV1316',old=window[key];
+  if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
+  if(!/^OMP-SELFOPT3-[0-9]+-[0-9]+$/.test(marker))return 'NOT_YET';
+  const nodes=role=>[...document.querySelectorAll('[data-message-author-role="'+role+'"],[data-testid="'+role+'-message"],[data-testid="conversation-turn-'+role+'"],[data-turn="'+role+'"]')].filter(e=>!e.closest('form,[contenteditable=true]'));
+  const content=e=>e.innerText||e.textContent||'';
+  const idOf=e=>{
+    const id=e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||e.querySelector('[data-message-id]')?.getAttribute('data-message-id')||'';
+    return /^[A-Za-z0-9_-]{1,128}$/.test(id)?id:'-';
+  };
+  const exact=new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])');
+  const scan=()=>{
+    const users=nodes('user');
+    for(const e of users)if(exact.test(content(e))||exact.test(e.textContent||''))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
+    const assistants=nodes('assistant');
+    for(const e of assistants)if(content(e).trim().split(/\r?\n/,1)[0].trim()==='OMP_ACK: '+marker)return 'ASSISTANT_ACK~'+idOf(e);
+    return 'NOT_YET';
+  };
+  if(old?.marker!==marker){
+    if(old){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending)}
+    const state={marker,result:'NOT_YET',route:'',observer:null,pending:null,expire:null};
+    const record=()=>{state.pending=null;const result=scan();if(result!=='NOT_YET'){state.result=result;state.route=location.href;state.observer?.disconnect()}};
+    state.observer=new MutationObserver(()=>{if(state.pending===null)state.pending=setTimeout(record,75)});
+    state.observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-message-id','data-message-author-role','data-testid','data-turn']});
+    state.expire=setTimeout(()=>{state.observer?.disconnect();clearTimeout(state.pending)},300000);
+    window[key]=state;record();
+  }
+  const state=window[key],fresh=scan();
+  if(fresh!=='NOT_YET'){state.result=fresh;state.route=location.href;state.observer?.disconnect();return fresh}
+  return state.route===location.href?state.result:'NOT_YET';
+})
+JS
 # After submission, observe URL + UI + delivery evidence in ONE read-only JS
 # call, on the exact same Chrome tab. No paste or click is possible here.
 chrome_delivery_probe(){
@@ -2030,11 +2064,16 @@ chrome_delivery_probe(){
 on run argv
   tell application "Google Chrome"
     if (count of windows) is 0 then error "No Chrome window"
-    set t to active tab of front window
-    if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
-    set actualURL to (URL of t) as text
-    if actualURL does not start with "https://chatgpt.com/" and actualURL does not start with "https://chat.openai.com/" then error "WRONG_SITE"
-    tell t to execute javascript (item 1 of argv)
+    repeat with w in windows
+      repeat with t in tabs of w
+        if ((id of t) as text) is (item 2 of argv) then
+          set actualURL to (URL of t) as text
+          if actualURL does not start with "https://chatgpt.com/" and actualURL does not start with "https://chat.openai.com/" then error "WRONG_SITE"
+          tell t to return (execute javascript (item 1 of argv))
+        end if
+      end repeat
+    end repeat
+    error "Pinned Chrome tab not found"
   end tell
 end run
 APPLE
@@ -2102,6 +2141,8 @@ send_report_once(){
   result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
+  # Install observer before paste, but do not block the existing send path.
+  chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" >> "$DIR/chrome-error.txt" 2>&1 || true
   # Paste report first, then its independent short instruction. This avoids
   # converting the marker itself into the pasted-text attachment.
   { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
@@ -2114,8 +2155,8 @@ send_report_once(){
     if [ "$ROTATED_CHAT" = 0 ]; then
       result=$(chrome_js "$DELIVERY_JS('$marker','$baseline')" 2>>"$DIR/chrome-error.txt") || return 1
       case "$result" in USER_MESSAGE_VISIBLE)
-        echo 'SEND_CONFIRMED_UI: report manually submitted before second paste' >> "$DIR/chrome-error.txt"
-        return 0;; esac
+        DELIVERY_PHASE=submit
+        confirm_report_delivery "$marker"; return $?;; esac
     fi
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) return 1;; esac
@@ -2133,9 +2174,9 @@ send_report_once(){
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Do not optimize, edit the repository, build, or start another round.\n' "$marker" | pbcopy || return 1
+    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" | pbcopy || return 1
   else
-    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
+    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" | pbcopy || return 1
   fi
   chrome_paste || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
   echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
@@ -2194,7 +2235,7 @@ JS
     sleep 2
   done
   case "$result" in
-    USER_MESSAGE_VISIBLE) echo 'Report already sent; checking delivery...';;
+    USER_MESSAGE_VISIBLE) DELIVERY_PHASE=submit; echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
       verify_delivery_head || return 18
       # Reserve this SHA immediately before the only submit action.
@@ -2203,30 +2244,48 @@ JS
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
       fi
       echo 'OMP_PROGRESS 95 Dang bam nut Gui bao cao'
-      result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
+      if ! result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt"); then
+        echo 'OMP_SUBMIT_UNCERTAIN: read-only confirmation; never click again' >> "$DIR/chrome-error.txt"
+        confirm_report_delivery "$marker"; return $?
+      fi
       case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
       ;;
     *) echo "Report not ready: $result" >> "$DIR/chrome-error.txt"; return 1;;
   esac
+  confirm_report_delivery "$marker"
+}
+confirm_report_delivery(){
+  local marker="$1" next_url result receipt_dir receipt_file method message_id i
   # Same chat: confirm immediately. A newly created tab may pass through
   # several temporary URLs while the server assigns the final conversation ID.
   # Accept exact marker or validated new attachment evidence on the pinned tab.
   # Temporary route changes do not abort read-only verification.
-  local delivery_budget=60 delivery_start=$SECONDS
+  local delivery_budget=120 delivery_start=$SECONDS
   local probe probe_js
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
-  probe_js="(()=>{const evidence=($verify_js);return location.href+'|'+evidence})()"
+  probe_js="(()=>{const evidence=($DELIVERY_RECEIPT_JS('$marker',false));return location.href+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
-    echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (no wait for AI response)"
+    echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (UI marker or ACK; no resend)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
       next_url="${probe%|*}"; result="${probe##*|}"
       printf 'Delivery check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
-      if [ "$result" = USER_MESSAGE_VISIBLE ]; then
+      if [[ "$result" == USER_MESSAGE_VISIBLE~* || "$result" == ASSISTANT_ACK~* ]]; then
+        method="${result%%~*}"; message_id="${result#*~}"
+        [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
         DELIVERY_PHASE=confirmed
         CHROME_URL="$next_url"
+        receipt_dir="$STATE_DIR/delivery-receipts"; receipt_file="$receipt_dir/$marker.receipt"
+        if (umask 077; mkdir -p "$receipt_dir" &&
+          printf 'marker=%s\nmethod=%s\nmessage_id=%s\nsource_sha=%s\nconfirmed_at=%s\nchat_url=%s\n' "$marker" "$method" "$message_id" "$REV" "$(date -u +%FT%TZ)" "${CHROME_URL%%\?*}" > "$receipt_file.tmp.$$" &&
+          mv "$receipt_file.tmp.$$" "$receipt_file"); then
+          if [ -n "${CACHE_STATUS_FILE:-}" ]; then
+            (umask 077; cp "$receipt_file" "$(dirname "$CACHE_STATUS_FILE")/delivery.receipt.tmp.$$" && mv "$(dirname "$CACHE_STATUS_FILE")/delivery.receipt.tmp.$$" "$(dirname "$CACHE_STATUS_FILE")/delivery.receipt") || true
+          fi
+        else echo 'OMP_RECEIPT_PERSIST_FAILED: UI evidence still confirmed' >> "$DIR/chrome-error.txt"; fi
+        cache_status_write "${CACHE_STATUS_FILE:-}" confirmed || true
         # The receipt is final. Route persistence and cleanup are best effort.
         if chat_route_key "$CHROME_URL" >/dev/null; then
           if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then save_private_route "$OMP_CHAT_ROUTE_FILE" "$CHROME_URL" || true; fi
@@ -2237,7 +2296,8 @@ JS
         if [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then
           rm -f "$ROTATION_FILE" "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending" || true
         fi
-        echo 'SEND_CONFIRMED_UI: exact marker visible in user message; no duplicate' | tee -a "$DIR/chrome-error.txt"
+        echo "SEND_CONFIRMED_UI: marker=$marker method=$method message_id=$message_id; no duplicate" | tee -a "$DIR/chrome-error.txt"
+        chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
         echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao'
         return 0
       fi
@@ -2246,6 +2306,7 @@ JS
     # Never paste or click again in this loop.
     sleep 1
   done
+  chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
   echo 'Delivery not confirmed; report retained, no automatic duplicate.' >> "$DIR/chrome-error.txt"
   return 1
 }
@@ -2393,7 +2454,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.15 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.16 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3284,8 +3345,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.15 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.15 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.16 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.16 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
