@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP one-click launcher V11
+# OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
 # Fixed supervisor; the active launcher, controller and runner are fetched per SHA.
 set -u
@@ -35,7 +35,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   fetch_script "$SHA" auto.sh "$AUTO" '# OMP_ONECLICK_CONTROLLER_PROTOCOL=1' || exit 45
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  echo "Active launcher SHA: $SHA (V11 worker protocol 1)"
+  printf '%s Active launcher SHA: %s (V12 worker protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
   export OMP_GIT_LAUNCH_LOCKED=1
   exec /bin/bash "$AUTO" "$@"
 fi

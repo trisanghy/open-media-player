@@ -1415,6 +1415,10 @@ fi
 if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
 echo 'OMP_PROGRESS 40 Dang kiem tra chu ky va ban cai'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
+# Real installed binary identity; target may differ for runner-only changes.
+ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null) || ACTUAL_VERSION=-
+[[ "$ACTUAL_VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ACTUAL_VERSION=-
+printf 'OMP_IDENTITY %s %s %s\n' "$ACTUAL_VERSION" "$INSTALLED_SHA" "$REV"
 if [ ! -f "$DIR/install.txt" ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
 { date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
 BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)

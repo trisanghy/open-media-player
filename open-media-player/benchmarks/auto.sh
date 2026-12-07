@@ -1,5 +1,5 @@
 #!/bin/bash
-# OMP persistent Git bootstrap v11 — one-click generation handoff, fixed two-line display, full disk log.
+# OMP persistent Git bootstrap v12 — one-click generation handoff, fixed three-line identity and progress, full disk log.
 # OMP_ONECLICK_CONTROLLER_PROTOCOL=1
 set -u
 umask 077
@@ -38,12 +38,24 @@ if [ "${OMP_GIT_LAUNCH_LOCKED:-0}" != 1 ]; then
 fi
 unset OMP_GIT_LAUNCH_LOCKED
 CONSOLE="$STATE_DIR/console/$(date +%Y%m%d-%H%M%S)-$$.log"
+# Installed metadata is distinct from the runner/target HEAD.
+APP_PLIST="$HOME/Applications/Open Media Player.app/Contents/Info.plist"
+DISPLAY_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST" 2>/dev/null) || DISPLAY_VERSION=-
+DISPLAY_APP_SHA=$(/usr/libexec/PlistBuddy -c 'Print :OMPSourceSHA' "$APP_PLIST" 2>/dev/null) || DISPLAY_APP_SHA=-
+DISPLAY_HEAD="${OMP_ONECLICK_GENERATION_SHA:--}"
+DISPLAY_ROUND=1
+if [ -n "${OMP_ONECLICK_SESSION:-}" ] && [ -s "$OMP_ONECLICK_SESSION/round-count" ]; then DISPLAY_ROUND=$(cat "$OMP_ONECLICK_SESSION/round-count"); fi
 # Keep all diagnostics in the log, never expose raw cache/build output by default.
 # Percentages refer to overall stage milestones, not elapsed-time estimates.
 if [ "${OMP_VERBOSE:-0}" != 1 ]; then
   exec > >(/usr/bin/perl -e '
     use strict; use warnings; use utf8;
-    my $path=shift;
+    my ($path,$version,$appsha,$headsha,$round)=@ARGV;
+    $version="?" unless $version=~/^\d+(?:\.\d+){1,3}$/;
+    $appsha="?" unless $appsha=~/^[0-9a-f]{40}$/;
+    $headsha="?" unless $headsha=~/^[0-9a-f]{40}$/;
+    $round=1 unless $round=~/^\d{1,8}$/ && $round>0;
+    my $reload=0;
     open my $log, ">>:raw", $path or die "Cannot write console log: $!\n";
     select((select($log), $|=1)[0]);
     binmode STDIN, ":raw";
@@ -54,14 +66,16 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       binmode $screen, ":encoding(UTF-8)";
       select((select($screen), $|=1)[0]);
     } else { undef $screen; }
-    my ($buf,$last,$round,$pct,$stage)=("","",1,0,"Đang tìm commit hoặc runner");
+    my ($buf,$last,$pct,$stage)=("","",0,"Đang tìm commit hoặc runner");
     my $draw=sub {
       return unless $screen;
-      my $display="Vòng lặp: $round\n$stage | $pct%";
+      my $header="Open Media Player v$version | App ".substr($appsha,0,8);
+      $header.=" | HEAD ".substr($headsha,0,8) if $headsha ne $appsha;
+      my $display="$header\nVòng lặp: $round\n$stage | $pct%";
       return if $display eq $last;
       my $first=($last eq ""); $last=$display;
       print $screen "\e[2J" if $first;
-      print $screen "\e[H\e[2KVòng lặp: $round\e[2;1H\e[2K$stage | $pct%\e[K";
+      print $screen "\e[H\e[2K$header\e[2;1H\e[2KVòng lặp: $round\e[3;1H\e[2K$stage | $pct%\e[K";
     };
     my $show=sub {
       my ($p,$m)=@_;
@@ -70,6 +84,11 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     };
     my $handle=sub {
       my ($l)=@_;
+      if($l=~/^OMP_IDENTITY\s+(\d+(?:\.\d+){1,3}|-)\s+([0-9a-f]{40}|-)\s+([0-9a-f]{40}|-)\s*$/){
+        ($version,$appsha,$headsha)=map{$_ eq "-"?"?":$_}($1,$2,$3);$draw->();return;
+      }
+      if($l=~/^OMP_TARGET_SHA\s+([0-9a-f]{40})\s*$/){$headsha=$1;$draw->();return;}
+      if($l=~/^OMP_RELOAD\s*$/){$reload=1;$show->(0,"Đang nạp launcher mới");return;}
       if($l=~/^OMP_ROUND\s+(\d+)\s*$/){
         my $n=$1; if($n>0 && $n!=$round){$round=$n; $show->(0,"Đang bắt đầu vòng mới");} return;
       }
@@ -110,9 +129,9 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       while($buf=~s/^(.*?)[\r\n]//s){$handle->($1);}
     }
     $handle->($buf) if length($buf);
-    $show->($pct,"Đã dừng");
-    print $screen "\e[3;1H\e[0m" if $screen;
-  ' "$CONSOLE") 2>&1
+    $show->($pct,"Đã dừng") unless $reload;
+    print $screen "\e[4;1H\e[0m" if $screen;
+  ' "$CONSOLE" "$DISPLAY_VERSION" "$DISPLAY_APP_SHA" "$DISPLAY_HEAD" "$DISPLAY_ROUND") 2>&1
 else
   exec > >(/usr/bin/tee -a "$CONSOLE") 2>&1
 fi
@@ -154,6 +173,7 @@ fetch_runner(){
     echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
     SHA=$(head_sha) || { record_boot_error 'HEAD_LOOKUP_FAILED'; return 1; }
     if [ -n "$GENERATION" ] && [ "$SHA" != "$GENERATION" ]; then return 46; fi
+    echo "OMP_TARGET_SHA $SHA"
     echo "Dang tai bai test GitHub: $SHA"
     rm -f "$RUNNER.tmp"
     if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$RUNNER_PATH" -o "$RUNNER.tmp"; then
@@ -195,7 +215,7 @@ while :; do
   else
     RC=$?
   fi
-  if [ -n "$GENERATION" ] && { [ "$RC" = 44 ] || [ "$RC" = 46 ]; }; then exit 46; fi
+  if [ -n "$GENERATION" ] && { [ "$RC" = 44 ] || [ "$RC" = 46 ]; }; then echo OMP_RELOAD; exit 46; fi
   [ "$CONTINUOUS" = 1 ] || exit "$RC"
   case "$RC" in
     130|143) exit 130;;
@@ -210,7 +230,7 @@ while :; do
     next=$(head_sha 2>/dev/null) || next=""
     if [ -n "$next" ] && [ "$next" != "${SHA:-}" ]; then
       echo "HEAD moi trong backoff: $next"
-      [ -z "$GENERATION" ] || exit 46
+      if [ -n "$GENERATION" ]; then echo OMP_RELOAD; exit 46; fi
       break
     fi
     /bin/sleep 2
