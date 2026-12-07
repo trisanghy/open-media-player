@@ -189,6 +189,14 @@ if [ "${1:-}" = "--loop" ]; then
   printf '%s\n' "$ORIGINAL_CHAT" > "$ROUTE_DIR/pinned-chat"
   export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
   ROUND=0
+  # Keep the visible loop number across controller/runner hot reloads.
+  # This file lives for the whole local supervisor session.
+  DISPLAY_ROUND=0
+  if [ -s "$ROUTE_DIR/round-count" ]; then
+    saved_round=$(cat "$ROUTE_DIR/round-count")
+    if [[ "$saved_round" =~ ^[0-9]{1,8}$ ]]; then DISPLAY_ROUND=$((10#$saved_round)); fi
+  fi
+  printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
   FAILURES=0
   while :; do
     echo 'OMP_PROGRESS 0 Dang tim commit moi'
@@ -215,6 +223,7 @@ if [ "${1:-}" = "--loop" ]; then
       if [ -n "$PENDING" ] && [ -s "$PENDING" ]; then
         PENDING_SHA=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$PENDING" | head -1)
         if [ "$PENDING_SHA" = "$CURRENT" ] && [ "$HOLD" != "$CURRENT" ]; then
+          echo 'OMP_PROGRESS 95 Dang gui lai bao cao chua gui'
           echo 'Retrying retained unsent error/benchmark report; no rebuild.'
           rm -f "$OMP_CHAT_ROUTE_FILE"
           OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$0" --resend "$PENDING"
@@ -245,6 +254,10 @@ if [ "${1:-}" = "--loop" ]; then
       rm -f "$OMP_PENDING_REPORT_FILE"
     fi
     ROUND=$((ROUND + 1))
+    DISPLAY_ROUND=$((DISPLAY_ROUND + 1))
+    printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$" &&
+      mv "$ROUTE_DIR/round-count.tmp.$" "$ROUTE_DIR/round-count"
+    printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
     rm -f "$OMP_CHAT_ROUTE_FILE"
     echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND: $CURRENT ====="
     if [ "$ROUND" = 1 ] && [ "$FORCE_FIRST" = 1 ]; then
@@ -765,6 +778,7 @@ finish(){
   if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then
     # Stop media after every round, including recoverable errors and interrupts.
     # Verify playback before the terminal IPC command closes the service.
+    echo 'OMP_PROGRESS 90 Dang dung phat va an OMP'
     log '===== AFTER TEST: STOP PLAYBACK ====='
     if request stop; then
       if [ "$(json result)" = ok ] && [ "$(json playing)" = false ]; then
