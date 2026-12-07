@@ -295,7 +295,7 @@ private struct OMPAdvancedPhotoMetadata:View{
             }
             DisclosureGroup(I18n.text("Installation log"),isExpanded:$showInstallLog){
                 ScrollViewReader{proxy in
-                    ScrollView{
+                    OMPScrollView{
                         LazyVStack(alignment:.leading,spacing:3){
                             ForEach(Array(installLog.enumerated()),id:\.offset){entry in
                                 Text(entry.element).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
@@ -405,7 +405,7 @@ private struct OMPAdvancedPhotoMetadata:View{
                 Text(I18n.text("Decimal degrees; negative latitude is south, negative longitude is west.")).font(.caption).foregroundStyle(.secondary)
                 Divider()
                 TextField(I18n.text("Search metadata tags"),text:$search).textFieldStyle(.roundedBorder)
-                ScrollView{
+                OMPScrollView{
                     LazyVStack(alignment:.leading,spacing:1){
                         ForEach(keys,id:\.self){key in
                             Button{tag=key;value=changes[key] ?? rows[key] ?? ""}label:{
@@ -426,7 +426,7 @@ private struct OMPAdvancedPhotoMetadata:View{
             }.disabled(busy || !ready)
             if busy && !installing{ProgressView().controlSize(.small)}
             }
-            if !message.isEmpty{ScrollView{Text(message).font(.caption).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:85)}
+            if !message.isEmpty{OMPScrollView{Text(message).font(.caption).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(maxHeight:85)}
         }.padding(22).frame(width:720)
         .task{if OMPPhotoMetadataTool.executable() != nil{await refresh()}}
         .interactiveDismissDisabled(busy)
@@ -1317,7 +1317,7 @@ private struct OMPPhotoMusicPicker:View{
                     Text(I18n.text(collectionMode ? "No media found":"No songs found")).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }else{
-                ScrollView{
+                OMPScrollView{
                     LazyVStack(spacing:3){
                         ForEach(visible){row in
                             let checked=selected.contains(row.id)
@@ -7300,49 +7300,108 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         if let monitor=coordinator.activityMonitor{NSEvent.removeMonitor(monitor);coordinator.activityMonitor=nil}
     }
 }
-// Keep the native scroller's interaction and accessibility while drawing a quiet 3pt thumb.
-private final class OMPThinScroller: NSScroller {
-    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
-    override func drawKnob() {
+// A two-point visual thumb at the outside edge, with the original
+// native scroller hit area and accessibility. No background rail.
+private final class OMPThinScroller:NSScroller{
+    var horizontal=false
+    override func drawKnobSlot(in slotRect:NSRect,highlight flag:Bool){}
+    override func drawKnob(){
         let r=rect(for:.knob)
-        guard r.height>0,r.width>0 else{return}
-        let w=min(3,r.width)
-        let thumb=NSRect(x:r.midX-w/2,y:r.minY+1,width:w,height:max(1,r.height-2))
+        guard r.width>0,r.height>0 else{return}
+        let thickness=min(2,horizontal ? r.height:r.width)
+        let thumb=horizontal
+            ? NSRect(x:r.minX+1,y:isFlipped ? bounds.maxY-thickness-1:bounds.minY+1,width:max(1,r.width-2),height:thickness)
+            : NSRect(x:bounds.maxX-thickness-1,y:r.minY+1,width:thickness,height:max(1,r.height-2))
         NSColor.labelColor.withAlphaComponent(0.42).setFill()
-        NSBezierPath(roundedRect:thumb,xRadius:w/2,yRadius:w/2).fill()
+        NSBezierPath(roundedRect:thumb,xRadius:thickness/2,yRadius:thickness/2).fill()
+    }
+    static func install(in scroll:NSScrollView){
+        guard scroll.hasVerticalScroller || scroll.hasHorizontalScroller else{return}
+        if scroll.scrollerStyle != .overlay{scroll.scrollerStyle = .overlay}
+        func replacement(_ old:NSScroller?,horizontal:Bool)->NSScroller?{
+            guard let old,!(old is OMPThinScroller) else{return nil}
+            let thin=OMPThinScroller(frame:old.frame)
+            thin.horizontal=horizontal
+            thin.scrollerStyle = .overlay
+            thin.controlSize=old.controlSize
+            thin.knobStyle=old.knobStyle
+            thin.target=old.target;thin.action=old.action
+            thin.isEnabled=old.isEnabled
+            thin.doubleValue=old.doubleValue;thin.knobProportion=old.knobProportion
+            return thin
+        }
+        if scroll.hasVerticalScroller,let thin=replacement(scroll.verticalScroller,horizontal:false){scroll.verticalScroller=thin}
+        if scroll.hasHorizontalScroller,let thin=replacement(scroll.horizontalScroller,horizontal:true){scroll.horizontalScroller=thin}
     }
 }
-private struct OMPThinScrollProbe: NSViewRepresentable {
-    final class Probe: NSView {
-        private weak var configured: NSScrollView?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            configureSoon()
+private struct OMPThinScrollProbe:NSViewRepresentable{
+    var nativeControl=false
+    final class Probe:NSView{
+        var nativeControl=false
+        private weak var configured:NSScrollView?
+        private var pending=false
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();configureSoon()}
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();configureSoon()}
+        override func layout(){super.layout();configureSoon()}
+        private func nearbyNativeScroll()->NSScrollView?{
+            guard window != nil,bounds.width>0,bounds.height>0 else{return nil}
+            let target=convert(bounds,to:nil)
+            func matching(_ view:NSView,depth:Int)->[NSScrollView]{
+                guard depth<=6,view !== self,!view.isHiddenOrHasHiddenAncestor else{return []}
+                if let scroll=view as? NSScrollView{
+                    let rect=scroll.convert(scroll.bounds,to:nil),intersection=rect.intersection(target)
+                    if !intersection.isNull,intersection.width>=target.width*0.9,intersection.height>=target.height*0.9,
+                       rect.width<=target.width*1.12+2,rect.height<=target.height*1.12+2{return [scroll]}
+                    return []
+                }
+                return view.subviews.flatMap{matching($0,depth:depth+1)}
+            }
+            var parent=superview
+            for _ in 0..<5{
+                guard let view=parent,!(view is NSScrollView) else{break}
+                let candidates=matching(view,depth:0)
+                if candidates.count==1{return candidates[0]}
+                if candidates.count>1 || view === window?.contentView{break}
+                parent=view.superview
+            }
+            return nil
         }
-        override func viewDidMoveToSuperview() {
-            super.viewDidMoveToSuperview()
-            configureSoon()
-        }
-        private func configureSoon() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self,let scroll=self.enclosingScrollView,
-                      scroll !== self.configured,scroll.hasVerticalScroller,
-                      let old=scroll.verticalScroller else{return}
+        func configureSoon(){
+            guard window != nil,!pending else{return}
+            if let scroll=configured,scroll.window===window,
+               (!scroll.hasVerticalScroller || scroll.verticalScroller is OMPThinScroller),
+               (!scroll.hasHorizontalScroller || scroll.horizontalScroller is OMPThinScroller),
+               scroll.scrollerStyle == .overlay{return}
+            pending=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.pending=false
+                guard self.window != nil,
+                      let scroll=self.nativeControl ? self.nearbyNativeScroll():self.enclosingScrollView else{return}
                 self.configured=scroll
-                scroll.scrollerStyle = .overlay
-                if scroll.verticalScroller is OMPThinScroller{return}
-                let thin=OMPThinScroller(frame:old.frame)
-                thin.scrollerStyle = .overlay
-                thin.controlSize = .mini
-                thin.knobStyle=old.knobStyle
-                thin.target=old.target;thin.action=old.action
-                thin.doubleValue=old.doubleValue;thin.knobProportion=old.knobProportion
-                scroll.verticalScroller=thin
+                OMPThinScroller.install(in:scroll)
             }
         }
     }
-    func makeNSView(context:Context)->Probe{Probe(frame:.zero)}
-    func updateNSView(_ view:Probe,context:Context){}
+    func makeNSView(context:Context)->Probe{let view=Probe(frame:.zero);view.nativeControl=nativeControl;return view}
+    func updateNSView(_ view:Probe,context:Context){view.nativeControl=nativeControl;view.configureSoon()}
+}
+// One policy for all in-app SwiftUI scroll views, including newly added
+// settings pages. Respect explicit hidden-indicator modes (e.g. fullscreen).
+private struct OMPScrollView<Content:View>:View{
+    let axes:Axis.Set
+    let showsIndicators:Bool
+    let content:Content
+    init(_ axes:Axis.Set = .vertical,showsIndicators:Bool=true,@ViewBuilder content:()->Content){
+        self.axes=axes;self.showsIndicators=showsIndicators;self.content=content()
+    }
+    var body:some View{
+        ScrollView(axes,showsIndicators:showsIndicators){
+            if showsIndicators{
+                content.background(OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true))
+            }else{content}
+        }
+    }
 }
 // Persist the native viewport for each library context.
 private struct OMPLibraryScrollMemory:NSViewRepresentable{
@@ -7505,9 +7564,8 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
     static func dismantleNSView(_ view:Probe,coordinator:()){view.update(key:"",ready:false)}
 }
 private extension View {
-    @ViewBuilder func ompThinScrollIndicator(enabled:Bool=true)->some View {
-        if enabled{background(OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false))}
-        else{self}
+    func ompThinNativeScrollIndicator()->some View{
+        overlay{OMPThinScrollProbe(nativeControl:true).allowsHitTesting(false).accessibilityHidden(true)}
     }
 }
 // A common optical grid, not an SF Symbol point-size approximation.
@@ -8425,7 +8483,7 @@ private struct OMPTimedLyricsView: View, Equatable {
     var body:some View {
         GeometryReader{geo in
             ScrollViewReader{proxy in
-                ScrollView(.vertical,showsIndicators:!hideScroller){
+                OMPScrollView(.vertical,showsIndicators:!hideScroller){
                     // Lyrics are a short document; stable eager layout avoids
                     // estimated lazy row heights jumping while scrollTo animates.
                     let helpText=I18n.text("Seek to lyric")
@@ -8442,7 +8500,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                                 blurAllowed:canSeek && !reduceMotion && !typographySettling,
                                 viewportHeight:geo.size.height,helpText:helpText,seek:seek).equatable()
                         }
-                    }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
+                    }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24))
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight,viewportHeight:geo.size.height))
@@ -8762,11 +8820,11 @@ private struct OMPResolvedLyricsContent:View,Equatable{
                 OMPTimedLyricsView(typography:typography,songID:songID ?? "",lines:lines,active:active,canSeek:canSeek,hideScroller:fullscreen,accent:accent,language:language,seek:canSeek ? seek:{_ in}).equatable()
             }.id(songID)
         }else{
-            ScrollView(.vertical,showsIndicators:!fullscreen){
+            OMPScrollView(.vertical,showsIndicators:!fullscreen){
                 Text(plainLyrics).font(typography.font).lineSpacing(CGFloat(typography.spacing))
                     .multilineTextAlignment(typography.textAlignment).fixedSize(horizontal:false,vertical:true)
                     .frame(maxWidth:.infinity,alignment:typography.alignment).foregroundStyle(.secondary)
-                    .padding(.horizontal,8).padding(.vertical,12).ompThinScrollIndicator(enabled:!fullscreen)
+                    .padding(.horizontal,8).padding(.vertical,12)
             }.modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
         }
     }
@@ -10784,7 +10842,7 @@ struct PlayerView: View {
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(10)
                         .background(panel,in:RoundedRectangle(cornerRadius:8))
                 }else{
-                    ScrollView{
+                    OMPScrollView{
                         VStack(spacing:5){
                             ForEach(state.castDevices){device in
                                 castRouteRow(device.name,icon:device.flags & 2 != 0 ? "tv":"speaker.wave.2",selected:state.castDeviceID==device.id,enabled:state.canCast(to:device)){
@@ -10795,7 +10853,7 @@ struct PlayerView: View {
                                     Text(I18n.text("Unsupported media type on device")).font(.caption2).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
                                 }
                             }
-                        }.ompThinScrollIndicator()
+                        }
                     }.frame(maxHeight:150)
                 }
                 if !state.casting,!state.castStatus.isEmpty,!state.castDevices.isEmpty{Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
@@ -10819,7 +10877,7 @@ struct PlayerView: View {
                         let extra=airPlayDiscovery.names.filter{name in !audioOutputs.contains{device in device.name.caseInsensitiveCompare(name) == .orderedSame}}
                         let count=audioOutputs.count+extra.count
                         if count>0{
-                            ScrollView{
+                            OMPScrollView{
                                 VStack(spacing:4){
                                     ForEach(audioOutputs){device in
                                         castRouteRow(device.name,icon:device.transport==kAudioDeviceTransportTypeAirPlay ? "airplay.audio":"speaker.wave.2",selected:selectedAudioOutput==device.id){
@@ -10843,7 +10901,7 @@ struct PlayerView: View {
                         VStack(spacing:5){
                         let screens=NSScreen.screens.filter{$0 != (playerHostWindow?.screen ?? NSScreen.main)}
                         if !airPlayDiscovery.names.isEmpty{
-                            ScrollView{
+                            OMPScrollView{
                                 VStack(spacing:4){
                                     ForEach(airPlayDiscovery.names,id:\.self){name in
                                         let connected=screens.first{screen in screen.localizedName.caseInsensitiveCompare(name) == .orderedSame}
@@ -11737,7 +11795,7 @@ struct PlayerView: View {
                     .buttonStyle(.borderedProminent)
             }
             Divider()
-            ScrollView{
+            OMPScrollView{
                 LazyVStack(alignment:.leading,spacing:4){
                     ForEach(children,id:\.self){path in
                         Button{iptvBrowsePath=path}label:{
@@ -12437,7 +12495,7 @@ struct PlayerView: View {
                 }
                 Spacer(minLength:0)
             }
-            ScrollView{
+            OMPScrollView{
                 VStack(alignment:.leading,spacing:5){
                     settingsControl("Time per photo"){
                         Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
@@ -12458,7 +12516,7 @@ struct PlayerView: View {
                     slideshowStartupOptions
                 }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
                     .background(panel,in:RoundedRectangle(cornerRadius:12))
-                    .ompThinScrollIndicator()
+                    
             }.frame(maxHeight:440)
             HStack(spacing:10){
                 Button(I18n.text("Cancel")){showSlideshow=false}
@@ -12598,7 +12656,7 @@ struct PlayerView: View {
             HStack{Text(I18n.text("Line spacing"));Slider(value:Binding(get:{editingLyricSpacing},set:{setEditingLyricSpacing($0)}),in:0...50,step:1);Text(String(Int(editingLyricSpacing))).monospacedDigit().frame(width:30)}
             Toggle(I18n.text("Bold lyrics"),isOn:$lyricBold)
             Toggle(I18n.text("Center lyrics"),isOn:$lyricCentered)
-            ScrollView(.vertical){
+            OMPScrollView(.vertical){
                 Text(I18n.text("Lyrics preview")+"\n"+I18n.text("Lyrics preview"))
                     .font(preview.font).lineSpacing(CGFloat(preview.spacing))
                     .multilineTextAlignment(preview.textAlignment)
@@ -13127,7 +13185,7 @@ struct PlayerView: View {
     }
     private var librarySidebar: some View {
         VStack(alignment:.leading,spacing:6) {
-            ScrollView {
+            OMPScrollView {
                     VStack(alignment:.leading,spacing:6) {
                         Text(I18n.text("LIBRARY")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
                         nav("home","Home","house")
@@ -13135,7 +13193,7 @@ struct PlayerView: View {
                         nav("recent","Recently played","clock")
                         nav("favorites","Favorites","heart")
                         ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon)}
-                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading).ompThinScrollIndicator()
+                    }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:.infinity)
             Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
         }.frame(width:218).frame(maxHeight:.infinity)
@@ -13167,10 +13225,10 @@ struct PlayerView: View {
                 Text(I18n.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal,8)
             ScrollViewReader { proxy in
-                            ScrollView { LazyVStack(alignment:.leading,spacing:5) {
+                            OMPScrollView { LazyVStack(alignment:.leading,spacing:5) {
                                 ForEach(visible) { item in mediaListRow(item) }
                                 if visible.isEmpty { Text(I18n.text("No media found")).font(.caption).foregroundStyle(.secondary).padding(8) }
-                            }.ompThinScrollIndicator()}
+                            }}
                             .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
                         }
@@ -13232,7 +13290,7 @@ struct PlayerView: View {
                 }
             }
             if !coverMessage.isEmpty{Text(coverMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
-            ScrollView{
+            OMPScrollView{
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:12)],spacing:12){
                     ForEach(coverResults){row in
                         Button{applyManualCover(row)}label:{
@@ -13246,7 +13304,7 @@ struct PlayerView: View {
                     }
                 }
             }
-            .ompThinScrollIndicator()
+            
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -13556,7 +13614,7 @@ struct PlayerView: View {
                 if lightLyricsBusy{ProgressView().controlSize(.small)}
                 Spacer()
             }
-            TextEditor(text:$importedLyricText).font(.system(.body,design:.monospaced)).frame(minHeight:60,maxHeight:.infinity)
+            TextEditor(text:$importedLyricText).font(.system(.body,design:.monospaced)).frame(minHeight:60,maxHeight:.infinity).ompThinNativeScrollIndicator()
                 .overlay(RoundedRectangle(cornerRadius:6).strokeBorder(Color.secondary.opacity(0.25)))
             if !importedLyricMessage.isEmpty{Text(importedLyricMessage).font(.caption).foregroundStyle(.secondary)}
             if copiedLyricPrompt{Text((uiLanguage == "vi" ? "Dán vào AI hỗ trợ tệp đính kèm. Nếu chỉ nhận văn bản, hãy đính kèm các tệp nhạc và lời thủ công." : "Paste into an AI that supports file attachments. If it accepts only text, attach the audio and lyrics files manually.")).font(.caption).foregroundStyle(.secondary)}
@@ -13620,10 +13678,10 @@ struct PlayerView: View {
                 }else if editorTab=="lyrics"{
                     songEditorLyricsSearch
                 }else{
-                    ScrollView{
+                    OMPScrollView{
                         songEditorTabContent.frame(maxWidth:.infinity,alignment:.topLeading)
                     }
-                    .ompThinScrollIndicator()
+                    
                 }
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -13666,11 +13724,11 @@ struct PlayerView: View {
             Text(I18n.text("Other recordings may need lyric timing adjustments.")).font(.caption).foregroundStyle(.secondary)
             if !lyricSearchMessage.isEmpty{Text(I18n.text(lyricSearchMessage)).font(.caption)}
             if !lyricResults.isEmpty{
-                ScrollView{
+                OMPScrollView{
                     LazyVStack(alignment:.leading,spacing:5){
                         ForEach(lyricResults){row in songEditorLyricRow(row)}
                     }
-                }.ompThinScrollIndicator()
+                }
  
             }
         }
@@ -14033,7 +14091,7 @@ struct PlayerView: View {
         VStack(alignment:.leading,spacing:8){
             HStack{Text(I18n.text("Playlist")).font(.headline);Text(String(state.musicPlaybackList.count)).font(.caption).foregroundStyle(.secondary);Spacer();icon("music.note","Back to artwork",action:toggleTrackList)}
             ScrollViewReader{proxy in
-                ScrollView{
+                OMPScrollView{
                     LazyVStack(spacing:5){ForEach(state.musicPlaybackList){item in
                         OMPLibraryHover{hovered in
                         HStack(spacing:5){
@@ -14049,7 +14107,7 @@ struct PlayerView: View {
                         }.padding(5).background(state.current?.id==item.id ? accent.opacity(themeScheme == .light ? 0.16:0.24):Color.clear,in:RoundedRectangle(cornerRadius:9))
                         .contextMenu{songMenu(item)}.id(item.id)
                         }
-                    }}.ompThinScrollIndicator()
+                    }}
                 }.onAppear{if let id=state.current?.id{proxy.scrollTo(id,anchor:.center)}}
                 .onChange(of:state.current?.id){id in
                     guard !OMPScrollActivity.busy,let id else{return}
@@ -14144,7 +14202,7 @@ struct PlayerView: View {
                 Spacer()
                 Text("\(spectrumRefreshRate) Hz").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            ScrollView{
+            OMPScrollView{
                 LazyVGrid(columns:[GridItem(.flexible(),spacing:9),GridItem(.flexible(),spacing:9)],spacing:9){
                     ForEach([1,0]+Array(2..<OMPSpectrumView.names.count),id:\.self){i in
                         let name="\(i+1). "+I18n.text(OMPSpectrumView.names[i])
@@ -14161,7 +14219,7 @@ struct PlayerView: View {
                             }
                     }
                 }.padding(2)
-            }.ompThinScrollIndicator()
+            }
         }.padding(12).frame(width:420,height:510)
     }
     private func playingPanel()->some View {
@@ -14266,7 +14324,7 @@ struct PlayerView: View {
     private var mediaToolbar:some View{
         VStack(alignment:.leading,spacing:7){
             HStack(spacing:6){
-                ScrollView(.horizontal,showsIndicators:false){
+                OMPScrollView(.horizontal,showsIndicators:false){
                     HStack(spacing:6){
                         if section=="streams"{
                             Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}.controlSize(.large)
@@ -14392,7 +14450,7 @@ struct PlayerView: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
                     ScrollViewReader{proxy in
-                        ScrollView{LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item)}}.ompThinScrollIndicator()}
+                        OMPScrollView{LazyVStack(spacing:4){ForEach(managementRows){item in managedRow(item)}}}
                         .background(libraryDensityGesture)
                         .onChange(of:keyboardItemID){id in if let id{proxy.scrollTo(id,anchor:.center)}}
                     }
@@ -14411,7 +14469,7 @@ struct PlayerView: View {
                     VStack(spacing:12){Image(systemName:"folder.badge.plus").font(.largeTitle).foregroundStyle(accent);Text(I18n.text("Create a collection for music, photos and videos.")).foregroundStyle(.secondary);Button(I18n.text("New collection")){beginListEditor("new")}}
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
-                    ScrollView{
+                    OMPScrollView{
                         LazyVGrid(columns:[GridItem(.adaptive(minimum:180*CGFloat(safeFileDensity)),spacing:10)],spacing:10){
                             ForEach(collectionRows){list in
                                 Button{savedListID=list.id;sourceID="";clearMediaSelection()}label:{
@@ -14427,7 +14485,7 @@ struct PlayerView: View {
                                     Button(I18n.text("Remove collection"),role:.destructive){savedListID=list.id;confirmListDelete=true}
                                 }
                             }
-                        }.ompThinScrollIndicator()
+                        }
                     }.background(libraryDensityGesture)
                 }
             }
@@ -14485,7 +14543,7 @@ struct PlayerView: View {
         let openGroups=expandedGroups
         let forceOpen = !query.isEmpty || !channelGroup.isEmpty || channelFavorites
         return ScrollViewReader{proxy in
-            ScrollView{
+            OMPScrollView{
                 LazyVStack(alignment:.leading,spacing:6){
                     ForEach(channelFolders){folder in
                         let open=openGroups.contains(folder.id) || forceOpen
@@ -14499,7 +14557,7 @@ struct PlayerView: View {
                             }
                         }
                     }
-                }.padding(.horizontal,6).padding(.vertical,6).ompThinScrollIndicator()
+                }.padding(.horizontal,6).padding(.vertical,6)
             }.onChange(of:keyboardItemID){id in
                 if let id,let row=managementRows.first(where:{$0.id==id}){
                     let key=OMPChannelFolders.key(row)
@@ -14529,7 +14587,7 @@ struct PlayerView: View {
                     }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
                 }
             }
-            ScrollView(.horizontal,showsIndicators:false){
+            OMPScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:8){
                     Menu{
                         Button(I18n.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
@@ -14632,14 +14690,14 @@ struct PlayerView: View {
             let columns=max(1,Int((available+gap)/(158*CGFloat(safeFileDensity))))
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             ScrollViewReader{proxy in
-                ScrollView{
+                OMPScrollView{
                     // ForEach already supplies MediaEntry.id to ScrollViewReader.
                     // Do not add a second identity boundary to each lazy cell.
                     if gridView{
                         LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
                     }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(rows){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if rows.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
-                    Color.clear.frame(height:0).ompThinScrollIndicator()
+                    Color.clear.frame(height:0)
                         .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
                 .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
@@ -14984,7 +15042,7 @@ struct PlayerView: View {
                 }.buttonStyle(.borderedProminent)
                 if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
             }.disabled(!state.debugEnabled)
-            ScrollView([.vertical,.horizontal]){
+            OMPScrollView([.vertical,.horizontal]){
                 Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
                 .onAppear{refreshDebugText()}
@@ -15134,7 +15192,7 @@ struct PlayerView: View {
                 Spacer()
                 Button(I18n.text("Done"),action:close).buttonStyle(.borderedProminent)
             }
-            ScrollView{
+            OMPScrollView{
                 VStack(alignment:.leading,spacing:8){
                     Text(I18n.text("Folders")).font(.headline)
                     ForEach(state.folderPaths,id:\.self){path in
@@ -15189,7 +15247,7 @@ struct PlayerView: View {
             }.padding(18)
             Divider()
             HStack(spacing:0){
-                ScrollView{
+                OMPScrollView{
                     OMPSettingsPageHost(selection:settingsPageSelection){
                         VStack(alignment:.leading,spacing:5){
                     settingsNav("general","General","slider.horizontal.3")
@@ -15206,7 +15264,7 @@ struct PlayerView: View {
                     }
                 }.frame(width:206).background(panel.opacity(0.55))
                 Divider()
-                ScrollView{
+                OMPScrollView{
                     // Keep sheet chrome and the native scroll container mounted.
                     // Only the navigation selection and page contents observe
                     // page changes. Offscreen controls mount as needed.
@@ -15270,7 +15328,7 @@ struct PlayerView: View {
             ForEach(state.localSubtitles,id:\.self) { url in
                 Button(url.lastPathComponent) { state.attachSubtitle(url) }
             }
-            List(state.subtitleChoices) { choice in subtitleRow(choice) }.frame(minHeight:220)
+            List(state.subtitleChoices) { choice in subtitleRow(choice) }.frame(minHeight:220).ompThinNativeScrollIndicator()
             HStack {
                 Text(state.selectedSubtitle).font(.caption).lineLimit(1)
                 Spacer()
@@ -15312,7 +15370,7 @@ struct PlayerView: View {
             if recommendationRows.isEmpty{
                 Text(I18n.text("No recommendations yet. Add media to your library.")).font(.caption).foregroundStyle(.secondary).padding(.vertical,16)
             }else{
-                ScrollView{
+                OMPScrollView{
                     VStack(spacing:4){
                         ForEach(recommendationRows){item in
                             Button{
@@ -15332,7 +15390,7 @@ struct PlayerView: View {
                                 }.padding(6).contentShape(Rectangle())
                             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                         }
-                    }.ompThinScrollIndicator()
+                    }
                 }.frame(maxHeight:380)
             }
         }.padding(14).frame(width:390)
