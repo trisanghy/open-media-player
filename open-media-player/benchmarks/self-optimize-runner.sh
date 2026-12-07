@@ -483,6 +483,7 @@ write_handoff(){
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 82 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab đích OMP đã xác minh, đóng các tab/cửa sổ Chrome khác trước khi chờ composer; không xóa dữ liệu duyệt web. Chờ composer thực sự sẵn sàng, phân biệt trang tải chậm với chat đã lưu trữ. Chỉ mở chat mới trong chính project OMP đã xác minh nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -516,7 +517,7 @@ request(){
   fi
   return 1
 }
-# Single-tab Chrome: exact conversation URL is the identity, not a tab ID.
+# Single-tab Chrome: exact conversation URL AND tab ID pin the destination.
 chrome_url(){
   bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window'
 }
@@ -678,8 +679,7 @@ ensure_project_chat(){
       for i in $(seq 1 8); do
         check_superseded
         if chrome_bind && same_chat_route "$CHROME_URL" "$chat"; then
-          result=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || result=""
-          [ "$result" = complete ] || [ "$result" = interactive ] || { sleep .5; continue; }
+          # The route is verified; trim other tabs before waiting for hydration.
           return 0
         fi
         sleep .5
@@ -742,13 +742,67 @@ ensure_project_chat(){
   log 'OMP_CHAT_ROUTE_NEEDS_SELECTION: project opened; select benchmark chat once if ambiguous'
   return 1
 }
+# Sang requested a dedicated Chrome tab: close all other Chrome tabs/windows
+# only after verifying the exact OMP destination. Never clear history or data.
+chrome_close_other_tabs(){
+  local result
+  check_superseded
+  [ "${OMP_CHROME_SINGLE_TAB:-1}" = 1 ] || return 0
+  result=$(bounded 25 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
+on run argv
+  set wantedURL to item 1 of argv
+  set wantedTab to item 2 of argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    set keepWindow to id of front window
+    set keepTab to active tab of front window
+    if ((id of keepTab) as text) is not wantedTab then error "Chrome tab changed"
+    considering case
+      if ((URL of keepTab) as text) is not wantedURL then error "Conversation URL changed"
+    end considering
+    set closedCount to 0
+    set windowIDs to id of every window
+    repeat with wid in windowIDs
+      if (contents of wid) is not keepWindow then
+        if (id of front window) is not keepWindow then error "Chrome window changed"
+        if ((id of active tab of front window) as text) is not wantedTab then error "Chrome tab changed"
+        considering case
+          if ((URL of active tab of front window) as text) is not wantedURL then error "Conversation URL changed"
+        end considering
+        set closedCount to closedCount + (count of tabs of window id (contents of wid))
+        close (window id (contents of wid))
+      end if
+    end repeat
+    repeat with n from (count of tabs of window id keepWindow) to 1 by -1
+      if (id of front window) is not keepWindow then error "Chrome window changed"
+      if ((id of active tab of front window) as text) is not wantedTab then error "Chrome tab changed"
+      considering case
+        if ((URL of active tab of front window) as text) is not wantedURL then error "Conversation URL changed"
+      end considering
+      if ((id of tab n of window id keepWindow) as text) is not wantedTab then
+        close (tab n of window id keepWindow)
+        set closedCount to closedCount + 1
+      end if
+    end repeat
+    if (count of windows) is not 1 then error "Chrome cleanup incomplete"
+    if (count of tabs of front window) is not 1 then error "Chrome cleanup incomplete"
+    if ((id of active tab of front window) as text) is not wantedTab then error "Chrome tab changed"
+    considering case
+      if ((URL of active tab of front window) as text) is not wantedURL then error "Conversation URL changed"
+    end considering
+    return "CHROME_SINGLE_TAB closed=" & closedCount
+  end tell
+end run
+APPLE
+  ) || return 1
+  printf '%s\n' "$result" >> "$DIR/chrome-error.txt"
+  echo "$result"
+}
 prepare_chrome(){
-  local state
   ensure_project_chat || return 1
-  chrome_bind || return 1
   project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
-  state=$(chrome_js 'document.readyState' 2>>"$DIR/chrome-error.txt") || return 1
-  printf 'Preflight JS: %s\n' "$state" >> "$DIR/chrome-error.txt"
+  [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
   AUTO_SEND=1
 }
 # Inspect only visible UI controls / notices, not conversation prose.
@@ -786,8 +840,16 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(full.test(text)||threadNotice)return 'THREAD_FULL';
   if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
+  const disabled=!editor||editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false';
+  if(disabled){
+    // Archived/read-only is an explicit UI state, not just an absent editor
+    // during a slow page load. Only inspect notices and visible UI actions.
+    const archived=/this (chat|conversation) (is|has been) archived|(?:cuoc tro chuyen|doan chat) (?:nay )?da (?:duoc )?luu tru/;
+    const unarchive=/^(unarchive( (this )?(chat|conversation))?|bo luu tru( (cuoc tro chuyen|doan chat))?|huy luu tru( (cuoc tro chuyen|doan chat))?)([.!])?$/;
+    if(archived.test(text)||buttons.some(b=>unarchive.test(norm(b.innerText||b.getAttribute('aria-label')||b.title))))return 'CHAT_ARCHIVED';
+  }
   if(!editor)return 'NO_EDITOR';
-  if(editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false')return 'EDITOR_DISABLED';
+  if(disabled)return 'EDITOR_DISABLED';
   const draft=(editor.innerText||editor.value||'').trim();
   const attachment=[...(form||document).querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xóa (tệp|tệp đính kèm)|gỡ (tệp|tệp đính kèm)/i.test((e.getAttribute('aria-label')||'')+' '+(e.title||'')));
   if(draft||attachment)return 'DRAFT_EXISTS';
@@ -820,17 +882,17 @@ on run argv
 end run
 APPLE
 }
-# Navigation is explicitly limited to a new conversation after a thread-specific notice.
+# New conversation only after explicit thread-full or pre-paste archived UI.
 new_chat(){
   local before="$CHROME_URL" result destination
-  # Determine the CURRENT conversation scope, never just the presence of
-  # an unrelated project in the sidebar. A scoped URL wins; otherwise use
-  # project breadcrumbs or the current conversation's enclosing nav group.
-  destination=$(chrome_js '(()=>{const u=new URL(location.href),p=u.pathname.replace(/\/$/,"");const m=p.match(/^(\/g\/g-p-[A-Za-z0-9_-]+)\/c\/[A-Za-z0-9_-]+$/);if(m)return u.origin+m[1]+"/project";if(!/^\/c\/[A-Za-z0-9_-]+$/.test(p))return "UNKNOWN";const project=a=>{try{const v=new URL(a.href,u);return v.origin===u.origin&&/^\/g\/g-p-[A-Za-z0-9_-]+\/project\/?$/.test(v.pathname)?v.origin+v.pathname.replace(/\/$/,""):""}catch{return ""}};const visible=a=>a.getClientRects().length>0;const candidates=[...document.querySelectorAll("header a[href],main header a[href]")].filter(visible).map(project).filter(Boolean);const active=[...document.querySelectorAll("nav a[href],aside a[href]")].filter(a=>{try{return new URL(a.href,u).pathname.replace(/\/$/,"")===p}catch{return false}});for(const a of active){for(let x=a.parentElement,n=0;x&&n<5&&x.tagName!=="NAV"&&x.tagName!=="ASIDE"&&x!==document.body;x=x.parentElement,n++){const ps=[...x.querySelectorAll("a[href]")].map(project).filter(Boolean);if(ps.length===1){candidates.push(ps[0]);break}if(ps.length>1)break}}const unique=[...new Set(candidates)];return unique.length===1?unique[0]:unique.length>1?"UNKNOWN":u.origin+"/"})()' 2>>"$DIR/chrome-error.txt") || return 1
-  if ! [[ "$destination" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/project|/)$ ]]; then
+  # Both thread-full and archived recovery stay inside the verified OMP
+  # project, including remembered unscoped conversation URLs.
+  destination=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
+  if ! project_url_valid "$destination" || ! project_chat_scope_ok "$before" "$destination"; then
     echo 'CHAT_SCOPE_NOT_VERIFIED: no new chat opened.' >> "$DIR/chrome-error.txt"
     return 1
   fi
+  verify_delivery_head || return 1
   ROTATED_PROJECT=""
   case "$destination" in */project) ROTATED_PROJECT="$destination";; esac
   bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" "$destination" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
@@ -853,10 +915,19 @@ APPLE
   ROTATED_CHAT=1
   ROTATED_FROM="$before"
   CHROME_URL="$destination"
-  sleep 3
-  [ "$(chrome_url)" = "$destination" ] || { echo 'New chat navigation not verified' >> "$DIR/chrome-error.txt"; return 1; }
-  echo 'Thread full: opened new composer in current chat scope.' >&2
-  return 0
+  local i
+  for i in $(seq 1 60); do
+    check_superseded
+    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+    if [ "$(chrome_url)" = "$destination" ]; then
+      chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+      echo 'Opened new composer in verified OMP project.' >&2
+      return 0
+    fi
+    sleep 1
+  done
+  echo 'New chat navigation not verified' >> "$DIR/chrome-error.txt"
+  return 1
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
@@ -900,15 +971,22 @@ return_and_send(){
   done
   [ "$focused" = 1 ] || return 1
   send_report_once; rc=$?
-  if [ "$rc" = 17 ]; then
+  if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
     local rotate_state
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$rotate_state" = THREAD_FULL ] || return 1
+    if [ "$rc" = 17 ]; then
+      [ "$rotate_state" = THREAD_FULL ] || return 1
+    else
+      [ "$rotate_state" = CHAT_ARCHIVED ] || return 1
+      # Archived recovery is pre-paste only; never override a reserved submit.
+      if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then return 1; fi
+    fi
+    echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
     new_chat || return 1
-    # Only an explicit conversation-length rejection permits rotation.
-    if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
+    # Clear a submit reservation ONLY for explicit thread-length rejection.
+    if [ "$rc" = 17 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
     send_report_once; rc=$?
-    if [ "$rc" = 17 ]; then echo 'THREAD_FULL in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
+    if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
   if [ "$rc" = 0 ]; then
     # The rotation helper only accepts a confirmed chat in the same project.
@@ -979,18 +1057,29 @@ new_head_during_delivery(){
   return 0
 }
 send_report_once(){
-  local result i marker next_url verify_js ready_js ui baseline
-  for i in $(seq 1 90); do
+  local result="" i=0 marker next_url verify_js ready_js ui baseline ready_start=$SECONDS
+  # Wait for actual composer readiness, not document.readyState. Background
+  # HEAD watch remains active; no redundant network request on every UI poll.
+  while [ $((SECONDS-ready_start)) -lt 180 ]; do
     check_superseded
-    result=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    i=$((i+1))
+    if ! result=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt"); then
+      # Transient renderer load: only retry while the exact pinned route holds.
+      [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+      result=JS_LOADING
+    fi
     case "$result" in
       READY) break;;
       THREAD_FULL) return 17;;
-      BUSY|NO_EDITOR|EDITOR_DISABLED) if new_head_during_delivery; then return 18; fi; sleep 2;;
+      CHAT_ARCHIVED) return 19;;
+      BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
+        if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
+        sleep 1;;
       *) echo "$result" >> "$DIR/chrome-error.txt"; return 1;;
     esac
   done
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
+  echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" >> "$DIR/chrome-error.txt"
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
@@ -1259,7 +1348,7 @@ finish(){
         else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
       fi
     fi
-    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|THREAD_FULL in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
+    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|THREAD_FULL.*in new conversation|CHAT_ARCHIVED in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
       # 2 means saved, not confirmed. Parent waits for a new commit, without a resend.
       SEND_OK=2
       echo 'SEND_UNCONFIRMED_AUTOMATIC_CONTINUE' | tee -a "$DIR/chrome-error.txt"
@@ -1289,7 +1378,7 @@ if [ "${1:-}" = "--resend" ]; then
   fi
   awk '/^===== COMPARISON =====/{on=1;next}/^===== FINAL SYSTEM =====/{on=0}on' "$REPORT" > "$SUMMARY"
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
-  if ! prepare_chrome; then echo 'Chrome preflight failed'; cat "$DIR/chrome-error.txt"; pbcopy < "$REPORT"; exit 1; fi
+  # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
   if return_and_send; then echo "Report visible in chat: $SOURCE"; exit 0; fi
   pbcopy < "$DIR/report-sanitized.txt"; echo "Not confirmed. Full report copied. Diagnostics: $DIR/chrome-error.txt"; cat "$DIR/chrome-error.txt"; exit 1
