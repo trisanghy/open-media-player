@@ -2144,6 +2144,8 @@ final class PlayerState: ObservableObject {
         OMPPlaybackSessionStore.flush()
         automaticLyricPersistence.sync{}
         activityPersistence.sync{}
+        resumePersistence.sync{}
+        resolvedSongPersistence.sync{}
     }
 
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
@@ -2160,15 +2162,20 @@ final class PlayerState: ObservableObject {
     // A stopped libVLC player can retain a vout or its old callback opaque.
     // Do not register a new frame generation against that reused native session.
     private func resetPlaybackEngine(replace:Bool){
+        var phase=OMPVideoSwipePhases.clock()
         resetEndDetection()
         clearBackgroundVideoState()
+        OMPVideoSwipePhases.mark("engineResetState",&phase)
         let old=player
         old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
+        OMPVideoSwipePhases.mark("engineStopDetach",&phase)
         if replace{
             player=Self.makePlaybackPlayer()
             debugEvent("fresh VLC playback session")
         }
+        OMPVideoSwipePhases.mark("engineCreate",&phase)
         if let host=videoHost{host.sizingPlayer=player;host.invalidateSizing()}
+        OMPVideoSwipePhases.mark("engineHost",&phase)
     }
     struct CastDevice:Identifiable,Equatable{
         let id:String
@@ -2557,6 +2564,13 @@ final class PlayerState: ObservableObject {
     // Recovery bookkeeping has no SwiftUI consumer. A periodic video
     // checkpoint must not invalidate every observer of the player.
     private var resumePositions: [String:Double] = UserDefaults.standard.dictionary(forKey:"media.resumePositions") as? [String:Double] ?? [:]
+    private let resumePersistence=DispatchQueue(label:"org.openprojects.mediaplayer.resumePositions",qos:.utility)
+    private func persistResumePositions(asynchronously:Bool=false){
+        let snapshot=resumePositions
+        let write={UserDefaults.standard.set(snapshot,forKey:"media.resumePositions")}
+        if asynchronously{resumePersistence.async(execute:write)}
+        else{resumePersistence.sync(execute:write)}
+    }
     @Published var savedHistory: [MediaEntry] = {
         guard let data=UserDefaults.standard.data(forKey:"media.history"),let list=try? JSONDecoder().decode([MediaEntry].self,from:data) else{return []}
         return list
@@ -2716,7 +2730,7 @@ final class PlayerState: ObservableObject {
             let filtered=resumePositions.filter{retained.contains($0.key)}
             if filtered.count != resumePositions.count{resumePositions=filtered;changed=true}
         }
-        if changed{UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")}
+        if changed{persistResumePositions(asynchronously:periodic || asynchronousCheckpoint)}
     }
 
     @Published var hiddenFolders=Set(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []) {didSet{libraryRevision &+= 1}}
@@ -4095,8 +4109,7 @@ final class PlayerState: ObservableObject {
         NSLog("OMP EOF: %@ repeat=%d queue=%d",item.name,repeatMode.rawValue,navigationList(item).count)
         debugEvent("EOF handled repeat="+String(repeatMode.rawValue)+" queue="+String(navigationList(item).count))
         cancelTrackTransition();cancelSeekFade()
-        resumePositions.removeValue(forKey:item.id)
-        UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+        if resumePositions.removeValue(forKey:item.id) != nil{persistResumePositions()}
         pendingResume=nil
         if repeatMode == .one{restartFromBeginning(item);return}
         next(automatic:true)
@@ -4134,9 +4147,14 @@ final class PlayerState: ObservableObject {
         // Single-item opens and swipes normally target an existing entry.
         // Avoid allocating a Set of the entire queue for these requests.
         if added.count==1,let item=added.first{
-            guard item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)),
-                  !items.contains(where:{$0.id==item.id}) else{return}
-            items.append(item);return
+            var phase=OMPVideoSwipePhases.clock()
+            let accepted=item.kind != .playlists && (item.kind != .streams || sourceAccepted(item))
+            let fresh=accepted && !items.contains(where:{$0.id==item.id})
+            OMPVideoSwipePhases.mark("enqueueLookup",&phase)
+            guard fresh else{return}
+            items.append(item)
+            OMPVideoSwipePhases.mark("enqueuePublish",&phase)
+            return
         }
         guard !added.isEmpty else{return}
         var seen=Set(items.map(\.id))
@@ -4207,7 +4225,7 @@ final class PlayerState: ObservableObject {
         }
         let defaults=UserDefaults.standard
         defaults.set(Array(favorites),forKey:"media.favorites")
-        defaults.set(resumePositions,forKey:"media.resumePositions")
+        persistResumePositions()
         persistHistory()
         if let data=OMPPlaybackSessionStore.read().entry,
            let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),ids.contains(entry.id){
@@ -4289,8 +4307,11 @@ final class PlayerState: ObservableObject {
         var seen=Set<String>()
         explicitPlaybackList=true
         mixedPlaylist=mixed
-        playbackList=source.filter{(mixed || $0.kind==item.kind) && seen.insert($0.id).inserted}
-        if !playbackList.contains(where:{$0.id==item.id}){playbackList.insert(item,at:0)}
+        var next=source.filter{(mixed || $0.kind==item.kind) && seen.insert($0.id).inserted}
+        if !seen.contains(item.id){next.insert(item,at:0)}
+        // Publish the complete ordered list once; preserve shuffle reset
+        // even when selecting within the same explicit playback context.
+        if playbackList != next{playbackList=next}
         playedBack=[];playedForward=[]
     }
     private struct NavigationCacheKey:Equatable{
@@ -4409,7 +4430,7 @@ final class PlayerState: ObservableObject {
             for id in savedPlaylists.map(\.id){removeSavedEntry(id,item)}
             removeFromPlaybackList(item);library.removeAll{$0.id==item.id};history.removeAll{$0.id==item.id};savedHistory.removeAll{$0.id==item.id}
             favorites.remove(item.id);metadataOverrides.removeValue(forKey:item.id);resumePositions.removeValue(forKey:item.id)
-            UserDefaults.standard.set(Array(favorites),forKey:"media.favorites");UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides");UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+            UserDefaults.standard.set(Array(favorites),forKey:"media.favorites");UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides");persistResumePositions()
             persistHistory()
             rescan()
         }catch{status=error.localizedDescription}
@@ -4723,6 +4744,7 @@ final class PlayerState: ObservableObject {
     }
     private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
         defer{restoreRegularPollingAfterAction()}
+        var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
         streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
         cancelKeyboardPhotos()
@@ -4762,13 +4784,14 @@ final class PlayerState: ObservableObject {
         }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic()}
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
+        OMPVideoSwipePhases.mark("loadValidateAndCleanup",&phase)
         cancelSeekFade()
         // Capture the old session before changing the decoder, but do not
         // wait on its atomic disk replacement inside the media input handler.
         if !restartFromBeginning{saveProgress(periodic:false,sampledTime:nil,asynchronousCheckpoint:true)}else{
-            resumePositions.removeValue(forKey:item.id)
-            UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
+            if resumePositions.removeValue(forKey:item.id) != nil{persistResumePositions()}
         }
+        OMPVideoSwipePhases.mark("loadCheckpoint",&phase)
         autoSubtitleAttempted=false;subtitleSourceURL=nil
         pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && resumeUnfinishedVideos && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
         if item.kind == .photos{pendingResume=nil}
@@ -4818,7 +4841,9 @@ final class PlayerState: ObservableObject {
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
         let liveStreamSession = !casting && (item.kind == .streams || current?.kind == .streams)
         if item.kind == .streams && !casting{lastStreamOpenAt=ProcessInfo.processInfo.systemUptime}
+        OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
+        OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
         lastSaved=Date.distantPast
@@ -4841,7 +4866,9 @@ final class PlayerState: ObservableObject {
             if softwareDecode{useFrameOutput=frameOutput.attach(player)}
             if !useFrameOutput{player.drawable=nativeDrawable;softwareDecode=false}
         }
+        OMPVideoSwipePhases.mark("loadPresentation",&phase)
         player.media = makeMedia(item)
+        OMPVideoSwipePhases.mark("loadAssignMedia",&phase)
         if item.kind == .music || casting {
             beginPlayback()
         } else {
@@ -4866,8 +4893,10 @@ final class PlayerState: ObservableObject {
             // Preserve ordering, deduplication and the persistent 200-item cap.
             recordRecentItem(item)
         }
+        OMPVideoSwipePhases.mark("loadStartAndHistory",&phase)
         if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
         if item.kind == .music{scheduleMusicNeighborWarmup()}
+        OMPVideoSwipePhases.mark("loadScheduleEnrichment",&phase)
     }
     private func recordRecentItem(_ item:MediaEntry){
         let next=[item]+history.filter{$0.id != item.id}
