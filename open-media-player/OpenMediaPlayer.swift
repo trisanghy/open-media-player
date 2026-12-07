@@ -9106,18 +9106,26 @@ private final class OMPFileFacts {
     private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
     private var viewOrder:[OMPVisibleLibraryKey]=[]
     private var cachedRevision:UInt64?
-    // Reuse the fixed grid slices for the same immutable visible roster
-    // and column count. Do not retain an unbounded cache of old rosters.
-    private var gridKey:OMPVisibleLibraryKey?
-    private var gridColumns=0
-    private var gridRows:[OMPLibraryGridRow]=[]
+    // Reuse stable grid slices across tab changes as well as repeated layout.
+    // Keep a small bounded LRU of immutable rosters, cleared on revision change.
+    private struct GridKey:Hashable{
+        let roster:OMPVisibleLibraryKey
+        let columns:Int
+    }
+    private var gridViews:[GridKey:[OMPLibraryGridRow]]=[:]
+    private var gridOrder:[GridKey]=[]
+    private func clearGridViews(){gridViews.removeAll();gridOrder.removeAll()}
     func rowsForGrid(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int)->[OMPLibraryGridRow]{
         guard let key else{return OMPLibraryGridRow.make(entries,columns:columns)}
-        if gridKey != key || gridColumns != columns{
-            gridRows=OMPLibraryGridRow.make(entries,columns:columns)
-            gridKey=key;gridColumns=columns
+        let index=GridKey(roster:key,columns:columns)
+        if let cached=gridViews[index]{
+            if gridOrder.last != index{gridOrder.removeAll{$0==index};gridOrder.append(index)}
+            return cached
         }
-        return gridRows
+        let rows=OMPLibraryGridRow.make(entries,columns:columns)
+        gridViews[index]=rows;gridOrder.append(index)
+        while gridOrder.count>6{gridViews.removeValue(forKey:gridOrder.removeFirst())}
+        return rows
     }
     // Share the deduplicated, visibility-checked base library across tabs.
     // The revision already covers library/queue membership, hidden folders
@@ -9139,7 +9147,7 @@ private final class OMPFileFacts {
     }
     func invalidateViews(){
         visibleKey=nil;visible=[]
-        gridKey=nil;gridColumns=0;gridRows=[]
+        clearGridViews()
         views.removeAll();viewOrder.removeAll();cachedRevision=nil
         baseRevision=nil;baseRows=[];baseKinds=[:]
     }
@@ -9149,10 +9157,10 @@ private final class OMPFileFacts {
         if cachedRevision != key.revision{
             views.removeAll();viewOrder.removeAll();cachedRevision=key.revision
             if visibleKey?.revision != key.revision{visibleKey=nil;visible=[]}
-            gridKey=nil;gridColumns=0;gridRows=[]
+            clearGridViews()
         }
         guard let rows=views[key] else{return nil}
-        viewOrder.removeAll{$0==key};viewOrder.append(key)
+        if viewOrder.last != key{viewOrder.removeAll{$0==key};viewOrder.append(key)}
         return rows
     }
     func rememberView(_ key:OMPVisibleLibraryKey,_ rows:[MediaEntry]){
@@ -10883,9 +10891,10 @@ private struct OMPSettingsSidebar:View{
 }
 private struct OMPSettingsPageHost:View{
     @ObservedObject var selection:OMPSettingsPageSelection
-    let settings:()->AnyView
+    let settings:(String)->AnyView
     var body:some View{
-        VStack(alignment:.leading,spacing:14){settings();Spacer(minLength:0)}
+        let page=selection.page
+        VStack(alignment:.leading,spacing:14){settings(page).id(page);Spacer(minLength:0)}
             .padding(26).frame(maxWidth:.infinity,alignment:.leading)
     }
 }
@@ -12673,13 +12682,14 @@ struct PlayerView: View {
             group:channelGroup,favorites:channelFavorites,query:query,folderSort:iptvFolderSort,
             channelSort:iptvChannelSort,folderOrder:iptvFolderOrder)
         if let cached=fileFacts.channelPresentation,cached.key==key{return cached}
+        let channelSort=key.channelSort
         let folders=sortedGroups(filteredManagementRows).map{folder in
-            guard iptvChannelSort != "source" else{return folder}
+            guard channelSort != "source" else{return folder}
             // Resolve display names once rather than in every sort comparison.
             let names=Dictionary(uniqueKeysWithValues:folder.entries.map{($0.id,state.mediaDisplay($0))})
             let rows=folder.entries.sorted{
                 let order=(names[$0.id] ?? $0.name).localizedStandardCompare(names[$1.id] ?? $1.name)
-                return iptvChannelSort=="name-desc" ? order == .orderedDescending:order == .orderedAscending
+                return channelSort=="name-desc" ? order == .orderedDescending:order == .orderedAscending
             }
             return OMPChannelFolder(id:folder.id,entries:rows)
         }
@@ -13561,27 +13571,30 @@ struct PlayerView: View {
             guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,preparedSearch) else{return false}
             ranks[item.id]=rank;names[item.id]=name;return true
         }
-        let recommendation=mediaSort=="Recommended for you" ? state.recommendationScores(filtered):[:]
+        // Sort preferences are invariant for this snapshot. Read once, not
+        // from the SwiftUI navigation property wrapper for each comparison.
+        let sort=key.sort,descending=key.descending
+        let recommendation=sort=="Recommended for you" ? state.recommendationScores(filtered):[:]
         // Search already resolved each matched title; reuse it for sorting.
         if search.isEmpty{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
-        let dates=mediaSort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
-        let sizes=mediaSort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
+        let dates=sort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
+        let sizes=sort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
         let sorted=filtered.sorted{a,b in
             let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
             if ar != br{return ar<br}
-            if mediaSort=="Recommended for you"{
+            if sort=="Recommended for you"{
                 let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
                 if lhs != rhs{return lhs>rhs}
-            }else if mediaSort=="Date modified"{
+            }else if sort=="Date modified"{
                 let lhs=dates[a.id] ?? .distantPast,rhs=dates[b.id] ?? .distantPast
-                if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
-            }else if mediaSort=="Size"{
+                if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+            }else if sort=="Size"{
                 let lhs=sizes[a.id] ?? 0,rhs=sizes[b.id] ?? 0
-                if lhs != rhs{return mediaSortDescending ? lhs>rhs:lhs<rhs}
+                if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
             }
             let order=(names[a.id] ?? a.name).localizedStandardCompare(names[b.id] ?? b.name)
             if order == .orderedSame{return a.id<b.id}
-            return mediaSortDescending && mediaSort=="Name" ? order == .orderedDescending:order == .orderedAscending
+            return descending && sort=="Name" ? order == .orderedDescending:order == .orderedAscending
         }
         fileFacts.visibleKey=key;fileFacts.visible=sorted;fileFacts.rememberView(key,sorted)
         state.debugEvent("library filter section="+section+" rows="+String(sorted.count)+" ms="+String(Int((ProcessInfo.processInfo.systemUptime-started)*1000)))
@@ -15899,8 +15912,8 @@ struct PlayerView: View {
     // giant nested ConditionalContent metadata tree at sheet creation.
     // The selected page alone is built; the native sheet, scroll and controls
     // retain their original presentation and bindings.
-    private var settingsPageView:AnyView{
-        switch settingsPage{
+    private func settingsPageView(_ page:String)->AnyView{
+        switch page{
         case "debug":return AnyView(settingsDebugPage)
         case "gestures":return AnyView(settingsGesturesPage)
         case "shortcuts":return AnyView(settingsShortcutsPage)
@@ -16148,10 +16161,10 @@ struct PlayerView: View {
                     // Keep sheet chrome and the native scroll container mounted.
                     // Only the navigation selection and page contents observe
                     // page changes. Offscreen controls mount as needed.
-                    OMPSettingsPageHost(selection:settingsPageSelection){
-                        // The selected page is already conditional and owns its lazy rows.
-                        // A second lazy container for a single page adds layout negotiation.
-                        AnyView(settingsPageView.id(settingsPage))
+                    OMPSettingsPageHost(selection:settingsPageSelection){page in
+                        // Pass the observed page explicitly and avoid wrapping
+                        // an already type-erased page in another AnyView.
+                        settingsPageView(page)
                     }
                 }
             }
