@@ -9032,7 +9032,7 @@ private struct OMPLibraryOpenButton:View{
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
     }
 }
-private struct OMPLibraryGridTile<MenuContent:View>:View{
+private struct OMPLibraryGridTile:View{
     let label:OMPLibraryCellLabel
     let width:CGFloat
     let height:CGFloat
@@ -9046,7 +9046,7 @@ private struct OMPLibraryGridTile<MenuContent:View>:View{
     let favoriteTitle:String
     let open:()->Void
     let toggleFavorite:()->Void
-    @ViewBuilder var menu:()->MenuContent
+    let menu:()->AnyView
     @OMPState private var hovered=false
     var body:some View{
         let dense=label.dense
@@ -9072,7 +9072,7 @@ private struct OMPLibraryGridTile<MenuContent:View>:View{
             }
     }
 }
-private struct OMPLibraryListCell<MenuContent:View>:View{
+private struct OMPLibraryListCell:View{
     let label:OMPLibraryCellLabel
     let favorite:Bool
     let fill:Color
@@ -9080,7 +9080,7 @@ private struct OMPLibraryListCell<MenuContent:View>:View{
     let favoriteTitle:String
     let open:()->Void
     let toggleFavorite:()->Void
-    @ViewBuilder var menu:()->MenuContent
+    let menu:()->AnyView
     @OMPState private var hovered=false
     var body:some View{
         HStack(spacing:6){
@@ -10842,6 +10842,29 @@ private struct OMPSettingsToggleLabel:View,Equatable{
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }
+    }
+}
+private struct OMPSettingsToggleRow:View{
+    let title:String
+    let detail:String
+    let value:Binding<Bool>
+    var body:some View{
+        HStack(alignment:.center,spacing:14){
+            OMPSettingsToggleLabel(title:title,detail:detail).equatable()
+            Spacer(minLength:8)
+            Toggle("",isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(.vertical,8)
+    }
+}
+private struct OMPSettingsControlRow:View{
+    let title:String
+    let control:AnyView
+    var body:some View{
+        HStack(alignment:.center,spacing:12){
+            Text(title).font(.system(size:13,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:8)
+            control
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
     }
 }
 private struct OMPSidebarNavLabel:View,Equatable{
@@ -15373,7 +15396,7 @@ struct PlayerView: View {
         return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
             selected:selected,keyboardSelected:style.keyboardID==item.id,favorite:favorite,accent:style.accent,
             fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
-            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
+            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
     }
     private func libraryCellDetail(_ item:MediaEntry,streamTitle:String)->String{
         item.kind == .streams ? (item.group ?? streamTitle):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
@@ -15384,7 +15407,7 @@ struct PlayerView: View {
         return OMPLibraryListCell(label:label,favorite:favorite,
             fill:style.selectedIDs.contains(item.id) || style.keyboardID==item.id ? style.selectedRowFill:style.panel,
             effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
-            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{songMenu(item)})
+            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
     }
     // Resolve invariant IPTV/collection styling and source lookup once per
     // lazy roster, rather than for every materialized channel row.
@@ -16031,20 +16054,13 @@ struct PlayerView: View {
     @OMPState private var advancedProviders=false
     private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
         let strings=I18n.viewTranslations(uiLanguage)
-        return HStack(alignment:.center,spacing:14){
-            OMPSettingsToggleLabel(title:strings.text(title),detail:detail.isEmpty ? "":strings.text(detail)).equatable()
-            Spacer(minLength:8)
-            Toggle("",isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
-        }.padding(.vertical,8)
+        return OMPSettingsToggleRow(title:strings.text(title),detail:detail.isEmpty ? "":strings.text(detail),value:value)
     }
     private func settingsControl<Control:View>(_ title:String,@ViewBuilder control:()->Control)->some View{
         // The row shell has one concrete type across all picker/slider variants.
         // Keep controls and bindings live; avoid deep generic row types in page layout.
-        HStack(alignment:.center,spacing:12){
-            Text(I18n.text(title)).font(.system(size:13,weight:.medium)).fixedSize(horizontal:false,vertical:true)
-            Spacer(minLength:8)
-            AnyView(control().frame(maxWidth:205,alignment:.trailing))
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
+        OMPSettingsControlRow(title:I18n.viewTranslations(uiLanguage).text(title),
+            control:AnyView(control().frame(maxWidth:205,alignment:.trailing)))
     }
     private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double> = 0.7...2.0)->some View{
         let bounded=Binding<Double>(get:{let v=value.wrappedValue;return min(range.upperBound,max(range.lowerBound,v.isFinite ? v:1))},set:{value.wrappedValue=min(range.upperBound,max(range.lowerBound,$0))})
