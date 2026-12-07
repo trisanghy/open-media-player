@@ -1,0 +1,194 @@
+#!/bin/bash
+# OMP persistent Git bootstrap v8 — fixed two-line display, full disk log.
+set -u
+umask 077
+REPO='https://github.com/trisanghy/open-media-player.git'
+REF='refs/heads/experiment/open-media-player-self-optimize'
+RUNNER_PATH='open-media-player/benchmarks/self-optimize-runner.sh'
+STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
+if [ "$(uname -s)" != Darwin ]; then echo 'Launcher dành cho macOS.' >&2; exit 1; fi
+# Preserve the exact existing app certificate; never select an arbitrary identity.
+if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
+  OMP_SIGN_IDENTITY=$(
+    set -e
+    cert_dir=$(mktemp -d)
+    trap 'rm -rf "$cert_dir"' EXIT
+    /usr/bin/codesign -d --extract-certificates "$cert_dir/cert" "$HOME/Applications/Open Media Player.app" 2>/dev/null
+    [ -s "$cert_dir/cert0" ]
+    /usr/bin/shasum -a 1 "$cert_dir/cert0" | /usr/bin/awk '{print $1}'
+  ) || { echo 'Không đọc được chứng chỉ app đã cài. Không thay đổi chữ ký.' >&2; exit 1; }
+fi
+export OMP_SIGN_IDENTITY
+
+case "${1:-}" in
+  ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop) ;;
+  *) echo 'Dùng: --check | --once | --loop [--reuse-first|--force-build] | --status | --installed-only | --resend-latest | --resend FILE' >&2; exit 2;;
+esac
+mkdir -p "$STATE_DIR/console" || exit 1
+if [ "${OMP_GIT_LAUNCH_LOCKED:-0}" != 1 ]; then
+  export OMP_GIT_LAUNCH_LOCKED=1
+  exec /usr/bin/perl -MFcntl=:flock -e '
+    my $path=shift @ARGV;
+    open my $lock, ">>", $path or die "Cannot open benchmark lock: $!\n";
+    flock($lock, LOCK_EX|LOCK_NB) or die "Another Git Auto Test is running. Stop it before starting a new one.\n";
+    my $status=system { "/bin/bash" } "/bin/bash", @ARGV;
+    exit($status == -1 ? 1 : ($status & 127 ? 128+($status & 127) : $status >> 8));
+  ' "$STATE_DIR/auto-git.lock" "$0" "$@"
+fi
+unset OMP_GIT_LAUNCH_LOCKED
+CONSOLE="$STATE_DIR/console/$(date +%Y%m%d-%H%M%S)-$$.log"
+# Keep all diagnostics in the log, never expose raw cache/build output by default.
+# Percentages refer to overall stage milestones, not elapsed-time estimates.
+if [ "${OMP_VERBOSE:-0}" != 1 ]; then
+  exec > >(/usr/bin/perl -e '
+    use strict; use warnings; use utf8;
+    my $path=shift;
+    open my $log, ">>:raw", $path or die "Cannot write console log: $!\n";
+    select((select($log), $|=1)[0]);
+    binmode STDIN, ":raw";
+    my $screen;
+    # Use the controlling terminal, even if the parent stdout is redirected.
+    # Without a terminal, keep a full disk log; never dump raw output.
+    if (open($screen, ">", "/dev/tty") || (-t STDOUT && open($screen, ">&", \*STDOUT))) {
+      binmode $screen, ":encoding(UTF-8)";
+      select((select($screen), $|=1)[0]);
+    } else { undef $screen; }
+    my ($buf,$last,$round,$pct,$stage)=("","",1,0,"Đang tìm commit hoặc runner");
+    my $draw=sub {
+      return unless $screen;
+      my $display="Vòng lặp: $round\n$stage | $pct%";
+      return if $display eq $last;
+      my $first=($last eq ""); $last=$display;
+      print $screen "\e[2J" if $first;
+      print $screen "\e[H\e[2KVòng lặp: $round\e[2;1H\e[2K$stage | $pct%\e[K";
+    };
+    my $show=sub {
+      my ($p,$m)=@_;
+      $p=0 if $p<0; $p=100 if $p>100;
+      ($pct,$stage)=($p,$m); $draw->();
+    };
+    my $handle=sub {
+      my ($l)=@_;
+      if($l=~/^OMP_ROUND\s+(\d+)\s*$/){
+        my $n=$1; if($n>0 && $n!=$round){$round=$n; $show->(0,"Đang bắt đầu vòng mới");} return;
+      }
+      if($l=~/^OMP_PROGRESS\s+(\d+)\s+(.+)$/){
+        my ($p,$m)=($1,$2);
+        if($m=~/cho commit|theo doi HEAD/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
+        if($m=~/tim commit/){$show->(0,"Đang tìm commit hoặc runner") unless $pct==100;return;}
+        if($m=~/chuyen commit hoac runner/){$show->(0,"Đang chuyển sang vòng mới");return;}
+        if($m=~/dung vong cu/){$show->(0,"Đang dừng vòng cũ an toàn");return;}
+        if($m=~/thu lai UI/){$show->($p,"Đang thử lại UI");return;}
+        if($m=~/tai runner/){$show->($p,"Đang tải runner");return;}
+        if($m=~/kiem tra chu ky/){$show->($p,"Đang kiểm tra bản cài");return;}
+        if($m=~/kiem tra ket qua/){$show->($p,"Đang kiểm tra kết quả");return;}
+        if($m=~/kiem tra runner/){$show->($p,"Đang kiểm tra runner");return;}
+        if($m=~/cai dat/){$show->($p,"Đang cài đặt");return;}
+        if($m=~/test Full UI/){$show->($p,"Đang test Full UI");return;}
+        if($m=~/test UI baseline/){$show->($p,"Đang test UI baseline");return;}
+        if($m=~/dung phat/){$show->($p,"Đang dừng phát và ẩn OMP");return;}
+        if($m=~/gui/){$show->($p,"Đang gửi báo cáo");return;}
+        if($m=~/trang thai/){$show->($p,"Đang kiểm tra trạng thái");return;}
+        $show->($p,"Đang xử lý");return;
+      }
+      if($l=~/Build:\s*(\d+)%/){$show->(10+int($1*0.30),"Đang cài đặt");return;}
+      if($l=~/HEAD moi|HEAD changed|HEAD vua doi|HEAD da thay doi/){$show->(0,"Đang tìm commit hoặc runner");return;}
+      if($l=~/Dang tai bai test GitHub/){$show->(5,"Đang tải runner");return;}
+      if($l=~/Da xac minh cu phap runner/){$show->(8,"Đang kiểm tra runner");return;}
+      if($l=~/Dang cho commit (?:moi|hoac runner moi)/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
+      if($l=~/Checking delivery|Report submitted/){$show->(95,"Đang gửi báo cáo");return;}
+      if($l=~/Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
+      if($l=~/QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|NO_EDITOR|EDITOR_DISABLED/){$show->($pct,"Báo cáo chờ gửi");return;}
+      # Raw cache, signatures, IPC, build and benchmark output are log-only.
+    };
+    $draw->();
+    while(sysread(STDIN,my $chunk,4096)){
+      print $log $chunk; $buf.=$chunk;
+      while($buf=~s/^(.*?)[\r\n]//s){$handle->($1);}
+    }
+    $handle->($buf) if length($buf);
+    $show->($pct,"Đã dừng");
+    print $screen "\e[3;1H\e[0m" if $screen;
+  ' "$CONSOLE") 2>&1
+else
+  exec > >(/usr/bin/tee -a "$CONSOLE") 2>&1
+fi
+bounded(){ local seconds="$1"; shift; /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$seconds" "$@"; }
+head_sha(){
+  local sha
+  sha=$(bounded 20 /usr/bin/git ls-remote --exit-code "$REPO" "$REF" | /usr/bin/awk -v ref="$REF" '$2==ref{print $1}') || return 1
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$sha"
+}
+WORK=$(mktemp -d /tmp/OMP-AutoGit-XXXXXX) || exit 1
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT TERM
+export OMP_SUPERVISOR_DIR="$WORK"
+export OMP_BOOTSTRAP_ERROR_LOG="$STATE_DIR/launcher-errors.log"
+record_boot_error(){
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$*" >> "$OMP_BOOTSTRAP_ERROR_LOG" 2>/dev/null || true
+  if [ -s "$OMP_BOOTSTRAP_ERROR_LOG" ]; then
+    tail -100 "$OMP_BOOTSTRAP_ERROR_LOG" > "$WORK/launcher-errors.tmp" && mv "$WORK/launcher-errors.tmp" "$OMP_BOOTSTRAP_ERROR_LOG" || true
+  fi
+}
+RUNNER="$WORK/runner.sh"
+CONTINUOUS=0
+case "${1:-}" in ''|--loop) CONTINUOUS=1;; esac
+FIRST=1
+FAILURES=0
+fetch_runner(){
+  local now attempt
+  for attempt in 1 2 3; do
+    echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
+    SHA=$(head_sha) || { record_boot_error 'HEAD_LOOKUP_FAILED'; return 1; }
+    echo "Dang tai bai test GitHub: $SHA"
+    rm -f "$RUNNER.tmp"
+    if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$RUNNER_PATH" -o "$RUNNER.tmp"; then
+      record_boot_error "RUNNER_DOWNLOAD_FAILED sha=$SHA"; return 1
+    fi
+    if ! /usr/bin/grep -Fxq '# OMP_REMOTE_RUNNER_PROTOCOL=1' "$RUNNER.tmp" || ! /bin/bash -n "$RUNNER.tmp"; then
+      record_boot_error "RUNNER_VALIDATION_FAILED sha=$SHA"; return 1
+    fi
+    now=$(head_sha) || { record_boot_error 'HEAD_RECHECK_FAILED'; return 1; }
+    if [ "$now" = "$SHA" ]; then
+      mv "$RUNNER.tmp" "$RUNNER" || return 1
+      export OMP_RUNNER_SHA="$SHA"
+      echo "Da xac minh cu phap runner; commit: $SHA"
+      return 0
+    fi
+    echo 'HEAD vua doi, tai lai runner...'
+  done
+  return 1
+}
+while :; do
+  if fetch_runner; then
+    if [ "${1:-}" = --check ]; then echo 'OMP_PROGRESS 100 Da kiem tra runner'; exit 0; fi
+    if [ "$CONTINUOUS" = 1 ]; then
+      if [ "$FIRST" = 1 ] && [ "${2:-}" = --force-build ]; then
+        /bin/bash "$RUNNER" --loop --force-build
+      else
+        /bin/bash "$RUNNER" --loop --reuse-first
+      fi
+    else
+      case "${1:-}" in
+        --status) echo 'OMP_PROGRESS 0 Dang kiem tra trang thai';;
+        --resend|--resend-latest) echo 'OMP_PROGRESS 95 Dang gui bao cao';;
+        *) echo 'OMP_ROUND 1';;
+      esac
+      /bin/bash "$RUNNER" "$@"
+    fi
+    RC=$?; FIRST=0
+  else
+    RC=1
+  fi
+  [ "$CONTINUOUS" = 1 ] || exit "$RC"
+  case "$RC" in
+    130|143) exit 130;;
+    46) FAILURES=0; echo 'HEAD moi; tai lai controller ngay.'; sleep 1; continue;;
+    0) FAILURES=0;;
+    *) record_boot_error "CONTROLLER_EXIT rc=$RC";;
+  esac
+  FAILURES=$((FAILURES+1)); DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
+  echo "Runner ket thuc (ma $RC). Quet HEAD va tai lai sau ${DELAY}s."
+  sleep "$DELAY"
+done

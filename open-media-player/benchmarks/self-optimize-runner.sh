@@ -999,7 +999,7 @@ if [ -e "$APP" ] && [ "$SIGNED_BEFORE" != 1 ]; then
   log 'Existing app failed signature verification; stopped WITHOUT BUILD or replacement'; finish; exit 1
 fi
 # A runner-only commit does not change the installed app. Verify the exact
-# GitHub comparison, including ancestry and the single changed path, before reuse.
+# GitHub comparison, including ancestry and the allowlisted launcher/runner paths, before reuse.
 # Keep REV as the runner/target HEAD and report the real installed SHA separately.
 EXPECTED_APP_SHA="$REV"
 runner_only_ancestor(){
@@ -1007,11 +1007,19 @@ runner_only_ancestor(){
   [[ "$old" =~ ^[0-9a-f]{40}$ ]] || return 1
   /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 \
     "https://api.github.com/repos/trisanghy/open-media-player/compare/$old...$REV" -o "$comparison" || return 1
-  [ "$(/usr/bin/plutil -extract status raw -o - "$comparison" 2>/dev/null)" = ahead ] &&
-  [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$comparison" 2>/dev/null)" = "$old" ] &&
-  [ "$(/usr/bin/plutil -extract files.0.filename raw -o - "$comparison" 2>/dev/null)" = open-media-player/benchmarks/self-optimize-runner.sh ] &&
-  [ "$(/usr/bin/plutil -extract files.0.status raw -o - "$comparison" 2>/dev/null)" = modified ] &&
-  ! /usr/bin/plutil -extract files.1.filename raw -o - "$comparison" >/dev/null 2>&1
+  [ "$(/usr/bin/plutil -extract status raw -o - "$comparison" 2>/dev/null)" = ahead ] || return 1
+  [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$comparison" 2>/dev/null)" = "$old" ] || return 1
+  local i=0 name status
+  while name=$(/usr/bin/plutil -extract "files.$i.filename" raw -o - "$comparison" 2>/dev/null); do
+    status=$(/usr/bin/plutil -extract "files.$i.status" raw -o - "$comparison" 2>/dev/null) || return 1
+    case "$name:$status" in
+      open-media-player/benchmarks/self-optimize-runner.sh:modified|open-media-player/benchmarks/auto.sh:added|open-media-player/benchmarks/auto.sh:modified) ;;
+      *) return 1;;
+    esac
+    i=$((i+1))
+    [ "$i" -le 2 ] || return 1
+  done
+  [ "$i" -gt 0 ]
 }
 if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" != "$REV" ]; then
   if runner_only_ancestor "$PREINSTALLED_SHA"; then
