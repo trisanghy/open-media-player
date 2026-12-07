@@ -10115,6 +10115,174 @@ private struct OMPLoginItemStatusHost<Content:View>:View{
     @ViewBuilder var content:(OMPLoginItemStatus.Snapshot)->Content
     var body:some View{content(status.snapshot)}
 }
+
+// A self-contained, read-only help page. Vector artwork is drawn only for
+// mounted cards, with no player observation, asset loads or animation timers.
+private struct OMPGestureGuide:View{
+    let accent:Color
+    @Binding var trackpadEnabled:Bool
+    @Binding var horizontalEnabled:Bool
+    @OMPState private var category="all"
+    private enum Illustration:String{
+        case up,down,touchUp,touchDown,horizontal,pinchOut,pinchIn,pan,edge,rotate,doubleTap,reset,keys,densityOut,densityIn,densityMenu,scroll,context,drag,reorder
+    }
+    private struct Item:Identifiable{
+        let id:String
+        let kind:Illustration
+        let scopes:[String]
+    }
+    private static let items:[Item]=[
+       .init(id:"up",kind:.up,scopes:["music","video","photos","iptv"]),
+       .init(id:"down",kind:.down,scopes:["music","video","photos","iptv"]),
+       .init(id:"touchUp",kind:.touchUp,scopes:["music","video","photos","iptv"]),
+       .init(id:"touchDown",kind:.touchDown,scopes:["music","video","photos","iptv"]),
+       .init(id:"horizontal",kind:.horizontal,scopes:["music","video","photos","iptv"]),
+       .init(id:"pinchOut",kind:.pinchOut,scopes:["video","photos","iptv"]),
+       .init(id:"pinchIn",kind:.pinchIn,scopes:["video","photos","iptv"]),
+       .init(id:"pan",kind:.pan,scopes:["video","photos","iptv"]),
+       .init(id:"edge",kind:.edge,scopes:["video","photos","iptv"]),
+       .init(id:"rotate",kind:.rotate,scopes:["video","photos","iptv"]),
+       .init(id:"doubleTap",kind:.doubleTap,scopes:["video","photos","iptv"]),
+       .init(id:"reset",kind:.reset,scopes:["video","photos","iptv"]),
+       .init(id:"keys",kind:.keys,scopes:["music","video","photos","iptv"]),
+       .init(id:"densityOut",kind:.densityOut,scopes:["files"]),
+       .init(id:"densityIn",kind:.densityIn,scopes:["files"]),
+       .init(id:"densityMenu",kind:.densityMenu,scopes:["files"]),
+       .init(id:"scroll",kind:.scroll,scopes:["files"]),
+       .init(id:"context",kind:.context,scopes:["files"]),
+       .init(id:"drag",kind:.drag,scopes:["files"]),
+       .init(id:"reorder",kind:.reorder,scopes:["iptv","files"]),
+    ]
+    private static let categories=[("all","All gestures"),("music","Music"),("video","Videos"),("photos","Photos"),("iptv","IPTV / Streams"),("files","Gesture guide file management")]
+    private func scopeName(_ key:String)->String{
+        I18n.text(Self.categories.first(where:{$0.0==key})?.1 ?? key)
+    }
+    private var filtered:[Item]{Self.items.filter{category=="all" || $0.scopes.contains(category)}}
+    var body:some View{
+        VStack(alignment:.leading,spacing:14){
+            Text(I18n.text("Gesture guide")).font(.title2.bold())
+            Text(I18n.text("Gesture guide introduction")).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            VStack(alignment:.leading,spacing:10){
+                Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadEnabled)
+                Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalEnabled).disabled(!trackpadEnabled)
+                Text(I18n.text("Gesture guide density independence")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.toggleStyle(.switch).padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+            Picker(I18n.text("Gesture guide category"),selection:$category){
+                ForEach(Self.categories.map{$0.0},id:\.self){key in Text(scopeName(key)).tag(key)}
+            }.pickerStyle(.menu)
+            LazyVStack(alignment:.leading,spacing:10){
+                ForEach(filtered){item in
+                    HStack(alignment:.top,spacing:12){
+                        diagram(item.kind).frame(width:136,height:100).accessibilityHidden(true)
+                        VStack(alignment:.leading,spacing:5){
+                            Text(I18n.text("Gesture "+item.id)).font(.system(size:13,weight:.semibold)).fixedSize(horizontal:false,vertical:true)
+                            Text(item.scopes.map(scopeName).joined(separator:" · ")).font(.caption2).foregroundStyle(accent).fixedSize(horizontal:false,vertical:true)
+                            Text(I18n.text("Gesture "+item.id+" detail")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }.padding(10).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+                    .accessibilityElement(children:.combine)
+                }
+            }
+            Text(I18n.text("Gesture guide restrictions")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(I18n.text("Gesture guide touch availability")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+    private func diagram(_ kind:Illustration)->some View{
+        Canvas{context,size in
+            // Fixed logical coordinates scale to the tile without bitmap assets.
+            var g=context
+            g.scaleBy(x:size.width/136,y:size.height/100)
+            let ink=Color.primary.opacity(0.53),soft=Color.primary.opacity(0.10)
+            func box(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat,_ radius:CGFloat=5,fill:Color=Color.primary.opacity(0.06),stroke:Color=Color.primary.opacity(0.22)){
+                let p=Path(roundedRect:CGRect(x:x,y:y,width:w,height:h),cornerRadius:radius)
+                g.fill(p,with:.color(fill));g.stroke(p,with:.color(stroke),lineWidth:1)
+            }
+            func line(_ a:CGPoint,_ b:CGPoint,_ color:Color=Color.primary.opacity(0.53),width:CGFloat=1.5){
+                var p=Path();p.move(to:a);p.addLine(to:b)
+                g.stroke(p,with:.color(color),style:StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
+            }
+            func arrow(_ x1:CGFloat,_ y1:CGFloat,_ x2:CGFloat,_ y2:CGFloat){
+                let a=CGPoint(x:x1,y:y1),b=CGPoint(x:x2,y:y2)
+                let angle=atan2(y2-y1,x2-x1)
+                line(a,b,accent,width:2.2)
+                line(b,CGPoint(x:x2-6*cos(angle-0.55),y:y2-6*sin(angle-0.55)),accent,width:2.2)
+                line(b,CGPoint(x:x2-6*cos(angle+0.55),y:y2-6*sin(angle+0.55)),accent,width:2.2)
+            }
+            func finger(_ x:CGFloat,_ y:CGFloat){
+                box(x-5,y-10,10,23,5,fill:accent.opacity(0.26),stroke:accent.opacity(0.85))
+            }
+            func fingers(_ x:CGFloat,_ y:CGFloat){finger(x-8,y);finger(x+8,y)}
+            func tiles(_ x:CGFloat,_ y:CGFloat,columns:Int,rows:Int){
+                let w:CGFloat=46,h:CGFloat=40,gap:CGFloat=3
+                let cellW=(w-gap*CGFloat(columns-1))/CGFloat(columns),cellH=(h-gap*CGFloat(rows-1))/CGFloat(rows)
+                for row in 0..<rows{for col in 0..<columns{box(x+CGFloat(col)*(cellW+gap),y+CGFloat(row)*(cellH+gap),cellW,cellH,2,fill:accent.opacity(0.19),stroke:accent.opacity(0.5))}}
+            }
+            box(3,4,130,92,11,fill:soft,stroke:Color.primary.opacity(0.12))
+            switch kind{
+            case .densityOut,.densityIn,.densityMenu:
+                box(8,20,54,51,6);box(74,20,54,51,6)
+                if kind == .densityIn{tiles(12,25,columns:2,rows:2);tiles(78,25,columns:4,rows:3)}
+                else{tiles(12,25,columns:4,rows:3);tiles(78,25,columns:2,rows:2)}
+                arrow(62,46,73,46)
+                if kind == .densityMenu{g.draw(Text("•••").font(.system(size:11,weight:.bold)).foregroundColor(accent),at:CGPoint(x:68,y:83))}
+                else if kind == .densityOut{arrow(63,81,44,81);arrow(73,81,92,81)}
+                else{arrow(44,81,63,81);arrow(92,81,73,81)}
+            case .keys,.reset:
+                box(12,32,49,36,7,fill:soft,stroke:ink)
+                box(75,32,49,36,7,fill:soft,stroke:ink)
+                g.draw(Text(kind == .keys ? "F":"0").font(.system(size:19,weight:.semibold)).foregroundColor(.primary),at:CGPoint(x:36,y:50))
+                g.draw(Text(kind == .keys ? "Esc":"↺").font(.system(size:15,weight:.semibold)).foregroundColor(.primary),at:CGPoint(x:99,y:50))
+            case .drag,.reorder:
+                box(12,26,39,48,5);box(84,26,39,48,5)
+                if kind == .reorder{for y in [40.0,48.0,56.0]{line(CGPoint(x:22,y:y),CGPoint(x:41,y:y),ink)}}
+                else{g.draw(Text(Image(systemName:"doc.fill")).font(.system(size:20)).foregroundColor(accent),at:CGPoint(x:31,y:50))}
+                arrow(53,50,82,50)
+                if kind == .reorder{for y in [40.0,48.0,56.0]{line(CGPoint(x:94,y:y),CGPoint(x:113,y:y),ink)}}
+                else{g.draw(Text(Image(systemName:"plus")).font(.system(size:18)).foregroundColor(accent),at:CGPoint(x:104,y:50))}
+            default:
+                box(20,13,96,74,10,fill:Color.primary.opacity(0.035),stroke:ink)
+                if kind == .touchUp || kind == .touchDown{line(CGPoint(x:54,y:82),CGPoint(x:82,y:82),ink,width:2)}
+                switch kind{
+                case .up,.touchUp:
+                    if kind == .touchUp{finger(68,68)}else{fingers(68,68)}
+                    arrow(68,52,68,24)
+                case .down,.touchDown:
+                    if kind == .touchDown{finger(68,30)}else{fingers(68,30)}
+                    arrow(68,46,68,76)
+                case .horizontal:
+                    fingers(68,49);arrow(49,49,30,49);arrow(87,49,106,49)
+                case .pinchOut:
+                    fingers(68,50);arrow(55,35,35,25);arrow(81,65,101,75)
+                case .pinchIn:
+                    finger(39,31);finger(97,69);arrow(46,37,62,46);arrow(90,63,74,54)
+                case .pan:
+                    fingers(68,50);arrow(68,34,68,20);arrow(68,66,68,80);arrow(48,50,29,50);arrow(88,50,107,50)
+                case .edge:
+                    line(CGPoint(x:97,y:21),CGPoint(x:97,y:79),ink,width:2);fingers(62,50);arrow(80,50,110,50)
+                case .rotate:
+                    finger(46,37);finger(90,63)
+                    var p=Path();p.addArc(center:CGPoint(x:68,y:50),radius:29,startAngle:.degrees(220),endAngle:.degrees(335),clockwise:false)
+                    g.stroke(p,with:.color(accent),style:StrokeStyle(lineWidth:2,lineCap:.round));arrow(88,30,95,38)
+                    var q=Path();q.addArc(center:CGPoint(x:68,y:50),radius:29,startAngle:.degrees(40),endAngle:.degrees(155),clockwise:false)
+                    g.stroke(q,with:.color(accent),style:StrokeStyle(lineWidth:2,lineCap:.round));arrow(48,70,41,62)
+                case .doubleTap:
+                    fingers(68,53)
+                    for x in [60.0,76.0]{let p=Path(ellipseIn:CGRect(x:x-11,y:32,width:22,height:22));g.stroke(p,with:.color(accent.opacity(0.65)),lineWidth:1.3)}
+                    g.draw(Text("×2").font(.system(size:12,weight:.bold)).foregroundColor(accent),at:CGPoint(x:97,y:28))
+                case .scroll:
+                    for y in [27.0,39.0,51.0,63.0,75.0]{line(CGPoint(x:32,y:y),CGPoint(x:50,y:y),ink)}
+                    fingers(73,50);arrow(97,47,97,23);arrow(97,54,97,77)
+                case .context:
+                    finger(93,68);box(35,24,48,39,5,fill:soft,stroke:ink)
+                    for y in [34.0,43.0,52.0]{line(CGPoint(x:43,y:y),CGPoint(x:74,y:y),ink)}
+                    arrow(85,60,78,57)
+                default:break
+                }
+            }
+        }
+    }
+}
+
 struct PlayerView: View {
     @OMPState private var localVisualsVisible=true
     // Only suspend the main window. External media surfaces are independent.
@@ -14751,6 +14919,8 @@ struct PlayerView: View {
             }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
                 .onAppear{refreshDebugText()}
                 .onChange(of:state.debugEnabled){_ in refreshDebugText()}
+        case "gestures":
+            OMPGestureGuide(accent:accent,trackpadEnabled:$trackpadGestures,horizontalEnabled:$horizontalMediaSwipe)
         case "shortcuts":
             OMPShortcutSettings(data:$shortcutData,vi:uiLanguage=="vi",onRecordingChanged:{settingsShortcutRecording=$0})
         case "updates":
@@ -14955,6 +15125,7 @@ struct PlayerView: View {
                     settingsNav("appearance","Appearance","paintpalette")
                     settingsNav("playback","Playback","play.circle")
                     settingsNav("shortcuts",I18n.text("Keyboard shortcuts"),"keyboard")
+                    settingsNav("gestures","Gesture guide","hand.draw")
                     settingsNav("slideshow","Slideshow","photo.on.rectangle.angled")
                     settingsNav("metadata","Artwork & lyrics","music.note")
                     settingsNav("subtitles","Subtitles","captions.bubble")
@@ -15455,7 +15626,7 @@ struct PlayerView: View {
         let request=dir.appendingPathComponent("request.json")
         let reply=dir.appendingPathComponent("reply.json")
         let allowedThemes=["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"]
-        let pages=["general","appearance","playback","shortcuts","slideshow","metadata","subtitles","updates","debug"]
+        let pages=["general","appearance","playback","shortcuts","gestures","slideshow","metadata","subtitles","updates","debug"]
         var previous=""
         state.onlineMetadata=false
         for _ in 0..<50{
