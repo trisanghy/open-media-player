@@ -1728,15 +1728,10 @@ private final class OMPPhotoWindowSnapshot{
             window.contentView?.needsDisplay=true
         }
     }
-    // AppKit may synchronously lay out NSHostingView when removing the title
-    // bar. Do this before publishing fullscreen UI state, so the old tree is
-    // still stable. Account for this cost in the same benchmark style phase.
-    func prepareBorderlessStyle(){
-        guard let window,window.styleMask != [.resizable] else{return}
-        var phaseStart=ProcessInfo.processInfo.systemUptime
-        window.styleMask=[.resizable]
-        markPhase("style", &phaseStart)
-    }
+    // Keep native style mutation in fillScreen, after the caller has
+    // published the compact fullscreen presentation. The former separate
+    // prepare step could force layout of the outgoing library/transport tree
+    // before the actual fullscreen layout. Measure the complete style cost.
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
@@ -1746,7 +1741,7 @@ private final class OMPPhotoWindowSnapshot{
             // top strip and rounded corners. Remove the titlebar itself, but
             // keep .resizable so this same window can remain key for F/Escape.
             // The original style and frame are restored by the snapshot.
-            if window.styleMask.contains(.titled) || window.styleMask != [.resizable]{
+            if window.styleMask != [.resizable]{
                 window.styleMask=[.resizable]
             }
             markPhase("style", &phaseStart)
@@ -11835,9 +11830,14 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
-        snapshot?.prepareBorderlessStyle()
-        showVideoSizing=false;showTransportCC=false;showTransportOptions=false
-        expandedPlayer=true;videoFullscreen=true;fullscreenControls=false;fullscreenHover=false;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
+        if showVideoSizing{showVideoSizing=false}
+        if showTransportCC{showTransportCC=false}
+        if showTransportOptions{showTransportOptions=false}
+        if !expandedPlayer{expandedPlayer=true}
+        videoFullscreen=true
+        if fullscreenControls{fullscreenControls=false}
+        if fullscreenHover{fullscreenHover=false}
+        fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         fullscreenIdle.mouse=NSEvent.mouseLocation
         videoFullscreenWindow=window;videoFullscreenFallback=false
         ownsVideoFullscreen = !window.styleMask.contains(.fullScreen)
@@ -13191,11 +13191,16 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
-        snapshot?.prepareBorderlessStyle()
-        showSleepTimer=false;showCastPicker=false;showTransportOptions=false
-        expandedPlayer=true;showingTrackList=false
-        seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window;musicControlsVisible=false
-        musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
+        if showSleepTimer{showSleepTimer=false}
+        if showCastPicker{showCastPicker=false}
+        if showTransportOptions{showTransportOptions=false}
+        if !expandedPlayer{expandedPlayer=true}
+        if showingTrackList{showingTrackList=false}
+        seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window
+        if musicControlsVisible{musicControlsVisible=false}
+        if musicControlsHover{musicControlsHover=false}
+        if musicArtworkHover{musicArtworkHover=false}
+        if musicLyricsHover{musicLyricsHover=false}
         musicControlsIdle.mouse=NSEvent.mouseLocation
         musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
         musicFullscreenFallback = !window.styleMask.contains(.fullScreen)
@@ -13322,9 +13327,10 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? preferredWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
-        snapshot?.prepareBorderlessStyle()
-        expandedPlayer=true;photoFullscreen=true
-        photoControlsVisible=false;photoControlsHover=false
+        if !expandedPlayer{expandedPlayer=true}
+        photoFullscreen=true
+        if photoControlsVisible{photoControlsVisible=false}
+        if photoControlsHover{photoControlsHover=false}
         photoFullscreenWindow=window
         ownsPhotoWindowFullscreen = !window.styleMask.contains(.fullScreen)
         guard ownsPhotoWindowFullscreen else{return}
