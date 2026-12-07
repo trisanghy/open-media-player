@@ -6551,6 +6551,11 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();connectSoon()}
         override func layout(){super.layout();connectSoon()}
+        // Locate the exact library scroller instead of guessing from window size.
+        func benchmarkScroll(for contextKey:String)->NSScrollView?{
+            guard key==contextKey,ready,window != nil else{return nil}
+            return enclosingScrollView
+        }
         private func connectSoon(){
             guard !connectQueued else{return}
             connectQueued=true
@@ -14585,8 +14590,15 @@ struct PlayerView: View {
         }
         var rows:[[String:Any]]=[]
         var interrupted=false
+        var externalInput=false
+        // Test gestures call production handlers directly, without posting events.
+        // Real clicks/keys/gestures entering this app invalidate the run.
+        let inputMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.keyDown,.scrollWheel,.magnify,.rotate,.swipe]){event in
+            externalInput=true;return event
+        }
+        defer{if let inputMonitor{NSEvent.removeMonitor(inputMonitor)}}
         func focused()->Bool{
-            !Task.isCancelled && NSApp.isActive && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            !externalInput && !Task.isCancelled && NSApp.isActive && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
         }
         func p95(_ values:[Double])->Double{
             let sorted=values.sorted()
@@ -14651,6 +14663,89 @@ struct PlayerView: View {
             if let cg=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:amount,wheel2:0,wheel3:0),
                let event=NSEvent(cgEvent:cg){view.scrollWheel(with:event)}
         }
+        func libraryScroll(in view:NSView,key:String)->NSScrollView?{
+            if let probe=view as? OMPLibraryScrollMemory.Probe,let scroll=probe.benchmarkScroll(for:key){return scroll}
+            for child in view.subviews{if let found=libraryScroll(in:child,key:key){return found}}
+            return nil
+        }
+        func edges(_ scroll:NSScrollView)->(top:CGFloat,bottom:CGFloat,y:CGFloat){
+            let clip=scroll.contentView
+            var low=clip.bounds,high=clip.bounds
+            low.origin.y = -1_000_000_000;high.origin.y = 1_000_000_000
+            let lo=clip.constrainBoundsRect(low).origin.y,hi=clip.constrainBoundsRect(high).origin.y
+            return scroll.documentView?.isFlipped == false ? (hi,lo,clip.bounds.origin.y):(lo,hi,clip.bounds.origin.y)
+        }
+        // Repeated native pixel scroll events, never jump to the destination.
+        // Recompute the edges as lazy SwiftUI rows realize their actual heights.
+        func fullScroll(_ scroll:NSScrollView,label:String,down:Bool,itemCount:Int) async{
+            guard focused() else{interrupted=true;skip(label,"focus_or_input_interrupted");return}
+            let initial=edges(scroll)
+            let start=ProcessInfo.processInfo.systemUptime
+            var last=start,stableSince:Double?=nil
+            var gaps:[Double]=[],handlers:[Double]=[]
+            var travel:CGFloat=0,previousY=initial.y,previousEdge:CGFloat?=nil
+            var reached=false,tick=0
+            let limit=45.0
+            while focused() && scroll.window===window && ProcessInfo.processInfo.systemUptime-start<limit{
+                let edge=edges(scroll)
+                let target=down ? edge.bottom:edge.top
+                if abs(edge.y-target)<=2{
+                    if let previousEdge,abs(previousEdge-target)<=2{
+                        if stableSince==nil{stableSince=ProcessInfo.processInfo.systemUptime}
+                        if ProcessInfo.processInfo.systemUptime-(stableSince ?? start)>=0.30{reached=true;break}
+                    }else{stableSince=nil}
+                }else{
+                    stableSince=nil
+                    if tick.isMultiple(of:2){
+                        let before=ProcessInfo.processInfo.systemUptime
+                        // Cap the per-event movement; keep scrolling at a human-like cadence.
+                        wheel(scroll,down ? -160:160)
+                        handlers.append((ProcessInfo.processInfo.systemUptime-before)*1000)
+                    }
+                }
+                previousEdge=target
+                travel+=abs(edge.y-previousY);previousY=edge.y
+                try? await Task.sleep(nanoseconds:8_333_333)
+                let now=ProcessInfo.processInfo.systemUptime
+                gaps.append((now-last)*1000);last=now;tick+=1
+            }
+            let final=edges(scroll),valid=focused() && scroll.window===window
+            if !valid{interrupted=true}
+            travel+=abs(final.y-previousY)
+            let matched=valid && reached && abs(final.y-(down ? final.bottom:final.top))<=2 && travel>2 && !handlers.isEmpty
+            let maxGap=gaps.max() ?? 0,over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
+            let handler=p95(handlers)
+            let pass=matched && !gaps.isEmpty && handler<=8.33 && p95(gaps)<=16.67 && maxGap<=50 && over<=1
+            rows.append(["action":label,"input":"native_scroll_event","status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
+                         "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),"mainGapMaxMs":maxGap,
+                         "gapOver33Pct":over,"samples":gaps.count,"scrollEvents":handlers.count,"scrollItemCount":itemCount,
+                         "scrollDistancePx":Double(travel),"scrollStartY":Double(initial.y),"scrollEndY":Double(final.y),
+                         "scrollTopY":Double(final.top),"scrollBottomY":Double(final.bottom),
+                         "scrollReachedEdge":reached,"scrollDurationMs":(ProcessInfo.processInfo.systemUptime-start)*1000])
+        }
+        func fullLibraryTraversal(_ tab:String,grid:Bool) async{
+            guard focused() else{interrupted=true;return}
+            changeSection(tab);gridView=grid
+            let prefix=tab+(grid ? "_grid":"_list")
+            let key=libraryScrollKey
+            let count=visible.count
+            // Allow view mounting and saved-scroll restoration before the timed traversal.
+            try? await Task.sleep(nanoseconds:650_000_000)
+            guard let root=window.contentView,let scroll=libraryScroll(in:root,key:key) else{
+                skip(prefix+"_scroll_bottom","library_scroller_not_ready");skip(prefix+"_scroll_top","library_scroller_not_ready");return
+            }
+            let bounds=edges(scroll)
+            guard abs(bounds.bottom-bounds.top)>2 else{
+                skip(prefix+"_scroll_bottom","content_fits_viewport");skip(prefix+"_scroll_top","content_fits_viewport");return
+            }
+            // Setup only: begin from the top so both measured directions cover
+            // the entire document. The measured sweeps use native events exclusively.
+            let clip=scroll.contentView
+            clip.scroll(to:NSPoint(x:clip.bounds.origin.x,y:bounds.top));scroll.reflectScrolledClipView(clip)
+            try? await Task.sleep(nanoseconds:350_000_000)
+            await fullScroll(scroll,label:prefix+"_scroll_bottom",down:true,itemCount:count)
+            await fullScroll(scroll,label:prefix+"_scroll_top",down:false,itemCount:count)
+        }
         func candidates(_ kind:MediaKind)->[MediaEntry]{
             OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
                 .filter{$0.kind==kind && $0.url.isFileURL && state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}
@@ -14674,6 +14769,11 @@ struct PlayerView: View {
             await measure("library_scroll_reverse",kind:"native_scroll_event",action:{wheel(scroll,-delta/6)},tick:{i in if i<=5{wheel(scroll,-delta/6)}},check:{abs(scroll.contentView.bounds.origin.y-after)>1})
         }else{skip("library_scroll","no_scrollable_list");skip("library_scroll_reverse","no_scrollable_list")}
         await measure("grid_mode",action:{gridView=true},check:{gridView})
+        for tab in ["music","video","photos"]{
+            await fullLibraryTraversal(tab,grid:false)
+            await fullLibraryTraversal(tab,grid:true)
+        }
+        changeSection("home");gridView=true
         if let item=visible.first{
             let search=String(item.name.prefix(12))
             await measure("search",action:{query=search},check:{query==search && !visible.isEmpty})
@@ -14785,7 +14885,7 @@ struct PlayerView: View {
         let passed=rows.filter{($0["status"] as? String)=="PASS"}.count
         let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
         let failed=rows.count-passed-skipped
-        return ["fullValid":!interrupted && !rows.isEmpty,"fullPass":!interrupted && failed==0 && skipped==0,
+        return ["fullValid":!interrupted && !externalInput && !rows.isEmpty,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":!interrupted && !externalInput && failed==0 && skipped==0,
                 "fullPassed":passed,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad"]
@@ -14849,6 +14949,22 @@ struct PlayerView: View {
                 case "ui_benchmark":uiReport=await benchmarkUI()
                 case "ui_full_benchmark":uiReport=await benchmarkFullUI()
                 case "stop":state.stop()
+                case "finish_music":
+                    state.benchmarkPreferNativeVideo=false
+                    let previous=state.current?.id
+                    let songs=OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
+                        .filter{$0.kind == .music && $0.url.isFileURL && state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}
+                    let other=songs.filter{$0.id != previous}
+                    if let song=(other.isEmpty ? songs:other).randomElement(){
+                        selected=song;selectedKind="music";benchmarkCandidateCount=songs.count
+                        state.shuffle=true;state.repeatMode = .all
+                        state.select(song,context:songs);revealExternalMedia()
+                        let end=ProcessInfo.processInfo.systemUptime+5
+                        while !state.player.isPlaying && ProcessInfo.processInfo.systemUptime<end && !Task.isCancelled{
+                            try? await Task.sleep(nanoseconds:100_000_000)
+                        }
+                        if !state.player.isPlaying{result="music_not_playing"}
+                    }else{result="no_local_music"}
                 case "finish":
                     state.benchmarkPreferNativeVideo=false
                     NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
