@@ -1195,9 +1195,14 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             if link==nil{
                 let next=CAMetalDisplayLink(metalLayer:host.metal)
                 next.delegate=self
-                // A/B one-frame latency, preserving the requested refresh range.
-                // The previous two-frame preference remains an explicit opt-out.
-                next.preferredFrameLatency=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyFrameLatency") ? 2 : 1
+                // Resume samples still show drawable acquisition/presentation
+                // waits after the one-frame latency experiment. Restore the
+                // original two-frame preference without changing frame rate.
+                // Keep one-frame latency available as an independent A/B.
+                let defaults=UserDefaults.standard
+                let preferOneFrame=defaults.bool(forKey:"media.spectrum.mistPreferOneFrameLatency") &&
+                    !defaults.bool(forKey:"media.spectrum.mistLegacyFrameLatency")
+                next.preferredFrameLatency=preferOneFrame ? 1 : 2
                 link=next;appliedRate=0;submitted=false
             }
             guard let link,appliedRate != requestedRate else{return}
