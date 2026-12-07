@@ -448,21 +448,25 @@ installed_head(){
   printf '%s\n' "$sha"
 }
 # Cache policy: bump when the measured suite, thresholds or audit scope change.
-# A complete valid measurement can contain PENDING scores; it is not a PASS.
+# A completed measurement can contain PENDING, FAIL_STATE or SKIP rows; it is not a PASS.
+# Reuse it for an unchanged app rather than repeatedly measuring an identical build.
+# Missing coverage remains visible; an app/policy change or OMP_FORCE_RETEST=1 triggers a new run.
 benchmark_report_valid(){
   local report="$1" appsha="$2" hash="$3"
   [ -f "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] && [ -s "$report" ] || return 1
   grep -Fxq "Installed source: $appsha" "$report" || return 1
   awk -v h="$hash" '$1==h && $NF ~ /\/Contents\/MacOS\/OpenMediaPlayer$/ {ok=1} END{exit !ok}' "$report" || return 1
   grep -q '^AUDIT_SCOPE=ui_only ' "$report" &&
-  grep -q '^UI_AUDIT_POLICY=v2\.2 ' "$report" &&
+  grep -Fxq 'UI_AUDIT_POLICY=v2.2 fresh_default=1 effective_retest_all=1 thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct' "$report" &&
   grep -Eq '^UI (PASS|PENDING) handler_p95=' "$report" &&
-  grep -Eq '^FULL_UI (PASS|PENDING) total=102 fresh_pass=[0-9]+ cached_pass=0 .* skipped=0$' "$report" &&
+  awk '/^FULL_UI (PASS|PENDING) total=102 fresh_pass=[0-9]+ cached_pass=0 cumulative_pass=[0-9]+ ledger=[0-9]+ pending_or_failed=[0-9]+ skipped=[0-9]+$/ {n++;split($4,p,"=");split($8,f,"=");split($9,s,"=");if(p[2]+f[2]+s[2]==102 && ($2!="PASS" || (p[2]==102 && f[2]==0 && s[2]==0)))ok++} END{exit !(n==1 && ok==1)}' "$report" &&
   grep -Eq '^UI_AUDIT kind=full rows=102 unique=102 duplicate_names=0 statuses=' "$report" &&
   grep -Fxq 'UI_AUDIT_ROSTER missing= unexpected=' "$report" &&
   grep -q '^===== FINAL SYSTEM =====$' "$report" &&
+  grep -Fxq 'PLAYBACK_STOPPED_ACK' "$report" &&
+  grep -q '^FINISH_HIDDEN_ACK:' "$report" &&
   grep -q '^FINISH_SILENT_ACK:' "$report" || return 1
-  ! grep -Eq '^UI_AUDIT kind=full .*statuses=.*(INVALID|SKIP|PASS_CACHED):|^USER_STOP:|^ROUND_SUPERSEDED|^===== (STOPPED|SUPERSEDED) SUMMARY|^UI INVALID|^FULL_UI (INVALID|SKIP)' "$report"
+  ! grep -Eq '^UI_AUDIT kind=full .*statuses=.*(INVALID|PASS_CACHED):|^USER_STOP:|^ROUND_SUPERSEDED|^===== (STOPPED|SUPERSEDED) SUMMARY|^UI INVALID|^FULL_UI (INVALID|SKIP)' "$report"
 }
 cache_status_write(){
   local path="$1" value="$2"
@@ -514,13 +518,13 @@ cache_find_latest(){
     [ -z "$best" ] || [ "$candidate" -nt "$best" ] || continue
     best="$candidate"
   done
-  if [ -n "$best" ]; then printf '%s\n' "$best"; return 0; fi
   for candidate in /tmp/OMP-Benchmark-*/report-sanitized.txt "$STATE_DIR"/outbox/*/report-sanitized.txt; do
     benchmark_report_valid "$candidate" "$appsha" "$hash" || continue
     [ -z "$best" ] || [ "$candidate" -nt "$best" ] || continue
     best="$candidate"
   done
   [ -n "$best" ] || return 1
+  case "$best" in "$STATE_DIR"/verified-reports/*/report-sanitized.txt) printf '%s\n' "$best"; return 0;; esac
   dir=$(dirname "$best"); state=uncertain
   if grep -q '^SEND_CONFIRMED_UI:' "$dir/chrome-error.txt" 2>/dev/null; then
     state=confirmed
@@ -565,7 +569,7 @@ reuse_completed_log(){
   # Keep original measured SHA and original results. Target is the current
   # launcher HEAD solely for delivery authorization, not a fresh score.
   awk -v current="$current" -v prior="$prior" -v app="$appsha" '
-    !done && /^Target commit: / {print "Target commit: "current;print "OMP_REUSED_BENCHMARK: measured_target="prior" installed_source="app" delivery_target="current;print "Reuse existing completed measurement; launcher-only change verified. Not a new benchmark or a new PASS.";done=1;next}{print}
+    !done && /^Target commit: / {print "Target commit: "current;print "OMP_REUSED_BENCHMARK: measured_target="prior" installed_source="app" delivery_target="current;print "Reuse existing completed measurement; launcher-only change verified. Original PENDING/SKIP/FAIL_STATE retained. Not a new benchmark or a new PASS.";done=1;next}{print}
   ' "$report" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 1
   echo 'OMP_PROGRESS 95 Da kiem tra; dang gui lai log moi nhat'
   rm -f "$OMP_CHAT_ROUTE_FILE"
