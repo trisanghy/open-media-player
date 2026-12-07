@@ -484,6 +484,7 @@ Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng r
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 102 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 102 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 102 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 102 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab đích OMP đã xác minh, đóng các tab/cửa sổ Chrome khác trước khi chờ composer; không xóa dữ liệu duyệt web. Chờ composer thực sự sẵn sàng, phân biệt trang tải chậm với chat đã lưu trữ. Chỉ mở chat mới trong chính project OMP đã xác minh nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
+Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán sau khi DOM và composer ổn định; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển trong OMP khi có bằng chứng rõ ràng, không luân chuyển do quota tài khoản/model.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -555,34 +556,41 @@ save_private_route(){
 # Select an existing exact tab; in dedicated single-tab mode reuse a tab
 # instead of allocating one on every retry. Route checks still gate sending.
 chrome_open_exact(){
-  local url="$1"
+  local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome
   [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
   if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
     /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
     return 0
   fi
-  bounded 10 /usr/bin/osascript - "$url" 1 <<'APPLE' >/dev/null 2>&1
+  if project_url_valid "$project" && project_chat_scope_ok "$url" "$project"; then
+    key=$(chat_route_key "$url") || return 1
+    alias1="${project%/project}/c/$key"
+    alias2="${project%%/g/*}/c/$key"
+  fi
+  outcome=$(bounded 12 /usr/bin/osascript - "$url" "$alias1" "$alias2" <<'APPLE'
+on sameURL(actual, wanted)
+  if wanted is "" then return false
+  considering case
+    return actual is wanted or actual is (wanted & "/") or actual starts with (wanted & "?") or actual starts with (wanted & "#") or actual starts with (wanted & "/?") or actual starts with (wanted & "/#")
+  end considering
+end sameURL
 on run argv
   set wanted to item 1 of argv
-  set singleTab to (item 2 of argv is "1")
   tell application "Google Chrome"
     repeat with w in windows
       set n to 0
       repeat with t in tabs of w
         set n to n + 1
         set actual to URL of t as text
-        if actual is wanted or actual starts with (wanted & "?") or actual starts with (wanted & "#") then
-          set active tab index of w to n
-          set index of w to 1
-          activate
-          return "EXISTING"
+        if my sameURL(actual, wanted) or my sameURL(actual, item 2 of argv) or my sameURL(actual, item 3 of argv) then
+          if active tab index of w is not n then set active tab index of w to n
+          if index of w is not 1 then set index of w to 1
+          return "CHROME_REUSE_EXISTING_TAB"
         end if
       end repeat
     end repeat
     if (count of windows) is 0 then
       make new window
-      set URL of active tab of front window to wanted
-    else if singleTab then
       set URL of active tab of front window to wanted
     else
       tell front window
@@ -590,11 +598,12 @@ on run argv
         set active tab index to (count of tabs)
       end tell
     end if
-    activate
-    return "OPENED"
+    return "CHROME_OPEN_MISSING_DESTINATION"
   end tell
 end run
 APPLE
+  ) || return 1
+  echo "$outcome" >> "$DIR/chrome-error.txt"
 }
 chrome_focus_any_chatgpt(){
   /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || return 1
@@ -668,7 +677,7 @@ project_chat_scope_ok(){
   chat_route_key "$chat" >/dev/null || return 1
   project_url_valid "$project" || return 1
   base="${project%/project}"
-  case "$chat" in "$base"/c/*) return 0;; esac
+  case "$chat" in "$base"/c/*) return 0;; */g/*) return 1;; esac
   # Unscoped URLs are trusted only if this exact chat key was previously
   # discovered on the verified OMP project page or confirmed after rotation.
   local remembered=""
@@ -681,15 +690,29 @@ ensure_project_chat(){
   [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
   [ ! -s "$PROJECT_CHAT_FILE" ] || chat=$(cat "$PROJECT_CHAT_FILE")
   if ! project_url_valid "$project"; then project=""; chat=""; fi
+  local pending="${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending" pendingProject="" pendingTab="" pendingFrom=""
+  if [ -s "$pending" ]; then
+    pendingProject=$(sed -n '1p' "$pending"); pendingTab=$(sed -n '2p' "$pending"); pendingFrom=$(sed -n '3p' "$pending")
+    if [ "$pendingProject" = "$project" ] && project_chat_scope_ok "$pendingFrom" "$project" &&
+       /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
+       [ "$CHROME_TAB" = "$pendingTab" ] && [ "$CHROME_URL" = "$project" ]; then
+      ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$pendingFrom"
+      echo 'CHROME_REUSE_NEW_COMPOSER' >> "$DIR/chrome-error.txt"
+      return 0
+    fi
+    rm -f "$pending"
+  fi
   if [ -n "$project" ] && [ -n "$chat" ] && project_chat_scope_ok "$chat" "$project"; then
-    if chrome_open_exact "$chat"; then
-      for i in $(seq 1 8); do
+    if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
+       project_chat_scope_ok "$CHROME_URL" "$project" && same_chat_route "$CHROME_URL" "$chat"; then
+      echo 'CHROME_REUSE_STARTUP_TAB' >> "$DIR/chrome-error.txt"
+      return 0
+    fi
+    if chrome_open_exact "$chat" "$project"; then
+      for i in $(seq 1 90); do
         check_superseded
-        if chrome_bind && same_chat_route "$CHROME_URL" "$chat"; then
-          # The route is verified; trim other tabs before waiting for hydration.
-          return 0
-        fi
-        sleep .5
+        if chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project" && same_chat_route "$CHROME_URL" "$chat"; then return 0; fi
+        sleep 1
       done
     fi
     # Do not switch targets if a known chat is temporarily unavailable.
@@ -733,7 +756,7 @@ ensure_project_chat(){
         result=$(chrome_js "$OMP_CHAT_DISCOVERY_JS" 2>>"$DIR/chrome-error.txt") || result=""
         if chat_route_key "$result" >/dev/null; then
           save_private_route "$PROJECT_CHAT_FILE" "$result" || return 1
-          chrome_open_exact "$result" || return 1
+          chrome_open_exact "$result" "$project" || return 1
           chat="$result"
           for _ in $(seq 1 8); do
             check_superseded
@@ -787,6 +810,7 @@ on run argv
     considering case
       if ((URL of keepTab) as text) is not wantedURL then error "Conversation URL changed"
     end considering
+    if (count of windows) is 1 and (count of tabs of front window) is 1 then return "CHROME_SINGLE_TAB closed=0"
     set closedCount to 0
     repeat 2 times
       set windowIDs to id of every window
@@ -819,7 +843,11 @@ APPLE
 }
 prepare_chrome(){
   ensure_project_chat || return 1
-  project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
+  if [ "$ROTATED_CHAT" = 1 ]; then
+    [ "$CHROME_URL" = "$ROTATED_PROJECT" ] && project_url_valid "$ROTATED_PROJECT" || return 1
+  else
+    project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
+  fi
   [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
   AUTO_SEND=1
@@ -835,9 +863,15 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
-  const full=/maximum length (for|of) (this|the) conversation|conversation (has reached|reached|is at) (its |the )?(maximum|length limit)|this conversation is (too long|full)|conversation length limit|maximum conversation length|ban da dat (den )?(thoi luong|do dai|gioi han do dai) toi da (cua|cho) cuoc tro chuyen|cuoc tro chuyen (nay )?(da dat|da den|da vuot|qua dai)|do dai toi da (cua )?cuoc tro chuyen/;
+  const full=/maximum length (for|of) (this|the) conversation|conversation (has reached|reached|is at) (its |the )?(maximum|length limit)|this conversation is (too long|full)|conversation length limit|maximum conversation length|ban da dat (den )?(thoi luong|do dai|gioi han do dai) toi da (cua|cho) cuoc tro chuyen|cuoc tro chuyen (nay )?(da dat|da den|da vuot|qua dai)|do dai toi da (cua )?cuoc tro chuyen|(?:maximum|limit) (?:number of )?(?:messages|turns) (?:in|for) this (?:chat|conversation)|(?:gioi han|so luot|so tin nhan|do dai) (?:toi da |cho phep )?(?:cua|cho|trong) (?:cuoc tro chuyen|doan chat) nay|(?:cuoc tro chuyen|doan chat) nay (?:da |bi )?(?:het luot|het gioi han|dat gioi han)/;
   const outside=e=>!e.closest('[data-message-author-role],pre,code,[contenteditable="true"]');
-  const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"]')].filter(e=>visible(e)&&outside(e));
+  const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"],[data-sonner-toast],[data-testid*="toast"]')].filter(e=>visible(e)&&outside(e));
+  const leafNotices=[];
+  for(const e of document.querySelectorAll('main p,main span,main div')){
+    if(e.childElementCount!==0||!outside(e)||e.closest('[data-testid*="conversation-turn"],[data-turn],[data-message-id]'))continue;
+    const t=norm(e.textContent);
+    if(t.length>8&&t.length<500&&(full.test(t)||quota.test(t))&&visible(e))leafNotices.push(t);
+  }
   const uiCopy=form?.cloneNode(true);
   uiCopy?.querySelectorAll('#prompt-textarea,[contenteditable],textarea,input').forEach(e=>e.remove());
   const text=norm(notices.map(e=>e.innerText||'').join(' ' )+' '+(uiCopy?.textContent||''));
@@ -852,12 +886,14 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(box.querySelector('[data-message-author-role="user"]'))break;
       const t=norm(box.innerText);
       if(t.length>1500)break;
-      if(quota.test(t))quotaNotice=true;
+      if(quota.test(t)&&!full.test(t))quotaNotice=true;
       if(full.test(t)){threadNotice=true;break;}
     }
   }
-  if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
-  if(full.test(text)||threadNotice)return 'THREAD_FULL';
+  const threadFull=full.test(text)||threadNotice||leafNotices.some(t=>full.test(t));
+  const accountQuota=quotaNotice||notices.some(e=>{const t=norm(e.innerText);return quota.test(t)&&!full.test(t)})||leafNotices.some(t=>quota.test(t)&&!full.test(t));
+  if(accountQuota||(quota.test(text)&&!threadFull))return 'QUOTA_OR_RATE_LIMIT';
+  if(threadFull)return 'THREAD_FULL';
   if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
   const disabled=!editor||editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false';
   if(disabled){
@@ -875,6 +911,25 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   return 'READY';
 })()
 JS
+# The first visible editor can be a transient shell before conversation hydration.
+# Require one unchanged live DOM/editor for at least 3 seconds; no reload.
+IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
+(()=>{
+  const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+  const main=document.querySelector('main,[role="main"]');
+  const busy=main&&[...main.querySelectorAll('[data-testid="conversation-loading"],[data-testid="conversation-skeleton"],[data-testid="loading-conversation"],[aria-busy="true"],[class*="animate-pulse"]')].some(e=>visible(e)&&!e.closest('[data-message-author-role],[data-message-id],form,[contenteditable]'));
+  const existing=/\/c\/[A-Za-z0-9_-]+\/?$/.test(location.pathname);
+  const transcript=!existing||!!main&&[...main.querySelectorAll('[data-message-author-role],[data-testid^="conversation-turn-"],[data-turn="user"],[data-turn="assistant"]')].some(e=>visible(e)&&((e.textContent||'').trim().length>0||e.querySelector('img,video,[data-testid*="attachment"]')));
+  if(document.readyState!=='complete'||!main||!editor||busy||!transcript||editor.disabled||editor.getAttribute('aria-disabled')==='true'||editor.getAttribute('contenteditable')==='false'){window.__ompComposerStable=null;return 'LOADING';}
+  const token=String(Math.floor(performance.timeOrigin));
+  const prev=window.__ompComposerStable;
+  if(!prev||prev.editor!==editor||prev.href!==location.href||prev.token!==token){window.__ompComposerStable={editor,href:location.href,token,since:performance.now()};return 'STABILIZING';}
+  if(performance.now()-prev.since<3000)return 'STABILIZING';
+  return token;
+})()
+JS
+CHROME_DOC_TOKEN=""
 activate_chrome(){
   bounded 15 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
 on run argv
@@ -936,6 +991,7 @@ APPLE
   ROTATED_CHAT=1
   ROTATED_FROM="$before"
   CHROME_URL="$destination"
+  printf '%s\n' "$destination" "$CHROME_TAB" "$before" > "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
   local i
   for i in $(seq 1 60); do
     check_superseded
@@ -952,8 +1008,11 @@ APPLE
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
-  local focus="" attempt
+  local focus="" attempt token
   for attempt in 1 2 3 4 5; do
+    check_superseded
+    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$token" = "$CHROME_DOC_TOKEN" ] || { echo 'PASTE_BLOCKED: document/composer changed' >> "$DIR/chrome-error.txt"; return 1; }
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
     focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
@@ -961,11 +1020,23 @@ chrome_paste(){
     sleep .5
   done
   [ "$focus" = FOCUSED ] || { echo "Paste cancelled: $focus" >> "$DIR/chrome-error.txt"; return 1; }
-  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+  # Reserve once a paste might occur. An uncertain paste must not start a
+  # fresh attempt on a reloaded page; only explicit thread-full may release it.
+  if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
+  fi
+  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
-    if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
-    if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    set t to active tab of front window
+    if ((URL of t) as text) is not (item 1 of argv) then error "Conversation changed"
+    if ((id of t) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    tell t
+      set currentToken to (execute javascript (item 3 of argv)) as text
+      if currentToken is not (item 4 of argv) then error "Composer not stable"
+      set focusResult to (execute javascript "(()=>{const e=window.__ompComposerStable?.editor;return !!e&&e.isConnected&&document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'YES':'NO'})()") as text
+      if focusResult is not "YES" then error "Composer focus lost"
+    end tell
   end tell
   tell application "System Events"
     if (name of first application process whose frontmost is true) is not "Google Chrome" then error "Chrome not frontmost"
@@ -995,6 +1066,7 @@ return_and_send(){
   if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
     local rotate_state
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$ROTATED_CHAT" = 0 ] || { echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; }
     if [ "$rc" = 17 ]; then
       [ "$rotate_state" = THREAD_FULL ] || return 1
     else
@@ -1004,6 +1076,7 @@ return_and_send(){
     fi
     echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
     new_chat || return 1
+    CHROME_DOC_TOKEN=""
     # Clear a submit reservation ONLY for explicit thread-length rejection.
     if [ "$rc" = 17 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
     send_report_once; rc=$?
@@ -1015,6 +1088,7 @@ return_and_send(){
     project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
     if project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; then
       save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || true
+      rm -f "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
     fi
     return 0
   fi
@@ -1085,12 +1159,26 @@ send_report_once(){
     check_superseded
     i=$((i+1))
     if ! result=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt"); then
-      # Transient renderer load: only retry while the exact pinned route holds.
-      [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+      # Before any paste, accept only canonicalization of this same verified
+      # conversation on this exact tab. Never navigate or accept a different ID.
+      local actualURL
+      actualURL=$(chrome_url) || return 1
+      [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+      if [ "$actualURL" != "$CHROME_URL" ]; then
+        [ "$ROTATED_CHAT" = 0 ] && same_chat_route "$actualURL" "$CHROME_URL" &&
+          project_chat_scope_ok "$actualURL" "$(cat "$PROJECT_URL_FILE")" || return 1
+        CHROME_URL="$actualURL"
+        echo 'CHROME_CANONICAL_ROUTE_REBOUND' >> "$DIR/chrome-error.txt"
+      fi
       result=JS_LOADING
     fi
     case "$result" in
-      READY) break;;
+      READY)
+        CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN=""
+        if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then break; fi
+        result=STABILIZING
+        if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'Waiting for ChatGPT page hydration'; fi
+        sleep 1;;
       THREAD_FULL) return 17;;
       CHAT_ARCHIVED) return 19;;
       BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
@@ -1100,8 +1188,7 @@ send_report_once(){
     esac
   done
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
-  # A restored/new tab can appear during hydration. Re-prune before paste.
-  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
+  [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" >> "$DIR/chrome-error.txt"
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
@@ -1116,8 +1203,27 @@ send_report_once(){
   # converting the marker itself into the pasted-text attachment.
   { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
   chrome_paste || return 1
-  check_superseded
-  sleep 2
+  # Wait for actual pasted report/attachment, not an arbitrary sleep.
+  local pasted=0 paste_start=$SECONDS token
+  while [ $((SECONDS-paste_start)) -lt 90 ]; do
+    check_superseded
+    if [ "$ROTATED_CHAT" = 0 ]; then
+      result=$(chrome_js "$DELIVERY_JS('$marker','$baseline')" 2>>"$DIR/chrome-error.txt") || return 1
+      case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE)
+        echo 'SEND_CONFIRMED_UI: report manually submitted before second paste' >> "$DIR/chrome-error.txt"
+        return 0;; esac
+    fi
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) return 1;; esac
+    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
+    if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
+      result=$(chrome_js '(()=>{const e=window.__ompComposerStable?.editor;if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      if [ "$result" = PASTED ]; then pasted=1; break; fi
+    fi
+    sleep 1
+  done
+  [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' >> "$DIR/chrome-error.txt"; return 1; }
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
@@ -1163,10 +1269,10 @@ JS
   verify_js="$DELIVERY_JS('$marker','$baseline')"
   for i in $(seq 1 90); do
     check_superseded
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;; esac
     result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt") || return 1
     case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) break;; esac
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;; esac
     result=$(chrome_js "$ready_js('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
     printf 'Composer check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
     case "$result" in READY_TO_SEND|USER_MESSAGE_VISIBLE) break;; esac
@@ -1222,7 +1328,8 @@ JS
     ui=$(printf '%s\n' "$probe" | sed -n '2p')
     result=$(printf '%s\n' "$probe" | sed -n '3p')
     case "$ui" in
-      THREAD_FULL) echo 'THREAD_FULL after submission; explicit rejection, rotating once' >> "$DIR/chrome-error.txt"; return 17;;
+      THREAD_FULL)
+        case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) ;; *) echo 'THREAD_FULL after submission; explicit rejection, rotating once' >> "$DIR/chrome-error.txt"; return 17;; esac;;
       QUOTA_OR_RATE_LIMIT|WRONG_SITE) echo "$ui after submission; no retry" >> "$DIR/chrome-error.txt"; return 1;;
       ROUTE_PENDING) stable_key=""; sleep 1; continue;;
       ROUTE_MISMATCH) echo 'Conversation changed after send' >> "$DIR/chrome-error.txt"; return 1;;
@@ -1375,7 +1482,7 @@ watch_revision
 # On each supervisor session open the project once; delivery reopens if closed.
 if [ -z "${OMP_SUPERVISOR_DIR:-}" ] || [ ! -e "$OMP_SUPERVISOR_DIR/project-open-attempted" ]; then
   echo 'OMP_PROGRESS 5 Dang mo chat OMP'
-  ensure_project_chat || log 'OMP_CHAT_STARTUP: route unavailable; benchmark continues and report will be retained if needed'
+  prepare_chrome || log 'OMP_CHAT_STARTUP: route unavailable; benchmark continues and report will be retained if needed'
   if [ -n "${OMP_SUPERVISOR_DIR:-}" ]; then touch "$OMP_SUPERVISOR_DIR/project-open-attempted"; fi
 fi
 # Bootstrap errors are recorded without user paths or credentials, and can
