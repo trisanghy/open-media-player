@@ -2512,7 +2512,7 @@ final class PlayerState: ObservableObject {
     func removeFolder(_ path:String){folderPaths.removeAll{$0==path};hiddenFolders.remove(path);UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders");UserDefaults.standard.set(Array(hiddenFolders),forKey:"media.hiddenFolders");rescan()}
     func isVisibleInLibrary(_ item:MediaEntry)->Bool{
         if item.kind == .streams && !sourceVisibility.allows(item){return false}
-        guard item.url.isFileURL else{return true}
+        guard item.url.isFileURL,!hiddenFolders.isEmpty else{return true}
         let path=item.url.standardizedFileURL.path
         return !hiddenFolders.contains{root in path.hasPrefix(root.hasSuffix("/") ? root:root+"/")}
     }
@@ -11315,7 +11315,7 @@ struct PlayerView: View {
         }
         var seen=Set<String>(), ranks=[String:Int]()
         let filtered=entries.filter{item in
-            guard seen.insert(item.id).inserted && state.isVisibleInLibrary(item) && (mediaFilter=="all" || item.kind.rawValue==mediaFilter) &&
+            guard seen.insert(item.id).inserted && (mediaFilter=="all" || item.kind.rawValue==mediaFilter) && state.isVisibleInLibrary(item) &&
             (folderFilter.isEmpty || (item.url.isFileURL && item.url.standardizedFileURL.path.hasPrefix(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/"))) else{return false}
             if query.isEmpty{return true}
             guard let rank=LibraryTools.matchRank(item.name+" "+state.mediaDisplay(item)+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,query) else{return false}
@@ -11400,7 +11400,11 @@ struct PlayerView: View {
             expandedPlayer=false
         }
     }
-    private func clearMediaSelection(){selectedMedia=[];selectionAnchor=nil;keyboardItemID=nil}
+    private func clearMediaSelection(){
+        if !selectedMedia.isEmpty{selectedMedia=[]}
+        if selectionAnchor != nil{selectionAnchor=nil}
+        if keyboardItemID != nil{keyboardItemID=nil}
+    }
     private func selectMedia(_ item:MediaEntry){
         keyboardItemID=item.id
         let flags=NSEvent.modifierFlags
@@ -11445,11 +11449,21 @@ struct PlayerView: View {
         state.debugEvent("section "+value)
         if value==section,mediaFilter==(["video","music","photos"].contains(value) ? value:"all"),folderFilter.isEmpty,expandedPlayer==(value=="queue" && state.current != nil){return}
         if value=="queue" && state.current != nil{rememberLibraryReturn()}
-        if value != section{savedListID=nil;sourceID="";channelGroup="";channelFavorites=false;iptvFolder="";showIPTVFolders=false}
-        section=value
-        expandedPlayer=value=="queue" && state.current != nil
-        mediaFilter=["video","music","photos"].contains(value) ? value:"all"
-        folderFilter="";clearMediaSelection()
+        if value != section{
+            if savedListID != nil{savedListID=nil}
+            if !sourceID.isEmpty{sourceID=""}
+            if !channelGroup.isEmpty{channelGroup=""}
+            if channelFavorites{channelFavorites=false}
+            if !iptvFolder.isEmpty{iptvFolder=""}
+            if showIPTVFolders{showIPTVFolders=false}
+            section=value
+        }
+        let nextExpanded=value=="queue" && state.current != nil
+        let nextFilter=["video","music","photos"].contains(value) ? value:"all"
+        if expandedPlayer != nextExpanded{expandedPlayer=nextExpanded}
+        if mediaFilter != nextFilter{mediaFilter=nextFilter}
+        if !folderFilter.isEmpty{folderFilter=""}
+        clearMediaSelection()
     }
     private func moveSection(_ direction:Int) {
         let list=sections
@@ -13170,7 +13184,8 @@ struct PlayerView: View {
         }.padding(22).frame(width:440)
     }
     private var homePanel:some View {
-        VStack(spacing:10){
+        let rows=visible
+        return VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
             let available=max(1,geo.size.width-32)
@@ -13180,11 +13195,11 @@ struct PlayerView: View {
             ScrollViewReader{proxy in
                 ScrollView{
                     if gridView{
-                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(visible){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
-                    }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(visible){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
-                    if visible.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap),count:columns),spacing:gap){ForEach(rows){item in mediaTile(item,width:width)}}.padding(.horizontal,12).padding(.vertical,8)
+                    }else{LazyVStack(spacing:safeFileDensity<0.60 ? 2:5){ForEach(rows){item in browserRow(item)}}.padding(.horizontal,12).padding(.vertical,8)}
+                    if rows.isEmpty{Text(I18n.text("No media found")).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0).ompThinScrollIndicator()
-                        .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!visible.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
+                        .background(OMPLibraryScrollMemory(key:libraryScrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
                 .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
@@ -13370,11 +13385,32 @@ struct PlayerView: View {
     @OMPState private var loginItemEnabled=false
     @OMPState private var loginItemApproval=false
     @OMPState private var loginItemError=""
+    // ServiceManagement status may cross a system-service boundary. Do not
+    // perform that read in the sheet presentation/activation transaction.
+    private final class LoginItemStatusQuery{
+        static let queue=DispatchQueue(label:"org.openprojects.mediaplayer.login-status",qos:.userInitiated)
+        var generation=0
+    }
+    @OMPState private var loginItemStatusQuery=LoginItemStatusQuery()
     private func refreshLoginItem(){
-        guard #available(macOS 13.0,*),installed else{loginItemEnabled=false;loginItemApproval=false;return}
-        let status=SMAppService.mainApp.status
-        loginItemEnabled = status == .enabled
-        loginItemApproval = status == .requiresApproval
+        let query=loginItemStatusQuery
+        query.generation &+= 1
+        let generation=query.generation
+        guard #available(macOS 13.0,*),installed else{
+            if loginItemEnabled{loginItemEnabled=false}
+            if loginItemApproval{loginItemApproval=false}
+            return
+        }
+        LoginItemStatusQuery.queue.async{
+            let status=SMAppService.mainApp.status
+            let enabled=status == .enabled
+            let approval=status == .requiresApproval
+            DispatchQueue.main.async{
+                guard query.generation==generation else{return}
+                if loginItemEnabled != enabled{loginItemEnabled=enabled}
+                if loginItemApproval != approval{loginItemApproval=approval}
+            }
+        }
     }
     private func setLoginItem(_ enabled:Bool){
         guard #available(macOS 13.0,*),installed else{return}
@@ -13392,7 +13428,8 @@ struct PlayerView: View {
     }
     private func applyAlwaysOnTop(_ window:NSWindow?=nil){
         guard let target=window ?? playerHostWindow,!pipActive,!contentFullscreen,!target.styleMask.contains(.fullScreen) else{return}
-        target.level = alwaysOnTop ? .floating:.normal
+        let level:NSWindow.Level=alwaysOnTop ? .floating:.normal
+        if target.level != level{target.level=level}
     }
     private var loginAndWindowOptions:some View{
         VStack(alignment:.leading,spacing:0){
@@ -13912,10 +13949,11 @@ struct PlayerView: View {
     }
     private func configureBlendedTitleBar(_ window:NSWindow){
         guard !contentFullscreen,!window.styleMask.contains(.fullScreen),window.styleMask.contains(.titled),window.sheetParent==nil else{return}
-        window.styleMask.insert(.fullSizeContentView)
-        window.titlebarAppearsTransparent=true
-        window.titlebarSeparatorStyle = .none
-        window.backgroundColor=NSColor(dark)
+        if !window.styleMask.contains(.fullSizeContentView){window.styleMask.insert(.fullSizeContentView)}
+        if !window.titlebarAppearsTransparent{window.titlebarAppearsTransparent=true}
+        if window.titlebarSeparatorStyle != .none{window.titlebarSeparatorStyle = .none}
+        let background=NSColor(dark)
+        if window.backgroundColor != background{window.backgroundColor=background}
     }
     private var playerLayout: AnyView {
         // Keep the native video host mounted for playback and PiP/TV.
