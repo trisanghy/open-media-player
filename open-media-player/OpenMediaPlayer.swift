@@ -1853,6 +1853,7 @@ final class PlayerState: ObservableObject {
     @Published private(set) var sleepAction: OMPSleepAction = .stop
     @Published private(set) var sleepResult = ""
     private var sleepTimer: Timer?
+    private let legacySleepTimerCadence=UserDefaults.standard.bool(forKey:"media.sleep.legacyCountdownCadence")
     private var assertionProbeRunning = false
     private var lastAssertionAttempt = Date.distantPast
     private func updateDisplayPower(forceRelease: Bool = false) {
@@ -1896,8 +1897,26 @@ final class PlayerState: ObservableObject {
         cancelSleepTimer()
         sleepAction = action;sleepResult = "";sleepDeadline = Date().addingTimeInterval(Double(minutes)*60);sleepRemaining = minutes*60
         if !OMPLaunchFlags.ci {sleepTimerAssertion.update(true)}
-        let timer = Timer(timeInterval:1,repeats:true){[weak self] _ in self?.tickSleepTimer()}
-        sleepTimer = timer;RunLoop.main.add(timer,forMode:.common)
+        configureSleepTimer()
+    }
+    // The countdown has no visible consumer while the local window is hidden.
+    // Keep a deadline timer, not a repeating UI update, in that state.
+    private func configureSleepTimer(){
+        sleepTimer?.invalidate();sleepTimer=nil
+        guard let deadline=sleepDeadline else{return}
+        let remaining=deadline.timeIntervalSinceNow
+        if remaining<=0{tickSleepTimer();return}
+        let liveCountdown=localPresentationVisible || legacySleepTimerCadence
+        if liveCountdown{
+            sleepRemaining=max(0,Int(ceil(remaining)))
+        }
+        let timer=Timer(timeInterval:liveCountdown ? 1:remaining,repeats:liveCountdown){[weak self] _ in
+            guard let self else{return}
+            self.tickSleepTimer()
+            // Re-arm a one-shot if a wall-clock adjustment moved the deadline.
+            if !liveCountdown,self.sleepDeadline != nil{self.configureSleepTimer()}
+        }
+        sleepTimer=timer;RunLoop.main.add(timer,forMode:.common)
     }
     func cancelSleepTimer() {
         sleepTimer?.invalidate();sleepTimer = nil;sleepDeadline = nil;sleepRemaining = 0;sleepTimerAssertion.update(false)
@@ -3078,6 +3097,7 @@ final class PlayerState: ObservableObject {
     fileprivate func setLocalPresentationVisible(_ visible:Bool){
         guard localPresentationVisible != visible else{return}
         localPresentationVisible=visible
+        if sleepDeadline != nil,!legacySleepTimerCadence{configureSleepTimer()}
         if !visible{
             libraryMetadataTask?.cancel()
             warmupTask?.cancel();warmupTask=nil
@@ -3559,6 +3579,12 @@ final class PlayerState: ObservableObject {
     private func refresh() {
         defer{configurePlaybackTimer()}
         guard streamSwitchTarget==nil else{return}
+        // An existing transport tick also checks an overdue hidden deadline,
+        // including after a forward wall-clock change, without publishing UI ticks.
+        if !localPresentationVisible,!legacySleepTimerCadence,
+           let deadline=sleepDeadline,deadline.timeIntervalSinceNow<=0{
+            tickSleepTimer()
+        }
         var nowPlayingSample:(time:Double,running:Bool)?
         defer { syncSystemControls(sample:nowPlayingSample);updateDisplayPower();sampleVideoDebug() }
         scheduleMusicTagWrite()
