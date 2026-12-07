@@ -14173,8 +14173,14 @@ struct PlayerView: View {
             .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
     private var librarySidebar: some View {
-        let style=SidebarStyle(section:section,accent:accent,reduceMotion:reduceMotion,effects:effectsEnabled,
+        // Snapshot preferences and palette once, outside the scroll content
+        // builder. AppStorage reads were visible in the .116 layout sample.
+        let palette=OMPMusicPalette(theme:theme)
+        let effects=effectsEnabled
+        let style=SidebarStyle(section:section,accent:palette.accent,
+                               reduceMotion:systemReduceMotion || !effects || !localVisualsVisible,effects:effects,
                                strings:I18n.viewTranslations(uiLanguage))
+        let background=palette.panel.opacity(musicBackdropActive ? (palette.theme == "Light Minimal" ? 0.12:0.20):0.70)
         return VStack(alignment:.leading,spacing:6) {
             OMPScrollView {
                     VStack(alignment:.leading,spacing:6) {
@@ -14189,7 +14195,7 @@ struct PlayerView: View {
             Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
         }.frame(width:218).frame(maxHeight:.infinity)
             // Let the blurred cover show through the navigation while music plays.
-            .background(panel.opacity(musicBackdropActive ? (themeScheme == .light ? 0.12:0.20):0.70)).clipped()
+            .background(background).clipped()
     }
 
     private func mediaListRow(_ item: MediaEntry) -> some View {
@@ -15774,15 +15780,20 @@ struct PlayerView: View {
         let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
         let grid=gridView
         let scrollKey=libraryScrollKey
-        let emptyTitle=I18n.viewTranslations(uiLanguage).text("No media found")
-        // Capture live selection and language once per roster update. Lazy cells
-        // consume the same immutable values; action closures still use live state.
+        // One language and theme snapshot per roster update. In particular,
+        // constructing the two card fills must not reread AppStorage for
+        // panel/accent or create different color values for identical inputs.
         let strings=I18n.viewTranslations(uiLanguage)
-        let style=LibraryCellStyle(density:CGFloat(safeFileDensity),accent:accent,panel:panel,
+        let emptyTitle=strings.text("No media found")
+        let palette=OMPMusicPalette(theme:theme)
+        let cardAccent=palette.accent,cardPanel=palette.panel
+        let style=LibraryCellStyle(density:CGFloat(safeFileDensity),accent:cardAccent,panel:cardPanel,
             online:state.onlineMetadata,effects:effectsEnabled,favoriteTitle:strings.text("Favorites"),
             streamTitle:strings.text("IPTV / Streams"),selectedIDs:selectedMedia,
             favoriteIDs:state.favorites,keyboardID:keyboardItemID,
-            normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),selectedRowFill:accent.opacity(0.2))
+            normalFill:LinearGradient(colors:[cardPanel,cardAccent.opacity(0.07)],startPoint:.top,endPoint:.bottomTrailing),
+            selectedFill:LinearGradient(colors:[cardPanel,cardAccent.opacity(0.20)],startPoint:.top,endPoint:.bottomTrailing),
+            selectedRowFill:cardAccent.opacity(0.2))
         return VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
