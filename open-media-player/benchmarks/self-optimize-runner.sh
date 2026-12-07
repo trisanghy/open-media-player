@@ -199,7 +199,7 @@ if [ "${1:-}" = "--loop" ]; then
   printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
   FAILURES=0
   while :; do
-    echo 'OMP_PROGRESS 0 Dang tim commit moi'
+    echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
     CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
     # Refresh the controller itself, not just the test child, on new HEAD.
     # The local supervisor keeps the route, queue and lock across this exit.
@@ -212,7 +212,7 @@ if [ "${1:-}" = "--loop" ]; then
     if [ "$HOLD" = "$CURRENT" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
-      echo "OMP_PROGRESS 100 Dang cho commit moi (${CURRENT:0:8})"
+      echo "OMP_PROGRESS 100 Dang cho commit hoac runner moi (${CURRENT:0:8})"
       sleep 10; continue
     fi
     # A report that was definitely not submitted can be retried, without
@@ -332,6 +332,63 @@ fi
 CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
 PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
 log(){ printf '%s\n' "$*" | tee -a "$REPORT"; }
+# A runner change is a HEAD change too: both are fetched from this one branch.
+# Watch in parallel, but never launch a second benchmark or interrupt signing.
+WATCH_PID=""
+watch_revision(){
+  [ "$ITERATION_MODE" = 1 ] || return 0
+  (
+    while :; do
+      sleep 5
+      new=$(latest_head 2>/dev/null) || continue
+      if [ "$new" != "$REV" ]; then
+        printf '%s\n' "$new" > "$DIR/superseded.tmp" &&
+          mv "$DIR/superseded.tmp" "$DIR/superseded"
+        exit 0
+      fi
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  WATCH_PID=$!
+}
+stop_revision_watch(){
+  if [ -n "$WATCH_PID" ]; then
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=""
+  fi
+}
+check_superseded(){
+  [ "$ITERATION_MODE" = 1 ] && [ "$INTERRUPTED" = 0 ] &&
+    [ -s "$DIR/superseded" ] || return 0
+  local next retained
+  next=$(cat "$DIR/superseded")
+  [[ "$next" =~ ^[0-9a-f]{40}$ ]] && [ "$next" != "$REV" ] || return 0
+  echo 'OMP_PROGRESS 0 Dang chuyen commit hoac runner moi'
+  log "ROUND_SUPERSEDED old=$REV observed_new=$next; partial results INVALID"
+  # Only the benchmark process launched by this iteration may be closed.
+  # Normal quit first; never force-kill and never overlap old/new tests.
+  if [ -n "$PID" ]; then
+    while kill -0 "$PID" 2>/dev/null; do
+      log 'Waiting for benchmark application to quit safely before reload'
+      echo 'OMP_PROGRESS 0 Dang dung vong cu an toan'
+      bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep .5
+      done
+    done
+  fi
+  touch "$DIR/finished"
+  log 'SUPERSEDED: old benchmark stopped; no stale report submission'
+  retained="$STATE_DIR/outbox/superseded-$(date +%Y%m%d-%H%M%S)-$"
+  if mkdir -p "$retained"; then
+    { cat "$REPORT"; echo '===== SUPERSEDED SUMMARY (INVALID) ====='; cat "$SUMMARY"; } |
+      sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' > "$retained/report-sanitized.txt"
+    printf '%s\n' "$REV" > "$retained/source-sha.txt"
+  fi
+  FINISHED=1
+  exit 44
+}
 # Self-contained user-requested handoff, included in every report.
 # This describes the ongoing task; the actual commit and measured evidence below take precedence.
 write_handoff(){
@@ -339,7 +396,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -348,10 +405,12 @@ request(){
   local action="$1" j=0 max_polls=100
   [ "$action" != ui_benchmark ] || max_polls=300
   [ "$action" != ui_full_benchmark ] || max_polls=4500
+  check_superseded
   [ "$IPC_FAILED" = 0 ] || return 1
   rm -f "$DIR/response.json"
   printf '%s\n' "$action" > "$DIR/request.tmp"; mv "$DIR/request.tmp" "$DIR/request"
   while [ "$j" -lt "$max_polls" ]; do
+    check_superseded
     if [ -s "$DIR/response.json" ] && [ "$(json command)" = "$action" ]; then return 0; fi
     if [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null; then
       log "IPC_PROCESS_EXITED action=$action"; IPC_FAILED=1; return 1
@@ -774,7 +833,9 @@ JS
 }
 
 finish(){
-  [ "$FINISHED" -eq 0 ] || return; FINISHED=1
+  [ "$FINISHED" -eq 0 ] || return
+  check_superseded
+  FINISHED=1
   if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then
     # Stop media after every round, including recoverable errors and interrupts.
     # Verify playback before the terminal IPC command closes the service.
@@ -802,6 +863,7 @@ finish(){
   pbcopy < "$DIR/report-sanitized.txt"
   cat "$SUMMARY"
   echo "Raw logs: $DIR"
+  check_superseded
   echo 'OMP_PROGRESS 95 Dang gui va xac minh bao cao'
   if return_and_send; then
     SEND_OK=1
@@ -873,11 +935,12 @@ fi
 trap 'INTERRUPTED=1; finish; exit 130' INT TERM
 # Catch early nonzero exits that bypass explicit finish(), including
 # Chrome preflight failure. Do not send on intentional stop/HEAD change.
-trap 'rc=$?; trap - EXIT; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
+trap 'rc=$?; trap - EXIT; stop_revision_watch; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
 log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
 log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
 write_handoff >> "$REPORT"
+watch_revision
 # Bootstrap errors are recorded without user paths or credentials, and can
 # be reported once a valid GitHub runner is available again.
 if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ] && [ -s "$OMP_BOOTSTRAP_ERROR_LOG" ]; then
@@ -974,6 +1037,7 @@ else
     if ! /bin/bash -n "$LAUNCHER" || ! grep -Fq -- '--extract-certificates="$work/previous-cert-"' "$LAUNCHER"; then log 'Installer certificate option correction failed; no build'; finish; exit 1; fi
   fi
   if [ "$(latest_head)" != "$REV" ]; then log 'HEAD changed before build; selecting latest in loop'; if [ "${1:-}" = "--iteration" ]; then exit 44; else exit 1; fi; fi
+  check_superseded
   printf 'Build: 10%%\r'
   OMP_GUI_UPDATE=1 OMP_FAST_BUILD=1 OMP_BUILD_ARCH="$(uname -m)" /bin/bash "$LAUNCHER" install "$REV" "$APP" 2>&1 | tee "$DIR/install.txt" | awk '
     BEGIN{p=10}
@@ -987,6 +1051,8 @@ else
     END{printf "\n";fflush()}
   '
   BUILD_RC=${PIPESTATUS[0]}
+  # The installer has returned; it is safe to switch revisions now.
+  check_superseded
   if [ "$BUILD_RC" -ne 0 ]; then
     log "BUILD FAILED rc=$BUILD_RC"
     { echo '===== COMPILER ERROR EXCERPTS ====='; grep -n -m 12 -A 3 -E '(^|[[:space:]])(fatal )?error:' "$DIR/install.txt" || true; tail -90 "$DIR/install.txt"; } >> "$REPORT"
@@ -1030,6 +1096,7 @@ top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 if awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$DIR/baseline.txt"; then
   log 'ENV_WARNING: background process used >=100% CPU; compare latency cautiously; no app killed.'
 fi
+check_superseded
 open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
 for j in $(seq 1 30); do PID="$(pgrep -x OpenMediaPlayer | head -1)"; [ -n "$PID" ] && break; sleep .5; done
 [ -n "$PID" ] || { log 'OMP did not launch'; finish; exit 1; }
