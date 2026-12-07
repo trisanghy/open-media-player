@@ -1803,6 +1803,16 @@ private struct OMPMediaViewportReader<Content:View>:View{
     @ViewBuilder var content:(OMPSharedMediaViewport)->Content
     var body:some View{content(model.value)}
 }
+// Artwork is independent of the playback engine, library and navigation.
+// Observe only actual artwork/backdrop consumers, including external TV.
+fileprivate final class OMPCoverState:ObservableObject{
+    @Published var image:NSImage?
+}
+private struct OMPCoverReader<Content:View>:View{
+    @ObservedObject var model:OMPCoverState
+    @ViewBuilder var content:(NSImage?)->Content
+    var body:some View{content(model.image)}
+}
 // Keep steady playback time independent of the full player view graph.
 final class OMPPlaybackClock:ObservableObject{
     @Published var elapsed:Double=0
@@ -3295,7 +3305,11 @@ final class PlayerState: ObservableObject {
         slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
         load(slideshowRows[i]);prepareSlideshowFrame();armSlideshow()
     }
-    @Published var cover: NSImage?
+    fileprivate let coverState=OMPCoverState()
+    var cover:NSImage?{
+        get{coverState.image}
+        set{if coverState.image !== newValue{coverState.image=newValue}}
+    }
     @Published var lyrics: [TimedLyric] = []
     @Published var plainLyrics = ""
     @Published var loadingSongInfo=false
@@ -8528,10 +8542,14 @@ private struct OMPTVPresentation:View{
             ZStack{
                 Color.black
                 if state.current?.kind == .music{
-                    OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
+                    OMPCoverReader(model:state.coverState){cover in
+                        OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
+                    }
                     OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            OMPAlbumArtwork(size:m.artSize,cover:state.cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
+                            OMPCoverReader(model:state.coverState){cover in
+                                OMPAlbumArtwork(size:m.artSize,cover:cover,accent:palette.accent,panel:palette.panel,record:true,spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
+                            }
                         } actions:{
                             Color.clear.frame(height:40*m.actionScale).accessibilityHidden(true)
                         }
@@ -13454,11 +13472,15 @@ struct PlayerView: View {
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
     }
     private func artwork(_ size:CGFloat)->some View {
-        OMPTransportArtwork(size:size,cover:state.cover,accent:accent,panel:panel,
-            light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
+        OMPCoverReader(model:state.coverState){cover in
+            OMPTransportArtwork(size:size,cover:cover,accent:accent,panel:panel,
+                light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
+        }
     }
     private func musicArtwork(_ size:CGFloat)->some View {
-        OMPAlbumArtwork(size:size,cover:state.cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id).equatable()
+        OMPCoverReader(model:state.coverState){cover in
+            OMPAlbumArtwork(size:size,cover:cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id).equatable()
+        }
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
     private func exportLyrics(timed:Bool){
@@ -14829,8 +14851,9 @@ struct PlayerView: View {
         // extends underneath the title and traffic-light buttons.
         .background{
             if musicBackdropActive{
-                OMPCoverBackdrop(cover:state.cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light).equatable()
-                    .ignoresSafeArea(.container,edges:.top)
+                OMPCoverReader(model:state.coverState){cover in
+                    OMPCoverBackdrop(cover:cover,songID:state.current?.id,reduceMotion:reduceMotion,light:themeScheme == .light).equatable()
+                }.ignoresSafeArea(.container,edges:.top)
             }else if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
             }else{
