@@ -16594,8 +16594,12 @@ struct PlayerView: View {
             }
         })
     }
-    private var playerContentLifecycle: AnyView {
-        let searchEvents = AnyView(playerWindowLifecycle
+    // Keep nonvisual content observers in a persistent, zero-size sibling.
+    // The actual player canvas no longer flows through every content
+    // onChange modifier. All inputs/actions are still read from PlayerView.
+    private var playerContentObservers: AnyView {
+        let searchEvents = AnyView(Color.clear.frame(width:0,height:0)
+        .accessibilityHidden(true).allowsHitTesting(false)
         .onChange(of:query){value in
             if let restored=restoredReturnQuery{
                 restoredReturnQuery=nil
@@ -16658,7 +16662,11 @@ struct PlayerView: View {
                 rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
             }
         }
-        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()}
+        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()})
+    }
+    private var playerContentLifecycle: AnyView {
+        AnyView(playerWindowLifecycle
+        .background(alignment:.topLeading){playerContentObservers}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }
         .task { await visualThemeAudit() })
