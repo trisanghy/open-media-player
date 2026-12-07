@@ -12558,26 +12558,28 @@ struct PlayerView: View {
         return CGFloat(viewport.zoom*viewport.rotationFit(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height)))
     }
     private var videoSwipeSurface:some View{
-        GeometryReader{geo in
-            // Keep the decoder drawable stationary. The departing frozen frame
-            // slides away and reveals the new video itself, never a thumbnail.
-            ZStack{
-                OMPMediaViewportReader(model:state.viewportState){shared in
-                    NativeVideo(state:state,sizingMode:videoSizing,viewport:shared.transform,menuProvider:makeViewedVideoMenu)
-                        .frame(width:geo.size.width,height:geo.size.height)
-                        .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-                }
-                if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
+        // The player canvas supplies a bounded viewport. Keep the native
+        // drawable in one flexible layout node even behind library content.
+        // Only the transient swipe snapshot needs a geometry reader for its
+        // fractional horizontal offset; do not run that reader on tab/sheet
+        // layout, steady video playback or fullscreen chrome changes.
+        ZStack{
+            OMPMediaViewportReader(model:state.viewportState){shared in
+                NativeVideo(state:state,sizingMode:videoSizing,viewport:shared.transform,menuProvider:makeViewedVideoMenu)
+                    .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+            }
+            if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
+                GeometryReader{geo in
                     ZStack{
                         Color.black
                         if let image=snapshot.image{Image(nsImage:image).resizable().scaledToFit()}
                     }
                     .frame(width:geo.size.width,height:geo.size.height)
                     .offset(x:swipeFraction*geo.size.width)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }.frame(width:geo.size.width,height:geo.size.height).clipped()
-        }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity).clipped()
     }
     private var videoPanel:some View{
         ZStack(alignment:.bottom){
