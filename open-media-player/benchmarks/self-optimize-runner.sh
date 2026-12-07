@@ -397,7 +397,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS tích lũy: bài đã PASS ở vòng hợp lệ được lưu theo SHA app, không đo lại; PASS_CACHED là kết quả lịch sử, không phải PASS mới hay xác nhận không hồi quy. Chỉ chạy đo bài chưa đạt, giữ thao tác setup cần thiết. Baseline cũng cache khi đạt; OMP_UI_RETEST_ALL=1 đo lại toàn bộ khi chủ động yêu cầu. Chỉ kết luận đạt mục tiêu tích lũy khi baseline và đủ 82 bài đạt theo chính sách mục tiêu hiện hành đã công bố; phân biệt PASS lịch sử, PASS đánh giá lại và PASS đo mới. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định chỉ đo baseline chưa đạt và các thao tác UI/media chưa PASS; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -1355,11 +1355,15 @@ retry_ui_focus(){
 }
 memory_guard_snapshot BEFORE_UI_BASELINE
 echo 'OMP_PROGRESS 50 Dang test UI baseline'
+# Audit policy v2: fresh measurement is the default, legacy milestones remain historical.
+OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-1}"
+export OMP_UI_RETEST_ALL
+log "UI_AUDIT_POLICY=v2 fresh_default=1 effective_retest_all=$OMP_UI_RETEST_ALL thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct"
 UI_BASELINE_CACHE="$STATE_DIR/ui-baseline-pass-v1.sha"
 mkdir -p "$STATE_DIR"
 if [ "${OMP_UI_RETEST_ALL:-0}" != 1 ] && [ -s "$UI_BASELINE_CACHE" ] && [[ "$(cat "$UI_BASELINE_CACHE")" =~ ^[0-9a-f]{40}$ ]]; then
-  UI_PASS=1
-  printf 'UI PASS_CACHED source=%s (not measured this round)\n' "$(cat "$UI_BASELINE_CACHE")" | tee -a "$SUMMARY"
+  UI_PASS=0
+  printf 'UI PASS_CACHED source=%s (historical only; not a current PASS)\n' "$(cat "$UI_BASELINE_CACHE")" | tee -a "$SUMMARY"
 elif [ "$IPC_FAILED" = 0 ]; then
   if retry_ui_focus ui_benchmark uiValid uiReason 50; then
     log '===== UI BENCHMARK ====='
@@ -1393,7 +1397,8 @@ if [ "$IPC_FAILED" = 0 ]; then
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     cp "$DIR/response.json" "$DIR/ui-full-benchmark.json"
     if [ "$(json fullValid)" = true ]; then
-      if [ "$(json fullPass)" = true ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
+      # A milestone ledger is not evidence of current-build correctness.
+      if [ "$(json fullPass)" = true ] && [ "$(json fullCount)" = 82 ] && [ "$(json fullPassed)" = 82 ] && [ "$(json fullCachedPassed)" = 0 ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
       printf 'FULL_UI %s total=%s fresh_pass=%s cached_pass=%s cumulative_pass=%s ledger=%s pending_or_failed=%s skipped=%s\n' "$( [ "$FULL_PASS" = 1 ] && echo PASS || echo PENDING )" "$(json fullCount)" "$(json fullPassed)" "$(json fullCachedPassed)" "$(json fullCumulativePassed)" "$(json fullLedgerCount)" "$(json fullPendingOrFailed)" "$(json fullSkipped)" | tee -a "$SUMMARY"
     else
       log "FULL_UI INVALID: $(json fullReason)"; echo 'FULL_UI INVALID' >> "$SUMMARY"
@@ -1404,13 +1409,97 @@ if [ "$IPC_FAILED" = 0 ]; then
 else
   log 'FULL_UI SKIP: app IPC unavailable'; echo 'FULL_UI SKIP' >> "$SUMMARY"
 fi
+# Audit raw score before optional diagnostic replay, so profiling cannot inflate PASS.
+# Compact diagnostics derived from the untouched scored JSON, never a second score.
+# JSON::PP is part of macOS system Perl; absence is reported, not hidden.
+ui_audit_rows(){
+  local file="$1" kind="$2"
+  [ -s "$file" ] || return 0
+  /usr/bin/perl -MJSON::PP -e '
+    use strict; use warnings;
+    local $/; open my $fh,"<",$ARGV[0] or die "open benchmark JSON: $!";
+    my $j=decode_json(<$fh>); my $kind=$ARGV[1];
+    my $rows=$j->{$kind eq "full"?"fullSteps":"uiSteps"} || [];
+    my %counts; my %names; my @fresh; my $duplicates=0;
+    sub num { my ($v)=@_; return defined($v) && !ref($v) && $v =~ /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/; }
+    sub fmt { return num($_[0]) ? sprintf("%.3f",$_[0]) : "-"; }
+    for my $s (@$rows) {
+      my $name=$s->{action}//"unknown";
+      $name =~ s/[^A-Za-z0-9_-]/_/g;
+      $duplicates++ if $names{$name}++;
+      my $status=$s->{status}//"MEASURED"; $counts{$status}++;
+      next if $status eq "PASS_CACHED" || $status eq "SKIP" || $status eq "INVALID";
+      my @why;
+      my ($h,$p,$m,$g,$n)=@{$s}{qw(handlerMs mainGapP95Ms mainGapMaxMs gapOver33Pct samples)};
+      push @why,"STATE" unless $s->{stateMatched};
+      push @why,"HANDLER" if num($h) && $h>8.33;
+      push @why,"P95" if num($p) && $p>16.67;
+      push @why,"MAX" if num($m) && $m>50;
+      push @why,"JANK" if num($g) && $g>1;
+      push @why,"NO_SAMPLES" unless num($n) && $n>0;
+      my $over=num($g)&&num($n)?sprintf("%.0f",$g*$n/100):"-";
+      my $resolution=num($n)&&$n>0?sprintf("%.3f",100/$n):"-";
+      my $first=$s->{firstMainGapMs};
+      my $firstIsMax=num($first)&&num($m)&&abs($first-$m)<0.001?"yes":"no";
+      push @fresh,[$name,$status,join("+",@why)||"none",fmt($h),fmt($p),fmt($m),fmt($g),fmt($n),fmt($first),$firstIsMax,$over,$resolution,fmt($s->{gestureTickP95Ms}),fmt($s->{gestureTickMaxMs}),$s->{stateMatched}?"yes":"no"];
+    }
+    print "UI_AUDIT kind=$kind rows=".scalar(@$rows)." unique=".scalar(keys %names)." duplicate_names=$duplicates statuses=".join(",",map{"$_:$counts{$_}"}sort keys %counts)."\n";
+    print "action\tstatus\tfailed_thresholds\thandler_ms\tgap_p95_ms\tgap_max_ms\tjank_pct\tn\tfirst_gap_ms\tfirst_is_max\tjank_count_est\tone_sample_pct\tgesture_p95_ms\tgesture_max_ms\tstate_matched\n";
+    print join("\t",@$_)."\n" for @fresh;
+    if($kind eq "full"){
+      my $ok=$j->{fullValid} && @$rows==82 && !$duplicates && ($counts{PASS}//0)==82 && @fresh==82 && !grep { $_->[2] ne "none" } @fresh;
+      print "UI_AUDIT_CURRENT_SHA_VERIFIED=".($ok?"yes":"no")."\n";
+      exit($ok?0:2);
+    }
+  ' "$file" "$kind" >> "$REPORT" 2>&1
+}
+ui_profile_replay(){
+  # Profile only a separate replay. Never mix sample overhead into scored windows.
+  [ "${OMP_UI_DEEP_PROFILE:-1}" = 1 ] || return 0
+  [ "$UI_PASS" = 0 ] && [ "$IPC_FAILED" = 0 ] && [ -s "$DIR/ui-benchmark.json" ] || return 0
+  [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null || return 0
+  [ -x /usr/bin/sample ] || { log 'UI_PROFILE unavailable: sample not found'; return 0; }
+  check_superseded
+  log '===== UI DIAGNOSTIC REPLAY (UNSCORED; separate from scored baseline) ====='
+  # The sampler is bounded by its own 12-second duration. Keep raw data local.
+  /usr/bin/sample "$PID" 12 5 -file "$DIR/ui-replay-sample.txt" > "$DIR/ui-replay-sample-status.txt" 2>&1 &
+  local sampler=$!
+  if retry_ui_focus ui_benchmark uiValid uiReason 85; then
+    cp "$DIR/response.json" "$DIR/ui-replay-benchmark.json"
+    log "UI_PROFILE_REPLAY valid=$(json uiValid) reason=$(json uiReason) (not used for PASS)"
+    ui_audit_rows "$DIR/ui-replay-benchmark.json" baseline || true
+  else
+    log 'UI_PROFILE_REPLAY setup or IPC failed (not used for PASS)'
+  fi
+  wait "$sampler" 2>/dev/null || true
+  check_superseded
+  if [ -s "$DIR/ui-replay-sample.txt" ]; then
+    # Restrict the uploaded excerpt to main-thread call graph; raw stacks stay local.
+    log '===== UI DIAGNOSTIC MAIN THREAD CALL GRAPH (first 80 lines) ====='
+    awk '/Call graph:/{graph=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{graph=0;main=0} graph && /Thread_/ {main=($0 ~ /com\.apple\.main-thread/)} graph && main {print}' "$DIR/ui-replay-sample.txt" | head -80 >> "$REPORT"
+    log 'UI_PROFILE raw sample saved locally; replay stack is aggregate, not per-action attribution'
+  else
+    log 'UI_PROFILE unavailable: sample produced no data'
+  fi
+}
+
+log '===== UI SCORE AUDIT V2 ====='
+ui_audit_rows "$DIR/ui-benchmark.json" baseline || log 'UI_AUDIT baseline diagnostics unavailable'
+if ! ui_audit_rows "$DIR/ui-full-benchmark.json" full; then FULL_PASS=0; fi
+log "UI_CURRENT_RESULT baseline=$UI_PASS full=$FULL_PASS (fresh current build only)"
+# App RSS/VSZ in KiB; system swap is not app memory.
+if [ -n "$PID" ]; then
+  { echo 'UI_APP_PROCESS_AFTER rss_kib vsz_kib cpu_pct'; /bin/ps -p "$PID" -o rss=,vsz=,%cpu=; } >> "$REPORT" 2>&1
+fi
 # Collect competing process load outside the timed measurement windows.
 echo 'OMP_PROGRESS 85 Dang kiem tra ket qua'
 memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
-# UI uses cumulative PASS milestones; optional media regression is separate.
+ui_profile_replay
+# Historical milestones remain available, but the fresh score gates success.
+# Optional media regression is separate.
 if [ "${OMP_CPU_REGRESSION:-0}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
 for mode in music video iptv; do
   needed=0
