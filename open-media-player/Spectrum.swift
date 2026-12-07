@@ -465,11 +465,10 @@ struct OMPSpectrumView:View,Equatable{
                 .mask{Self.edgeMask(style)}
         }else if #available(macOS 14.0,*){
             if style==24,let gpu=OMPMistMetalResources.shared{
-                // A/B the current renderer through the existing MTKView display link.
-                // Both paths use the same shader, resolution and requested frame rate.
-                // Keep the direct path opt-in and respect the original force-legacy flag.
-                if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink") ||
-                    !UserDefaults.standard.bool(forKey:"media.mistPreferDirectDisplayLink"){
+                // Prefer the direct drawable path: MTKView's synchronous
+                // acquisition showed repeated nextDrawable waits after resume.
+                // Retain MTKView for fallback and controlled A/B comparisons.
+                if mistLegacyFallback || UserDefaults.standard.bool(forKey:"media.mistLegacyDisplayLink"){
                     OMPMistMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu)
                 }else{
                     OMPMistDirectMetalView(store:frameStore,refreshRate:refreshRate,resources:gpu){
@@ -1196,7 +1195,9 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             if link==nil{
                 let next=CAMetalDisplayLink(metalLayer:host.metal)
                 next.delegate=self
-                next.preferredFrameLatency=2
+                // A/B one-frame latency, preserving the requested refresh range.
+                // The previous two-frame preference remains an explicit opt-out.
+                next.preferredFrameLatency=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyFrameLatency") ? 2 : 1
                 link=next;appliedRate=0;submitted=false
             }
             guard let link,appliedRate != requestedRate else{return}
