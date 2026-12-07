@@ -2,7 +2,7 @@
 # OMP SelfOptimize-Full-3: Git-managed runner protocol 1. Resolve experimental HEAD, preserve signing identity, benchmark.
 # Default: foreground loop; --once runs one benchmark only.
 # --loop --reuse-first: reuse only when installed SHA equals current experimental HEAD.
-# Unlimited rounds; retains V17 ledger, safety stops and 10-minute commit wait.
+# Continuous recovery: indefinitely watch HEAD; retry transient failures with backoff.
 export LC_ALL=C
 pbcopy(){ LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 /usr/bin/pbcopy "$@"; }
 umask 077
@@ -153,69 +153,76 @@ if [ "${1:-}" = "--status" ]; then ledger_report; exit 0; fi
 if [ "${1:-}" = "--loop" ]; then
   FORCE_FIRST=0; REUSE_FIRST=1
   case "${2:-}" in "") ;; --force-build) FORCE_FIRST=1; REUSE_FIRST=0;; --reuse-first) REUSE_FIRST=1;; *) echo "Unknown loop option"; exit 2;; esac
-  ORIGINAL_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
-  case "$ORIGINAL_CHAT" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Open the intended ChatGPT conversation first.'; exit 1;; esac
-  export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
-  # The child can change the route only after confirmed delivery to a new chat.
-  ROUTE_DIR=$(mktemp -d /tmp/OMP-SELFOPT3-route-XXXXXX) || exit 1
+  # The bootstrap may restart this controller. Keep the verified route and
+  # the last submitted SHA across restarts in its private temporary directory.
+  OWN_ROUTE_DIR=0
+  if [ -n "${OMP_SUPERVISOR_DIR:-}" ] && [ -d "$OMP_SUPERVISOR_DIR" ]; then
+    ROUTE_DIR="$OMP_SUPERVISOR_DIR"
+  else
+    ROUTE_DIR=$(mktemp -d /tmp/OMP-SELFOPT3-route-XXXXXX) || exit 1
+    OWN_ROUTE_DIR=1
+  fi
   export OMP_CHAT_ROUTE_FILE="$ROUTE_DIR/chat-url"
-  trap 'rm -rf "$ROUTE_DIR"' EXIT
+  export OMP_HOLD_SHA_FILE="$ROUTE_DIR/hold-sha"
+  trap 'if [ "$OWN_ROUTE_DIR" = 1 ]; then rm -rf "$ROUTE_DIR"; fi' EXIT
+  trap 'exit 130' INT TERM
+  ORIGINAL_CHAT=""
+  if [ -s "$ROUTE_DIR/pinned-chat" ]; then ORIGINAL_CHAT=$(cat "$ROUTE_DIR/pinned-chat"); fi
+  while ! chat_route_key "$ORIGINAL_CHAT" >/dev/null 2>&1; do
+    ORIGINAL_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
+    if ! chat_route_key "$ORIGINAL_CHAT" >/dev/null 2>&1; then
+      echo 'Mo dung cuoc tro chuyen ChatGPT; launcher van cho.'
+      sleep 10
+    fi
+  done
+  printf '%s\n' "$ORIGINAL_CHAT" > "$ROUTE_DIR/pinned-chat"
+  export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
   ROUND=0
+  FAILURES=0
   while :; do
+    CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
+    HOLD=""
+    [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
+    if [ "$HOLD" = "$CURRENT" ]; then
+      # A report was attempted for this SHA. Never duplicate it, even if
+      # the server response was ambiguous. Stay alive and scan HEAD.
+      echo "Dang cho commit moi (HEAD ${CURRENT:0:8}); Ctrl+C de dung."
+      sleep 10; continue
+    fi
+    NOW_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
+    if ! same_chat_route "$NOW_CHAT" "$ORIGINAL_CHAT"; then
+      echo 'Dang cho dung tab ChatGPT da xac minh; khong gui nham.'
+      sleep 10; continue
+    fi
     ROUND=$((ROUND + 1))
-    CURRENT=$(latest_head) || { echo 'Cannot resolve latest experimental HEAD; no build.'; exit 1; }
-    if [ -t 1 ]; then printf '\033[2J\033[H\033[3J'; fi
     rm -f "$OMP_CHAT_ROUTE_FILE"
-    echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND (unlimited): $CURRENT ====="
+    echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND: $CURRENT ====="
     if [ "$ROUND" = 1 ] && [ "$FORCE_FIRST" = 1 ]; then
       run_remote_iteration "$CURRENT" --force-build
     else
-      # The child verifies the installed SHA/signature and skips building only if identical.
       run_remote_iteration "$CURRENT"
     fi
     RC=$?
-    if [ "$RC" -eq 44 ]; then continue; fi
-    if [ -s "$OMP_CHAT_ROUTE_FILE" ] && { [ "$RC" -eq 0 ] || [ "$RC" -eq 42 ] || [ "$RC" -eq 45 ]; }; then
+    [ "$RC" -ne 130 ] && [ "$RC" -ne 143 ] || exit 130
+    if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
       NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
-      case "$NEW_CHAT" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'Invalid returned chat URL; stopped.'; exit 1;; esac
-      ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
-    fi
-    # Clear screen and scrollback after a successful round; disk logs remain.
-    if [ "$RC" -eq 0 ] || [ "$RC" -eq 42 ]; then
-      if [ -t 1 ]; then
-        printf '\033[2J\033[H\033[3J'
+      if chat_route_key "$NEW_CHAT" >/dev/null 2>&1; then
+        ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
+        printf '%s\n' "$ORIGINAL_CHAT" > "$ROUTE_DIR/pinned-chat"
       fi
-      echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND COMPLETE: $CURRENT ====="
-      ledger_report
-      printf '\n'
     fi
-    [ "$RC" -ne 42 ] || { echo 'Baseline and full UI proxy targets met; stop for physical/visual verification.'; exit 0; }
     case "$RC" in
-      0) ;;
-      43) echo 'Report delivery unconfirmed; saved to outbox. No duplicate send. Waiting for new commit automatically.';;
-      45) echo 'Compiler failed; old app preserved. Waiting for a DIFFERENT experimental commit, not retrying this SHA.';;
-      *) echo 'Benchmark failed; loop stopped for safety.'; exit 1;;
+      0|42|43|45)
+        printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+        FAILURES=0
+        echo "Vong $ROUND ket thuc (rc=$RC); tiep tuc theo doi HEAD, khong thoat.";;
+      44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi.'; sleep 2;;
+      *)
+        FAILURES=$((FAILURES+1))
+        DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
+        echo "Runner loi (rc=$RC); quet lai HEAD va runner sau ${DELAY}s."
+        sleep "$DELAY";;
     esac
-    echo 'Watching experimental HEAD every 2s (max 10 min; Ctrl+C stops).'
-    NEXT=""
-    WAIT_STARTED=$SECONDS
-    while [ $((SECONDS - WAIT_STARTED)) -lt 600 ]; do
-      HEAD_SHA=$(latest_head 2>/dev/null) || { echo "GitHub HEAD lookup failed; retrying in 2s"; sleep 2; continue; }
-      if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$HEAD_SHA" != "$CURRENT" ]; then
-        NOW_CHAT=$(bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window' 2>/dev/null)
-        if ! same_chat_route "$NOW_CHAT" "$ORIGINAL_CHAT"; then
-          echo 'New commit available; waiting for the verified conversation before next automatic delivery.'
-          sleep 2; continue
-        fi
-        NEXT="$HEAD_SHA"
-        echo "NEW COMMIT: $CURRENT -> $NEXT; starting build immediately."
-        break
-      fi
-      echo "Waiting for commit: $((SECONDS - WAIT_STARTED))/600s (HEAD ${HEAD_SHA:0:8})"
-      sleep 2
-    done
-    [ -n "$NEXT" ] || { echo 'No new experimental commit; stopped.'; exit 0; }
-    CURRENT="$NEXT"
   done
 fi
 DIR="$(mktemp -d /tmp/OMP-Benchmark-XXXXXX)" || exit 1
@@ -261,7 +268,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chờ HEAD khác tối đa 10 phút rồi dừng; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -381,9 +388,22 @@ on run argv
     if (count of windows) is 0 then error "No Chrome window"
     if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
     if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
-    activate
-    delay 1
   end tell
+  -- Hide the player, including its floating windows, without stopping music.
+  tell application "System Events"
+    set ompProcesses to every application process whose bundle identifier is "org.openprojects.mediaplayer.preview"
+    repeat with p in ompProcesses
+      set visible of p to false
+    end repeat
+  end tell
+  tell application "Google Chrome" to activate
+  repeat 15 times
+    tell application "System Events"
+      if (name of first application process whose frontmost is true) is "Google Chrome" then return "FRONTMOST"
+    end tell
+    delay 0.2
+  end repeat
+  error "Chrome not frontmost after hiding OMP"
 end run
 APPLE
 }
@@ -415,6 +435,11 @@ APPLE
   return 0
 }
 chrome_paste(){
+  # Reacquire native focus for EACH paste, not just the first upload.
+  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
+  local focus
+  focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$focus" = FOCUSED ] || { echo "Paste cancelled: $focus" >> "$DIR/chrome-error.txt"; return 1; }
   bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -432,6 +457,11 @@ return_and_send(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
   case "$CHROME_URL" in https://chatgpt.com/c/*|https://chat.openai.com/c/*) ;; *) echo 'No original ChatGPT conversation URL' >> "$DIR/chrome-error.txt"; return 1;; esac
   [ -s "$DIR/report-sanitized.txt" ] || return 1
+  # Persist the attempt BEFORE touching the composer. A crash must not
+  # cause an automatic duplicate of an uncertain submission.
+  if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
+  fi
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
   local rc
   send_report_once; rc=$?
@@ -556,7 +586,7 @@ send_report_once(){
   if(button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return 'SEND_DISABLED';
   // A long paste may be represented by a card with a truncated benchmark
   // heading instead of a file name. Inspect nearby composer ancestors only.
-  let hasLog=t.includes('===== OMP MULTIMEDIA BENCHMARK V');
+  let hasLog=/===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)/.test(t);
   for(let n=0;!hasLog&&root&&n<5&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
     const text=norm(root.innerText);
     hasLog=/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(text)||[...root.querySelectorAll('[aria-label],[title],[data-testid]')].some(x=>visible(x)&&/remove (file|attachment)|delete (file|attachment)|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(label(x)));
@@ -655,7 +685,12 @@ JS
 
 finish(){
   [ "$FINISHED" -eq 0 ] || return; FINISHED=1
-  if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then request finish >/dev/null 2>&1 || true; fi
+  if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then
+    request finish >/dev/null 2>&1 || true
+    if [ "$INTERRUPTED" -eq 0 ] && [ "$IPC_FAILED" -eq 0 ]; then
+      request hide >/dev/null 2>&1 || true
+    fi
+  fi
   if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
   { echo '===== COMPARISON ====='; cat "$SUMMARY"; echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
