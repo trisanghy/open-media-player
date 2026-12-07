@@ -3034,6 +3034,7 @@ final class PlayerState: ObservableObject {
     }
     private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
     private func commitSeek(_ target:Double){
+        defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
         pausedMusicSeek=current?.kind == .music && !player.isPlaying ? target:nil
@@ -3560,6 +3561,11 @@ final class PlayerState: ObservableObject {
         }else{streamDurationSample=nil}
         return value
     }
+    private let legacyHiddenPausePolling=UserDefaults.standard.bool(forKey:"media.transport.legacyHiddenPausePolling")
+    private func restoreRegularPollingAfterAction(){
+        // Only the deep idle interval needs an immediate reschedule.
+        if let timer,timer.timeInterval==2{configurePlaybackTimer()}
+    }
     private func configurePlaybackTimer(){
         // Never slow the video/stream recovery path, external display, seek,
         // or startup transitions. Background steady-state music needs no UI cadence.
@@ -3569,7 +3575,16 @@ final class PlayerState: ObservableObject {
             pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil &&
             !OMPLaunchFlags.ci
         let idleVisible = localPresentationVisible && (current==nil || current?.kind == .music) && !playing && !player.isPlaying && !casting && !pendingVideo && !startupPausePending && pendingResume==nil && seekTarget==nil && pausedMusicSeek==nil && pendingTrack==nil && streamSwitchTarget==nil && !OMPLaunchFlags.ci
-        let interval:TimeInterval = quiet ? (player.isPlaying ? 0.75:1.0):(idleVisible ? 0.35:0.15)
+        // Confirm that the local picture is already suspended and VLC has
+        // actually paused. Keep startup, playback, recovery and external
+        // outputs on their original polling intervals.
+        let deepPaused = quiet && !legacyHiddenPausePolling && !debugEnabled &&
+            (current?.kind == .video || current?.kind == .streams) &&
+            userPausedPlayback && !playing && backgroundVideoAudioOnly &&
+            videoRestoreRetry==nil && videoOutputRetryPosition==nil &&
+            castResume==nil && streamOpeningDeadline==nil && fadePhase==0 &&
+            player.state == .paused && !player.isPlaying
+        let interval:TimeInterval = deepPaused ? 2:(quiet ? (player.isPlaying ? 0.75:1.0):(idleVisible ? 0.35:0.15))
         if let timer, timer.isValid,abs(timer.timeInterval-interval)<0.001{return}
         timer?.invalidate()
         let playbackTimer=Timer(timeInterval:interval,repeats:true){[weak self] _ in self?.refresh()}
@@ -4390,6 +4405,7 @@ final class PlayerState: ObservableObject {
         streamSwitchTimer?.invalidate();streamSwitchTimer=nil;streamSwitchTarget=nil
     }
     private func queueStreamSwitch(_ item:MediaEntry){
+        defer{restoreRegularPollingAfterAction()}
         streamSwitchTimer?.invalidate()
         streamSwitchTarget=item
         // Suppress callbacks and EOF from the outgoing channel while key repeat
@@ -4418,6 +4434,7 @@ final class PlayerState: ObservableObject {
         loadNow(item,restartFromBeginning:true)
     }
     private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
+        defer{restoreRegularPollingAfterAction()}
         cancelStreamSwitch()
         streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
         cancelKeyboardPhotos()
@@ -4849,6 +4866,7 @@ final class PlayerState: ObservableObject {
         return true
     }
     func toggle() {
+        defer{restoreRegularPollingAfterAction()}
         // A repeated Play press during channel selection must not restart the
         // outgoing player. The queued destination will start automatically.
         guard streamSwitchTarget==nil else{return}
@@ -5179,7 +5197,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedMusicSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
 }
 
 final class PlayerSystemControls: NSObject {
