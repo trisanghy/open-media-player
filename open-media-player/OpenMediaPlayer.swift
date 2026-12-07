@@ -873,6 +873,13 @@ private struct OMPMediaThumbnail:View,Equatable {
         let id:String
         let image:NSImage?
         let duration:Double?
+        let durationLabel:String?
+        init(id:String,image:NSImage?,duration:Double?){
+            self.id=id;self.image=image;self.duration=duration
+            if let duration,duration.isFinite,duration>0,duration<8640000{
+                durationLabel=String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)
+            }else{durationLabel=nil}
+        }
     }
     @OMPState private var snapshot:Snapshot?
     // A recreated lazy cell often already has a complete RAM result. Seed its
@@ -995,7 +1002,7 @@ private struct OMPMediaThumbnail:View,Equatable {
     var body:some View{
         let current=snapshot?.id==item.id ? snapshot:nil
         let shown=current?.image ?? Self.cached(item.id)
-        let duration=current?.duration
+        let durationLabel=current?.durationLabel
         return ZStack(alignment:.bottomTrailing){
             LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
             if shown == nil{
@@ -1008,8 +1015,8 @@ private struct OMPMediaThumbnail:View,Equatable {
                     .id(ObjectIdentifier(image))
             }
             if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
-            if let duration,duration.isFinite,duration>0,duration<8640000{
-                Text(String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
+            if let durationLabel{
+                Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
             }
         }.frame(width:width,height:height).clipped()
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
@@ -4900,16 +4907,25 @@ final class PlayerState: ObservableObject {
         let nextLoading=item.kind == .music && selection==nil && nextTimed.isEmpty && nextPlain.isEmpty
         let nextPending=item.kind == .music && item.url.isFileURL && nextCover==nil
         OMPVideoSwipePhases.mark("metadataResolveCoverLyrics",&metadataPhase)
+        // Preserve the aggregate phase for cross-version comparison, and
+        // subdivide it to identify whether image publication, lyrics, or
+        // subtitle/timing resets actually consume the recurring main gap.
+        var publishPhase=OMPVideoSwipePhases.clock()
         if cover !== nextCover{cover=nextCover}
+        OMPVideoSwipePhases.mark("metadataPublishCover",&publishPhase)
         if lyrics != nextTimed{lyrics=nextTimed}
         if plainLyrics != nextPlain{plainLyrics=nextPlain}
+        OMPVideoSwipePhases.mark("metadataPublishLyrics",&publishPhase)
         if loadingSongInfo != nextLoading{loadingSongInfo=nextLoading}
         if musicArtworkPending != nextPending{musicArtworkPending=nextPending}
+        OMPVideoSwipePhases.mark("metadataPublishLoading",&publishPhase)
         restoreTiming(item)
+        OMPVideoSwipePhases.mark("metadataRestoreTiming",&publishPhase)
         if !subtitleChoices.isEmpty{subtitleChoices=[]}
         if !localSubtitles.isEmpty{localSubtitles=[]}
         if !selectedSubtitle.isEmpty{selectedSubtitle=""}
         if !metadataStatus.isEmpty{metadataStatus=""}
+        OMPVideoSwipePhases.mark("metadataResetSubtitleState",&publishPhase)
         OMPVideoSwipePhases.mark("metadataPublishCoverLyrics",&metadataPhase)
         let saved=savedSong(item.id)
         let nextArtist=saved.flatMap{$0.count>1 ? $0[1]:nil} ?? warm?.artist ?? ""
@@ -7099,6 +7115,10 @@ private struct OMPLibraryScrollMemory:NSViewRepresentable{
             guard offset.isFinite,abs(offset-(lastOffset ?? offset))>=0.5 || lastOffset==nil else{return}
             lastOffset=offset
             guard let doc=view.documentView,doc.frame.height>view.contentView.bounds.height else{return}
+            // Native scroll changes (including scrollbar, accessibility,
+            // momentum and direct NSScrollView events) can bypass the local
+            // event monitor. Give foreground layout the same idle protection.
+            OMPScrollActivity.mark()
             dirty=true
             lastScrollChange=ProcessInfo.processInfo.systemUptime
             // At most one pending save callback instead of allocating and
