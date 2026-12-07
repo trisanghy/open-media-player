@@ -7050,12 +7050,12 @@ final class OMPVideoHost: NSView {
     }
     private func applyViewportTransform(){
         guard let layer,bounds.width>0,bounds.height>0 else{return}
-        let size=viewportVideoSize()
-        let key=ViewportKey(transform:viewportTransform,shared:sharedViewport,bounds:bounds.size,video:size,mode:sizingMode,layerBounds:layer.bounds,anchor:layer.anchorPoint,flipped:isFlipped)
-        guard key != viewportKey else{return};viewportKey=key
-        // Identity needs no geometry mapping, trig, clamping or CA commit.
-        // Reset a previously zoomed layer, including when reusing a video host.
+        // The default transform is independent of decoded video dimensions.
+        // Avoid synchronous VLC media/vout/size queries on ordinary layout,
+        // including library navigation and sheet presentation over video.
+        // Keep the key invalid so the first nonidentity update samples geometry.
         if (sharedViewport?.transform ?? viewportTransform).isDefault{
+            viewportKey=nil
             if !CATransform3DIsIdentity(layer.sublayerTransform){
                 CATransaction.begin();CATransaction.setDisableActions(true)
                 layer.sublayerTransform=CATransform3DIdentity
@@ -7063,6 +7063,9 @@ final class OMPVideoHost: NSView {
             }
             return
         }
+        let size=viewportVideoSize()
+        let key=ViewportKey(transform:viewportTransform,shared:sharedViewport,bounds:bounds.size,video:size,mode:sizingMode,layerBounds:layer.bounds,anchor:layer.anchorPoint,flipped:isFlipped)
+        guard key != viewportKey else{return};viewportKey=key
         var value=sharedViewport?.mapped(to:bounds.size,mediaSize:size,mode:sizingMode) ?? viewportTransform
         let w=Double(bounds.width),h=Double(bounds.height)
         let fitted=OMPViewportTransform.fittedSize(width:Double(size.width),height:Double(size.height),viewportWidth:w,viewportHeight:h,mode:sizingMode)

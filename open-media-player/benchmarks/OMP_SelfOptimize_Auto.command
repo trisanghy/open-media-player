@@ -3087,7 +3087,23 @@ ui_profile_replay(){
   if [ -s "$DIR/ui-replay-sample.txt" ]; then
     # Restrict the uploaded excerpt to main-thread call graph; raw stacks stay local.
     log '===== UI DIAGNOSTIC MAIN THREAD CALL GRAPH (first 80 lines) ====='
-    awk '/Call graph:/{graph=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{graph=0;main=0} graph && /Thread_/ {main=($0 ~ /com\.apple\.main-thread/)} graph && main {print}' "$DIR/ui-replay-sample.txt" | head -80 >> "$REPORT"
+    # Sample versions use different thread header formats; restrict changes of
+    # thread to actual headers, not nested stack symbols containing Thread_.
+    local excerpt="$DIR/ui-replay-main-thread.txt"
+    awk '
+      /Call graph:/ {graph=1;next}
+      /^[[:space:]]*(Total number in stack|Sort by top of stack|Binary Images:)/ {graph=0;main=0}
+      graph && /^[[:space:]]*([0-9]+[[:space:]]+)?(Thread_[0-9]+|Thread[[:space:]]+[0-9]+)([[:space:]:]|$)/ {
+        main=($0 ~ /com[.]apple[.]main-thread|DispatchQueue_1([[:space:]:]|$)|[Mm]ain [Tt]hread/)
+      }
+      graph && main && count<80 {print;count++}
+    ' "$DIR/ui-replay-sample.txt" > "$excerpt"
+    if [ -s "$excerpt" ]; then
+      # Avoid sharing local absolute paths embedded in stack symbol names.
+      sed -E 's@/Users/[^[:space:]()]+@[REDACTED_PATH]@g' "$excerpt" >> "$REPORT"
+    else
+      log 'UI_PROFILE main-thread header not recognized; no stack excerpt exported'
+    fi
     log 'UI_PROFILE raw sample saved locally; replay stack is aggregate, not per-action attribution'
   else
     log 'UI_PROFILE unavailable: sample produced no data'
