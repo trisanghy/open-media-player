@@ -7373,40 +7373,61 @@ private struct OMPSubscribedLyricRow:View{
 private struct OMPCachedTimedLyricLayout:Layout{
     let typography:OMPLyricTypography
     let lines:[TimedLyric]
+    struct Measurement{
+        let width:CGFloat?
+        let sizes:[CGSize]
+        let total:CGSize
+    }
     struct Cache{
-        var measured=false
-        var width:CGFloat?
         var typography:OMPLyricTypography?
         var lines:[TimedLyric]=[]
-        var sizes:[CGSize]=[]
-        var total=CGSize.zero
+        var measurements:[Measurement]=[]
     }
+    private static let legacySingleProposal=UserDefaults.standard.bool(forKey:"media.lyrics.legacySingleProposalCache")
     static var layoutProperties:LayoutProperties{
         var properties=LayoutProperties()
         properties.stackOrientation = .vertical
         return properties
     }
     func makeCache(subviews:Subviews)->Cache{Cache()}
-    func updateCache(_ cache:inout Cache,subviews:Subviews){cache.measured=false}
-    private func measure(_ width:CGFloat?,subviews:Subviews,cache:inout Cache){
+    func updateCache(_ cache:inout Cache,subviews:Subviews){
+        // Environment/subview invalidation must still discard all measurements.
+        cache.measurements.removeAll(keepingCapacity:true)
+    }
+    private func measure(_ width:CGFloat?,subviews:Subviews,cache:inout Cache)->Measurement{
         let finiteWidth=width.flatMap{$0.isFinite ? max(0,$0):nil}
-        if cache.measured,cache.width==finiteWidth,cache.typography==typography,
-           cache.lines==lines,cache.sizes.count==subviews.count{return}
+        if cache.typography != typography || cache.lines != lines ||
+            (cache.measurements.first.map{$0.sizes.count != subviews.count} ?? false){
+            cache.measurements.removeAll(keepingCapacity:true)
+            cache.typography=typography;cache.lines=lines
+        }
+        if let index=cache.measurements.firstIndex(where:{$0.width==finiteWidth}){
+            // SwiftUI can alternate between a proposed width and the actual
+            // placement width. Keep the last two exact proposals, not an
+            // approximation of a row height or a rounded width.
+            if index==0{return cache.measurements[0]}
+            let hit=cache.measurements.remove(at:index)
+            cache.measurements.insert(hit,at:0)
+            return hit
+        }
         let proposal=ProposedViewSize(width:finiteWidth,height:nil)
-        cache.sizes=subviews.map{$0.sizeThatFits(proposal)}
-        let height=cache.sizes.reduce(CGFloat.zero){$0+$1.height}+CGFloat(max(0,subviews.count-1))*3
-        cache.total=CGSize(width:cache.sizes.map(\.width).max() ?? 0,height:height)
-        cache.width=finiteWidth;cache.typography=typography;cache.lines=lines;cache.measured=true
+        let sizes=subviews.map{$0.sizeThatFits(proposal)}
+        let height=sizes.reduce(CGFloat.zero){$0+$1.height}+CGFloat(max(0,subviews.count-1))*3
+        let result=Measurement(width:finiteWidth,sizes:sizes,
+            total:CGSize(width:sizes.map(\.width).max() ?? 0,height:height))
+        cache.measurements.insert(result,at:0)
+        let limit=Self.legacySingleProposal ? 1:2
+        if cache.measurements.count>limit{cache.measurements.removeLast()}
+        return result
     }
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
-        measure(proposal.width,subviews:subviews,cache:&cache)
-        return cache.total
+        measure(proposal.width,subviews:subviews,cache:&cache).total
     }
     func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
-        measure(bounds.width,subviews:subviews,cache:&cache)
+        let measured=measure(bounds.width,subviews:subviews,cache:&cache)
         var y=bounds.minY
         for (index,row) in subviews.enumerated(){
-            let size=cache.sizes[index]
+            let size=measured.sizes[index]
             row.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
                 proposal:ProposedViewSize(width:bounds.width,height:size.height))
             y+=size.height+3
