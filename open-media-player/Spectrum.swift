@@ -841,17 +841,36 @@ private struct OMPMistMetalView:NSViewRepresentable{
         // for every frame. Keep the old synchronization path for A/B testing.
         private let pollCompletedFrames = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyCompletionHandlers")
         private var pendingCommands:[MTLCommandBuffer?]=[nil,nil]
+        private var nextCommandSlot=0
+        private let legacyEagerSlotPolling=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyEagerSlotPolling")
         private func availableCommandSlot()->Int?{
-            var available:Int?
-            for i in pendingCommands.indices{
+            if legacyEagerSlotPolling{
+                var available:Int?
+                for i in pendingCommands.indices{
+                    if let pending=pendingCommands[i]{
+                        let status=pending.status
+                        guard status == .completed || status == .error else{continue}
+                        pendingCommands[i]=nil
+                    }
+                    if available==nil{available=i}
+                }
+                return available
+            }
+            // Prefer the next uniform slot, and inspect the other only if
+            // the preferred command is still in flight. Round-robin keeps
+            // reclamation bounded without querying both GPU statuses on
+            // every display tick. Never reuse a nonterminal command slot.
+            for offset in 0..<pendingCommands.count{
+                let i=(nextCommandSlot+offset)%pendingCommands.count
                 if let pending=pendingCommands[i]{
                     let status=pending.status
                     guard status == .completed || status == .error else{continue}
                     pendingCommands[i]=nil
                 }
-                if available==nil{available=i}
+                nextCommandSlot=(i+1)%pendingCommands.count
+                return i
             }
-            return available
+            return nil
         }
         private let geometryBuffer:MTLBuffer?
         // Independent shared uniform slots. Each GPU completion releases only
