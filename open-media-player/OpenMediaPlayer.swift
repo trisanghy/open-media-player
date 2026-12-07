@@ -10489,6 +10489,38 @@ private struct OMPTransportArtwork:View,Equatable{
             .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:cover.map{ObjectIdentifier($0)})
     }
 }
+// Stable presentation-only labels: keep live Button actions in PlayerView.
+private struct OMPWindowIconLabel:View,Equatable{
+    let symbol:String
+    var body:some View{
+        Image(systemName:symbol).font(.system(size:17,weight:.medium))
+            .frame(width:40,height:40).contentShape(Rectangle())
+    }
+}
+private struct OMPLibraryFilterLabel:View,Equatable{
+    let title:String
+    let symbol:String
+    let selected:Bool
+    let accent:Color
+    var body:some View{
+        Label(title,systemImage:symbol).font(.system(size:12,weight:.medium))
+            .padding(.horizontal,9).frame(height:34)
+            .background(selected ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+            .contentShape(Rectangle())
+    }
+}
+private struct OMPSettingsToggleLabel:View,Equatable{
+    let title:String
+    let detail:String
+    var body:some View{
+        VStack(alignment:.leading,spacing:4){
+            Text(title).font(.system(size:13,weight:.medium))
+            if !detail.isEmpty{
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+}
 private struct OMPSidebarNavLabel:View,Equatable{
     let text:String
     let symbol:String
@@ -13699,7 +13731,7 @@ struct PlayerView: View {
     }
     func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
         let title=I18n.text(label)
-        return Button(action: action) { Image(systemName: name).font(.system(size: 17, weight: .medium)).frame(width: 40,height: 40).contentShape(Rectangle()) }
+        return Button(action: action) { OMPWindowIconLabel(symbol:name).equatable() }
             .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
     private var librarySidebar: some View {
@@ -14843,8 +14875,7 @@ struct PlayerView: View {
 
     private func filterButton(_ key:String,_ label:String,_ glyph:String)->some View{
         Button{mediaFilter=key;clearMediaSelection()}label:{
-            Label(I18n.text(label),systemImage:glyph).font(.system(size:12,weight:.medium)).padding(.horizontal,9).frame(height:34)
-                .background(mediaFilter==key ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
+            OMPLibraryFilterLabel(title:I18n.text(label),symbol:glyph,selected:mediaFilter==key,accent:accent).equatable()
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
     }
     private func selectMediaSort(_ key:String,_ descending:Bool){
@@ -15553,10 +15584,7 @@ struct PlayerView: View {
     @OMPState private var advancedProviders=false
     private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
         HStack(alignment:.center,spacing:14){
-            VStack(alignment:.leading,spacing:4){
-                Text(I18n.text(title)).font(.system(size:13,weight:.medium))
-                if !detail.isEmpty{Text(I18n.text(detail)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
-            }
+            OMPSettingsToggleLabel(title:I18n.text(title),detail:detail.isEmpty ? "":I18n.text(detail)).equatable()
             Spacer(minLength:8)
             Toggle("",isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }.padding(.vertical,8)
