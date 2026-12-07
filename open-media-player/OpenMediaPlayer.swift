@@ -3982,6 +3982,18 @@ final class PlayerState: ObservableObject {
     private var videoSurfaceGeneration=UUID()
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
+    // The main representable has already synchronized its surface and
+    // sizing before this check. Reconnect only for attachment/start/recovery
+    // work; unrelated library and sheet publications do not need a second
+    // main-queue hop or another native synchronization pass.
+    func needsVideoSurfaceReconnect(_ host:OMPVideoHost)->Bool{
+        guard streamSwitchTarget==nil,!casting,videoHost === host,
+              current?.kind == .video || current?.kind == .streams else{return false}
+        guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return false}
+        if connectedVideoWindow !== window || connectedVideoParent !== parent || nativeDrawable !== host.native{return true}
+        if pendingVideo || (localVideoDemand && suspendedVideo != nil){return true}
+        return !useFrameOutput && (player.drawable as? NSView) !== host.native
+    }
     func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false){
         guard streamSwitchTarget==nil,!casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
@@ -7300,6 +7312,9 @@ struct NativeVideo: NSViewRepresentable {
         // Collapse repeated updates into one pending reconnect. The callback
         // reads the latest player/host state instead of a stale render value.
         guard !coordinator.reconnectQueued else{return}
+        // An unattached container still gets its initial deferred check:
+        // SwiftUI may attach it to the window after makeNSView/updateNSView.
+        guard host.window==nil || state.needsVideoSurfaceReconnect(host) else{return}
         coordinator.reconnectQueued=true
         DispatchQueue.main.async{[weak host,weak container,weak coordinator] in
             guard let coordinator else{return}
@@ -7311,7 +7326,7 @@ struct NativeVideo: NSViewRepresentable {
             if !state.videoHostAway,host.superview !== container || host.frame != container.bounds{
                 container.restoreHost()
             }
-            state.reconnectVideoSurface(host)
+            if state.needsVideoSurfaceReconnect(host){state.reconnectVideoSurface(host)}
         }
     }
     static func dismantleNSView(_ container:OMPVideoContainer,coordinator:Coordinator){
@@ -10774,10 +10789,13 @@ private struct OMPSettingsSidebar:View{
             .environment(\.locale,Locale(identifier:language))
     }
 }
-private struct OMPSettingsPageHost<Settings:View>:View{
+private struct OMPSettingsPageHost:View{
     @ObservedObject var selection:OMPSettingsPageSelection
-    @ViewBuilder var settings:()->Settings
-    var body:some View{settings()}
+    let settings:()->AnyView
+    var body:some View{
+        VStack(alignment:.leading,spacing:14){settings();Spacer(minLength:0)}
+            .padding(26).frame(maxWidth:.infinity,alignment:.leading)
+    }
 }
 // Login service results belong to the General settings controls, not to
 // the main player. Publish one coherent snapshot, only to that mounted row.
@@ -15802,12 +15820,6 @@ struct PlayerView: View {
     // giant nested ConditionalContent metadata tree at sheet creation.
     // The selected page alone is built; the native sheet, scroll and controls
     // retain their original presentation and bindings.
-    private var settingsContent:some View{
-        // Keep the individual page's identity local to the scroll content.
-        // A fixed sheet size is negotiated by metadataSheet, not by the
-        // selected page's intrinsic size.
-        settingsPageView.id(settingsPage)
-    }
     private var settingsPageView:AnyView{
         switch settingsPage{
         case "debug":return AnyView(settingsDebugPage)
@@ -16060,8 +16072,7 @@ struct PlayerView: View {
                     OMPSettingsPageHost(selection:settingsPageSelection){
                         // The selected page is already conditional and owns its lazy rows.
                         // A second lazy container for a single page adds layout negotiation.
-                        VStack(alignment:.leading,spacing:14){settingsContent;Spacer(minLength:0)}
-                            .padding(26).frame(maxWidth:.infinity,alignment:.leading)
+                        AnyView(settingsPageView.id(settingsPage))
                     }
                 }
             }
