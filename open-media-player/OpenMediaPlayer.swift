@@ -9072,6 +9072,23 @@ private struct OMPSidebarNavLabel:View,Equatable{
             .contentShape(Rectangle())
     }
 }
+// Present the native settings sheet from its own observed state. The
+// large PlayerView need not invalidate its library/player for a modal toggle.
+private final class OMPSettingsPresentation:ObservableObject{
+    @Published var presented=OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
+}
+private struct OMPSettingsSheetHost<Sheet:View>:ViewModifier{
+    @ObservedObject var presentation:OMPSettingsPresentation
+    let onOpen:()->Void
+    @ViewBuilder var sheet:(Binding<Bool>)->Sheet
+    func body(content:Content)->some View{
+        content.sheet(isPresented:$presentation.presented){
+            sheet($presentation.presented)
+        }.onChange(of:presentation.presented){shown in
+            if shown{onOpen()}
+        }
+    }
+}
 struct PlayerView: View {
     @OMPState private var localVisualsVisible=true
     // Only suspend the main window. External media surfaces are independent.
@@ -10571,7 +10588,11 @@ struct PlayerView: View {
             state.appendSavedPlaylist(id,rows)
         }
     }
-    @OMPState private var showMetadata = OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
+    @OMPState private var settingsPresentation=OMPSettingsPresentation()
+    private var showMetadata:Bool{
+        get{settingsPresentation.presented}
+        nonmutating set{if settingsPresentation.presented != newValue{settingsPresentation.presented=newValue}}
+    }
     @OMPState private var showSlideshow=false
     @AppStorage("media.slideshow.interval") private var slideshowSeconds=5.0
     @AppStorage("media.slideshow.random") private var slideshowRandom=false
@@ -13075,7 +13096,10 @@ struct PlayerView: View {
     }
     @OMPState private var iptvAdvanced=false
     private var listManager:some View{
-        VStack(alignment:.leading,spacing:10){
+        // Count and empty-state checks share a single snapshot. User actions
+        // still resolve the current rows on demand, not the previous render.
+        let rows=managementRows
+        return VStack(alignment:.leading,spacing:10){
             HStack{
                 Text(I18n.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
                 Spacer()
@@ -13117,7 +13141,7 @@ struct PlayerView: View {
                     }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
                     Divider().frame(height:22)
                     if !isIPTVManager{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
-                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(managementRows.isEmpty)
+                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
                     // IPTV sources remain separate from personal media collections.
                     }
                     if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(I18n.text("Options"))}
@@ -13139,13 +13163,13 @@ struct PlayerView: View {
                 }.labelsHidden().frame(width:160)
                 Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
                 Spacer()
-                Text(I18n.text("{0} items",String(managementRows.count))).font(.caption).foregroundStyle(.secondary)
-                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(managementRows.isEmpty)
+                Text(I18n.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
+                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
             }
             if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
             if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
             Divider()
-            if managementRows.isEmpty{
+            if rows.isEmpty{
                 VStack(spacing:12){
                     Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
                     Text(I18n.text("No media found")).foregroundStyle(.secondary)
@@ -14099,7 +14123,6 @@ struct PlayerView: View {
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
-        .onChange(of:showMetadata){shown in if shown{refreshLoginItem()}}
         )
         let activationEvents = AnyView(displayEvents
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in
@@ -14467,8 +14490,15 @@ struct PlayerView: View {
             }
             samples.append(contentsOf:gaps)
             let matched=step=="settings_open" ? showMetadata : (step=="settings_close" ? !showMetadata : section==step)
-            rows.append(["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
-                         "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched])
+            var row:[String:Any]=["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
+                         "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched]
+            // Keep the original scoring window, but distinguish a requested
+            // sheet state from an actually attached native sheet.
+            if step=="settings_open" || step=="settings_close"{
+                row["nativeSheetAttached"]=window.attachedSheet != nil
+            }
+            row["firstMainGapMs"]=gaps.first ?? 0
+            rows.append(row)
         }
         let valid = !Task.isCancelled && NSApp.isActive && window.occlusionState.contains(.visible) &&
             samples.count>=200 && rows.allSatisfy{($0["stateMatched"] as? Bool)==true}
@@ -14602,11 +14632,11 @@ struct PlayerView: View {
             await OMPBenchmark.start{await runLocalBenchmark()}
         }
         .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
-        .sheet(isPresented:$showMetadata) {
+        .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
             metadataSheet
-                .ompDismissibleSheet($showMetadata,shortcutRecording:settingsShortcutRecording)
+                .ompDismissibleSheet(presented,shortcutRecording:settingsShortcutRecording)
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme)
-        }
+        })
         .sheet(isPresented:$showSubtitles) {
             subtitleSheet.ompDismissibleSheet($showSubtitles)
         }
