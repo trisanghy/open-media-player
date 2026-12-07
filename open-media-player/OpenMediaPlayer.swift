@@ -2024,8 +2024,8 @@ private struct OMPTransportClockSlider:View{
             .tint(accent).disabled(!canSeek)
     }
 }
-// Native windowed music slider: keep fractional clock updates inside
-// AppKit instead of scheduling a SwiftUI graph transaction every tick.
+// Native transport slider: keep fractional clock updates inside AppKit
+// instead of scheduling a SwiftUI graph transaction every tick.
 // The original SwiftUI Slider remains available for A/B comparison.
 private struct OMPNativeMusicClockSlider:NSViewRepresentable{
     let clock:OMPPlaybackClock
@@ -2113,14 +2113,18 @@ private struct OMPWindowedTransportTimeline:View,Equatable{
     let canSeek:Bool
     let accent:Color
     let music:Bool
-    private static let legacySlider=UserDefaults.standard.bool(forKey:"media.transport.legacyMusicSlider")
+    private static let legacyMusicSlider=UserDefaults.standard.bool(forKey:"media.transport.legacyMusicSlider")
+    private static let legacyVideoSlider=UserDefaults.standard.bool(forKey:"media.transport.legacyVideoSlider")
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.state === rhs.state && lhs.duration==rhs.duration &&
         lhs.canSeek==rhs.canSeek && lhs.accent==rhs.accent && lhs.music==rhs.music
     }
     var body:some View{
+        // The windowed video/IPTV transport uses the same native control
+        // already used for music. Keep the live seek action and full clock
+        // precision; do not throttle ticks or modify playback.
         OMPTransportTimeline(clock:state.playbackClock,duration:duration,
-            canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music && !Self.legacySlider,seek:state.seek)
+            canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music ? !Self.legacyMusicSlider : !Self.legacyVideoSlider,seek:state.seek)
     }
 }
 // Keep the windowed volume slider and mute button independent of the
