@@ -510,7 +510,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
 })()
 JS
 activate_chrome(){
-  bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
+  bounded 15 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
 on run argv
   tell application "Google Chrome"
     if (count of windows) is 0 then error "No Chrome window"
@@ -525,11 +525,11 @@ on run argv
     end repeat
   end tell
   tell application "Google Chrome" to activate
-  repeat 15 times
+  repeat 30 times
     tell application "System Events"
       if (name of first application process whose frontmost is true) is "Google Chrome" then return "FRONTMOST"
     end tell
-    delay 0.2
+    delay 0.25
   end repeat
   error "Chrome not frontmost after hiding OMP"
 end run
@@ -603,8 +603,17 @@ return_and_send(){
   # Select current chat only at delivery time; freeze route for this send.
   prepare_chrome || return 1
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
-  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
-  local rc
+  # Activation may lag after an interrupted fullscreen/sheet transition.
+  # No paste or submit has happened yet. Retry only the same pinned route.
+  local rc focus_attempt focused=0
+  for focus_attempt in 1 2 3; do
+    [ "$(chrome_url)" = "$CHROME_URL" ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+    if activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then focused=1; break; fi
+    echo "CHROME_ACTIVATION_RETRY attempt=$focus_attempt" >> "$DIR/chrome-error.txt"
+    sleep 2
+    check_superseded
+  done
+  [ "$focused" = 1 ] || return 1
   send_report_once; rc=$?
   if [ "$rc" = 17 ]; then
     local rotate_state
@@ -1275,8 +1284,35 @@ retry_ui_focus(){
   local action="$1" valid_key="$2" reason_key="$3" stage="$4" attempt reason
   for attempt in 1 2 3; do
     [ "$IPC_FAILED" = 0 ] || return 1
+    if [ "$attempt" -gt 1 ]; then
+      # An IPC show reply only acknowledges the request; macOS may still
+      # leave the window occluded after a cancelled sheet or Space change.
+      # Reopen the already running app via LaunchServices, without relaunching
+      # or changing its benchmark directory, then verify the actual status.
+      check_superseded
+      if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        /usr/bin/open -a "$APP" >> "$REPORT" 2>&1 || log 'UI_RECOVERY: LaunchServices activation failed'
+      fi
+    fi
     request show || return 1
     sleep 2
+    if [ "$attempt" -gt 1 ]; then
+      local ready=0 poll
+      for poll in 1 2 3 4 5 6; do
+        request status || return 1
+        if [ "$(json playing)" = true ]; then
+          request pause || return 1
+          sleep .5
+          continue
+        fi
+        if [ "$(json visible)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
+          ready=1; break
+        fi
+        sleep 1
+      done
+      log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
+      # Retain the app's own validity check as the final authority.
+    fi
     request "$action" || return 1
     [ "$(json "$valid_key")" != true ] || return 0
     reason=$(json "$reason_key")
