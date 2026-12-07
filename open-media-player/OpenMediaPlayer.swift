@@ -828,6 +828,10 @@ private struct OMPMediaThumbnail:View {
     let accent:Color
     let online:Bool
     var revision:Int=0
+    // All four callers already specify exact thumbnail dimensions. Use those
+    // directly rather than instantiating an additional geometry reader per cell.
+    let width:CGFloat
+    let height:CGFloat
     @OMPState private var artworkEvent:UInt64=0
     // One coherent presentation update per completed thumbnail, rather than
     // invalidating the lazy cell separately for identity, image and duration.
@@ -869,25 +873,24 @@ private struct OMPMediaThumbnail:View {
         let current=snapshot?.id==item.id ? snapshot:nil
         let shown=current?.image ?? Self.cached(item.id)
         let duration=current?.duration
-        return GeometryReader{geo in
-            ZStack(alignment:.bottomTrailing){
-                LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
-                if shown == nil{
-                    Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
-                        .frame(maxWidth:.infinity,maxHeight:.infinity)
-                }
-                if let image=shown {
-                    Image(nsImage:image).resizable().scaledToFill()
-                        .frame(width:geo.size.width,height:geo.size.height).clipped()
-                        .id(ObjectIdentifier(image))
-                }
-                if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
-                if let duration,duration.isFinite,duration>0,duration<8640000{
-                    Text(String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
-                }
-            }.frame(width:geo.size.width,height:geo.size.height).clipped()
-                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-        }.onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
+        return ZStack(alignment:.bottomTrailing){
+            LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+            if shown == nil{
+                Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+            if let image=shown {
+                Image(nsImage:image).resizable().scaledToFill()
+                    .frame(width:width,height:height).clipped()
+                    .id(ObjectIdentifier(image))
+            }
+            if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+            if let duration,duration.isFinite,duration>0,duration<8640000{
+                Text(String(format:"%02d:%02d",Int(duration)/60,Int(duration)%60)).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
+            }
+        }.frame(width:width,height:height).clipped()
+            .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+            .onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
         .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
             let id=item.id
             // body can already show a RAM hit without an intermediate state
@@ -10891,8 +10894,7 @@ struct PlayerView: View {
                 HStack(spacing:4){
                     ForEach(state.photoFilmstrip()){item in
                         let selected=item.id==state.current?.id
-                        OMPMediaThumbnail(item:item,accent:accent,online:false,revision:state.artworkRevision(item.id))
-                            .frame(width:selected ? 46:36,height:selected ? 34:27)
+                        OMPMediaThumbnail(item:item,accent:accent,online:false,revision:state.artworkRevision(item.id),width:selected ? 46:36,height:selected ? 34:27)
                             .clipShape(RoundedRectangle(cornerRadius:4))
                             .overlay(RoundedRectangle(cornerRadius:4).strokeBorder(.white.opacity(selected ? 0.95:0.15),lineWidth:selected ? 1.5:0.5))
                             .opacity(selected ? 1:0.78)
@@ -12826,7 +12828,7 @@ struct PlayerView: View {
                         HStack(spacing:5){
                             Button{state.playFromList(item)}label:{
                                 HStack(spacing:9){
-                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:58,height:42).clipShape(RoundedRectangle(cornerRadius:6))
+                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:58,height:42).clipShape(RoundedRectangle(cornerRadius:6))
                                     VStack(alignment:.leading,spacing:3){Text(state.songDisplay(item)).lineLimit(1).font(.system(size:13,weight:.medium));if !state.songArtist(item).isEmpty{Text(state.songArtist(item)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}
                                     Spacer(minLength:0)
                                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
@@ -13078,7 +13080,7 @@ struct PlayerView: View {
         ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
                 VStack(alignment:.leading,spacing:dense ? 2:6){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-2*tilePadding),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:max(1,width-2*tilePadding),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
                     Text(state.mediaDisplay(item)).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
                     if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
                 }.padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
@@ -13096,7 +13098,7 @@ struct PlayerView: View {
         HStack(spacing:6){
             Button{openMediaSelection(item)}label:{
                 HStack(spacing:10){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).clipShape(RoundedRectangle(cornerRadius:6))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).clipShape(RoundedRectangle(cornerRadius:6))
                     VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
@@ -15073,9 +15075,15 @@ struct PlayerView: View {
             }
             if items.count>1 && horizontalMediaSwipe && trackpadGestures{
                 for direction in [1,-1]{
-                    guard let target=state.swipeNeighbor(direction) else{skip(name+"_swipe_"+String(direction),"no_neighbor");continue}
-                    let origin=state.current?.id
                     let label=name+(direction>0 ? "_swipe_next":"_swipe_previous")
+                    // Both photo swipes are independent completed milestones.
+                    // Resolve the pair before querying neighbors: skipping the
+                    // forward setup leaves the current item at the first index.
+                    if kind == .photos,cached["photos_swipe_next"] != nil,cached["photos_swipe_previous"] != nil{
+                        _=cachedRow(label);continue
+                    }
+                    guard let target=state.swipeNeighbor(direction) else{skip(label,"no_neighbor");continue}
+                    let origin=state.current?.id
                     await measure(label,kind:"normalized_gesture",seconds:1.4,action:{
                         _=handleHorizontalMediaSwipe(OMPGestureInput(type:.scrollWheel,phase:.began,dx:CGFloat(direction)*size.width*0.07),width:size.width)
                     },tick:{i in
