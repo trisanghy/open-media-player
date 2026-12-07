@@ -57,9 +57,27 @@ run_remote_iteration(){
   fi
   if [ "$(latest_head)" != "$sha" ]; then rm -f "$temp"; return 44; fi
   echo "Test runner SHA: $sha"
-  OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@"
-  rc=$?
+  local console="$ROUTE_DIR/iteration-console.txt" retained
+  OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@" 2>&1 | tee "$console"
+  rc=${PIPESTATUS[0]}
   rm -f "$temp"
+  case "$rc" in 0|42|44|130|143) return "$rc";; esac
+  # Most errors are reported by finish(). If the child crashed before it
+  # could do so, create a diagnostic report rather than silently stopping.
+  if [ -n "${OMP_PENDING_REPORT_FILE:-}" ] && [ ! -s "$OMP_PENDING_REPORT_FILE" ] &&
+     { [ ! -s "$OMP_HOLD_SHA_FILE" ] || [ "$(cat "$OMP_HOLD_SHA_FILE")" != "$sha" ]; }; then
+    retained="$STATE_DIR/outbox/runner-error-$(date +%Y%m%d-%H%M%S)-$$"
+    if mkdir -p "$retained"; then
+      { echo '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
+        echo "Target commit: $sha"
+        echo "RUNNER_EXIT_ERROR rc=$rc"
+        echo '===== RUNNER CONSOLE EXCERPT ====='
+        tail -100 "$console"
+        echo 'Only analyze this error against the current self-optimize HEAD.'
+      } | sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' > "$retained/report-sanitized.txt"
+      printf '%s\n' "$retained/report-sanitized.txt" > "$OMP_PENDING_REPORT_FILE"
+    fi
+  fi
   return "$rc"
 }
 # Persistent benchmark ledger; previous results are evidence, not a regression test.
@@ -162,6 +180,7 @@ if [ "${1:-}" = "--loop" ]; then
   fi
   export OMP_CHAT_ROUTE_FILE="$ROUTE_DIR/chat-url"
   export OMP_HOLD_SHA_FILE="$ROUTE_DIR/hold-sha"
+  export OMP_PENDING_REPORT_FILE="$ROUTE_DIR/pending-report"
   trap 'if [ "$OWN_ROUTE_DIR" = 1 ]; then rm -rf "$ROUTE_DIR"; fi' EXIT
   trap 'exit 130' INT TERM
   ORIGINAL_CHAT=""
@@ -179,6 +198,12 @@ if [ "${1:-}" = "--loop" ]; then
   FAILURES=0
   while :; do
     CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
+    # Refresh the controller itself, not just the test child, on new HEAD.
+    # The local supervisor keeps the route, queue and lock across this exit.
+    if [ -n "${OMP_SUPERVISOR_DIR:-}" ] && [ -n "${OMP_RUNNER_SHA:-}" ] && [ "$CURRENT" != "$OMP_RUNNER_SHA" ]; then
+      echo 'HEAD changed; reload controller and runner from GitHub.'
+      exit 46
+    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -191,6 +216,43 @@ if [ "${1:-}" = "--loop" ]; then
     if ! same_chat_route "$NOW_CHAT" "$ORIGINAL_CHAT"; then
       echo 'Dang cho dung tab ChatGPT da xac minh; khong gui nham.'
       sleep 10; continue
+    fi
+    # A report that was definitely not submitted can be retried, without
+    # repeating the expensive build/benchmark. Ambiguous sends stay in outbox.
+    if [ -s "$OMP_PENDING_REPORT_FILE" ]; then
+      PENDING=$(cat "$OMP_PENDING_REPORT_FILE")
+      case "$PENDING" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) PENDING="";; esac
+      if [ -n "$PENDING" ] && [ -s "$PENDING" ]; then
+        PENDING_SHA=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$PENDING" | head -1)
+        if [ "$PENDING_SHA" = "$CURRENT" ] && [ "$HOLD" != "$CURRENT" ]; then
+          echo 'Retrying retained unsent error/benchmark report; no rebuild.'
+          rm -f "$OMP_CHAT_ROUTE_FILE"
+          OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$0" --resend "$PENDING"
+          RETRY_RC=$?
+          [ "$RETRY_RC" -ne 130 ] && [ "$RETRY_RC" -ne 143 ] || exit 130
+          if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
+            NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
+            if chat_route_key "$NEW_CHAT" >/dev/null 2>&1; then
+              ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$ORIGINAL_CHAT"
+              printf '%s\n' "$ORIGINAL_CHAT" > "$ROUTE_DIR/pinned-chat"
+            fi
+          fi
+          if [ "$RETRY_RC" = 0 ]; then
+            printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+            rm -f "$OMP_PENDING_REPORT_FILE"
+          elif [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
+            rm -f "$OMP_PENDING_REPORT_FILE"
+            echo 'Delivery attempted; retained report, do not duplicate.'
+          else
+            echo 'Delivery blocked; keep queued report and retry after 60s.'
+            sleep 60
+          fi
+          continue
+        fi
+        # New source supersedes this retry, not its on-disk evidence.
+        echo 'Retained previous-SHA report in outbox; proceed with current HEAD.'
+      fi
+      rm -f "$OMP_PENDING_REPORT_FILE"
     fi
     ROUND=$((ROUND + 1))
     rm -f "$OMP_CHAT_ROUTE_FILE"
@@ -273,7 +335,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng, commit và kiểm tra SHA mới. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. Sang cho phép tự tối ưu runner theo log thực tế, không nới ngưỡng PASS; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, phát nhạc ngẫu nhiên, shuffle/repeat all trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; cập nhật file này và hàm benchmark trong app khi Sang yêu cầu đổi bài test. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu tạm thời handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Không coi INVALID/SKIP là PASS. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. Chỉ PASS khi cả baseline và full suite đạt. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Script tự gửi log vào cuộc trò chuyện Chrome đã xác minh; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD liên tục, không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Mặc định đo baseline và toàn bộ thao tác UI/media; CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -375,8 +437,8 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(full.test(t)){threadNotice=true;break;}
     }
   }
-  if(full.test(text)||threadNotice)return 'THREAD_FULL';
   if(quota.test(text)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
+  if(full.test(text)||threadNotice)return 'THREAD_FULL';
   if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
   if(!editor)return 'NO_EDITOR';
   if(editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false')return 'EDITOR_DISABLED';
@@ -452,9 +514,14 @@ APPLE
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
-  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
-  local focus
-  focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  local focus="" attempt
+  for attempt in 1 2 3 4 5; do
+    if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
+    sleep .2
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$focus" != FOCUSED ] || break
+    sleep .5
+  done
   [ "$focus" = FOCUSED ] || { echo "Paste cancelled: $focus" >> "$DIR/chrome-error.txt"; return 1; }
   bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
@@ -736,7 +803,16 @@ finish(){
         [ ! -f "$DIR/send-marker.txt" ] || cp "$DIR/send-marker.txt" "$outpath/send-marker.txt"
         printf '%s\n' "$REV" > "$outpath/source-sha.txt"
         printf '%s\n' "$CHROME_URL" > "$outpath/chat-url.txt"
-        if [ "$persisted" = 1 ]; then echo "Unconfirmed report retained: $outpath"; else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
+        if [ "$persisted" = 1 ]; then
+          echo "Unconfirmed report retained: $outpath"
+          # Queue only reports with no possible submit action for this SHA.
+          if [ "$INTERRUPTED" -eq 0 ] && [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_PENDING_REPORT_FILE:-}" ] &&
+             { [ ! -s "$OMP_HOLD_SHA_FILE" ] || [ "$(cat "$OMP_HOLD_SHA_FILE")" != "$REV" ]; }; then
+            { echo '===== DELIVERY ERROR ====='; tail -30 "$DIR/chrome-error.txt" 2>/dev/null || true; } |
+              sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' >> "$outpath/report-sanitized.txt"
+            printf '%s\n' "$outpath/report-sanitized.txt" > "$OMP_PENDING_REPORT_FILE"
+          fi
+        else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
       fi
     fi
     if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|THREAD_FULL in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
@@ -751,6 +827,12 @@ finish(){
 # Resend a completed benchmark without sudo, install or playback.
 if [ "${1:-}" = "--resend" ]; then
   SOURCE="${2:-}"
+  if [ -n "${OMP_AUTO_REPORT_SHA:-}" ]; then
+    [[ "$OMP_AUTO_REPORT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    [ "$(latest_head)" = "$OMP_AUTO_REPORT_SHA" ] || exit 44
+    grep -Fxq "Target commit: $OMP_AUTO_REPORT_SHA" "$SOURCE" || exit 1
+    REV="$OMP_AUTO_REPORT_SHA"; ITERATION_MODE=1
+  fi
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
   if grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
@@ -766,6 +848,9 @@ if [ "${1:-}" = "--resend" ]; then
   pbcopy < "$DIR/report-sanitized.txt"; echo "Not confirmed. Full report copied. Diagnostics: $DIR/chrome-error.txt"; cat "$DIR/chrome-error.txt"; exit 1
 fi
 trap 'INTERRUPTED=1; finish; exit 130' INT TERM
+# Catch early nonzero exits that bypass explicit finish(), including
+# Chrome preflight failure. Do not send on intentional stop/HEAD change.
+trap 'rc=$?; trap - EXIT; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
 log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
 log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
