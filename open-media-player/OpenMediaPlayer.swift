@@ -2298,6 +2298,10 @@ final class PlayerState: ObservableObject {
         castConnecting=true;castConnectionDeadline=Date().addingTimeInterval(25);castStatus="Connecting to Cast device"
     }
     private(set) var libraryRevision:UInt64=0
+    // History and local habit changes do not alter library membership,
+    // visibility or the playback navigation order.
+    private(set) var historyRevision:UInt64=0
+    private(set) var recommendationRevision:UInt64=0
     fileprivate private(set) var indexedFacts:[String:OMPCachedFile]=[:]
     private var warmupTask:Task<Void,Never>?
     @Published var items: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
@@ -2476,12 +2480,12 @@ final class PlayerState: ObservableObject {
         activityPersistence.async{
             if let data=try? JSONEncoder().encode(snapshot){UserDefaults.standard.set(data,forKey:"media.localHabits.v1")}
         }
-        libraryRevision &+= 1
+        recommendationRevision &+= 1
     }
     func resetLocalHabits(){
         habits.removeAll()
         activityPersistence.sync{UserDefaults.standard.removeObject(forKey:"media.localHabits.v1")}
-        libraryRevision &+= 1
+        recommendationRevision &+= 1
     }
     func recommendationScores(_ candidates:[MediaEntry])->[String:Double]{
         let now=Date().timeIntervalSince1970,slot=Calendar.current.component(.hour,from:Date())/6
@@ -2529,7 +2533,7 @@ final class PlayerState: ObservableObject {
         }
         return Array(ordered.filter{(kind==nil || $0.kind==kind) && !excluding.contains($0.id) && (!$0.url.isFileURL || FileManager.default.fileExists(atPath:$0.url.path))}.prefix(12))
     }
-    @Published var history: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
+    @Published var history: [MediaEntry] = [] {didSet{historyRevision &+= 1;recommendationRevision &+= 1}}
     @Published var library: [MediaEntry] = [] {didSet{libraryRevision &+= 1}}
     @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey:"media.favorites") ?? []) {didSet{libraryRevision &+= 1}}
     @Published var scanning = false
@@ -2539,7 +2543,7 @@ final class PlayerState: ObservableObject {
     @Published var savedHistory: [MediaEntry] = {
         guard let data=UserDefaults.standard.data(forKey:"media.history"),let list=try? JSONDecoder().decode([MediaEntry].self,from:data) else{return []}
         return list
-    }()
+    }(){didSet{recommendationRevision &+= 1}}
     @Published var effectsEnabled = UserDefaults.standard.object(forKey:"media.effectsEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(effectsEnabled,forKey:"media.effectsEnabled")
@@ -3464,6 +3468,7 @@ final class PlayerState: ObservableObject {
         set{
             // Explicit seeks, loads and recovery paths retain the previous
             // full-state invalidation behavior.
+            guard playbackClock.elapsed != newValue else{return}
             objectWillChange.send()
             playbackClock.elapsed=newValue
         }
@@ -4783,10 +4788,10 @@ final class PlayerState: ObservableObject {
         lastSaved=Date.distantPast
         useFrameOutput=false
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
-        photo=nil
+        if photo != nil{photo=nil}
         current = item
-        if item.kind == .streams{playing=false}
-        elapsed = 0; duration = 0; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
+        if item.kind == .streams && playing{playing=false}
+        elapsed = 0; if duration != 0{duration=0}; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if item.kind == .photos {
             playing=false;player.media=nil
             if !openHEICPhotoProgressively(item){
@@ -7915,6 +7920,8 @@ private struct OMPTimedLyricsView: View, Equatable {
 // concatenating ten strings just to discover that the list is unchanged.
 private struct OMPVisibleLibraryKey:Hashable{
     let revision:UInt64
+    let historyRevision:UInt64
+    let recommendationRevision:UInt64
     let section:String
     let currentID:String?
     let title:String
@@ -11749,8 +11756,14 @@ struct PlayerView: View {
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
     private var visible: [MediaEntry] {
-        let music=state.current?.kind == .music
-        let key=OMPVisibleLibraryKey(revision:state.libraryRevision,section:section,currentID:state.current?.id,
+        let recommended=mediaSort=="Recommended for you"
+        // Only queue membership, live song metadata and personalized ranking
+        // depend on the current item. Keep other library tabs reusable.
+        let music=state.current?.kind == .music && (recommended || mediaFilter=="all" || mediaFilter=="music")
+        let key=OMPVisibleLibraryKey(revision:state.libraryRevision,
+            historyRevision:section=="recent" ? state.historyRevision:0,
+            recommendationRevision:recommended ? state.recommendationRevision:0,
+            section:section,currentID:(section=="queue" || recommended || music) ? state.current?.id:nil,
             title:music ? state.trackTitle:"",artist:music ? state.artist:"",
             mediaFilter:mediaFilter,folderFilter:folderFilter,query:query,sort:mediaSort,descending:mediaSortDescending)
         if key==fileFacts.visibleKey{return fileFacts.visible}
