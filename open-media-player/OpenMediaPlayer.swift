@@ -4267,14 +4267,9 @@ final class PlayerState: ObservableObject {
             let fresh=accepted && !items.contains(where:{$0.id==item.id})
             OMPVideoSwipePhases.mark("enqueueLookup",&phase)
             guard fresh else{return}
-            // Separate array copy/append from the published assignment,
-            // retaining the aggregate enqueuePublish timing as before.
-            var copyPhase=OMPVideoSwipePhases.clock()
-            var next=items
-            next.append(item)
-            OMPVideoSwipePhases.mark("enqueueArrayAppend",&copyPhase)
-            items=next
-            OMPVideoSwipePhases.mark("enqueueAssign",&copyPhase)
+            // The diagnostic split in .45 forced a separate array copy.
+            // Restore the normal in-place append; keep the aggregate metric.
+            items.append(item)
             OMPVideoSwipePhases.mark("enqueuePublish",&phase)
             return
         }
@@ -6504,10 +6499,18 @@ final class OMPVideoHost: NSView {
     var sizingMode="fit"
     var nativeOutput=true
     weak var sizingPlayer:VLCMediaPlayer?{
-        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing="";viewportKey=nil}}
+        didSet{if oldValue !== sizingPlayer{gestureVideoSize=nil;lastSizing=nil;viewportKey=nil}}
     }
     private(set) var gestureVideoSize:CGSize?
-    private var lastSizing=""
+    private struct SizingKey:Equatable{
+        let mode:String
+        let width:Int
+        let height:Int
+        let native:Bool
+        let hasVideoOut:Bool
+        let media:ObjectIdentifier?
+    }
+    private var lastSizing:SizingKey?
     private var viewportTransform=OMPViewportTransform()
     private var sharedViewport:OMPSharedMediaViewport?
     private struct ViewportKey:Equatable{
@@ -6556,7 +6559,7 @@ final class OMPVideoHost: NSView {
         layer.sublayerTransform=CATransform3DMakeAffineTransform(transform)
         CATransaction.commit()
     }
-    func invalidateSizing(){lastSizing="";viewportKey=nil;needsLayout=true;applySizingIfNeeded()}
+    func invalidateSizing(){lastSizing=nil;viewportKey=nil;needsLayout=true;applySizingIfNeeded()}
     func syncVideoSurface(forceRedraw:Bool=false){
         guard bounds.width>1,bounds.height>1 else{return}
         let children:[NSView]=[native,frames]
@@ -6578,10 +6581,14 @@ final class OMPVideoHost: NSView {
         CATransaction.commit()
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
-    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing="";viewportKey=nil;needsLayout=true;syncVideoSurface(forceRedraw:true)}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing=nil;viewportKey=nil;needsLayout=true;syncVideoSurface(forceRedraw:true)}
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
-        let key=sizingMode+"|"+String(Int(bounds.width))+":"+String(Int(bounds.height))+"|"+String(nativeOutput)+"|"+String(player.hasVideoOut)+"|"+String(describing:player.media)
+        // Do not invoke VLCMedia.description or allocate a formatted key
+        // during repeated AppKit/SwiftUI layout. A new media/player and every
+        // explicit invalidation still force sizing, as do geometry/vout changes.
+        let key=SizingKey(mode:sizingMode,width:Int(bounds.width),height:Int(bounds.height),
+            native:nativeOutput,hasVideoOut:player.hasVideoOut,media:player.media.map{ObjectIdentifier($0)})
         guard key != lastSizing else{return};lastSizing=key
         frames.applySizing(sizingMode,player:player,width:Double(bounds.width),height:Double(bounds.height),native:nativeOutput)
     }
@@ -6674,9 +6681,12 @@ struct NativeVideo: NSViewRepresentable {
         context.coordinator.provider=menuProvider
         guard state.mainVideoContainer === container,!state.videoHostOnTV else{return}
         let host=container.host
+        // Set the target output before restoreHost, which already synchronizes
+        // the surface. Avoid two sync passes for an attached main drawable.
+        host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput
         if !state.videoHostAway{container.restoreHost()}
-        host.sizingMode=sizingMode;host.sizingPlayer=state.player;host.nativeOutput = !state.useFrameOutput;host.applySizingIfNeeded()
-        host.syncVideoSurface()
+        else{host.syncVideoSurface()}
+        host.applySizingIfNeeded()
         if !state.videoHostAway{host.setViewportTransform(viewport)}
         let coordinator=context.coordinator
         // Collapse repeated updates into one pending reconnect. The callback
