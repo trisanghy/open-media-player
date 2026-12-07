@@ -11068,7 +11068,6 @@ struct PlayerView: View {
     private var libraryScrollKey:String{
         String(describing:[section,mediaFilter,folderFilter,gridView ? "grid":"list",mediaSort,mediaSortDescending ? "desc":"asc",query])
     }
-    @OMPState private var hoveredItemID: String?
     @AppStorage("media.theme") private var theme = "Graphite Purple"
     @OMPState private var query = ""
     @OMPState private var showURL = false
@@ -12462,6 +12461,8 @@ struct PlayerView: View {
     }
 
     private func mediaListRow(_ item: MediaEntry) -> some View {
+        // Pointer movement must not invalidate the shared PlayerView.
+        OMPLibraryHover{hovered in
         HStack(spacing:0) {
                                         Button { keyboardItemID=item.id;state.select(item,context:visible) } label: {
                                             HStack { Image(systemName:item.kind.icon); VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);if let group=item.group{Text(group).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}; Spacer(minLength:0) }
@@ -12470,9 +12471,10 @@ struct PlayerView: View {
                                         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(item.name)
                                         Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").foregroundStyle(accent).frame(width:36,height:36).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                                     }
-                                    .background(keyboardItemID==item.id ? accent.opacity(0.28):(state.current?.id==item.id ? accent.opacity(0.18):(hoveredItemID==item.id ? accent.opacity(0.08):Color.clear)),in:RoundedRectangle(cornerRadius:7))
+                                    .background(keyboardItemID==item.id ? accent.opacity(0.28):(state.current?.id==item.id ? accent.opacity(0.18):(hovered ? accent.opacity(0.08):Color.clear)),in:RoundedRectangle(cornerRadius:7))
                                     .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(keyboardItemID==item.id ? accent.opacity(0.8):Color.clear,lineWidth:1).allowsHitTesting(false))
-                                    .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}.id(item.id).contextMenu{songMenu(item)}
+                                    .id(item.id).contextMenu{songMenu(item)}
+        }
     }
     private var mediaListPanel: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -13350,6 +13352,7 @@ struct PlayerView: View {
             ScrollViewReader{proxy in
                 ScrollView{
                     LazyVStack(spacing:5){ForEach(state.musicPlaybackList){item in
+                        OMPLibraryHover{hovered in
                         HStack(spacing:5){
                             Button{state.playFromList(item)}label:{
                                 HStack(spacing:9){
@@ -13359,10 +13362,10 @@ struct PlayerView: View {
                                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
                                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-                            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hoveredItemID==item.id || state.favorites.contains(item.id) ? 1:0)
+                            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hovered || state.favorites.contains(item.id) ? 1:0)
                         }.padding(5).background(state.current?.id==item.id ? accent.opacity(themeScheme == .light ? 0.16:0.24):Color.clear,in:RoundedRectangle(cornerRadius:9))
-                        .onHover{inside in if inside{if !OMPScrollActivity.busy{hoveredItemID=item.id}}else if hoveredItemID==item.id{hoveredItemID=nil}}
                         .contextMenu{songMenu(item)}.id(item.id)
+                        }
                     }}.ompThinScrollIndicator()
                 }.onAppear{if let id=state.current?.id{proxy.scrollTo(id,anchor:.center)}}
                 .onChange(of:state.current?.id){id in
