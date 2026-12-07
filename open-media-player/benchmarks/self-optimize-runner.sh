@@ -61,7 +61,7 @@ run_remote_iteration(){
   OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@" 2>&1 | tee "$console"
   rc=${PIPESTATUS[0]}
   rm -f "$temp"
-  case "$rc" in 0|42|44|130|143) return "$rc";; esac
+  case "$rc" in 0|42|44|47|130|143) return "$rc";; esac
   # Most errors are reported by finish(). If the child crashed before it
   # could do so, create a diagnostic report rather than silently stopping.
   if [ -n "${OMP_PENDING_REPORT_FILE:-}" ] && [ ! -s "$OMP_PENDING_REPORT_FILE" ] &&
@@ -284,6 +284,7 @@ if [ "${1:-}" = "--loop" ]; then
           sleep 60
         fi;;
       44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi.'; sleep 2;;
+      47) echo 'Chrome dang ban, co ban nhap hoac han muc; cho 30s va quet lai HEAD.'; sleep 30;;
       *)
         FAILURES=$((FAILURES+1))
         DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
@@ -518,7 +519,7 @@ chrome_paste(){
   for attempt in 1 2 3 4 5; do
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
-    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || return 1
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea]")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     [ "$focus" != FOCUSED ] || break
     sleep .5
   done
@@ -786,6 +787,9 @@ finish(){
   echo "Raw logs: $DIR"; printf '\a'
   if return_and_send; then
     SEND_OK=1
+    if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ]; then
+      : > "$OMP_BOOTSTRAP_ERROR_LOG"
+    fi
     echo "SelfOptimize-Full-3: Da thay tin nhan bao cao trong chat (xac nhan giao dien)."
   else
     pbcopy < "$DIR/report-sanitized.txt"
@@ -850,11 +854,16 @@ fi
 trap 'INTERRUPTED=1; finish; exit 130' INT TERM
 # Catch early nonzero exits that bypass explicit finish(), including
 # Chrome preflight failure. Do not send on intentional stop/HEAD change.
-trap 'rc=$?; trap - EXIT; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
+trap 'rc=$?; trap - EXIT; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
 log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
 log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
 write_handoff >> "$REPORT"
+# Bootstrap errors are recorded without user paths or credentials, and can
+# be reported once a valid GitHub runner is available again.
+if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ] && [ -s "$OMP_BOOTSTRAP_ERROR_LOG" ]; then
+  { echo '===== LAUNCHER RECOVERY ERRORS ====='; tail -40 "$OMP_BOOTSTRAP_ERROR_LOG"; } >> "$REPORT"
+fi
 log "V17 ledger: prior passing results are carried across commits; not proof of no regressions."
 ledger_report | tee -a "$REPORT"
 UI_PASS=0
@@ -867,7 +876,7 @@ if ! prepare_chrome; then
 fi
 if [ "$AUTO_SEND" = 1 ]; then
   preflight_ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { echo 'Chrome preflight UI check failed; stopped.'; exit 1; }
-  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|WRONG_SITE|DRAFT_EXISTS|BUSY) echo "$preflight_ui; retry after cooldown."; sleep 30; exit 1;; esac
+  case "$preflight_ui" in QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY|NO_EDITOR|EDITOR_DISABLED) echo "$preflight_ui; wait without starting a new benchmark."; exit 47;; WRONG_SITE) echo "$preflight_ui; no delivery."; exit 47;; esac
 fi
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
