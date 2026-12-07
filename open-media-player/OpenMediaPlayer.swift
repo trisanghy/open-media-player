@@ -865,8 +865,10 @@ private struct OMPMediaThumbnail:View {
         return GeometryReader{geo in
             ZStack(alignment:.bottomTrailing){
                 LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
-                Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity).opacity(shown == nil ? 1:0)
+                if shown == nil{
+                    Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
                 if let image=shown {
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:geo.size.width,height:geo.size.height).clipped()
@@ -880,12 +882,17 @@ private struct OMPMediaThumbnail:View {
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
         }.onReceive(OMPArtworkChanges.changed.filter{$0==item.id}){_ in artworkEvent &+= 1}
         .task(id:item.id+"|"+String(revision)+"|"+String(artworkEvent)){
-            if loadedID != item.id{loadedID=item.id;image=Self.cached(item.id);duration=nil}
-            else if let cached=Self.cached(item.id){image=cached}
+            let cached=Self.cached(item.id)
+            if loadedID != item.id{
+                loadedID=item.id
+                if image !== cached{image=cached}
+                if duration != nil{duration=nil}
+            }else if let cached,image !== cached{image=cached}
             let result=await Self.prepare(item)
             guard !Task.isCancelled,loadedID==item.id else{return}
-            image=result.0 ?? Self.cached(item.id) ?? image
-            duration=result.1 ?? duration
+            let nextImage=result.0 ?? Self.cached(item.id) ?? image
+            if image !== nextImage{image=nextImage}
+            if let nextDuration=result.1,duration != nextDuration{duration=nextDuration}
         }
     }
     @MainActor static func invalidate(_ id:String){
@@ -7633,6 +7640,14 @@ private final class OMPFileFacts {
     }
     var sizes:[String:Int64]=[:]
     var dates:[String:Date]=[:]
+    private var sizeLabels:[Int64:String]=[:]
+    func sizeLabel(_ size:Int64)->String{
+        if let cached=sizeLabels[size]{return cached}
+        let label=ByteCountFormatter.string(fromByteCount:size,countStyle:.file)
+        if sizeLabels.count>=4096{sizeLabels.removeAll(keepingCapacity:true)}
+        sizeLabels[size]=label
+        return label
+    }
 }
 
 
@@ -12957,7 +12972,7 @@ struct PlayerView: View {
                 VStack(alignment:.leading,spacing:dense ? 2:6){
                     OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:max(1,width-2*tilePadding),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
                     Text(state.mediaDisplay(item)).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
-                    if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                    if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
                 }.padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
             Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(dense ? 4:10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
@@ -12974,7 +12989,7 @@ struct PlayerView: View {
             Button{openMediaSelection(item)}label:{
                 HStack(spacing:10){
                     OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id)).frame(width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).clipShape(RoundedRectangle(cornerRadius:6))
-                    VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+ByteCountFormatter.string(fromByteCount:mediaFileSize(item),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}
+                    VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
             }.buttonStyle(OMPPressFadeStyle())
@@ -14991,10 +15006,13 @@ struct PlayerView: View {
                         }
                         if !state.player.isPlaying{result="music_not_playing"}
                     }else{result="no_local_music"}
-                case "finish":
+                case "finish","finish_hidden":
                     state.benchmarkPreferNativeVideo=false
-                    NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
-                    playerHostWindow?.makeKeyAndOrderFront(nil)
+                    if command=="finish_hidden"{NSApp.hide(nil)}
+                    else{
+                        NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
+                        playerHostWindow?.makeKeyAndOrderFront(nil)
+                    }
                 default:result="invalid_command"
                 }
                 let video=state.current?.kind == .video || state.current?.kind == .streams
@@ -15035,7 +15053,7 @@ struct PlayerView: View {
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
                     try? bytes.write(to:response,options:.atomic)
                 }
-                if command=="finish"{
+                if command=="finish" || command=="finish_hidden"{
                     try? Data().write(to:directory.appendingPathComponent("finished"),options:.atomic)
                     return
                 }
