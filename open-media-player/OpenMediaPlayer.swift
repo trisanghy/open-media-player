@@ -823,7 +823,7 @@ private struct OMPArtworkRevisionReader<Content:View>:View{
         content().onReceive(OMPArtworkChanges.changed.filter{$0==id}){_ in revision &+= 1}
     }
 }
-private struct OMPMediaThumbnail:View {
+private struct OMPMediaThumbnail:View,Equatable {
     let item:MediaEntry
     let accent:Color
     let online:Bool
@@ -841,6 +841,15 @@ private struct OMPMediaThumbnail:View {
         let duration:Double?
     }
     @OMPState private var snapshot:Snapshot?
+    // Skip parent-driven updates of unchanged image subtrees, while retaining
+    // the cell's own State/task and artwork-change subscription. Every input
+    // that affects the rendered content or thumbnail request participates.
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.item==rhs.item && lhs.item.url==rhs.item.url &&
+        lhs.item.kind==rhs.item.kind && lhs.item.name==rhs.item.name &&
+        lhs.accent==rhs.accent && lhs.online==rhs.online &&
+        lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height
+    }
     private static let cache:NSCache<NSString,NSImage>={
         let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
     }()
@@ -10918,6 +10927,7 @@ struct PlayerView: View {
                     ForEach(state.photoFilmstrip()){item in
                         let selected=item.id==state.current?.id
                         OMPMediaThumbnail(item:item,accent:accent,online:false,revision:state.artworkRevision(item.id),width:selected ? 46:36,height:selected ? 34:27)
+                            .equatable()
                             .clipShape(RoundedRectangle(cornerRadius:4))
                             .overlay(RoundedRectangle(cornerRadius:4).strokeBorder(.white.opacity(selected ? 0.95:0.15),lineWidth:selected ? 1.5:0.5))
                             .opacity(selected ? 1:0.78)
@@ -11642,9 +11652,23 @@ struct PlayerView: View {
     private func revealExternalMedia(){
         guard state.current != nil else{return}
         rememberLibraryReturn()
-        cancelMediaSwipe();resetMediaViewport();defaultPrompt=false;query=""
-        expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";savedListID=nil;sourceID="";channelGroup="";clearMediaSelection()
-        if let window=playerHostWindow ?? NSApp.mainWindow{window.makeKeyAndOrderFront(nil)}
+        cancelMediaSwipe();resetMediaViewport()
+        if defaultPrompt{defaultPrompt=false}
+        if !query.isEmpty{query=""}
+        if !expandedPlayer{expandedPlayer=true}
+        if section != "queue"{section="queue"}
+        if mediaFilter != "all"{mediaFilter="all"}
+        if !folderFilter.isEmpty{folderFilter=""}
+        if savedListID != nil{savedListID=nil}
+        if !sourceID.isEmpty{sourceID=""}
+        if !channelGroup.isEmpty{channelGroup=""}
+        clearMediaSelection()
+        // Preserve reveal from external file opens, but avoid a redundant
+        // native window activation/layout for an already frontmost key window.
+        if let window=playerHostWindow ?? NSApp.mainWindow,
+           !NSApp.isActive || !window.isKeyWindow || !window.isVisible || window.isMiniaturized{
+            window.makeKeyAndOrderFront(nil)
+        }
     }
     private func openNativeFiles(){rememberLibraryReturn();let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
     private func openMediaSelection(_ single:MediaEntry? = nil){
@@ -12851,7 +12875,7 @@ struct PlayerView: View {
                         HStack(spacing:5){
                             Button{state.playFromList(item)}label:{
                                 HStack(spacing:9){
-                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:58,height:42).clipShape(RoundedRectangle(cornerRadius:6))
+                                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:58,height:42).equatable().clipShape(RoundedRectangle(cornerRadius:6))
                                     VStack(alignment:.leading,spacing:3){Text(state.songDisplay(item)).lineLimit(1).font(.system(size:13,weight:.medium));if !state.songArtist(item).isEmpty{Text(state.songArtist(item)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}
                                     Spacer(minLength:0)
                                     if state.current?.id==item.id{Image(systemName:"speaker.wave.2.fill").foregroundStyle(accent).font(.caption)}
@@ -13103,7 +13127,7 @@ struct PlayerView: View {
         ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
                 VStack(alignment:.leading,spacing:dense ? 2:6){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:max(1,width-2*tilePadding),height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:max(1,width-2*tilePadding),height:thumbHeight).equatable().clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
                     Text(state.mediaDisplay(item)).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
                     if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
                 }.padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
@@ -13121,7 +13145,7 @@ struct PlayerView: View {
         HStack(spacing:6){
             Button{openMediaSelection(item)}label:{
                 HStack(spacing:10){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).clipShape(RoundedRectangle(cornerRadius:6))
+                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).equatable().clipShape(RoundedRectangle(cornerRadius:6))
                     VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
