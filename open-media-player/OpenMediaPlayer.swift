@@ -9024,11 +9024,13 @@ private struct OMPLibraryOpenButton:View{
     let open:()->Void
     var body:some View{
         Button(action:open){
-            label.equatable()
-                .padding(padding)
-                .frame(width:width,height:height,alignment:.topLeading)
-                .frame(maxWidth:width == nil ? .infinity:nil,alignment:.leading)
-                .contentShape(Rectangle()).clipped()
+            Group{
+                if let width,let height{
+                    label.equatable().padding(padding).frame(width:width,height:height,alignment:.topLeading)
+                }else{
+                    label.equatable().frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.contentShape(Rectangle()).clipped()
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
     }
 }
@@ -9149,6 +9151,27 @@ private struct OMPLibraryGridRow:Identifiable{
         }
     }
     static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
+}
+// Tiles already have exact dimensions; a partial last row keeps its
+// full logical width and leading alignment. Avoid HStack's flexible-size
+// negotiation on every lazy row during the native scroll/layout transaction.
+@available(macOS 13.0,*)
+private struct OMPFixedLibraryGridRowLayout:Layout{
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let spacing:CGFloat
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        CGSize(width:rowWidth,height:tileHeight)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        let tileProposal=ProposedViewSize(width:tileWidth,height:tileHeight)
+        // The caller uses this layout only for left-to-right direction.
+        for (index,subview) in subviews.enumerated(){
+            subview.place(at:CGPoint(x:bounds.minX+CGFloat(index)*(tileWidth+spacing),y:bounds.minY),
+                          anchor:.topLeading,proposal:tileProposal)
+        }
+    }
 }
 private final class OMPFileFacts {
     private var channelBase:(key:OMPChannelBaseKey,rows:[MediaEntry])?
@@ -15727,6 +15750,7 @@ struct PlayerView: View {
             }.buttonStyle(.borderedProminent).disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
         }.padding(22).frame(width:440)
     }
+    @Environment(\.layoutDirection) private var libraryLayoutDirection
     private var homePanel:some View {
         let rows=visible
         // Management rows bypass the visible-library cache. Capture the
@@ -15746,9 +15770,9 @@ struct PlayerView: View {
         return VStack(spacing:10){
             mediaToolbar
             GeometryReader{geo in
-            let available=max(1,geo.size.width-32)
+            let available=grid ? max(1,geo.size.width-32):1
             let gap:CGFloat=style.dense ? 4:10
-            let columns=max(1,Int((available+gap)/(158*style.density)))
+            let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
             let gridRows=grid ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
@@ -15760,9 +15784,15 @@ struct PlayerView: View {
                     if grid{
                         LazyVStack(spacing:gap){
                             ForEach(gridRows){row in
-                                HStack(spacing:gap){
-                                    ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
-                                }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
+                                if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
+                                    OMPFixedLibraryGridRowLayout(tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,spacing:gap){
+                                        ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                    }
+                                }else{
+                                    HStack(spacing:gap){
+                                        ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                    }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
+                                }
                             }
                         }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
                     }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
