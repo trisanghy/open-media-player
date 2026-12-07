@@ -7982,6 +7982,19 @@ private struct OMPPressFadeStyle: ButtonStyle {
 }
 // Library buttons already receive the preference from PlayerView. Avoid
 // constructing an independent AppStorage subscription for every lazy cell.
+// Cover-only press feedback, with no layout changes or new clock observers.
+private struct OMPCoverPressStyle:ButtonStyle{
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    let effectsEnabled:Bool
+    func makeBody(configuration:Configuration)->some View{
+        let animated=effectsEnabled && !systemReduceMotion
+        let pressed=configuration.isPressed && animated
+        configuration.label
+            .scaleEffect(pressed ? 0.975:1)
+            .brightness(pressed ? -0.075:0)
+            .animation(animated ? .easeOut(duration:pressed ? 0.08:0.16):nil,value:pressed)
+    }
+}
 private struct OMPLibraryPressFadeStyle:ButtonStyle{
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     let effectsEnabled:Bool
@@ -14327,6 +14340,24 @@ struct PlayerView: View {
         OMPTransportCoverReader(model:state.coverState,size:size,accent:accent,panel:panel,
             light:themeScheme == .light,reduceMotion:reduceMotion)
     }
+    private func toggleMusicCoverPlayback(){
+        guard state.current?.kind == .music,!viewportModalOpen,!showEditMetadata,
+              !showEditMedia,!showLyricTypography,!swipeSession.active,!swipeSession.settling else{return}
+        state.toggle()
+        if musicFullscreen{wakeMusicControls()}
+    }
+    @ViewBuilder private func clickableTransportArtwork(_ size:CGFloat)->some View{
+        if state.current?.kind == .music{
+            Button(action:toggleMusicCoverPlayback){
+                artwork(size).contentShape(Rectangle())
+            }.buttonStyle(OMPCoverPressStyle(effectsEnabled:effectsEnabled))
+                .help(I18n.text("Play / Pause")).accessibilityLabel(I18n.text("Play / Pause"))
+        }else{artwork(size)}
+    }
+    private func reopenNowPlayingFromTransport(){
+        guard browsing,state.current != nil,!viewportModalOpen,!showEditMetadata,!showEditMedia else{return}
+        changeSection("queue")
+    }
     private func musicArtwork(_ size:CGFloat)->some View {
         OMPCoverReader(model:state.coverState){cover in
             OMPAlbumArtwork(size:size,cover:cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id).equatable()
@@ -14434,7 +14465,11 @@ struct PlayerView: View {
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            musicArtwork(m.artSize).contextMenu{if let item=state.current{songMenu(item)}}
+                            Button(action:toggleMusicCoverPlayback){
+                                musicArtwork(m.artSize).contentShape(Rectangle())
+                            }.buttonStyle(OMPCoverPressStyle(effectsEnabled:effectsEnabled))
+                                .help(I18n.text("Play / Pause")).accessibilityLabel(I18n.text("Play / Pause"))
+                                .contextMenu{if let item=state.current{songMenu(item)}}
                         } actions:{
                             trackActions.scaleEffect(m.actionScale).frame(height:40*m.actionScale)
                                 .opacity(!musicFullscreen || musicControlsVisible ? 1:0)
@@ -14994,7 +15029,7 @@ struct PlayerView: View {
         let titleGap=4+min(4,max(0,height-106)*0.05)
         return HStack(spacing:12){
             HStack(spacing:9){
-                artwork(48)
+                clickableTransportArtwork(48)
                 VStack(alignment:.leading,spacing:titleGap){
                     Text(trackName).font(.system(size:12,weight:.semibold)).lineLimit(state.current?.kind == .streams ? 2:1).help(trackName)
                     if state.current?.kind != .streams,!state.artist.isEmpty{
@@ -15089,7 +15124,19 @@ struct PlayerView: View {
                 }.frame(height:32)
             }.frame(width:(state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))
         }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
-            .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
+            .background{
+                // A separate hit target BEHIND the actual buttons, menus and
+                // sliders. Never attach a simultaneous tap to the whole bar:
+                // seeking, volume and playback controls must keep their actions.
+                if browsing && state.current != nil{
+                    Button(action:reopenNowPlayingFromTransport){
+                        RoundedRectangle(cornerRadius:14).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
+                            .contentShape(RoundedRectangle(cornerRadius:14))
+                    }.buttonStyle(.plain).accessibilityLabel(I18n.text("Now playing"))
+                }else{
+                    RoundedRectangle(cornerRadius:14).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
+                }
+            }
             .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
     }
 
