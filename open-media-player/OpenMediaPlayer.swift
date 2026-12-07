@@ -9084,6 +9084,19 @@ private struct OMPChannelPresentationKey:Equatable{
     let channelSort:String
     let folderOrder:Data
 }
+// Flatten expanded IPTV list folders into stable single-row elements.
+// A variable number of views emitted by an outer ForEach makes SwiftUI
+// enumerate nested child lists to resolve lazy placement and scroll IDs.
+private enum OMPChannelListRow:Identifiable{
+    case header(OMPChannelFolder,Bool)
+    case channel(MediaEntry)
+    var id:String{
+        switch self{
+        case .header(let folder,_):return "omp-iptv-header:"+folder.id
+        case .channel(let item):return item.id
+        }
+    }
+}
 // A grid row has a fixed height and a stable identity independent of
 // its individual buttons. Avoid asking LazyVGrid to negotiate every
 // cell's placement for a layout whose columns are already fixed.
@@ -9101,6 +9114,21 @@ private struct OMPLibraryGridRow:Identifiable{
 }
 private final class OMPFileFacts {
     var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry])?
+    private var channelListKey:OMPChannelPresentationKey?
+    private var channelListOpen:Set<String>=[]
+    private var channelListForced=false
+    private var channelList:[OMPChannelListRow]=[]
+    func rowsForChannels(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],open:Set<String>,forceOpen:Bool)->[OMPChannelListRow]{
+        if channelListKey==key,channelListOpen==open,channelListForced==forceOpen{return channelList}
+        var rows:[OMPChannelListRow]=[]
+        for folder in folders{
+            let expanded=open.contains(folder.id) || forceOpen
+            rows.append(.header(folder,expanded))
+            if expanded{for item in folder.entries{rows.append(.channel(item))}}
+        }
+        channelListKey=key;channelListOpen=open;channelListForced=forceOpen;channelList=rows
+        return rows
+    }
     var visibleKey:OMPVisibleLibraryKey?
     var visible:[MediaEntry]=[]
     private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
@@ -9146,6 +9174,7 @@ private final class OMPFileFacts {
         return filter=="all" ? baseRows:(baseKinds[filter] ?? [])
     }
     func invalidateViews(){
+        channelPresentation=nil;channelListKey=nil;channelList=[];channelListOpen=[]
         visibleKey=nil;visible=[]
         clearGridViews()
         views.removeAll();viewOrder.removeAll();cachedRevision=nil
@@ -15399,18 +15428,27 @@ struct PlayerView: View {
     private var iptvFolderBrowser:some View{
         let openGroups=expandedGroups
         let forceOpen = !query.isEmpty || !channelGroup.isEmpty || channelFavorites
+        let presentation=channelPresentation
+        let grid=iptvGrid
+        let list=grid ? []:fileFacts.rowsForChannels(key:presentation.key,folders:presentation.folders,open:openGroups,forceOpen:forceOpen)
+        let gridMinimum=215*CGFloat(safeFileDensity)
         return ScrollViewReader{proxy in
             OMPScrollView{
                 LazyVStack(alignment:.leading,spacing:6){
-                    ForEach(channelFolders){folder in
-                        let open=openGroups.contains(folder.id) || forceOpen
-                        iptvGroupHeader(folder,expanded:open)
-                        if open{
-                            if iptvGrid{
-                                LazyVGrid(columns:[GridItem(.adaptive(minimum:215*CGFloat(safeFileDensity)),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
+                    if grid{
+                        ForEach(presentation.folders){folder in
+                            let open=openGroups.contains(folder.id) || forceOpen
+                            iptvGroupHeader(folder,expanded:open)
+                            if open{
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:gridMinimum),spacing:6)],spacing:6){ForEach(folder.entries){item in managedRow(item)}}
                                     .padding(.leading,12)
-                            }else{
-                                ForEach(folder.entries){item in managedRow(item).padding(.leading,12)}
+                            }
+                        }
+                    }else{
+                        ForEach(list){row in
+                            switch row{
+                            case .header(let folder,let expanded):iptvGroupHeader(folder,expanded:expanded)
+                            case .channel(let item):managedRow(item).padding(.leading,12)
                             }
                         }
                     }
