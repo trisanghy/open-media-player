@@ -6600,6 +6600,80 @@ private final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
     override func touchesCancelled(with event:NSEvent){state = .failed}
     override func reset(){super.reset();origin=nil;latest = .zero}
 }
+// Mouse input stays independent from the trackpad preference and recognizer.
+// Own a complete left-button sequence so releasing a drag never toggles play.
+private struct OMPMediaMouseProbe:NSViewRepresentable{
+    let mediaID:()->String?
+    let eligible:()->Bool
+    let wheel:(Double,CGSize,CGPoint)->Void
+    let pan:(Double,Double,CGSize)->Void
+    let click:(Int,CGSize,CGPoint)->Void
+    final class Coordinator{
+        weak var view:NSView?
+        var policy:OMPMediaMouseProbe
+        var monitor:Any?
+        private var pressedID:String?
+        private var start=CGPoint.zero
+        private var previous=CGPoint.zero
+        private var dragged=false
+        init(_ policy:OMPMediaMouseProbe){self.policy=policy}
+        func stop(){if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil};pressedID=nil}
+        deinit{stop()}
+        func handle(_ event:NSEvent)->NSEvent?{
+            guard let view,let window=view.window else{pressedID=nil;return event}
+            let p=view.convert(event.locationInWindow,from:nil)
+            let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
+            let active=NSApp.isActive && event.window === window && window.attachedSheet==nil && NSApp.modalWindow==nil &&
+                !view.isHiddenOrHasHiddenAncestor && (window.isKeyWindow || (NSApp.keyWindow==nil && NSApp.mainWindow===window))
+            if event.type == .leftMouseUp,let id=pressedID{
+                pressedID=nil
+                let moved=dragged || hypot(anchor.x-start.x,anchor.y-start.y)>=4
+                if active,!moved,policy.mediaID()==id,policy.eligible(),view.bounds.contains(p){
+                    policy.click(event.clickCount,view.bounds.size,anchor)
+                }
+                return nil
+            }
+            if event.type == .leftMouseDragged,let id=pressedID{
+                guard active,policy.mediaID()==id else{dragged=true;return nil}
+                if !dragged,hypot(anchor.x-start.x,anchor.y-start.y)>=4{dragged=true}
+                if dragged{
+                    policy.pan(Double(anchor.x-previous.x),Double(anchor.y-previous.y),view.bounds.size)
+                    previous=anchor
+                }
+                return nil
+            }
+            if event.type == .leftMouseDown{pressedID=nil;dragged=false}
+            guard active,view.bounds.contains(p),policy.eligible(),let id=policy.mediaID() else{return event}
+            switch event.type{
+            case .scrollWheel:
+                // Precise trackpad scrolling, pinching and momentum keep their
+                // existing gesture path. Only discrete wheel notches zoom here.
+                guard !event.hasPreciseScrollingDeltas,event.momentumPhase.isEmpty,
+                      abs(event.scrollingDeltaY)>0,abs(event.scrollingDeltaY)>=abs(event.scrollingDeltaX) else{return event}
+                let delta=Double(event.scrollingDeltaY)*(event.isDirectionInvertedFromDevice ? -1:1)
+                policy.wheel(delta,view.bounds.size,anchor)
+                return nil
+            case .leftMouseDown:
+                guard event.modifierFlags.intersection([.control,.command,.option,.shift]).isEmpty else{return event}
+                pressedID=id;start=anchor;previous=anchor;dragged=false
+                return nil
+            default:return event
+            }
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeNSView(context:Context)->NSView{
+        let view=NSView(frame:.zero),c=context.coordinator
+        c.view=view
+        c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.scrollWheel,.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak c] event in
+            guard let c else{return event}
+            return c.handle(event)
+        }
+        return view
+    }
+    func updateNSView(_ view:NSView,context:Context){context.coordinator.policy=self}
+    static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.stop();coordinator.view=nil}
+}
 private struct OMPViewportGestureProbe:NSViewRepresentable{
     let enabled:Bool
     let handle:(NSEvent,CGSize,CGPoint)->Bool
@@ -10271,7 +10345,7 @@ private struct OMPGestureGuide:View{
     @Binding var horizontalEnabled:Bool
     @OMPState private var category="all"
     private enum Illustration:String{
-        case up,down,touchUp,touchDown,horizontal,pinchOut,pinchIn,pan,edge,rotate,doubleTap,reset,keys,densityOut,densityIn,densityMenu,scroll,context,drag,reorder
+        case up,down,touchUp,touchDown,horizontal,pinchOut,pinchIn,pan,edge,rotate,doubleTap,mouseWheel,mousePan,mouseDoubleClick,mousePlay,reset,keys,densityOut,densityIn,densityMenu,scroll,context,drag,reorder
     }
     private struct Item:Identifiable{
         let id:String
@@ -10289,7 +10363,11 @@ private struct OMPGestureGuide:View{
        .init(id:"pan",kind:.pan,scopes:["video","photos","iptv"]),
        .init(id:"edge",kind:.edge,scopes:["video","photos","iptv"]),
        .init(id:"rotate",kind:.rotate,scopes:["video","photos","iptv"]),
-       .init(id:"doubleTap",kind:.doubleTap,scopes:["video","photos","iptv"]),
+       .init(id:"doubleTap",kind:.doubleTap,scopes:["photos"]),
+       .init(id:"mouseWheel",kind:.mouseWheel,scopes:["video","photos","iptv"]),
+       .init(id:"mousePan",kind:.mousePan,scopes:["video","photos","iptv"]),
+       .init(id:"mouseDoubleClick",kind:.mouseDoubleClick,scopes:["photos"]),
+       .init(id:"mousePlay",kind:.mousePlay,scopes:["video","iptv"]),
        .init(id:"reset",kind:.reset,scopes:["video","photos","iptv"]),
        .init(id:"keys",kind:.keys,scopes:["music","video","photos","iptv"]),
        .init(id:"densityOut",kind:.densityOut,scopes:["files"]),
@@ -10374,6 +10452,17 @@ private struct OMPGestureGuide:View{
                 if kind == .densityMenu{g.draw(Text("•••").font(.system(size:11,weight:.bold)).foregroundColor(accent),at:CGPoint(x:68,y:83))}
                 else if kind == .densityOut{arrow(63,81,44,81);arrow(73,81,92,81)}
                 else{arrow(44,81,63,81);arrow(92,81,73,81)}
+            case .mouseWheel,.mousePan,.mouseDoubleClick,.mousePlay:
+                box(48,18,40,62,18,fill:soft,stroke:ink)
+                line(CGPoint(x:48,y:43),CGPoint(x:88,y:43),ink)
+                line(CGPoint(x:68,y:18),CGPoint(x:68,y:43),ink)
+                box(64,25,8,12,4,fill:accent.opacity(0.55),stroke:accent)
+                if kind == .mouseWheel{arrow(103,50,103,24);arrow(103,54,103,80)}
+                else{
+                    box(51,22,14,18,5,fill:accent.opacity(0.36),stroke:accent)
+                    if kind == .mousePan{arrow(43,52,22,52);arrow(93,52,114,52);arrow(68,14,68,6);arrow(68,83,68,93)}
+                    else{g.draw(Text(kind == .mouseDoubleClick ? "×2":"▶/Ⅱ").font(.system(size:13,weight:.semibold)).foregroundColor(accent),at:CGPoint(x:108,y:49))}
+                }
             case .keys,.reset:
                 box(12,32,49,36,7,fill:soft,stroke:ink)
                 box(75,32,49,36,7,fill:soft,stroke:ink)
@@ -11532,6 +11621,52 @@ struct PlayerView: View {
         let dimensions=state.photo?.size ?? size
         return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
     }
+    private func mouseMediaID(photo:Bool)->String?{
+        guard !browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,
+              !showEditMedia,!showEditMetadata,!showLyricTypography,!showIPTVFolders,!showRecommendationsPanel,
+              !defaultPrompt,!showDefaultResult,let item=state.current else{return nil}
+        if photo{return item.kind == .photos && state.photo != nil ? item.id:nil}
+        return isVideo && !state.videoStartupFailed ? item.id:nil
+    }
+    private func mouseCanvasEligible(photo:Bool)->Bool{
+        mouseMediaID(photo:photo) != nil && !(photo ? photoControlsHover:fullscreenHover)
+    }
+    private func mouseMediaProbe(photo:Bool)->some View{
+        OMPMediaMouseProbe(mediaID:{mouseMediaID(photo:photo)},eligible:{mouseCanvasEligible(photo:photo)},
+            wheel:{delta,size,anchor in updateMouseViewport(photo:photo,size:size,anchor:anchor,wheel:delta)},
+            pan:{dx,dy,size in
+                guard mediaViewport.zoom>1 else{return}
+                updateMouseViewport(photo:photo,size:size,anchor:.zero,pan:CGPoint(x:dx,y:dy))
+            },
+            click:{count,size,anchor in
+                if photo{
+                    if count==2{updateMouseViewport(photo:true,size:size,anchor:anchor,smartZoom:true)}
+                }else if count==1{
+                    // A click (not a drag) toggles playback once, even when zoomed.
+                    state.toggle();if videoFullscreen{wakeFullscreen()}
+                }
+            }).allowsHitTesting(false).accessibilityHidden(true)
+    }
+    private func updateMouseViewport(photo:Bool,size:CGSize,anchor:CGPoint,wheel:Double?=nil,pan:CGPoint?=nil,smartZoom:Bool=false){
+        guard mouseMediaID(photo:photo) != nil,size.width>0,size.height>0 else{return}
+        if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
+        zoomAnchorSession.reset()
+        let dimensions=photo ? CGSize.zero:(state.videoHost?.currentGestureVideoSize() ?? state.player.videoSize)
+        let fitted=photo ? photoFittedSize(size):OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
+        var next=mediaViewport
+        if let pan{
+            next.pan(Double(pan.x),Double(pan.y))
+        }else{
+            let point=mediaZoomAnchor(anchor,viewport:next,fitted:fitted,size:size)
+            if let wheel{next.zoomByMouseWheel(wheel,anchorX:Double(point.x),anchorY:Double(point.y))}
+            else if smartZoom && photo{next.zoomTo(next.zoom>1 ? 1:2,anchorX:Double(point.x),anchorY:Double(point.y))}
+        }
+        next.constrain(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+        if next != mediaViewport{
+            var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            withTransaction(tx){state.setMediaViewport(next,reference:size)}
+        }
+    }
     private func handleViewportGesture(_ event:NSEvent,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
         handleViewportGesture(OMPGestureInput(event),size:size,anchor:anchor,photo:photo)
     }
@@ -11578,6 +11713,7 @@ struct PlayerView: View {
             if event.phase.contains(.ended){rotationSession.reset()}
             rotationSession.ignoreScrollUntil=now+0.22
         case .smartMagnify:
+            guard photo else{return false}
             if swipeSession.active || swipeHasOutgoing || swipeSession.settling{cancelMediaSwipe()}
             if next.zoom>1{next.zoom=1;next.x=0;next.y=0}
             else{
@@ -11700,6 +11836,7 @@ struct PlayerView: View {
                     .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive && !state.casting,handle:{event,size,anchor in
                         handleViewportGesture(event,size:size,anchor:anchor,photo:false)
                     },fullscreenFallback:videoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
+                    .background(mouseMediaProbe(photo:false))
                     .overlay{
                         if state.casting{
                             VStack(spacing:10){
@@ -14815,6 +14952,7 @@ struct PlayerView: View {
                             },fullscreenFallback:photoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
                             .contentShape(Rectangle())
                             .background(OMPPhotoContextMenuProbe(provider:makeViewedPhotoMenu).allowsHitTesting(false))
+                            .background(mouseMediaProbe(photo:true))
                             if photoFullscreen{photoControlOverlay}
                             photoFilmstripOverlay
                         }

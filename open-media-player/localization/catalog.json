@@ -716,7 +716,15 @@
       "Gesture drag": "Drag files into the player",
       "Gesture drag detail": "Drag files from Finder onto the player area to add media.",
       "Gesture reorder": "Drag to reorder IPTV groups",
-      "Gesture reorder detail": "In the IPTV manager, drag a group's three-line handle onto another group to reorder it."
+      "Gesture reorder detail": "In the IPTV manager, drag a group's three-line handle onto another group to reorder it.",
+      "Gesture mouseWheel": "Mouse wheel zoom",
+      "Gesture mouseWheel detail": "Roll the mouse wheel up or down over the media to zoom around the pointer, from 1× to 30×. Trackpad gestures remain unchanged.",
+      "Gesture mousePan": "Drag with the left mouse button",
+      "Gesture mousePan detail": "Hold the left mouse button and drag to pan the zoomed media. Releasing a drag never toggles playback.",
+      "Gesture mouseDoubleClick": "Double-click for Smart Zoom",
+      "Gesture mouseDoubleClick detail": "Double-click a photo to zoom to 2× around the pointer; double-click again to return to 1×. Photos only.",
+      "Gesture mousePlay": "Click to play or pause",
+      "Gesture mousePlay detail": "Single-click the video or IPTV picture to play or pause. Dragging pans instead; Smart Zoom is not available for video or IPTV."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1409,7 +1417,15 @@
       "Gesture drag": "Kéo thả tệp vào trình phát",
       "Gesture drag detail": "Kéo tệp từ Finder vào vùng trình phát để thêm media.",
       "Gesture reorder": "Kéo để sắp xếp nhóm IPTV",
-      "Gesture reorder detail": "Trong trình quản lý IPTV, giữ tay nắm ba gạch ngang của nhóm và kéo thả lên nhóm khác để đổi thứ tự."
+      "Gesture reorder detail": "Trong trình quản lý IPTV, giữ tay nắm ba gạch ngang của nhóm và kéo thả lên nhóm khác để đổi thứ tự.",
+      "Gesture mouseWheel": "Lăn chuột để zoom",
+      "Gesture mouseWheel detail": "Lăn con lăn lên hoặc xuống trên vùng phát để phóng to hoặc thu nhỏ theo vị trí con trỏ, từ 1× đến 30×. Thao tác trackpad vẫn giữ nguyên.",
+      "Gesture mousePan": "Giữ chuột trái để di chuyển",
+      "Gesture mousePan detail": "Giữ chuột trái và kéo để di chuyển ảnh hoặc video đang zoom. Thả chuột sau khi kéo không làm phát hoặc tạm dừng.",
+      "Gesture mouseDoubleClick": "Nhấp đúp chuột để Smart Zoom",
+      "Gesture mouseDoubleClick detail": "Nhấp đúp vào ảnh để zoom nhanh 2× theo vị trí con trỏ; nhấp đúp lần nữa để về 1×. Chỉ áp dụng cho ảnh.",
+      "Gesture mousePlay": "Nhấp chuột để phát hoặc tạm dừng",
+      "Gesture mousePlay detail": "Nhấp chuột trái một lần vào video hoặc IPTV để phát/tạm dừng. Giữ và kéo chuột để pan; video và IPTV không có Smart Zoom."
     },
     "es": {
       "Ready": "Listo",
@@ -1619,7 +1635,15 @@
       "Gesture scroll detail": "Desplaza con dos dedos o la rueda del ratón. Pellizcar cambia densidad, no el zoom del medio.",
       "Gesture context detail": "Haz clic derecho o usa el clic secundario del trackpad para abrir el menú del archivo.",
       "Gesture drag detail": "Arrastra archivos desde Finder al área del reproductor para añadirlos.",
-      "Gesture reorder detail": "Arrastra el asa de tres líneas de un grupo IPTV sobre otro grupo para cambiar el orden."
+      "Gesture reorder detail": "Arrastra el asa de tres líneas de un grupo IPTV sobre otro grupo para cambiar el orden.",
+      "Gesture mouseWheel": "Zoom con la rueda",
+      "Gesture mouseWheel detail": "Gira la rueda sobre el contenido para ampliar o reducir alrededor del puntero, de 1× a 30×.",
+      "Gesture mousePan": "Arrastrar con el botón izquierdo",
+      "Gesture mousePan detail": "Mantén pulsado el botón izquierdo y arrastra el contenido ampliado. Soltar tras arrastrar no cambia la reproducción.",
+      "Gesture mouseDoubleClick": "Doble clic para zoom inteligente",
+      "Gesture mouseDoubleClick detail": "Haz doble clic en una foto para ampliar a 2× alrededor del puntero; repite para volver a 1×. Solo fotos.",
+      "Gesture mousePlay": "Clic para reproducir o pausar",
+      "Gesture mousePlay detail": "Haz un clic en el vídeo o IPTV para reproducir o pausar. Arrastrar desplaza la imagen; sin zoom inteligente."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1877,7 +1901,15 @@
       "Gesture scroll detail": "双指滚动或使用鼠标滚轮浏览文件。捏合改变密度，而非媒体缩放。",
       "Gesture context detail": "右键点击或使用触控板辅助点按打开文件菜单。",
       "Gesture drag detail": "从访达将文件拖到播放区域以添加媒体。",
-      "Gesture reorder detail": "将 IPTV 分组的三横线拖动手柄拖到另一分组以调整顺序。"
+      "Gesture reorder detail": "将 IPTV 分组的三横线拖动手柄拖到另一分组以调整顺序。",
+      "Gesture mouseWheel": "鼠标滚轮缩放",
+      "Gesture mouseWheel detail": "在媒体区域滚动鼠标滚轮，以指针为中心在 1× 至 30× 之间缩放。",
+      "Gesture mousePan": "按住左键拖动",
+      "Gesture mousePan detail": "按住鼠标左键拖动已放大的媒体，拖动结束不会切换播放状态。",
+      "Gesture mouseDoubleClick": "双击智能缩放",
+      "Gesture mouseDoubleClick detail": "双击照片，以指针为中心放大至 2×；再次双击恢复 1×。仅限照片。",
+      "Gesture mousePlay": "单击播放或暂停",
+      "Gesture mousePlay detail": "单击视频或 IPTV 画面可播放或暂停。拖动用于平移，不支持智能缩放。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -2218,7 +2250,15 @@
       "Gesture scroll detail": "2本指またはマウスホイールで閲覧します。ピンチは表示密度を変え、メディアのズームではありません。",
       "Gesture context detail": "右クリックまたはトラックパッドの副ボタンクリックでファイルメニューを開きます。",
       "Gesture drag detail": "Finderから再生エリアへファイルをドラッグして追加します。",
-      "Gesture reorder detail": "IPTV管理でグループの三本線ハンドルを別のグループへドラッグして並べ替えます。"
+      "Gesture reorder detail": "IPTV管理でグループの三本線ハンドルを別のグループへドラッグして並べ替えます。",
+      "Gesture mouseWheel": "マウスホイールでズーム",
+      "Gesture mouseWheel detail": "メディア上でホイールを回すと、ポインタを中心に1×から30×まで拡大・縮小できます。",
+      "Gesture mousePan": "左ボタンでドラッグ",
+      "Gesture mousePan detail": "左ボタンを押したまま拡大したメディアを移動します。ドラッグ終了時に再生状態は変わりません。",
+      "Gesture mouseDoubleClick": "ダブルクリックでスマートズーム",
+      "Gesture mouseDoubleClick detail": "写真をダブルクリックするとポインタを中心に2×、もう一度で1×に戻ります。写真のみ。",
+      "Gesture mousePlay": "クリックで再生・一時停止",
+      "Gesture mousePlay detail": "動画やIPTV画面を1回クリックすると再生・一時停止します。ドラッグは移動専用で、スマートズームはありません。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2415,7 +2455,15 @@
       "Gesture scroll detail": "두 손가락 또는 마우스 휠로 파일을 탐색합니다. 핀치는 미디어 확대가 아닌 밀도를 조절합니다.",
       "Gesture context detail": "우클릭 또는 트랙패드 보조 클릭으로 파일 메뉴를 엽니다.",
       "Gesture drag detail": "Finder에서 파일을 플레이어 영역으로 드래그하여 추가하세요.",
-      "Gesture reorder detail": "IPTV 관리에서 그룹의 세 줄 핸들을 다른 그룹으로 드래그하여 순서를 변경하세요."
+      "Gesture reorder detail": "IPTV 관리에서 그룹의 세 줄 핸들을 다른 그룹으로 드래그하여 순서를 변경하세요.",
+      "Gesture mouseWheel": "마우스 휠 확대/축소",
+      "Gesture mouseWheel detail": "미디어 위에서 휠을 굴려 포인터 위치를 중심으로 1×~30× 확대하거나 축소합니다.",
+      "Gesture mousePan": "왼쪽 버튼으로 드래그",
+      "Gesture mousePan detail": "왼쪽 버튼을 누른 채 확대된 미디어를 이동합니다. 드래그 후 재생 상태는 바뀌지 않습니다.",
+      "Gesture mouseDoubleClick": "더블 클릭 스마트 줌",
+      "Gesture mouseDoubleClick detail": "사진을 더블 클릭하면 포인터 중심으로 2× 확대되고 다시 더블 클릭하면 1×로 돌아갑니다. 사진 전용입니다.",
+      "Gesture mousePlay": "클릭하여 재생 또는 일시 정지",
+      "Gesture mousePlay detail": "동영상 또는 IPTV 화면을 한 번 클릭해 재생하거나 일시 정지합니다. 드래그는 이동이며 스마트 줌은 지원하지 않습니다."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2612,7 +2660,15 @@
       "Gesture scroll detail": "Прокручивайте двумя пальцами или колесом мыши. Щипок меняет плотность, а не масштаб медиа.",
       "Gesture context detail": "Щёлкните правой кнопкой или вторичным нажатием трекпада для открытия меню файла.",
       "Gesture drag detail": "Перетащите файлы из Finder в область проигрывателя для добавления.",
-      "Gesture reorder detail": "Перетащите трёхполосный маркер группы IPTV на другую группу для изменения порядка."
+      "Gesture reorder detail": "Перетащите трёхполосный маркер группы IPTV на другую группу для изменения порядка.",
+      "Gesture mouseWheel": "Масштаб колёсиком мыши",
+      "Gesture mouseWheel detail": "Прокручивайте колёсико над медиа, чтобы менять масштаб вокруг указателя от 1× до 30×.",
+      "Gesture mousePan": "Перетаскивание левой кнопкой",
+      "Gesture mousePan detail": "Удерживайте левую кнопку и перемещайте увеличенное медиа. Отпускание после перетаскивания не меняет воспроизведение.",
+      "Gesture mouseDoubleClick": "Двойной щелчок для умного зума",
+      "Gesture mouseDoubleClick detail": "Дважды щёлкните фото для увеличения до 2× вокруг указателя; повторите для возврата к 1×. Только фото.",
+      "Gesture mousePlay": "Щелчок для воспроизведения или паузы",
+      "Gesture mousePlay detail": "Один щелчок по видео или IPTV переключает воспроизведение. Перетаскивание перемещает изображение; умного зума нет."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -2809,7 +2865,15 @@
       "Gesture scroll detail": "Faites défiler à deux doigts ou avec la molette. Le pincement change la densité, pas le zoom du média.",
       "Gesture context detail": "Faites un clic droit ou secondaire sur le trackpad pour ouvrir le menu du fichier.",
       "Gesture drag detail": "Glissez les fichiers depuis le Finder vers le lecteur pour les ajouter.",
-      "Gesture reorder detail": "Glissez la poignée à trois lignes d’un groupe IPTV sur un autre groupe pour le réordonner."
+      "Gesture reorder detail": "Glissez la poignée à trois lignes d’un groupe IPTV sur un autre groupe pour le réordonner.",
+      "Gesture mouseWheel": "Zoom à la molette",
+      "Gesture mouseWheel detail": "Tournez la molette sur le média pour zoomer autour du pointeur, de 1× à 30×.",
+      "Gesture mousePan": "Glisser avec le bouton gauche",
+      "Gesture mousePan detail": "Maintenez le bouton gauche et faites glisser le média agrandi. Relâcher après un glissement ne change pas la lecture.",
+      "Gesture mouseDoubleClick": "Double-clic pour le zoom intelligent",
+      "Gesture mouseDoubleClick detail": "Double-cliquez sur une photo pour zoomer à 2× autour du pointeur, puis à nouveau pour revenir à 1×. Photos uniquement.",
+      "Gesture mousePlay": "Clic pour lire ou mettre en pause",
+      "Gesture mousePlay detail": "Cliquez une fois sur la vidéo ou IPTV pour lire ou mettre en pause. Le glissement déplace l’image ; pas de zoom intelligent."
     }
   },
   "preview": [

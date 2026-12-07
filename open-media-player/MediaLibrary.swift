@@ -309,10 +309,18 @@ struct OMPViewportTransform:Equatable{
     }
     mutating func magnify(_ delta:Double,anchorX:Double=0,anchorY:Double=0){
         guard delta.isFinite,anchorX.isFinite,anchorY.isFinite else{return}
-        let before=zoom
         // Slightly amplify small native pinch increments without changing large gestures.
         let gain=1+0.35*max(0,1-abs(delta))
-        zoom=max(1,min(Self.maximumZoom,zoom*max(0.1,1+delta*gain)))
+        zoomTo(zoom*max(0.1,1+delta*gain),anchorX:anchorX,anchorY:anchorY)
+    }
+    mutating func zoomByMouseWheel(_ delta:Double,anchorX:Double,anchorY:Double){
+        guard delta.isFinite else{return}
+        zoomTo(zoom*pow(1.18,min(12,max(-12,delta))),anchorX:anchorX,anchorY:anchorY)
+    }
+    mutating func zoomTo(_ target:Double,anchorX:Double=0,anchorY:Double=0){
+        guard target.isFinite,anchorX.isFinite,anchorY.isFinite else{return}
+        let before=zoom
+        zoom=max(1,min(Self.maximumZoom,target))
         let ratio=zoom/before
         x=anchorX+(x-anchorX)*ratio;y=anchorY+(y-anchorY)*ratio
         if zoom==1{x=0;y=0}
