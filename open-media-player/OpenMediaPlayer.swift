@@ -954,6 +954,17 @@ private struct OMPMediaThumbnail:View,Equatable {
         }
         for await _ in stream{break}
     }
+    @MainActor private static func notifySharedLoadStarted(_ id:String){
+        // Starting a load consumes a slot, it never frees one. Only wake
+        // subscribers of this newly coalesced ID; do not inspect every
+        // waiting cell's image/duration caches on each grid decode start.
+        var ready:[SlotWaiter]=[]
+        slotWaiters.removeAll{waiter in
+            guard waiter.id==id else{return false}
+            ready.append(waiter);return true
+        }
+        for waiter in ready{waiter.continuation.yield(())}
+    }
     @MainActor private static func notifyLoadSlotReleased(){
         // Completed/coalesced IDs do not need a decode slot. Wake their
         // subscribers directly, then admit only as many other waiters as
@@ -1092,9 +1103,10 @@ private struct OMPMediaThumbnail:View,Equatable {
                     return await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background)
                 }
                 pending[id]=task
-                // Only wake subscribers of this shared task or genuinely
-                // available slots; never broadcast to the entire lazy grid.
-                notifyLoadSlotReleased()
+                // A newly started task only changes eligibility for its
+                // own ID. Slot release and cancellation still use the full
+                // admission path to preserve foreground/background fairness.
+                notifySharedLoadStarted(id)
                 return await task.value
             }
             await waitForLoadSlot(id,background:background)
@@ -1171,8 +1183,13 @@ private struct OMPMediaThumbnail:View,Equatable {
         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
         if completedDurations.count>=30000{completedDurations.removeAll();localMisses.removeAll()}
         completedDurations[id]=safeLength
-        if let found{remember(found,id:id);localMisses.removeValue(forKey:id)}
-        else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
+        if let found{
+            // Saved cover sync and existing RAM hits already inserted the
+            // same image. Do not enumerate representations and reinsert it
+            // into NSCache just to complete the accompanying duration.
+            if cached(id) !== found{remember(found,id:id)}
+            localMisses.removeValue(forKey:id)
+        }else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
         if disk==nil || (disk?.jpeg==nil && found != nil){
             let cg=(found != nil && found === decodedImage) ? decodedCG:found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
             // Persist after committing RAM state; the cell no longer waits for
