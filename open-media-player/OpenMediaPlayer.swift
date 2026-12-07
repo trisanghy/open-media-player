@@ -11760,10 +11760,10 @@ struct PlayerView: View {
             if consumed{
                 session.suppressMomentum=true
                 let releaseWidth=state.current?.kind == .music || session.photoEdgePaging ? min(width,420):width
-                // Reduce photo and music release distance by exactly 40%.
+                // Reduce photo and music release distance another 20% from 0.60 (0.48 of original).
                 // Preserve the existing viewport width and edge-paging rules.
                 let shortSwipe=state.current?.kind == .music || state.current?.kind == .photos
-                let direction=session.tracker.releaseDirection(width:Double(releaseWidth),distanceScale:shortSwipe ? 0.60:1)
+                let direction=session.tracker.releaseDirection(width:Double(releaseWidth),distanceScale:shortSwipe ? 0.48:1)
                 finishMediaSwipe(commit:!event.phase.contains(.cancelled) && direction != 0 && direction==session.direction && session.target != nil)
             }else{session.active=false}
             session.photoEdgePaging=false
