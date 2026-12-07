@@ -13,6 +13,7 @@ REPO=https://github.com/trisanghy/open-media-player.git
 REF=refs/heads/experiment/open-media-player-self-optimize
 export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 # OMP_REMOTE_RUNNER_PROTOCOL=1
+# OMP_MEMORY_GUARD_REVISION=1
 # The fixed local launcher supplies the machine-specific signing identity.
 bounded(){
   local seconds="$1"; shift
@@ -1090,6 +1091,31 @@ if pgrep -x OpenMediaPlayer >/dev/null; then
   for j in $(seq 1 20); do pgrep -x OpenMediaPlayer >/dev/null || break; sleep .5; done
   if pgrep -x OpenMediaPlayer >/dev/null; then log 'Khong the dong OMP an toan. Thoat OMP bang Command+Q roi chay lai.'; finish; exit 1; fi
 fi
+# Memory guard revision 1: never purge or delete macOS swap.
+memory_guard_snapshot(){
+  log "===== MEMORY GUARD $1 ====="
+  { /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/vm_stat; } >> "$REPORT" 2>&1
+}
+memory_guard_wait(){
+  local elapsed=0 free
+  sleep 5
+  while :; do
+    check_superseded
+    free=$(/usr/bin/memory_pressure -Q 2>/dev/null | awk '/System-wide memory free percentage:/ {gsub(/%/,"",$NF); print $NF; exit}')
+    case "$free" in ''|*[!0-9]*) log 'MEMORY_GUARD: unavailable; continue with diagnostics'; return 0;; esac
+    [ "$free" -lt 15 ] || return 0
+    if [ "$elapsed" -ge 60 ]; then
+      log "ENV_WARNING: memory free heuristic remains below 15% after 60s; interpret results cautiously"
+      /bin/ps -axo pid,rss,%cpu,comm -m | head -20 >> "$REPORT"
+      return 0
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+  done
+}
+memory_guard_snapshot PRE_SETTLE
+memory_guard_wait
+memory_guard_snapshot POST_SETTLE
 log '===== BASELINE OMP CLOSED ====='
 top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 { grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
@@ -1259,6 +1285,7 @@ retry_ui_focus(){
     [ "$(latest_head)" = "$REV" ] || return 1
   done
 }
+memory_guard_snapshot BEFORE_UI_BASELINE
 echo 'OMP_PROGRESS 50 Dang test UI baseline'
 UI_BASELINE_CACHE="$STATE_DIR/ui-baseline-pass-v1.sha"
 mkdir -p "$STATE_DIR"
@@ -1285,6 +1312,8 @@ elif [ "$IPC_FAILED" = 0 ]; then
     log 'UI IPC failed'; echo 'UI INVALID IPC' >> "$SUMMARY"
   fi
 fi
+memory_guard_snapshot AFTER_UI_BASELINE
+memory_guard_snapshot BEFORE_FULL_UI
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
 echo 'OMP_PROGRESS 60 Dang test cac bai UI chua PASS'
@@ -1309,6 +1338,7 @@ else
 fi
 # Collect competing process load outside the timed measurement windows.
 echo 'OMP_PROGRESS 85 Dang kiem tra ket qua'
+memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
