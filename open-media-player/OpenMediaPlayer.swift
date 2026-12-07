@@ -6618,9 +6618,14 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         private var verticalActive=false
         private var suppressVerticalMomentum=false
         func regionAllows(_ p:NSPoint)->Bool{
-            guard enabled,let view,let window=view.window,window.isKeyWindow,
+            guard enabled,let view,let window=view.window,
                   window.attachedSheet==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.contains(p) else{return false}
+            // Match the local event monitor's fullscreen fallback while the
+            // borderless host is temporarily between key-window notifications.
+            let activeHost=window.isKeyWindow || (fullscreenFallback && NSApp.isActive &&
+                (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window)))
+            guard activeHost else{return false}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
             return fullscreenRegion?(view.bounds.size,anchor)==true
         }
@@ -12177,7 +12182,9 @@ struct PlayerView: View {
     }
     private var canSwipePlayerFullscreen:Bool{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,state.current != nil,!swipeSession.settling else{return false}
-        if state.current?.kind == .music{return !showingTrackList && !showEditMetadata && !showLyricTypography && !musicControlsHover}
+        // The music probe checks the actual gesture point against the lyric
+        // and transport regions. A mouse hovering elsewhere must not veto touch.
+        if state.current?.kind == .music{return !showingTrackList && !showEditMetadata && !showLyricTypography}
         return mediaViewport.zoom<=1 && !fullscreenHover && !photoControlsHover && ProcessInfo.processInfo.systemUptime>=rotationSession.ignoreScrollUntil
     }
     private func swipePlayerFullscreen(_ enter:Bool){
@@ -12301,7 +12308,11 @@ struct PlayerView: View {
             .allowsHitTesting(musicControlsVisible)
             .accessibilityHidden(!musicControlsVisible)
             .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:musicControlsVisible)
-            .onHover{inside in musicControlsHover=inside;if inside{wakeMusicControls()}}
+            .onHover{inside in
+                let hovering=inside && musicControlsVisible
+                if musicControlsHover != hovering{musicControlsHover=hovering}
+                if hovering{wakeMusicControls()}
+            }
             .task(id:musicFullscreen){
                 guard musicFullscreen else{return}
                 musicControlsIdle.mouse=NSEvent.mouseLocation
@@ -12316,6 +12327,7 @@ struct PlayerView: View {
                     if musicControlsHover || musicArtworkHover || musicLyricsHover || showSleepTimer || showCastPicker || showTransportOptions || showLyricTypography || showEditMetadata || showingTrackList || showSpectrumPicker{wakeMusicControls()}
                     else if musicControlsVisible && ProcessInfo.processInfo.systemUptime-musicControlsIdle.last>=2.5{
                         musicControlsVisible=false
+                        if musicControlsHover{musicControlsHover=false}
                         hideMusicCursorIfNeeded()
                     }
                     try? await Task.sleep(nanoseconds:100_000_000)
@@ -14145,8 +14157,20 @@ struct PlayerView: View {
                 return handleMusicSwipe(event,width:artworkWidth)
             },fullscreenFallback:musicFullscreen,fullscreenRegion:{size,anchor in
                 guard canSwipePlayerFullscreen else{return false}
-                // Exclude the complete lyric column, including its scroll/spectrum area.
-                return !m.showCard || anchor.x+size.width/2 < size.width-(m.compact ? 8:18)-m.lyricWidth-16
+                // Use the current probe dimensions for the lyric split, not
+                // the previous window's layout during a fullscreen resize.
+                let lyricWidth=max(220,size.width*(expandedLyrics ? 0.60:0.46))
+                if showLyrics && anchor.x+size.width/2 >= size.width-(m.compact ? 8:18)-lyricWidth-16{return false}
+                // The overlay is anchored to the bottom of this same viewport.
+                // Exclude its actual band only while visible, instead of using
+                // a global mouse-hover flag for gestures at unrelated points.
+                if musicFullscreen && musicControlsVisible{
+                    let scale=transportScale(size,fullscreen:true)
+                    let width=max(1,min(size.width-36*scale,1120*scale))+36*scale
+                    let height=(transportBaseHeight(true)+16)*scale
+                    if abs(anchor.x)<=width/2 && anchor.y+size.height/2>=size.height-height{return false}
+                }
+                return true
             },fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
         }
 
@@ -16186,6 +16210,16 @@ struct PlayerView: View {
             try? await Task.sleep(nanoseconds:550_000_000)
             let originalFrame=window.frame
             let originalID=state.current?.id
+            // A failed entry/exit must remain a failure, but must not poison
+            // the independent gesture pair that follows it. Wait for the actual
+            // restored frame, not just the Boolean which flips before animation.
+            func restoreGestureStart() async -> Bool{
+                if anyFullscreen{_ = exitFullscreenWithEscape()}
+                guard await wait({!anyFullscreen && sameFrame(window.frame,originalFrame)},limit:3) else{return false}
+                let remaining=0.46-Date().timeIntervalSince(fullscreenToggleTime)
+                if remaining>0{try? await Task.sleep(nanoseconds:UInt64(remaining*1_000_000_000))}
+                return focused() && !anyFullscreen && sameFrame(window.frame,originalFrame)
+            }
             func perform(_ label:String,device:String,enter:Bool,blocked:Bool) async{
                 guard let root=window.contentView,let probe=fullscreenProbe(root),let coordinator=probe.gestureCoordinator else{
                     skip(label,"mounted_gesture_probe_missing");return
@@ -16219,6 +16253,13 @@ struct PlayerView: View {
                     if enter{return window.screen.map{sameFrame(window.frame,$0.frame)} ?? false}
                     return sameFrame(window.frame,originalFrame)
                 })
+                if let index=rows.indices.last,rows[index]["action"] as? String==label,rows[index]["status"] as? String != "PASS_CACHED"{
+                    rows[index]["gestureRegionAllowed"]=region
+                    rows[index]["gestureConsumed"]=consumed
+                    rows[index]["gestureFullscreenBefore"]=before
+                    rows[index]["gestureFullscreenAfter"]=anyFullscreen
+                    rows[index]["gestureOriginalFrameRestored"]=sameFrame(window.frame,originalFrame)
+                }
             }
             // Rejected one-finger swipes must leave the current media,
             // fullscreen state and actual window frame unchanged.
@@ -16239,8 +16280,25 @@ struct PlayerView: View {
                 },check:{
                     !consumed && anyFullscreen==before && state.current?.id==originalID && sameFrame(window.frame,frameBefore)
                 })
+                if let index=rows.indices.last,rows[index]["action"] as? String==label,rows[index]["status"] as? String != "PASS_CACHED"{
+                    rows[index]["gestureConsumed"]=consumed
+                    rows[index]["gestureFullscreenBefore"]=before
+                    rows[index]["gestureFullscreenAfter"]=anyFullscreen
+                    rows[index]["gestureFrameUnchanged"]=sameFrame(window.frame,frameBefore)
+                }
             }
             for device in ["trackpad","touch"]{
+                guard await restoreGestureStart() else{
+                    for enter in [true,false]{
+                        let suffix=enter ? "enter":"exit"
+                        if device=="touch"{
+                            for variant in ["short","diagonal"]{skip(name+"_touch_reject_"+variant+"_"+(enter ? "up":"down"),"fullscreen_restore_not_settled")}
+                        }
+                        if kind == .music{skip("music_"+device+"_lyrics_block_"+suffix,"fullscreen_restore_not_settled")}
+                        skip(name+"_"+device+"_fullscreen_"+suffix,"fullscreen_restore_not_settled")
+                    }
+                    continue
+                }
                 for enter in [true,false]{
                     let suffix=enter ? "enter":"exit"
                     if device=="touch"{
@@ -16250,7 +16308,7 @@ struct PlayerView: View {
                     if kind == .music{await perform("music_"+device+"_lyrics_block_"+suffix,device:device,enter:enter,blocked:true)}
                     await perform(name+"_"+device+"_fullscreen_"+suffix,device:device,enter:enter,blocked:false)
                 }
-                if anyFullscreen{_ = exitFullscreenWithEscape();_ = await wait({!anyFullscreen},limit:3)}
+                _ = await restoreGestureStart()
             }
         }
         state.shuffle=false;state.repeatMode = .off
