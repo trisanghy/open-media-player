@@ -49,11 +49,10 @@ PROMPT
 printf '\nBase SHA: %s\n===== BENCHMARK EVIDENCE =====\n' "$REV"
 cat "$ARCHIVE/benchmark.txt"
 } > "$ARCHIVE/prompt.txt"
-(
-  cd "$WORK" || exit 1
-  run_guarded 1200 "$CODEX" exec --sandbox workspace-write --ask-for-approval never --config 'sandbox_workspace_write.network_access=false' --output-last-message "$ARCHIVE/proposal.txt" -
-) < "$ARCHIVE/prompt.txt" > "$ARCHIVE/codex.log" 2>&1
+cd "$WORK" || exit 1
+run_guarded 1200 "$CODEX" exec --sandbox workspace-write --ask-for-approval never --config 'sandbox_workspace_write.network_access=false' --output-last-message "$ARCHIVE/proposal.txt" - < "$ARCHIVE/prompt.txt" > "$ARCHIVE/codex.log" 2>&1
 RC=$?
+cd "$DIR" || exit 1
 note "CODEX_EXIT=$RC"
 [ "$RC" = 0 ] || { note 'CODEX_FAILED: no candidate approved; ChatGPT may independently diagnose.'; exit 0; }
 [ "$(git -C "$WORK" rev-parse HEAD)" = "$REV" ] || { note 'CODEX_REJECTED: HEAD changed'; exit 0; }
