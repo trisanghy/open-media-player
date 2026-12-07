@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.18: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.19: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -163,7 +163,10 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/SEND_CONFIRMED_UI:/){$show->(100,"Đã gửi và xác nhận báo cáo");return;}
       if($l=~/Checking delivery|Report submitted/){$show->(95,"Đang gửi báo cáo");return;}
       if($l=~/SIGNING_CERTIFICATE_UNAVAILABLE|Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
-      if($l=~/QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|NO_EDITOR|EDITOR_DISABLED/){$show->($pct,"Báo cáo chờ gửi");return;}
+      if($l=~/OMP_DELIVERY_WAIT reason=quota|QUOTA_OR_RATE_LIMIT/){$show->(95,"Chờ hết giới hạn ChatGPT");return;}
+      if($l=~/OMP_DELIVERY_WAIT reason=draft|SEND_DISABLED|WAIT_ATTACHMENT|DRAFT_EXISTS/){$show->(95,"Đã lưu bản nháp - chờ nút Gửi");return;}
+      if($l=~/OMP_DELIVERY_WAIT reason=uncertain/){$show->(95,"Chờ xác nhận - không gửi trùng");return;}
+      if($l=~/NO_EDITOR|EDITOR_DISABLED/){$show->(95,"Báo cáo chờ gửi");return;}
       # Raw cache, signatures, IPC, build and benchmark output are log-only.
     };
     $draw->();
@@ -478,7 +481,7 @@ cache_status_write(){
   [ -n "$path" ] || return 0
   case "$path" in "$STATE_DIR"/verified-reports/*/delivery.state) ;; *) return 1;; esac
   [ -d "$(dirname "$path")" ] && [ -O "$(dirname "$path")" ] || return 1
-  case "$value" in unsent|uncertain|confirmed) ;; *) return 1;; esac
+  case "$value" in unsent|uncertain|confirmed|quota_wait|draft_wait) ;; *) return 1;; esac
   printf '%s\n' "$value" > "$path.tmp.$$" && mv "$path.tmp.$$" "$path"
 }
 cache_record_completed(){
@@ -578,9 +581,29 @@ reuse_completed_log(){
       *) status=uncertain;;
     esac
   fi
+  # A real limit is not a delivery error. Persist a cooldown across runner
+  # reloads; never rotate chats or paste while the limit is visible.
+  if [ "$status" = quota_wait ]; then
+    local stamp now remaining
+    stamp=$(/usr/bin/stat -f %m "$statusfile" 2>/dev/null) || stamp=0
+    now=$(date +%s)
+    [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
+    remaining=$((300-now+stamp))
+    if [ "$remaining" -gt 0 ]; then
+      echo "OMP_DELIVERY_WAIT reason=quota seconds=$remaining"
+      wait_for_head_or_timeout "$current" "$remaining"
+      return 0
+    fi
+    status=unsent
+  fi
+  if [ "$status" = draft_wait ]; then
+    echo 'OMP_DELIVERY_WAIT reason=draft; bao cao da dan, khong dan lai; kiem tra nut Gui'
+    wait_for_head_or_timeout "$current" 60
+    return 0
+  fi
   if [ "$status" != unsent ]; then
-    echo 'OMP_PROGRESS 95 Da kiem tra; trang thai gui chua ro, khong test lai'
-    wait_for_head_or_timeout "$current" 30
+    echo 'OMP_DELIVERY_WAIT reason=uncertain; giu bao cao, khong gui trung'
+    wait_for_head_or_timeout "$current" 60
     return 0
   fi
   prior=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$report" | head -1)
@@ -2306,18 +2329,40 @@ JS
   verify_js="$DELIVERY_JS('$marker','$baseline')"
   # Require the unique marker in the submitted user turn, not a generic file card.
   verify_js="(()=>{const evidence=($verify_js);return evidence==='USER_MESSAGE_VISIBLE'?evidence:'NOT_YET'})()"
-  for i in $(seq 1 90); do
+  local draft_start=$SECONDS
+  i=0
+  while [ $((SECONDS-draft_start)) -lt 300 ]; do
     check_superseded
-    result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt") || return 1
+    i=$((i+1))
+    # Upload/render can temporarily make JavaScript probes unavailable.
+    # Keep the existing draft; retry read-only on the same tab/document.
+    if ! result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt"); then
+      echo 'OMP_DELIVERY_WAIT reason=draft; receipt probe temporarily unavailable'
+      sleep 3; continue
+    fi
     case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) break;; esac
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;; esac
-    result=$(chrome_js "$ready_js('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
+    if ! ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt"); then
+      echo 'OMP_DELIVERY_WAIT reason=draft; composer probe temporarily unavailable'
+      sleep 3; continue
+    fi
+    case "$ui" in
+      THREAD_FULL) return 17;;
+      QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;;
+      CHAT_ARCHIVED) return 19;;
+    esac
+    if ! result=$(chrome_js "$ready_js('$marker',false)" 2>>"$DIR/chrome-error.txt"); then
+      echo 'OMP_DELIVERY_WAIT reason=draft; send readiness probe temporarily unavailable'
+      sleep 3; continue
+    fi
     printf 'Composer check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
     case "$result" in READY_TO_SEND|USER_MESSAGE_VISIBLE) break;; esac
     if [ "$i" = 1 ] || [ $((i % 10)) = 0 ]; then echo "Waiting for report upload/send button: $result"; fi
     sleep 2
   done
+  # A stale READY from a previous poll must never authorize a submit.
+  if [ "$result" = READY_TO_SEND ] && [ $((SECONDS-draft_start)) -ge 300 ]; then
+    result=WAIT_ATTACHMENT
+  fi
   case "$result" in
     USER_MESSAGE_VISIBLE) DELIVERY_PHASE=submit; echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
@@ -2446,9 +2491,18 @@ finish(){
     fi
     echo "SelfOptimize-Full-3: Da thay tin nhan bao cao trong chat (xac nhan giao dien)."
   else
-    if [ "$DELIVERY_PHASE" = prepaste ]; then cache_status_write "$CACHE_STATUS_FILE" unsent || true; fi
-    pbcopy < "$DIR/report-sanitized.txt"
-    echo 'SelfOptimize-Full-3: Bao cao da luu va copy; gui chua xac nhan.'
+    case "$DELIVERY_PHASE" in
+      prepaste)
+        if grep -q 'QUOTA_OR_RATE_LIMIT' "$DIR/chrome-error.txt" 2>/dev/null; then
+          cache_status_write "$CACHE_STATUS_FILE" quota_wait || true
+          echo 'OMP_DELIVERY_WAIT reason=quota; cooldown 300s'
+        else cache_status_write "$CACHE_STATUS_FILE" unsent || true; fi;;
+      draft)
+        cache_status_write "$CACHE_STATUS_FILE" draft_wait || true
+        echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
+    esac
+    if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
+    echo 'SelfOptimize-Full-3: Bao cao da luu; gui chua xac nhan.'
     echo "Chi tiet gui Chrome: $DIR/chrome-error.txt"
     tail -8 "$DIR/chrome-error.txt" 2>/dev/null || true
     # Preserve uncertain delivery permanently; do not ask for keyboard input.
@@ -2482,7 +2536,7 @@ finish(){
     fi
     echo 'OMP_REPORT_NOT_CONFIRMED: round remains pending'
   fi
-  pbcopy < "$DIR/report-sanitized.txt"
+  if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
   echo "Full report saved: $DIR/report-sanitized.txt"
   if [ "$SEND_OK" = 1 ]; then echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao; dang theo doi HEAD'; else echo 'OMP_PROGRESS 95 Bao cao chua gui xong; giu nguyen vong'; fi
 }
@@ -2543,7 +2597,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.18 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.19 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -2551,9 +2605,23 @@ if [ "${1:-}" = "--resend" ]; then
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
     echo "Report visible in chat: $SOURCE"; exit 0
   fi
-  if [ "$DELIVERY_PHASE" = prepaste ]; then cache_status_write "$CACHE_STATUS_FILE" unsent || true; fi
-  echo "OMP_DELIVERY_FAILED phase=$DELIVERY_PHASE"
-  pbcopy < "$DIR/report-sanitized.txt"; echo "Not confirmed. Full report copied. Diagnostics: $DIR/chrome-error.txt"; cat "$DIR/chrome-error.txt" 2>/dev/null || true; exit 1
+  case "$DELIVERY_PHASE" in
+    prepaste)
+      if grep -q 'QUOTA_OR_RATE_LIMIT' "$DIR/chrome-error.txt" 2>/dev/null; then
+        cache_status_write "$CACHE_STATUS_FILE" quota_wait || true
+        echo 'OMP_DELIVERY_WAIT reason=quota; cooldown 300s'
+      else
+        cache_status_write "$CACHE_STATUS_FILE" unsent || true
+        echo "OMP_DELIVERY_FAILED phase=$DELIVERY_PHASE"
+      fi;;
+    draft)
+      cache_status_write "$CACHE_STATUS_FILE" draft_wait || true
+      echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
+    *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
+  esac
+  # Do not overwrite the user's clipboard while a draft may be present.
+  echo "Not confirmed. Full report retained. Diagnostics: $DIR/chrome-error.txt"
+  cat "$DIR/chrome-error.txt" 2>/dev/null || true; exit 1
 fi
 # Catch early nonzero exits that bypass explicit finish(), including
 # Chrome preflight failure. Do not send on intentional stop/HEAD change.
@@ -3450,8 +3518,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.18 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.18 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.19 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.19 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
