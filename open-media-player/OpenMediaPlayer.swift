@@ -1880,6 +1880,20 @@ private struct OMPCoverReader<Content:View>:View{
     @ViewBuilder var content:(NSImage?)->Content
     var body:some View{content(model.image)}
 }
+// Volume changes need only invalidate the transport controls, not the
+// library, artwork, lyrics or video presentation. Every writer still goes
+// through PlayerState.volume for persistence and immediate decoder gain.
+fileprivate final class OMPVolumeState:ObservableObject{
+    @Published var value:Double=UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8
+}
+private struct OMPVolumeReader<Content:View>:View{
+    @ObservedObject var model:OMPVolumeState
+    let setVolume:(Double)->Void
+    @ViewBuilder var content:(Double,Binding<Double>)->Content
+    var body:some View{
+        content(model.value,Binding(get:{model.value},set:setVolume))
+    }
+}
 // Keep steady playback time independent of the full player view graph.
 final class OMPPlaybackClock:ObservableObject{
     @Published var elapsed:Double=0
@@ -3686,7 +3700,15 @@ final class PlayerState: ObservableObject {
         }
     }
     @Published var duration: Double = 0
-    @Published var volume: Double = UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8 { didSet { UserDefaults.standard.set(volume,forKey:"media.volume");applyVolume() } }
+    fileprivate let volumeState=OMPVolumeState()
+    var volume:Double{
+        get{volumeState.value}
+        set{
+            if volumeState.value != newValue{volumeState.value=newValue}
+            UserDefaults.standard.set(newValue,forKey:"media.volume")
+            applyVolume()
+        }
+    }
     @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }
     // Diagnostic/status text has no SwiftUI or Combine consumers. VLC may
     // alternate playing/buffering while the audio clock advances normally;
@@ -6799,7 +6821,9 @@ private struct OMPPiPControls:View{
             if state.canSeek{
                 Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration))
             }else{Spacer(minLength:2)}
-            Button{state.volume=state.volume==0 ? 0.8:0}label:{Image(systemName:state.volume==0 ? "speaker.slash":"speaker.wave.2")}
+            OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,_ in
+                Button{state.volume=state.volume==0 ? 0.8:0}label:{Image(systemName:value==0 ? "speaker.slash":"speaker.wave.2")}
+            }
             Button(action:restore){Image(systemName:"pip.exit")}.help(I18n.text("Return to player"))
         }.buttonStyle(.borderless).font(.system(size:17,weight:.medium)).foregroundStyle(.white).padding(.horizontal,10)
             .frame(height:38).background(Color.black.opacity(0.72))
@@ -10517,8 +10541,12 @@ struct PlayerView: View {
                 transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 Text(trackName).font(.caption.weight(.medium)).lineLimit(1)
                 Spacer(minLength:8)
-                transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
-                Slider(value:$state.volume,in:0...1).frame(width:90).tint(accent)
+                OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
+                    HStack(spacing:6){
+                        transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
+                        Slider(value:binding,in:0...1).frame(width:90).tint(accent)
+                    }
+                }
                 castButton(fullscreen:true)
                 tvShortcutButton
                 sleepTimerButton(location:1)
@@ -11691,7 +11719,9 @@ struct PlayerView: View {
             castButton(photos:true)
             tvShortcutButton
             sleepTimerButton(location:2)
-            Slider(value:$state.volume,in:0...1).frame(width:85).tint(accent)
+            OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){_,binding in
+                Slider(value:binding,in:0...1).frame(width:85).tint(accent)
+            }
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
         }.foregroundStyle(.white)
         .environment(\.colorScheme,.dark)
@@ -14372,7 +14402,9 @@ struct PlayerView: View {
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }.frame(height:48).offset(y:navigationDrop)
-                HStack(spacing:3){transportIcon(state.volume==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:$state.volume,in:0...1).tint(accent)}.frame(height:32)
+                OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
+                    HStack(spacing:3){transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:binding,in:0...1).tint(accent)}
+                }.frame(height:32)
             }.frame(width:(state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))
         }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background(panel.opacity(musicBackdropActive ? 0.40:0.87),in:RoundedRectangle(cornerRadius:14))
