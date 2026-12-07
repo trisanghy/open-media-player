@@ -1728,6 +1728,15 @@ private final class OMPPhotoWindowSnapshot{
             window.contentView?.needsDisplay=true
         }
     }
+    // AppKit may synchronously lay out NSHostingView when removing the title
+    // bar. Do this before publishing fullscreen UI state, so the old tree is
+    // still stable. Account for this cost in the same benchmark style phase.
+    func prepareBorderlessStyle(){
+        guard let window,window.styleMask != [.resizable] else{return}
+        var phaseStart=ProcessInfo.processInfo.systemUptime
+        window.styleMask=[.resizable]
+        markPhase("style", &phaseStart)
+    }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
@@ -11429,6 +11438,8 @@ struct PlayerView: View {
         if pipActive{pipController.close()}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         showVideoSizing=false;showTransportCC=false;showTransportOptions=false
         expandedPlayer=true;videoFullscreen=true;fullscreenControls=false;fullscreenHover=false;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         fullscreenIdle.mouse=NSEvent.mouseLocation
@@ -11436,7 +11447,8 @@ struct PlayerView: View {
         ownsVideoFullscreen = !window.styleMask.contains(.fullScreen)
         guard ownsVideoFullscreen else{refreshNotchInset();return}
         let request=UUID();videoFullscreenRequest=request
-        let snapshot=OMPPhotoWindowSnapshot(window);videoFullscreenSnapshot=snapshot
+        guard let snapshot else{return}
+        videoFullscreenSnapshot=snapshot
         videoFullscreenFallback=true
         snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
@@ -12766,6 +12778,8 @@ struct PlayerView: View {
         if musicFullscreen{leaveMusicFullscreen();return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         showSleepTimer=false;showCastPicker=false;showTransportOptions=false
         expandedPlayer=true;showingTrackList=false
         seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window;musicControlsVisible=false
@@ -12775,7 +12789,8 @@ struct PlayerView: View {
         musicFullscreenFallback = !window.styleMask.contains(.fullScreen)
         guard musicFullscreenFallback else{refreshNotchInset();return}
         let request=UUID();musicFullscreenRequest=request
-        let snapshot=OMPPhotoWindowSnapshot(window);musicFullscreenSnapshot=snapshot
+        guard let snapshot else{return}
+        musicFullscreenSnapshot=snapshot
         snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
         DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
@@ -12894,13 +12909,16 @@ struct PlayerView: View {
         guard state.current?.kind == .photos,!photoFullscreen else{return}
         let candidate=playerHostWindow ?? preferredWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.sheetParent ?? candidate else{return}
+        let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
+        snapshot?.prepareBorderlessStyle()
         expandedPlayer=true;photoFullscreen=true
         photoControlsVisible=false;photoControlsHover=false
         photoFullscreenWindow=window
         ownsPhotoWindowFullscreen = !window.styleMask.contains(.fullScreen)
         guard ownsPhotoWindowFullscreen else{return}
         let request=UUID();photoFullscreenRequest=request
-        let snapshot=OMPPhotoWindowSnapshot(window);photoWindowSnapshot=snapshot
+        guard let snapshot else{return}
+        photoWindowSnapshot=snapshot
         // Use the same in-place fullscreen mechanism as music and video so
         // changing media cannot race an asynchronous native Space transition.
         snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
