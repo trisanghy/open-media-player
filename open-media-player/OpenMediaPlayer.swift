@@ -2989,7 +2989,13 @@ final class PlayerState: ObservableObject {
         photoMusicObserved=observedPlayback || player.isPlaying;photoMusicEndHandled=endHandled;photoMusicStart=Date()
     }
     private func clearPhotoMusic(){
-        photoMusic=nil;photoMusicQueue=[];photoMusicPlaying=false;photoMusicElapsed=0;photoMusicDuration=0
+        // Ordinary music/video switches have no photo background audio to
+        // clear. Avoid four redundant ObservableObject notifications.
+        if photoMusic != nil{photoMusic=nil}
+        if !photoMusicQueue.isEmpty{photoMusicQueue=[]}
+        if photoMusicPlaying{photoMusicPlaying=false}
+        if photoMusicElapsed != 0{photoMusicElapsed=0}
+        if photoMusicDuration != 0{photoMusicDuration=0}
         photoMusicObserved=false;photoMusicEndHandled=false
     }
     func stopPhotoMusic(){
@@ -4104,6 +4110,14 @@ final class PlayerState: ObservableObject {
         }
     }
     func enqueue(_ added: [MediaEntry]) {
+        // Single-item opens and swipes normally target an existing entry.
+        // Avoid allocating a Set of the entire queue for these requests.
+        if added.count==1,let item=added.first{
+            guard item.kind != .playlists,(item.kind != .streams || sourceAccepted(item)),
+                  !items.contains(where:{$0.id==item.id}) else{return}
+            items.append(item);return
+        }
+        guard !added.isEmpty else{return}
         var seen=Set(items.map(\.id))
         let fresh=added.filter{ $0.kind != .playlists && ($0.kind != .streams || sourceAccepted($0)) && seen.insert($0.id).inserted }
         if !fresh.isEmpty{items.append(contentsOf:fresh)}
@@ -5387,15 +5401,34 @@ final class PlayerState: ObservableObject {
         title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist);album=EnrichmentTools.repairMetadata(album)
         if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
         artist=EnrichmentTools.preferredArtist(artist)
-        if art==nil,let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first{art=NSImage(contentsOf:side)}
-        if let art,!hadExactArtwork,!Task.isCancelled,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
+        // Neighbor preparation must not enumerate folders or read sidecar
+        // bytes on the presentation actor while the current song is playing.
+        // Keep the full image data and the existing artwork/lyric priority.
+        let needsArt=art==nil,needsLyrics=selectedLyrics[id]==nil
+        let url=item.url
+        let revision=artworkRevision(id)
+        let (sideArtwork,localLyrics)=await Task.detached(priority:.utility){()->(Data?,String?) in
+            let artwork:Data?
+            if needsArt,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first{
+                artwork=try? Data(contentsOf:side)
+            }else{artwork=nil}
+            let text:String?
+            if needsLyrics,let local=EnrichmentTools.sidecars(url,extensions:["lrc"]).first{
+                text=try? String(contentsOf:local,encoding:.utf8)
+            }else{text=nil}
+            return (artwork,text)
+        }.value
+        guard !Task.isCancelled,current?.id != id,artworkRevision(id)==revision else{return}
+        if art==nil,let sideArtwork{art=NSImage(data:sideArtwork)}
+        if let art,!hadExactArtwork,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
         art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
         var timed:[TimedLyric]=[],plain=""
+        // A manual lyric selection made during the worker read still wins.
         if let selected=selectedLyrics[id]{
             timed=selected.timed ? EnrichmentTools.lrc(selected.result.synced):[]
             plain=selected.result.displayText
-        }else if let local=EnrichmentTools.sidecars(item.url,extensions:["lrc"]).first,let content=try? String(contentsOf:local,encoding:.utf8){
-            timed=EnrichmentTools.lrc(content)
+        }else if let localLyrics{
+            timed=EnrichmentTools.lrc(localLyrics)
         }else if let cached=automaticLyrics[id]{
             timed=cached.timed ? EnrichmentTools.lrc(cached.result.synced):[]
             plain=cached.result.displayText
