@@ -16414,6 +16414,12 @@ struct PlayerView: View {
         let localVisible=localVisualsVisible
         let video=isVideo
         let libraryVisible=browsing
+        let selectedSection=section
+        let showSidebar=sidebar && !fullscreen && localVisible
+        let showDisplay=state.current != nil && (video || (localVisible && !libraryVisible))
+        let showLibrary=libraryVisible && localVisible
+        let musicMode=musicFullscreen
+        let motionReduced=reduceMotion
         let notch=notchActive
         let topInset=notch ? notchTop:0
         let showTransport=localVisible && !fullscreen
@@ -16439,32 +16445,35 @@ struct PlayerView: View {
                     else{Color.clear.accessibilityHidden(true)}
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 HStack(spacing:0){
-                    if sidebar && !fullscreen {
-                        if localVisible{librarySidebar;Divider()}
-                        else{Color.clear.frame(width:0)}
+                    if showSidebar{
+                        librarySidebar.layoutPriority(1)
+                        Divider()
                     }
-                    GeometryReader{geometry in
-                        let available=geometry.size.height
-                        ZStack{
-                            if state.current != nil && (video || (localVisible && !libraryVisible)){
-                                // VLC remains mounted below the fading library.
-                                // Never animate its native drawable or window geometry.
-                                displayPanel
-                                    .transition(video ? .identity:.opacity)
-                                    .transaction{tx in if video{tx.animation=nil;tx.disablesAnimations=true}}
-                                    .allowsHitTesting(!libraryVisible).accessibilityHidden(libraryVisible)
-                                    .zIndex(0)
-                            }
-                            if libraryVisible && localVisible{
-                                ZStack{dark;if section=="playlists"{collectionManager}else if isIPTVManager{listManager}else{homePanel}}
-                                    .transition(.opacity)
-                                    .zIndex(1)
-                            }
-                        }.frame(width:geometry.size.width,height:available).clipped()
-                            .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:browsing)
-                    }
+                    // The parent already supplies the exact content height.
+                    // A flexible center accepts the remaining HStack width,
+                    // eliminating a second GeometryReader and its layout pass.
+                    // Keep one structural identity for the native video host
+                    // across windowed/fullscreen and library transitions.
+                    ZStack{
+                        if showDisplay{
+                            // VLC remains mounted below the fading library.
+                            // Never animate its native drawable or window geometry.
+                            displayPanel
+                                .transition(video ? .identity:.opacity)
+                                .transaction{tx in if video{tx.animation=nil;tx.disablesAnimations=true}}
+                                .allowsHitTesting(!libraryVisible).accessibilityHidden(libraryVisible)
+                                .zIndex(0)
+                        }
+                        if showLibrary{
+                            ZStack{dark;if selectedSection=="playlists"{collectionManager}else if selectedSection=="streams"{listManager}else{homePanel}}
+                                .transition(.opacity)
+                                .zIndex(1)
+                        }
+                    }.frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
+                        .clipped()
+                        .animation(motionReduced ? nil:.easeInOut(duration:0.22),value:libraryVisible)
                 }.frame(width:width,height:contentHeight).clipped()
-                if !musicFullscreen{
+                if !musicMode{
                     Group{
                         if showTransport{adaptivePlaybackControls(width:width,scale:controlScale)}
                         else{Color.clear.accessibilityHidden(true)}
@@ -16479,10 +16488,10 @@ struct PlayerView: View {
         })
         let decorated = AnyView(canvas
         .background{
-            if notchActive{OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false)}
+            if notch{OMPNotchViewportProbe(report:readNotchViewport).allowsHitTesting(false)}
         }
-        .onChange(of:notchActive){_ in refreshNotchInset()}
-        .ignoresSafeArea(.container,edges:contentFullscreen ? .all:[])
+        .onChange(of:notch){_ in refreshNotchInset()}
+        .ignoresSafeArea(.container,edges:fullscreen ? .all:[])
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
         .background{
