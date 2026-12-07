@@ -2034,9 +2034,22 @@ final class PlayerState: ObservableObject {
         }
         do {try process.run()} catch {sleepResult = "Power request failed; playback stopped"}
     }
+    // Keep history/habit snapshots in FIFO order, even when a deletion or
+    // reset follows a rapid sequence of media opens. Only explicit mutations
+    // and graceful termination wait for persistence; ordinary opens do not.
+    private let activityPersistence=DispatchQueue(label:"org.openprojects.mediaplayer.activity",qos:.utility)
+    private func persistHistory(asynchronously:Bool=false){
+        let snapshot=savedHistory
+        let write={
+            if let data=try? JSONEncoder().encode(snapshot){UserDefaults.standard.set(data,forKey:"media.history")}
+        }
+        if asynchronously{activityPersistence.async(execute:write)}
+        else{activityPersistence.sync(execute:write)}
+    }
     func prepareForTermination() {
         cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()
         automaticLyricPersistence.sync{}
+        activityPersistence.sync{}
     }
 
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
@@ -2341,7 +2354,7 @@ final class PlayerState: ObservableObject {
         playedForward.removeAll{removed.contains($0.id)}
         history.removeAll{removed.contains($0.id)}
         savedHistory.removeAll{removed.contains($0.id)}
-        if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+        persistHistory()
     }
     func removeStreamSource(_ source:OMPStreamSource){
         guard !importingStream else{return}
@@ -2382,10 +2395,17 @@ final class PlayerState: ObservableObject {
         let slot=Calendar.current.component(.hour,from:Date())/6
         row.hours[slot,default:0]+=1;row.last=now;habits[item.id]=row
         if habits.count>2000{habits=Dictionary(uniqueKeysWithValues:habits.sorted{$0.value.last>$1.value.last}.prefix(2000).map{($0.key,$0.value)})}
-        if let data=try? JSONEncoder().encode(habits){UserDefaults.standard.set(data,forKey:"media.localHabits.v1")}
+        let snapshot=habits
+        activityPersistence.async{
+            if let data=try? JSONEncoder().encode(snapshot){UserDefaults.standard.set(data,forKey:"media.localHabits.v1")}
+        }
         libraryRevision &+= 1
     }
-    func resetLocalHabits(){habits.removeAll();UserDefaults.standard.removeObject(forKey:"media.localHabits.v1");libraryRevision &+= 1}
+    func resetLocalHabits(){
+        habits.removeAll()
+        activityPersistence.sync{UserDefaults.standard.removeObject(forKey:"media.localHabits.v1")}
+        libraryRevision &+= 1
+    }
     func recommendationScores(_ candidates:[MediaEntry])->[String:Double]{
         let now=Date().timeIntervalSince1970,slot=Calendar.current.component(.hour,from:Date())/6
         var known=[String:MediaEntry]()
@@ -4069,7 +4089,7 @@ final class PlayerState: ObservableObject {
         let defaults=UserDefaults.standard
         defaults.set(Array(favorites),forKey:"media.favorites")
         defaults.set(resumePositions,forKey:"media.resumePositions")
-        if let data=try? JSONEncoder().encode(savedHistory){defaults.set(data,forKey:"media.history")}
+        persistHistory()
         if let data=OMPPlaybackSessionStore.read().entry,
            let entry=try? JSONDecoder().decode(MediaEntry.self,from:data),ids.contains(entry.id){
             OMPPlaybackSessionStore.clear()
@@ -4271,7 +4291,7 @@ final class PlayerState: ObservableObject {
             removeFromPlaybackList(item);library.removeAll{$0.id==item.id};history.removeAll{$0.id==item.id};savedHistory.removeAll{$0.id==item.id}
             favorites.remove(item.id);metadataOverrides.removeValue(forKey:item.id);resumePositions.removeValue(forKey:item.id)
             UserDefaults.standard.set(Array(favorites),forKey:"media.favorites");UserDefaults.standard.set(metadataOverrides,forKey:"media.metadataOverrides");UserDefaults.standard.set(resumePositions,forKey:"media.resumePositions")
-            if let data=try? JSONEncoder().encode(savedHistory){UserDefaults.standard.set(data,forKey:"media.history")}
+            persistHistory()
             rescan()
         }catch{status=error.localizedDescription}
     }
@@ -4727,7 +4747,7 @@ final class PlayerState: ObservableObject {
         let saved=Array(([item]+savedHistory.filter{$0.id != item.id}).prefix(200))
         if savedHistory != saved{
             savedHistory=saved
-            if let data=try? JSONEncoder().encode(saved){UserDefaults.standard.set(data,forKey:"media.history")}
+            persistHistory(asynchronously:true)
         }
     }
     private func makeMedia(_ item: MediaEntry) -> VLCMedia {
