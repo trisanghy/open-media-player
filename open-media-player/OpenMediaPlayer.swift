@@ -11454,12 +11454,16 @@ struct PlayerView: View {
         }
     }
     private func leaveVideoFullscreen(){
-        showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;fullscreenHover=false;videoFullscreenRequest=UUID()
+        // Restore native chrome while the compact fullscreen tree is still active.
+        // AppKit style changes can synchronously lay out the hosting view; do not
+        // mount the full library/header/transport graph before that operation.
+        videoFullscreenRequest=UUID()
         NSCursor.setHiddenUntilMouseMoves(false)
         if ownsVideoFullscreen,let window=videoFullscreenWindow{
             if videoFullscreenFallback{videoFullscreenSnapshot?.restore(animated:!reduceMotion)}
             else if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         }
+        showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;fullscreenHover=false
         ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
         notchTop=0
         applyAlwaysOnTop()
@@ -12792,9 +12796,12 @@ struct PlayerView: View {
     }
     private func leaveMusicFullscreen(){
         let window=musicFullscreenWindow,snapshot=musicFullscreenSnapshot,fallback=musicFullscreenFallback
-        resetMusicFullscreenState()
+        // Invalidate delayed enter work before restoring the native window.
+        // Keep the fullscreen layout until the synchronous style mutation ends.
+        musicFullscreenRequest=UUID()
         if fallback{snapshot?.restore(animated:!reduceMotion)}
         else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
+        resetMusicFullscreenState()
         applyAlwaysOnTop()
     }
     @AppStorage("media.transport.windowButtonScale.v1") private var windowTransportButtonScale=1.0
@@ -12905,13 +12912,16 @@ struct PlayerView: View {
         }
     }
     private func leavePhotoFullscreen(){
-        photoFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenRequest=UUID()
-        photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false)
+        // Keep the fullscreen subtree mounted through the AppKit style restore.
+        photoFullscreenRequest=UUID()
+        NSCursor.setHiddenUntilMouseMoves(false)
         if ownsPhotoWindowFullscreen,let window=photoFullscreenWindow{
             if window.styleMask.contains(.fullScreen){
                 window.toggleFullScreen(nil)
             }else{photoWindowSnapshot?.restore(animated:!reduceMotion)}
         }
+        photoFullscreen=false;ownsSlideshowFullscreen=false
+        photoControlsVisible=false;photoControlsHover=false
         ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
         applyAlwaysOnTop()
     }
@@ -16520,7 +16530,7 @@ struct PlayerView: View {
                 gaps.append((now-last)*1000);last=now
             }
             samples.append(contentsOf:gaps)
-            let matched=step=="settings_open" ? showMetadata : (step=="settings_close" ? !showMetadata : section==step)
+            let matched=step=="settings_open" ? (showMetadata && window.attachedSheet != nil) : (step=="settings_close" ? (!showMetadata && window.attachedSheet == nil) : section==step)
             var row:[String:Any]=["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched]
             // Keep the original scoring window, but distinguish a requested
