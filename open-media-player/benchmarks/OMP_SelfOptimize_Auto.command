@@ -1239,6 +1239,31 @@ end run
 APPLE
 }
 # New conversation only after explicit thread-full or pre-paste archived UI.
+# Select high reasoning only on a newly rotated, positively pinned project composer.
+ensure_high_reasoning(){
+  local state i
+  for i in $(seq 1 12); do
+    check_superseded
+    state=$(chrome_js '(()=>{
+const norm=s=>(s||'\'''\'').normalize('\''NFD'\'').replace(/[\u0300-\u036f]/g,'\'''\'').replace(/đ/g,'\''d'\'').toLowerCase().trim().replace(/\s+/g,'\'' '\'');
+const vis=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='\''hidden'\'';
+const label=e=>norm([e.getAttribute('\''aria-label'\''),e.getAttribute('\''title'\'')].filter(Boolean).join('\'' '\'')||e.innerText);
+const exactHigh=x=>/^(high|cao)$/.test(x);
+const choices=[...document.querySelectorAll('\''[role=menuitemradio],[role=option],[role=radio],[role=menuitem]'\'')].filter(e=>vis(e)&&exactHigh(label(e)));
+if(choices.length===1){const e=choices[0];if(e.matches('\''[aria-checked=true],[aria-selected=true],[data-state=checked]'\''))return '\''HIGH_VERIFIED'\'';e.click();return '\''HIGH_CLICKED'\'';}
+const buttons=[...document.querySelectorAll('\''button,[role=button]'\'')].filter(vis);
+const effort=buttons.filter(e=>/^(thinking effort|reasoning effort|muc suy luan|muc do suy luan)([: ]|$)/.test(label(e)));
+if(effort.length===1){if(/(?:^|[: ])(cao|high)$/.test(label(effort[0])))return '\''HIGH_VERIFIED'\'';effort[0].click();return '\''EFFORT_OPENED'\'';}
+const pick=buttons.filter(e=>/model-switcher|model-picker/.test(e.getAttribute('\''data-testid'\'')||'\'''\'')||/^(choose model|select model|chon mo hinh)$/.test(label(e)));
+if(pick.length===1&&pick[0].getAttribute('\''aria-expanded'\'')!=='\''true'\''){pick[0].click();return '\''MODEL_OPENED'\'';}
+return '\''HIGH_UNVERIFIED'\'';
+})()' 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$state" != HIGH_VERIFIED ] || { echo 'OMP_REASONING_HIGH_VERIFIED' >> "$DIR/chrome-error.txt"; return 0; }
+    sleep 1
+  done
+  echo 'OMP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao in new chat.' >> "$DIR/chrome-error.txt"
+  return 1
+}
 new_chat(){
   local before="$CHROME_URL" result destination
   # Both thread-full and archived recovery stay inside the verified OMP
@@ -1344,6 +1369,7 @@ return_and_send(){
     check_superseded
   done
   [ "$focused" = 1 ] || return 1
+  if [ "$ROTATED_CHAT" = 1 ]; then ensure_high_reasoning || return 1; fi
   send_report_once; rc=$?
   if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
     local rotate_state
@@ -1358,6 +1384,7 @@ return_and_send(){
     fi
     echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
     new_chat || return 1
+    ensure_high_reasoning || return 1
     CHROME_DOC_TOKEN=""
     # Clear a submit reservation ONLY for explicit thread-length rejection.
     if [ "$rc" = 17 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
