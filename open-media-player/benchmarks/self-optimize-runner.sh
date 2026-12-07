@@ -397,7 +397,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test nằm tại open-media-player/benchmarks/self-optimize-runner.sh; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải runner mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 mặc định đo lại baseline và 82 bài; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 82 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). CPU cũ không phải bằng chứng hồi quy. OMP_CPU_REGRESSION=1 cho phép chạy thêm các phép đo media. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ chọn cuộc trò chuyện ChatGPT hiện hành lúc gửi, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 82 bài UI mỗi SHA (OMP_UI_RETEST_ALL=1); OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Audit V2.1: mặc định OMP_CPU_REGRESSION=1 đo mới 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. OMP_CPU_REGRESSION=0 bỏ system audit và không xác nhận toàn diện. OMP_FULL_DIAGNOSTICS=1 mặc định thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -861,6 +861,7 @@ finish(){
         if [ "$(json result)" = ok ] && [ "$(json hidden)" = true ]; then
           log 'FINISH_HIDDEN_ACK: IPC closed, OMP hidden'
           if [ "$(json playing)" = false ]; then
+            FINISH_VERIFIED=1
             log 'FINISH_SILENT_ACK: no active playback'
           else log 'FINISH_SILENT_NOT_VERIFIED'; fi
         else log 'FINISH_HIDDEN_NOT_VERIFIED'; touch "$DIR/finished"; fi
@@ -960,11 +961,19 @@ log "V17 ledger: prior passing results are carried across commits; not proof of 
 ledger_report | tee -a "$REPORT"
 UI_PASS=0
 FULL_PASS=0
+SYSTEM_PASS=0
+FINISH_VERIFIED=0
+OMP_CPU_REGRESSION="${OMP_CPU_REGRESSION:-1}"
+OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-1}"
+export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS
+SYSTEM_RESULTS="$DIR/system-audit-v21.tsv"
+printf 'phase\tstatus\tgoal_cpu_pct\tcpu_avg\tcpu_p95\tcpu_peak\tn\trss_start_kib\trss_end_kib\tclock_delta_s\treason\n' > "$SYSTEM_RESULTS"
+log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$OMP_FULL_DIAGNOSTICS old_cpu_goals=unchanged idle_new_goals_visible1.5_hidden0.6_minimized0.6_soak0.6 soak_seconds=60"
 # Build and benchmark never depend on Chrome, chat route, or composer state.
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
-log "SelfOptimize-Full-3 MODE: 10 CPU samples, 3-second settling, 3-second stack only for failed CPU goals; full diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+log "Audit V2.1 MODE: fresh UI + system/media, 10 CPU samples per ordinary phase, 60 samples hidden soak; full diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
 echo 'OMP_PROGRESS 10 Dang cai dat'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
@@ -1358,7 +1367,7 @@ echo 'OMP_PROGRESS 50 Dang test UI baseline'
 # Audit policy v2: fresh measurement is the default, legacy milestones remain historical.
 OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-1}"
 export OMP_UI_RETEST_ALL
-log "UI_AUDIT_POLICY=v2 fresh_default=1 effective_retest_all=$OMP_UI_RETEST_ALL thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct"
+log "UI_AUDIT_POLICY=v2.1 fresh_default=1 effective_retest_all=$OMP_UI_RETEST_ALL thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct"
 UI_BASELINE_CACHE="$STATE_DIR/ui-baseline-pass-v1.sha"
 mkdir -p "$STATE_DIR"
 if [ "${OMP_UI_RETEST_ALL:-0}" != 1 ] && [ -s "$UI_BASELINE_CACHE" ] && [[ "$(cat "$UI_BASELINE_CACHE")" =~ ^[0-9a-f]{40}$ ]]; then
@@ -1388,7 +1397,7 @@ memory_guard_snapshot AFTER_UI_BASELINE
 memory_guard_snapshot BEFORE_FULL_UI
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
-echo 'OMP_PROGRESS 60 Dang test cac bai UI chua PASS'
+echo 'OMP_PROGRESS 60 Dang do Full UI hien tai'
 printf '%s\n' "$INSTALLED_SHA" > "$DIR/ui-source-sha"
 if [ "${OMP_UI_RETEST_ALL:-0}" = 1 ]; then touch "$DIR/ui-retest-all"; fi
 if [ "$IPC_FAILED" = 0 ]; then
@@ -1489,11 +1498,11 @@ ui_profile_replay(){
   fi
 }
 
-log '===== UI SCORE AUDIT V2 ====='
+log '===== UI SCORE AUDIT V2.1 ====='
 ui_audit_rows "$DIR/ui-benchmark.json" baseline || log 'UI_AUDIT baseline diagnostics unavailable'
 if ! ui_audit_rows "$DIR/ui-full-benchmark.json" full; then FULL_PASS=0; fi
 log "UI_CURRENT_RESULT baseline=$UI_PASS full=$FULL_PASS (fresh current build only)"
-printf 'UI_CURRENT_RESULT baseline=%s full=%s policy=v2 (fresh only)\n' "$UI_PASS" "$FULL_PASS" >> "$SUMMARY"
+printf 'UI_CURRENT_RESULT baseline=%s full=%s policy=v2.1 (fresh only)\n' "$UI_PASS" "$FULL_PASS" >> "$SUMMARY"
 # App RSS/VSZ in KiB; system swap is not app memory.
 if [ -n "$PID" ]; then
   { echo 'UI_APP_PROCESS_AFTER rss_kib vsz_kib cpu_pct'; /bin/ps -p "$PID" -o rss=,vsz=,%cpu=; } >> "$REPORT" 2>&1
@@ -1505,46 +1514,194 @@ log '===== ENVIRONMENT AFTER FULL UI ====='
 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
 ui_profile_replay
-# Historical milestones remain available, but the fresh score gates success.
-# Optional media regression is separate.
-if [ "${OMP_CPU_REGRESSION:-0}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
-for mode in music video iptv; do
-  needed=0
-  while IFS=$'\t' read -r phase goal; do
-    if [ "${phase%%_*}" = "$mode" ]; then
-      if ! phase_passed "$phase"; then needed=1; fi
+# Audit V2.1: same-iteration results only. Keep legacy ledger intact for historical comparisons.
+audit_view_ok(){
+  case "$1" in
+    visible) [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ] && [ "$(json visible)" = true ];;
+    hidden) [ "$(json hidden)" = true ];;
+    minimized) [ "$(json hidden)" = false ] && [ "$(json minimized)" = true ];;
+    *) return 1;;
+  esac
+}
+audit_state_ok(){
+  local mode="$1" play="$2" view="$3"
+  [ "$(json result)" = ok ] && audit_view_ok "$view" || return 1
+  [ "$(json playing)" = "$play" ] || return 1
+  [ "$(json pip)" = false ] && [ "$(json cast)" = false ] && [ "$(json tv)" = false ] || return 1
+  [ "$mode" != idle ] || return 0
+  expected "$mode" "$play" "$view" || return 1
+  if [ "$mode" != music ]; then
+    [ "$(json cpuFrameOutput)" = false ] || return 1
+    if [ "$view" = visible ] && [ "$play" = true ]; then
+      [ "$(json nativeVideoOutput)" = true ] || return 1
+    elif [ "$view" != visible ]; then
+      [ "$(json audioOnlyBackground)" = true ] && [ "$(json videoTrack)" = -1 ] || return 1
     fi
-  done < "$GOALS"
-  if [ "$needed" = 0 ]; then log "$mode: all phases PASS_CACHED; skip source selection"; continue; fi
-  if ! select_media "$mode"; then
-    log "SKIP $mode: $SELECT_REASON"; echo "$mode SKIP $SELECT_REASON" >> "$SUMMARY"
-    if [ "$IPC_FAILED" = 1 ]; then break; fi
-    continue
   fi
-  if ! phase_passed "${mode}_visible_playing"; then request show && measure "$mode" visible_playing true visible; fi
-  if ! phase_passed "${mode}_hidden_playing"; then request hide && measure "$mode" hidden_playing true hidden; fi
-  if ! phase_passed "${mode}_minimized_playing"; then request show && request minimize && measure "$mode" minimized_playing true minimized; fi
-  need_pause=0
-  if [ "$mode" = music ] && ! phase_passed music_visible_paused; then need_pause=1; fi
-  if ! phase_passed "${mode}_hidden_paused" || ! phase_passed "${mode}_resumed"; then need_pause=1; fi
-  if [ "$need_pause" = 1 ]; then
+}
+audit_ready(){
+  local mode="$1" play="$2" view="$3" j
+  for j in $(seq 1 12); do
+    check_superseded
+    request status || return 1
+    audit_state_ok "$mode" "$play" "$view" && return 0
+    sleep .5
+  done
+  return 1
+}
+audit_goal(){
+  case "$1" in
+    idle_visible) echo 1.5;;
+    idle_hidden|idle_minimized|idle_hidden_soak) echo 0.6;;
+    *) awk -F '\t' -v name="$1" '$1==name{print $2;exit}' "$GOALS";;
+  esac
+}
+audit_row(){
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$SYSTEM_RESULTS"
+  printf 'SYSTEM_PHASE %s %s cpu_goal=%s avg=%s p95=%s peak=%s n=%s rss_start_kib=%s rss_end_kib=%s clock_delta_s=%s reason=%s\n' "$@" | tee -a "$SUMMARY" "$REPORT"
+}
+audit_missing(){
+  audit_row "$1" "$2" "$(audit_goal "$1")" - - - 0 - - - "$3"
+}
+audit_phase(){
+  local name="$1" mode="$2" play="$3" view="$4" chunks="$5"
+  local P="$DIR/system-$name" goal start_rss end_rss first_clock last_clock delta=- before_recovery after_recovery
+  local j chunk valid=1 reason=none status avg p95 peak n
+  goal=$(audit_goal "$name")
+  mkdir -p "$P"
+  if [ "$IPC_FAILED" != 0 ]; then audit_missing "$name" SKIP IPC_UNAVAILABLE; return 1; fi
+  sleep 3
+  if ! audit_ready "$mode" "$play" "$view"; then audit_missing "$name" INVALID STATE_NOT_READY; return 1; fi
+  cp "$DIR/response.json" "$P/before.json"
+  first_clock=$(json elapsed); before_recovery=$(json recoveryCount)
+  start_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
+  log "===== SYSTEM PHASE $name (scored, no profiler) ====="
+  cat "$P/before.json" >> "$REPORT"; echo >> "$REPORT"
+  { /usr/bin/memory_pressure -Q; /usr/sbin/sysctl vm.swapusage; /usr/bin/pmset -g therm; } >> "$REPORT" 2>&1
+  : > "$P/cpu.txt"
+  for j in $(seq 1 "$chunks"); do
+    check_superseded
+    chunk="$P/top-$j.txt"
+    if ! bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,idlew,power,time,command > "$chunk" 2>&1; then
+      bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$chunk" 2>&1 || { valid=0; reason=TOP_FAILED; break; }
+    fi
+    awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/)print v}' "$chunk" > "$P/cpu-$j.txt"
+    cat "$P/cpu-$j.txt" >> "$P/cpu.txt"
+    grep -E "^[[:space:]]*$PID[[:space:]]|^PID|CPU usage:|PhysMem:" "$chunk" >> "$REPORT"
+    if [ "$(wc -l < "$P/cpu-$j.txt" | tr -d '[:space:]')" != 10 ]; then valid=0; reason=SAMPLE_COUNT; break; fi
+    check_superseded
+    if ! request status || ! audit_state_ok "$mode" "$play" "$view"; then valid=0; reason=STATE_CHANGED; break; fi
+    cp "$DIR/response.json" "$P/status-$j.json"
+  done
+  end_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
+  if [ "$valid" = 1 ]; then
+    cp "$DIR/response.json" "$P/after.json"
+    last_clock=$(json elapsed); after_recovery=$(json recoveryCount)
+    delta=$(awk -v a="$first_clock" -v b="$last_clock" 'BEGIN{if(a~/^[0-9.]+$/&&b~/^[0-9.]+$/)printf "%.3f",b-a;else print "-"}')
+    if [ "$mode" != idle ]; then
+      # Elapsed is the app-reported clock; a wrap/end or unavailable live clock is not verified progress.
+      if [ "$play" = true ]; then
+        if ! awk -v d="$delta" 'BEGIN{exit !(d~/^[0-9.]+$/ && d>=2)}'; then valid=0; reason=PLAYBACK_CLOCK_UNVERIFIED; fi
+      else
+        if ! awk -v d="$delta" 'BEGIN{exit !(d~/^-?[0-9.]+$/ && d>=-1.5 && d<=1.5)}'; then valid=0; reason=PAUSED_CLOCK_CHANGED; fi
+      fi
+      if [ "$before_recovery" != "$after_recovery" ]; then valid=0; reason=RECOVERY_CHANGED; fi
+    fi
+    cat "$P/after.json" >> "$REPORT"; echo >> "$REPORT"
+  fi
+  sort -n "$P/cpu.txt" > "$P/cpu-sorted.txt"
+  read -r avg p95 peak n < <(awk '{a[NR]=$1;s+=$1}END{if(NR){p=int(NR*.95+.999);printf "%.3f %.3f %.3f %d\n",s/NR,a[p],a[NR],NR}else print "- - - 0"}' "$P/cpu-sorted.txt")
+  status=INVALID
+  if [ "$valid" = 1 ] && [ "$n" -eq "$((chunks*10))" ] && [ -n "$goal" ] && [ -n "$start_rss" ] && [ -n "$end_rss" ]; then
+    if awk -v a="$avg" -v g="$goal" 'BEGIN{exit !(a~/^[0-9.]+$/ && a<=g)}'; then status=PASS; else status=PENDING; reason=CPU_GOAL; fi
+  elif [ "$reason" = none ]; then reason=INCOMPLETE_METRICS; fi
+  audit_row "$name" "$status" "${goal:--}" "$avg" "$p95" "$peak" "$n" "${start_rss:--}" "${end_rss:--}" "$delta" "$reason"
+  # Diagnostic probes after scoring. Do not use these samples to alter the result.
+  check_superseded
+  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
+    if [ "$status" != PASS ]; then
+      bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
+      if [ -s "$P/sample.txt" ]; then
+        grep -E '^Physical footprint|^Physical footprint \(peak\)' "$P/sample.txt" >> "$REPORT"
+        awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{l=$0;sub(/^[[:space:]+!|:]*/,"",l);n=l+0;sub(/^[0-9]+[[:space:]]+/,"",l);sub(/ \+ [0-9].*/,"",l);if(n>m[l])m[l]=n}END{for(k in m)print m[k],k}' "$P/sample.txt" | sort -nr | grep -Ei 'OpenMediaPlayer|SwiftUI|AttributeGraph|VideoToolbox|libVLC|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' | head -35 >> "$REPORT"
+      else log "SYSTEM_PROFILE unavailable phase=$name"; fi
+    fi
+    bounded 12 /usr/bin/vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1 || true
+    grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -12 >> "$REPORT"
+    if [ "$POWER" = 1 ]; then
+      if bounded 10 sudo -n /usr/bin/powermetrics --samplers tasks,cpu_power,gpu_power -i 1000 -n 2 > "$P/power.txt" 2>&1; then
+        grep -Ei 'OpenMediaPlayer|WindowServer|coreaudiod|VTDecoder|CPU Power|GPU Power|Combined Power|GPU.*residency|wakeups' "$P/power.txt" | head -35 >> "$REPORT"
+      else log "SYSTEM_POWER unavailable phase=$name"; fi
+    fi
+  fi
+  { /usr/bin/memory_pressure -Q; /usr/sbin/sysctl vm.swapusage; /usr/bin/pmset -g therm; } >> "$REPORT" 2>&1
+  check_superseded
+  return 0
+}
+audit_transition(){
+  local cycle="$1" start stop status=INVALID reason=TRANSITION_NOT_VERIFIED latency=-
+  if [ "$IPC_FAILED" = 0 ] && request stop && request hide && audit_ready idle false hidden; then
+    sleep 2
+    if request status && audit_state_ok idle false hidden; then
+      start=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f",time')
+      if request show && audit_ready idle false visible; then
+        stop=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f",time')
+        latency=$(awk -v a="$start" -v b="$stop" 'BEGIN{if(a>0&&b>=a)printf "%.3f",(b-a)*1000;else print "-"}')
+        if [ "$latency" != "-" ]; then status=PASS; reason=none; fi
+      fi
+    fi
+  fi
+  printf 'SYSTEM_RECOVERY cycle=%s status=%s show_to_verified_ms=%s reason=%s\n' "$cycle" "$status" "$latency" "$reason" | tee -a "$REPORT" "$SUMMARY"
+  printf '%s\t%s\t%s\n' "$cycle" "$status" "$latency" >> "$DIR/system-recovery-v21.tsv"
+}
+echo 'OMP_PROGRESS 86 Dang kiem tra he thong va media'
+if [ "${OMP_CPU_REGRESSION:-1}" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
+  log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
+  for mode in music video iptv; do
+    if ! select_media "$mode"; then
+      log "SYSTEM_SOURCE $mode $SELECT_REASON"
+      while IFS=$'\t' read -r phase goal; do
+        [ "${phase%%_*}" != "$mode" ] || audit_missing "$phase" SKIP "$SELECT_REASON"
+      done < "$GOALS"
+      continue
+    fi
+    if request show; then audit_phase "${mode}_visible_playing" "$mode" true visible 1; else audit_missing "${mode}_visible_playing" INVALID SHOW_FAILED; fi
+    if request hide; then audit_phase "${mode}_hidden_playing" "$mode" true hidden 1; else audit_missing "${mode}_hidden_playing" INVALID HIDE_FAILED; fi
+    if request show && request minimize; then audit_phase "${mode}_minimized_playing" "$mode" true minimized 1; else audit_missing "${mode}_minimized_playing" INVALID MINIMIZE_FAILED; fi
     if request show && request pause; then
-      if [ "$mode" = music ] && ! phase_passed music_visible_paused; then measure "$mode" visible_paused false visible; fi
-      if ! phase_passed "${mode}_hidden_paused"; then request hide && measure "$mode" hidden_paused false hidden; fi
-      if ! phase_passed "${mode}_resumed"; then request show && request play && measure "$mode" resumed true visible; fi
+      [ "$mode" != music ] || audit_phase music_visible_paused music false visible 1
+      if request hide; then audit_phase "${mode}_hidden_paused" "$mode" false hidden 1; else audit_missing "${mode}_hidden_paused" INVALID HIDE_FAILED; fi
+      if request show && request play; then audit_phase "${mode}_resumed" "$mode" true visible 1; else audit_missing "${mode}_resumed" INVALID RESUME_FAILED; fi
+    else
+      [ "$mode" != music ] || audit_missing music_visible_paused INVALID PAUSE_FAILED
+      audit_missing "${mode}_hidden_paused" INVALID PAUSE_FAILED
+      audit_missing "${mode}_resumed" INVALID PAUSE_FAILED
     fi
-  fi
-  request stop || true
-  if [ "$IPC_FAILED" = 1 ]; then break; fi
- done
+    request stop || true
+  done
+  if request stop && request show; then audit_phase idle_visible idle false visible 1; else audit_missing idle_visible INVALID STOP_OR_SHOW_FAILED; fi
+  if request hide; then audit_phase idle_hidden idle false hidden 1; else audit_missing idle_hidden INVALID HIDE_FAILED; fi
+  if request show && request minimize; then audit_phase idle_minimized idle false minimized 1; else audit_missing idle_minimized INVALID MINIMIZE_FAILED; fi
+  if request hide; then audit_phase idle_hidden_soak idle false hidden 6; else audit_missing idle_hidden_soak INVALID HIDE_FAILED; fi
+  : > "$DIR/system-recovery-v21.tsv"
+  for cycle in 1 2 3; do audit_transition "$cycle"; done
+  # Confirm exactly 16 named legacy media phases + 4 idle phases, no duplicate/skip/cache.
+  if awk -F '\t' 'NR==FNR{g[$1]=1;next} FNR==1{next} {n++;if(!($1 in g)||seen[$1]++||$2!="PASS")bad=1} END{for(k in g)if(!seen[k])bad=1;exit !(n==20&&!bad)}' <(cat "$GOALS"; printf 'idle_visible\t1.5\nidle_hidden\t0.6\nidle_minimized\t0.6\nidle_hidden_soak\t0.6\n') "$SYSTEM_RESULTS" &&
+     awk -F '\t' '{if($2!="PASS"||seen[$1]++)bad=1}END{exit !(NR==3&&!bad)}' "$DIR/system-recovery-v21.tsv"; then SYSTEM_PASS=1; fi
+else
+  log 'SYSTEM_AUDIT SKIP: disabled or IPC unavailable; comprehensive PASS not possible'
 fi
+log '===== SYSTEM AUDIT V2.1 SUMMARY ====='
+cat "$SYSTEM_RESULTS" >> "$REPORT"
+awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
+printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
 if [ "$IPC_FAILED" = 1 ]; then log 'IPC failure; report will be retained and sent if possible'; fi
 # Stop playback in finish(), including recoverable error/interrupt paths.
 
 finish
 if [ "${1:-}" = "--iteration" ]; then
   if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$SEND_OK" = 1 ]; then
-    if [ "${OMP_CPU_REGRESSION:-0}" != 1 ] || all_passed; then exit 42; fi
+    if [ "$SYSTEM_PASS" = 1 ] && [ "$FINISH_VERIFIED" = 1 ]; then exit 42; fi
   fi
   case "$SEND_OK" in 1) exit 0;; 2) exit 43;; *) exit 1;; esac
 fi
