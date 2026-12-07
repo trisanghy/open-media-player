@@ -6625,8 +6625,14 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             return fullscreenRegion?(view.bounds.size,anchor)==true
         }
         func attachDirect(){
+            // Window reparenting can report the same content host repeatedly.
+            // Preserve the mounted recognizer and an in-progress touch when the host is unchanged.
+            guard #available(macOS 27.0,*),fullscreenSwipe != nil,let host=view?.window?.contentView else{
+                if let directSwipe{directSwipe.view?.removeGestureRecognizer(directSwipe);self.directSwipe=nil}
+                return
+            }
+            if let directSwipe,directSwipe.view === host{return}
             if let directSwipe{directSwipe.view?.removeGestureRecognizer(directSwipe);self.directSwipe=nil}
-            guard #available(macOS 27.0,*),fullscreenSwipe != nil,let host=view?.window?.contentView else{return}
             let recognizer=OMPDirectFullscreenSwipe(target:nil,action:nil)
             recognizer.allowedTouchTypes = .direct
             recognizer.canStart={[weak self] location in
@@ -16162,7 +16168,8 @@ struct PlayerView: View {
             return nil
         }
         func gestureLabels(_ name:String)->[String]{
-            ["trackpad","touch"].flatMap{device in ["enter","exit"].map{name+"_"+device+"_fullscreen_"+$0}}
+            ["trackpad","touch"].flatMap{device in ["enter","exit"].map{name+"_"+device+"_fullscreen_"+$0}} +
+            ["short","diagonal"].flatMap{variant in ["up","down"].map{name+"_touch_reject_"+variant+"_"+$0}}
         }
         func sameFrame(_ a:NSRect,_ b:NSRect)->Bool{
             abs(a.minX-b.minX)<2 && abs(a.minY-b.minY)<2 && abs(a.width-b.width)<2 && abs(a.height-b.height)<2
@@ -16213,9 +16220,33 @@ struct PlayerView: View {
                     return sameFrame(window.frame,originalFrame)
                 })
             }
+            // Rejected one-finger swipes must leave the current media,
+            // fullscreen state and actual window frame unchanged.
+            func rejectTouch(_ variant:String,up:Bool) async{
+                let label=name+"_touch_reject_"+variant+"_"+(up ? "up":"down")
+                guard let root=window.contentView,let probe=fullscreenProbe(root),let coordinator=probe.gestureCoordinator else{
+                    skip(label,"mounted_gesture_probe_missing");return
+                }
+                let p=CGPoint(x:probe.bounds.minX+probe.bounds.width*0.24,y:probe.bounds.midY)
+                let before=anyFullscreen,frameBefore=window.frame
+                guard before != up else{skip(label,"fullscreen_precondition");return}
+                guard coordinator.regionAllows(p) else{skip(label,"gesture_region_unavailable");return}
+                var consumed=false
+                let dx:CGFloat=variant=="short" ? 0:90
+                let dy:CGFloat=(variant=="short" ? 36:48)*(up ? 1:-1)
+                await measure(label,kind:"normalized_direct_touch_rejection",seconds:0.8,action:{
+                    consumed=coordinator.normalizedDirectSwipe(dx:dx,dy:dy,p:p)
+                },check:{
+                    !consumed && anyFullscreen==before && state.current?.id==originalID && sameFrame(window.frame,frameBefore)
+                })
+            }
             for device in ["trackpad","touch"]{
                 for enter in [true,false]{
                     let suffix=enter ? "enter":"exit"
+                    if device=="touch"{
+                        await rejectTouch("short",up:enter)
+                        await rejectTouch("diagonal",up:enter)
+                    }
                     if kind == .music{await perform("music_"+device+"_lyrics_block_"+suffix,device:device,enter:enter,blocked:true)}
                     await perform(name+"_"+device+"_fullscreen_"+suffix,device:device,enter:enter,blocked:false)
                 }
@@ -16397,7 +16428,7 @@ struct PlayerView: View {
         let carried=rows.filter{($0["status"] as? String)=="PASS_CACHED"}.count
         let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
         let failed=rows.count-passed-carried-skipped
-        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && rows.count==102,
+        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]

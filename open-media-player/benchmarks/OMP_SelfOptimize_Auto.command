@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.10: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.11: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -458,10 +458,10 @@ benchmark_report_valid(){
   grep -Fxq "Installed source: $appsha" "$report" || return 1
   awk -v h="$hash" '$1==h && $NF ~ /\/Contents\/MacOS\/OpenMediaPlayer$/ {ok=1} END{exit !ok}' "$report" || return 1
   grep -q '^AUDIT_SCOPE=ui_only ' "$report" &&
-  grep -Fxq 'UI_AUDIT_POLICY=v2.2 fresh_default=1 effective_retest_all=1 thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct' "$report" &&
+  grep -Fxq 'UI_AUDIT_POLICY=v2.3 fresh_default=1 effective_retest_all=1 thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct' "$report" &&
   grep -Eq '^UI (PASS|PENDING) handler_p95=' "$report" &&
-  awk '/^FULL_UI (PASS|PENDING) total=102 fresh_pass=[0-9]+ cached_pass=0 cumulative_pass=[0-9]+ ledger=[0-9]+ pending_or_failed=[0-9]+ skipped=[0-9]+$/ {n++;split($4,p,"=");split($8,f,"=");split($9,s,"=");if(p[2]+f[2]+s[2]==102 && ($2!="PASS" || (p[2]==102 && f[2]==0 && s[2]==0)))ok++} END{exit !(n==1 && ok==1)}' "$report" &&
-  grep -Eq '^UI_AUDIT kind=full rows=102 unique=102 duplicate_names=0 statuses=' "$report" &&
+  awk '/^FULL_UI (PASS|PENDING) total=118 fresh_pass=[0-9]+ cached_pass=0 cumulative_pass=[0-9]+ ledger=[0-9]+ pending_or_failed=[0-9]+ skipped=[0-9]+$/ {n++;split($4,p,"=");split($8,f,"=");split($9,s,"=");if(p[2]+f[2]+s[2]==118 && ($2!="PASS" || (p[2]==118 && f[2]==0 && s[2]==0)))ok++} END{exit !(n==1 && ok==1)}' "$report" &&
+  grep -Eq '^UI_AUDIT kind=full rows=118 unique=118 duplicate_names=0 statuses=' "$report" &&
   grep -Fxq 'UI_AUDIT_ROSTER missing= unexpected=' "$report" &&
   grep -q '^===== FINAL SYSTEM =====$' "$report" &&
   grep -Fxq 'PLAYBACK_STOPPED_ACK' "$report" &&
@@ -716,13 +716,16 @@ if [ "${1:-}" = "--loop" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
     fi
-    oneoff_delivery_test "$CURRENT"
-    TEST_RC=$?
-    case "$TEST_RC" in
-      0) wait_for_head_or_timeout "$CURRENT" 10; continue;;
-      1) ;; # One-time test belonged to an earlier HEAD; normal cache policy.
-      *) echo 'OMP_DELIVERY_TEST_ONCE: state unavailable; stopped safely'; exit 1;;
-    esac
+    # Delivery tests remain available but no longer intercept normal optimization.
+    if [ "${OMP_RUN_ONEOFF_DELIVERY_TEST:-0}" = 1 ]; then
+      oneoff_delivery_test "$CURRENT"
+      TEST_RC=$?
+      case "$TEST_RC" in
+        0) wait_for_head_or_timeout "$CURRENT" 10; continue;;
+        1) echo 'OMP_DELIVERY_TEST_ONCE: already used for an earlier HEAD; no benchmark'; exit 0;;
+        *) echo 'OMP_DELIVERY_TEST_ONCE: state unavailable; stopped safely'; exit 1;;
+      esac
+    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -972,8 +975,8 @@ write_handoff(){
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test được nhúng trong open-media-player/benchmarks/OMP_SelfOptimize_Auto.command; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải bộ thực thi thống nhất mới theo từng SHA; không cần gửi lại file command.
-Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 đo lại baseline và 102 bài khi app hoặc chính sách kiểm thử thay đổi; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 102 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
-Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 102 bài UI khi mã ứng dụng hoặc chính sách đo thay đổi; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 102 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
+Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2 đo lại baseline và 118 bài khi app hoặc chính sách kiểm thử thay đổi; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 118 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 chỉ dùng để xem lịch sử hoặc tìm nút thắt, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
+Commit mới tự build/test không cần kiểm tra Chrome trước; chỉ gửi vào chat thuộc project OMP đã xác minh, ưu tiên Phân tích benchmark UI, lưu route riêng trên Mac và tự mở lại Chrome nếu cần; không gửi nhầm chat, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chat đầy: tự mở chat mới trong cùng dự án nếu xác minh được project route, chat ngoài thì mở chat ngoài; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2: mặc định đo mới baseline và đủ 118 bài UI khi mã ứng dụng hoặc chính sách đo thay đổi; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY, bắt buộc đo mới baseline và đủ 118 thao tác UI, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
 Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab đích OMP đã xác minh, đóng các tab/cửa sổ Chrome khác trước khi chờ composer; không xóa dữ liệu duyệt web. Chờ composer thực sự sẵn sàng, phân biệt trang tải chậm với chat đã lưu trữ. Chỉ mở chat mới trong chính project OMP đã xác minh nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
 Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán sau khi DOM và composer ổn định; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển trong OMP khi có bằng chứng rõ ràng, không luân chuyển do quota tài khoản/model.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
@@ -2400,7 +2403,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.10 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.11 SHA=${OMP_RUNNER_SHA:-unknown}"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
   if return_and_send; then
@@ -2453,7 +2456,7 @@ log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
-log "Audit V2.2 MODE: $AUDIT_SCOPE; baseline + 102 fresh UI actions; optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+log "Audit V2.3 MODE: $AUDIT_SCOPE; baseline + 118 fresh UI actions; optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
 echo 'OMP_PROGRESS 10 Dang cai dat'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
@@ -2870,7 +2873,7 @@ echo 'OMP_PROGRESS 50 Dang test UI baseline'
 # Audit policy v2: fresh measurement is the default, legacy milestones remain historical.
 OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-1}"
 export OMP_UI_RETEST_ALL
-log "UI_AUDIT_POLICY=v2.2 fresh_default=1 effective_retest_all=$OMP_UI_RETEST_ALL thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct"
+log "UI_AUDIT_POLICY=v2.3 fresh_default=1 effective_retest_all=$OMP_UI_RETEST_ALL thresholds_unchanged=handler8.33,p95_16.67,max50,gap33_1pct"
 UI_BASELINE_CACHE="$STATE_DIR/ui-baseline-pass-v1.sha"
 mkdir -p "$STATE_DIR"
 if [ "${OMP_UI_RETEST_ALL:-0}" != 1 ] && [ -s "$UI_BASELINE_CACHE" ] && [[ "$(cat "$UI_BASELINE_CACHE")" =~ ^[0-9a-f]{40}$ ]]; then
@@ -2910,7 +2913,7 @@ if [ "$IPC_FAILED" = 0 ]; then
     cp "$DIR/response.json" "$DIR/ui-full-benchmark.json"
     if [ "$(json fullValid)" = true ]; then
       # A milestone ledger is not evidence of current-build correctness.
-      if [ "$(json fullPass)" = true ] && [ "$(json fullCount)" = 102 ] && [ "$(json fullPassed)" = 102 ] && [ "$(json fullCachedPassed)" = 0 ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
+      if [ "$(json fullPass)" = true ] && [ "$(json fullCount)" = 118 ] && [ "$(json fullPassed)" = 118 ] && [ "$(json fullCachedPassed)" = 0 ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
       printf 'FULL_UI %s total=%s fresh_pass=%s cached_pass=%s cumulative_pass=%s ledger=%s pending_or_failed=%s skipped=%s\n' "$( [ "$FULL_PASS" = 1 ] && echo PASS || echo PENDING )" "$(json fullCount)" "$(json fullPassed)" "$(json fullCachedPassed)" "$(json fullCumulativePassed)" "$(json fullLedgerCount)" "$(json fullPendingOrFailed)" "$(json fullSkipped)" | tee -a "$SUMMARY"
     else
       log "FULL_UI INVALID: $(json fullReason)"; echo 'FULL_UI INVALID' >> "$SUMMARY"
@@ -2961,11 +2964,11 @@ ui_audit_rows(){
     print "action\tstatus\tfailed_thresholds\thandler_ms\tgap_p95_ms\tgap_max_ms\tjank_pct\tn\tfirst_gap_ms\tfirst_is_max\tjank_count_est\tone_sample_pct\tgesture_p95_ms\tgesture_max_ms\tstate_matched\n";
     print join("\t",@$_)."\n" for @fresh;
     if($kind eq "full"){
-      my %expected=map { $_=>1 } qw(tab_home tab_music tab_video tab_photos tab_streams tab_playlists tab_favorites tab_recent sidebar_toggle sidebar_restore list_mode library_scroll library_scroll_reverse grid_mode music_list_scroll_bottom music_list_scroll_top music_grid_scroll_bottom music_grid_scroll_top video_list_scroll_bottom video_list_scroll_top video_grid_scroll_bottom video_grid_scroll_top photos_list_scroll_bottom photos_list_scroll_top photos_grid_scroll_bottom photos_grid_scroll_top search search_clear settings_open settings_appearance settings_playback settings_shortcuts settings_slideshow settings_metadata settings_subtitles settings_general settings_close music_open music_pause_initial music_play music_pause music_seek music_volume music_mute music_volume_keyboard music_lyrics_toggle music_spectrum_toggle music_swipe_next music_swipe_previous music_next_button music_previous_button music_fullscreen_enter music_fullscreen_exit photos_open photos_pinch_zoom photos_pan photos_rotate photos_swipe_next photos_swipe_previous photos_next_button photos_previous_button photos_fullscreen_enter photos_fullscreen_exit video_open video_pause_initial video_play video_pause video_seek video_seek_hold video_seek_resume_native video_volume video_mute video_volume_keyboard video_pinch_zoom video_pan video_rotate video_swipe_next video_swipe_previous video_next_button video_previous_button video_fullscreen_enter video_fullscreen_exit music_trackpad_fullscreen_enter music_trackpad_fullscreen_exit music_touch_fullscreen_enter music_touch_fullscreen_exit photos_trackpad_fullscreen_enter photos_trackpad_fullscreen_exit photos_touch_fullscreen_enter photos_touch_fullscreen_exit video_trackpad_fullscreen_enter video_trackpad_fullscreen_exit video_touch_fullscreen_enter video_touch_fullscreen_exit iptv_trackpad_fullscreen_enter iptv_trackpad_fullscreen_exit iptv_touch_fullscreen_enter iptv_touch_fullscreen_exit music_trackpad_lyrics_block_enter music_trackpad_lyrics_block_exit music_touch_lyrics_block_enter music_touch_lyrics_block_exit);
+      my %expected=map { $_=>1 } qw(tab_home tab_music tab_video tab_photos tab_streams tab_playlists tab_favorites tab_recent sidebar_toggle sidebar_restore list_mode library_scroll library_scroll_reverse grid_mode music_list_scroll_bottom music_list_scroll_top music_grid_scroll_bottom music_grid_scroll_top video_list_scroll_bottom video_list_scroll_top video_grid_scroll_bottom video_grid_scroll_top photos_list_scroll_bottom photos_list_scroll_top photos_grid_scroll_bottom photos_grid_scroll_top search search_clear settings_open settings_appearance settings_playback settings_shortcuts settings_slideshow settings_metadata settings_subtitles settings_general settings_close music_open music_pause_initial music_play music_pause music_seek music_volume music_mute music_volume_keyboard music_lyrics_toggle music_spectrum_toggle music_swipe_next music_swipe_previous music_next_button music_previous_button music_fullscreen_enter music_fullscreen_exit photos_open photos_pinch_zoom photos_pan photos_rotate photos_swipe_next photos_swipe_previous photos_next_button photos_previous_button photos_fullscreen_enter photos_fullscreen_exit video_open video_pause_initial video_play video_pause video_seek video_seek_hold video_seek_resume_native video_volume video_mute video_volume_keyboard video_pinch_zoom video_pan video_rotate video_swipe_next video_swipe_previous video_next_button video_previous_button video_fullscreen_enter video_fullscreen_exit music_trackpad_fullscreen_enter music_trackpad_fullscreen_exit music_touch_fullscreen_enter music_touch_fullscreen_exit photos_trackpad_fullscreen_enter photos_trackpad_fullscreen_exit photos_touch_fullscreen_enter photos_touch_fullscreen_exit video_trackpad_fullscreen_enter video_trackpad_fullscreen_exit video_touch_fullscreen_enter video_touch_fullscreen_exit iptv_trackpad_fullscreen_enter iptv_trackpad_fullscreen_exit iptv_touch_fullscreen_enter iptv_touch_fullscreen_exit music_trackpad_lyrics_block_enter music_trackpad_lyrics_block_exit music_touch_lyrics_block_enter music_touch_lyrics_block_exit music_touch_reject_short_up music_touch_reject_short_down music_touch_reject_diagonal_up music_touch_reject_diagonal_down photos_touch_reject_short_up photos_touch_reject_short_down photos_touch_reject_diagonal_up photos_touch_reject_diagonal_down video_touch_reject_short_up video_touch_reject_short_down video_touch_reject_diagonal_up video_touch_reject_diagonal_down iptv_touch_reject_short_up iptv_touch_reject_short_down iptv_touch_reject_diagonal_up iptv_touch_reject_diagonal_down);
       my @missing=sort grep { !$names{$_} } keys %expected;
       my @unexpected=sort grep { !$expected{$_} } keys %names;
       print "UI_AUDIT_ROSTER missing=".join(",",@missing)." unexpected=".join(",",@unexpected)."\n";
-      my $ok=$j->{fullValid} && @$rows==102 && !$duplicates && !@missing && !@unexpected && ($counts{PASS}//0)==102 && @fresh==102 && !(grep { $_->[2] ne "none" } @fresh);
+      my $ok=$j->{fullValid} && @$rows==118 && !$duplicates && !@missing && !@unexpected && ($counts{PASS}//0)==118 && @fresh==118 && !(grep { $_->[2] ne "none" } @fresh);
       print "UI_AUDIT_CURRENT_SHA_VERIFIED=".($ok?"yes":"no")."\n";
       exit($ok?0:2);
     }
@@ -3003,11 +3006,11 @@ ui_profile_replay(){
   fi
 }
 
-log '===== UI SCORE AUDIT V2.2 ====='
+log '===== UI SCORE AUDIT V2.3 ====='
 ui_audit_rows "$DIR/ui-benchmark.json" baseline || log 'UI_AUDIT baseline diagnostics unavailable'
 if ! ui_audit_rows "$DIR/ui-full-benchmark.json" full; then FULL_PASS=0; fi
 log "UI_CURRENT_RESULT baseline=$UI_PASS full=$FULL_PASS (fresh current build only)"
-printf 'UI_CURRENT_RESULT baseline=%s full=%s policy=v2.2 (fresh only)\n' "$UI_PASS" "$FULL_PASS" >> "$SUMMARY"
+printf 'UI_CURRENT_RESULT baseline=%s full=%s policy=v2.3 (fresh only)\n' "$UI_PASS" "$FULL_PASS" >> "$SUMMARY"
 # App RSS/VSZ in KiB; system swap is not app memory.
 if [ -n "$PID" ]; then
   { echo 'UI_APP_PROCESS_AFTER rss_kib vsz_kib cpu_pct'; /bin/ps -p "$PID" -o rss=,vsz=,%cpu=; } >> "$REPORT" 2>&1
@@ -3019,7 +3022,7 @@ log '===== ENVIRONMENT AFTER FULL UI ====='
 watchable bounded 8 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
 ui_profile_replay
-# Audit V2.2: same-iteration results only. Keep legacy ledger intact for historical comparisons.
+# Audit V2.3: same-iteration results only. Keep legacy ledger intact for historical comparisons.
 audit_view_ok(){
   case "$1" in
     visible) [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ] && [ "$(json visible)" = true ];;
@@ -3291,8 +3294,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.10 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.10 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.11 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.11 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
