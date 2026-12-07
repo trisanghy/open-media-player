@@ -6396,6 +6396,45 @@ private struct OMPRecordSurface:View,Equatable{
         }.frame(width:size*0.91,height:size*0.91)
     }
 }
+// DJ easter egg: only the interactive music artwork owns the gesture and image.
+// No timer or image decoding runs until a five-second press succeeds.
+private struct OMPInteractiveMusicArtwork<Content:View>:View{
+    let songID:String?
+    let reduceMotion:Bool
+    let playback:()->Void
+    @ViewBuilder var content:(NSImage?)->Content
+    @OMPState private var cat:NSImage?
+    @OMPState private var revealedSongID:String?
+    private var visibleCat:NSImage?{revealedSongID==songID ? cat:nil}
+    private func reveal(){
+        guard let songID,visibleCat==nil else{return}
+        let bundled=Bundle.main.url(forResource:"DJCat",withExtension:"png")
+        let local=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?
+            .appendingPathComponent("Open Media Player/DJCat.png")
+        guard let image=[bundled,local].compactMap({$0}).compactMap({NSImage(contentsOf:$0)}).first else{return}
+        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.65)){cat=image;revealedSongID=songID}
+    }
+    private func reset(){cat=nil;revealedSongID=nil}
+    var body:some View{
+        content(visibleCat)
+            .contentShape(Rectangle())
+            .gesture(LongPressGesture(minimumDuration:5,maximumDistance:12)
+                .exclusively(before:TapGesture())
+                .onEnded{value in
+                    switch value{
+                    case .first(true):reveal()
+                    case .second:playback()
+                    default:break
+                    }
+                })
+            .accessibilityElement(children:.ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(I18n.text("Play / Pause"))
+            .accessibilityAction{playback()}
+            .onChange(of:songID){_ in reset()}
+            .onDisappear{reset()}
+    }
+}
 private struct OMPAlbumArtwork:View,Equatable{
     let size:CGFloat
     let cover:NSImage?
@@ -6407,6 +6446,7 @@ private struct OMPAlbumArtwork:View,Equatable{
     var artworkPending=false
     var skipTrackCrossfade=false
     var preview=false
+    var djCat:NSImage?=nil
     @OMPState private var baseSongID:String?
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
@@ -6422,7 +6462,7 @@ private struct OMPAlbumArtwork:View,Equatable{
         lhs.accent==rhs.accent && lhs.panel==rhs.panel &&
         lhs.record==rhs.record && lhs.spectrum==rhs.spectrum &&
         lhs.songID==rhs.songID && lhs.artworkPending==rhs.artworkPending &&
-        lhs.skipTrackCrossfade==rhs.skipTrackCrossfade && lhs.preview==rhs.preview
+        lhs.skipTrackCrossfade==rhs.skipTrackCrossfade && lhs.preview==rhs.preview && lhs.djCat === rhs.djCat
     }
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var artworkKey:String{
@@ -6491,6 +6531,16 @@ private struct OMPAlbumArtwork:View,Equatable{
                     .overlay{if let spectrum{spectrum.equatable().frame(width:size*1.13,height:size*1.13)}}
                     .offset(x:size*0.20)
                 sleeve.shadow(color:.black.opacity(0.23),radius:10,x:0,y:5)
+                    .opacity(djCat == nil ? 1:0)
+                if let djCat{
+                    // The original record remains at its existing offset/size.
+                    // The cat's extended paws overlap its upper half.
+                    Image(nsImage:djCat).resizable().scaledToFit()
+                        .frame(width:size*0.60,height:size*0.62)
+                        .offset(x:size*0.355,y:-size*0.19)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
             }.frame(width:size*(spectrum == nil ? 1.12:1.24),height:size,alignment:.leading).accessibilityHidden(true)
         }else{sleeve}
     }
@@ -14424,9 +14474,9 @@ struct PlayerView: View {
         guard browsing,state.current != nil,!viewportModalOpen,!showEditMetadata,!showEditMedia else{return}
         changeSection("queue")
     }
-    private func musicArtwork(_ size:CGFloat)->some View {
+    private func musicArtwork(_ size:CGFloat,djCat:NSImage?=nil)->some View {
         OMPCoverReader(model:state.coverState){cover in
-            OMPAlbumArtwork(size:size,cover:cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id).equatable()
+            OMPAlbumArtwork(size:size,cover:cover,accent:accent,panel:panel,record:true,spectrum:musicFullscreen && radialSpectrum && !showingTrackList ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:spectrumRefreshRate):nil,songID:state.current?.id,artworkPending:state.musicArtworkPending,skipTrackCrossfade:state.musicSwipePresentationID==state.current?.id,djCat:djCat).equatable()
         }
     }
     private var canExportLyrics:Bool{state.current?.kind == .music && (!state.lyrics.isEmpty || !state.plainLyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
@@ -14531,10 +14581,10 @@ struct PlayerView: View {
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
                         OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
-                            Button(action:toggleMusicCoverPlayback){
-                                musicArtwork(m.artSize).contentShape(Rectangle())
-                            }.buttonStyle(OMPCoverPressStyle(effectsEnabled:effectsEnabled))
-                                .help(I18n.text("Play / Pause")).accessibilityLabel(I18n.text("Play / Pause"))
+                            OMPInteractiveMusicArtwork(songID:state.current?.id,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
+                                musicArtwork(m.artSize,djCat:cat)
+                            }.id(state.current?.id)
+                                .help(I18n.text("Play / Pause"))
                                 .contextMenu{if let item=state.current{songMenu(item)}}
                         } actions:{
                             trackActions.scaleEffect(m.actionScale).frame(height:40*m.actionScale)
