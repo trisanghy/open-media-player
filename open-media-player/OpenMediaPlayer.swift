@@ -870,13 +870,31 @@ private struct OMPMediaThumbnail:View,Equatable {
         localMisses.removeValue(forKey:id)
         coverStamps[id]=OMPSongArt.thumbnailURL(id).map{OMPSongArt.stamp($0)}
     }
-    @MainActor private static func syncSavedCover(_ id:String) async {
-        guard let url=OMPSongArt.thumbnailURL(id) else{return}
-        let stamp=OMPSongArt.stamp(url)
+    @MainActor private static func syncSavedCover(_ id:String,generation:UUID?,priority:TaskPriority) async {
+        // Filesystem probes and stamp validation can page in data while the
+        // lazy grid is scrolling. Do them on the same bounded load worker
+        // path as the existing decode, rather than on the presentation actor.
+        let candidate=await Task.detached(priority:priority){()->(URL,String)? in
+            guard let url=OMPSongArt.thumbnailURL(id) else{return nil}
+            return (url,OMPSongArt.stamp(url))
+        }.value
+        guard !Task.isCancelled,generations[id]==generation,let (url,stamp)=candidate else{return}
         if coverStamps[id]==stamp,cached(id) != nil{return}
-        guard let cg=await Task.detached(priority:.utility,operation:{OMPLocalThumb.fromFile(url)}).value,!Task.isCancelled else{return}
-        guard let current=OMPSongArt.thumbnailURL(id),OMPSongArt.stamp(current)==stamp else{return}
-        rememberSongArtwork(NSImage(cgImage:cg,size:.zero),id:id)
+        let previousStamp=coverStamps[id]
+        let previousImage=cached(id)
+        let cg=await Task.detached(priority:priority){()->CGImage? in
+            guard let image=OMPLocalThumb.fromFile(url),
+                  let current=OMPSongArt.thumbnailURL(id),
+                  OMPSongArt.stamp(current)==stamp else{return nil}
+            return image
+        }.value
+        // A manual/newer artwork update or invalidation while suspended must
+        // win over a thumbnail decoded from the earlier file.
+        guard !Task.isCancelled,generations[id]==generation,
+              coverStamps[id]==previousStamp,cached(id) === previousImage,let cg else{return}
+        remember(NSImage(cgImage:cg,size:.zero),id:id)
+        localMisses.removeValue(forKey:id)
+        coverStamps[id]=stamp
     }
     var body:some View{
         let current=snapshot?.id==item.id ? snapshot:nil
@@ -954,12 +972,17 @@ private struct OMPMediaThumbnail:View,Equatable {
     }
     @MainActor private static func loadThumbnail(_ item:MediaEntry,knownFacts:OMPCachedFile?,generation:UUID?,background:Bool) async -> (NSImage?,Double?) {
         let id=item.id
-        if item.kind == .music{await syncSavedCover(id)}
+        let priority:TaskPriority=background ? .utility:.userInitiated
+        if item.kind == .music{await syncSavedCover(id,generation:generation,priority:priority)}
+        guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let image=cached(id),let duration=completedDurations[id]{return(image,duration)}
         // Disk hits are deliberately not delayed by scroll-idle checks.
-        let priority:TaskPriority=background ? .utility:.userInitiated
-        let facts=await Task.detached(priority:priority){knownFacts ?? OMPCachedFile.read(item)}.value
-        let disk=await Task.detached(priority:priority){OMPThumbnailDisk.read(id,facts:facts)}.value
+        // Resolve file facts and read the matching cache record in one
+        // worker hop instead of waking the main actor between disk accesses.
+        let (facts,disk)=await Task.detached(priority:priority){
+            let facts=knownFacts ?? OMPCachedFile.read(item)
+            return (facts,OMPThumbnailDisk.read(id,facts:facts))
+        }.value
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         var found=cached(id)
         var length=completedDurations[id]
@@ -967,8 +990,11 @@ private struct OMPMediaThumbnail:View,Equatable {
             length=disk.duration
             if found==nil,let bytes=disk.jpeg,let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(bytes)}).value{found=NSImage(cgImage:cg,size:.zero)}
         }else if item.kind == .music {
-            let url=item.url,cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
-            if found==nil,let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.musicFile(url,cachedURL)}).value{found=NSImage(cgImage:cg,size:.zero)}
+            let url=item.url
+            if found==nil,let cg=await Task.detached(priority:priority,operation:{
+                let cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
+                return OMPLocalThumb.musicFile(url,cachedURL)
+            }).value{found=NSImage(cgImage:cg,size:.zero)}
             let asset=AVURLAsset(url:url)
             if found==nil{
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
