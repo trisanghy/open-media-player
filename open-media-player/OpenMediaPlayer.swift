@@ -7292,6 +7292,18 @@ private struct OMPPressFadeStyle: ButtonStyle {
             .animation(reduceMotion ? nil : .easeOut(duration:configuration.isPressed ? 0.07:0.16),value:configuration.isPressed)
     }
 }
+// Library buttons already receive the preference from PlayerView. Avoid
+// constructing an independent AppStorage subscription for every lazy cell.
+private struct OMPLibraryPressFadeStyle:ButtonStyle{
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    let effectsEnabled:Bool
+    func makeBody(configuration:Configuration)->some View{
+        let reduceMotion=systemReduceMotion || !effectsEnabled
+        configuration.label
+            .opacity(configuration.isPressed && !reduceMotion ? 0.66:1)
+            .animation(reduceMotion ? nil:.easeOut(duration:configuration.isPressed ? 0.07:0.16),value:configuration.isPressed)
+    }
+}
 // Equatable boundary prevents playback-clock updates from re-laying out lyrics.
 
 private enum OMPLyricsCommunity {
@@ -7964,6 +7976,43 @@ private struct OMPVisibleLibraryKey:Hashable{
     let query:String
     let sort:String
     let descending:Bool
+}
+// Keep immutable cell content separate from hover/selection/actions. The
+// parent retains live button closures, while the expensive image and text
+// subtree only updates when its actual presentation inputs change.
+private struct OMPLibraryCellLabel:View,Equatable{
+    let item:MediaEntry
+    let title:String
+    let detail:String
+    let accent:Color
+    let online:Bool
+    let revision:Int
+    let thumbWidth:CGFloat
+    let thumbHeight:CGFloat
+    let grid:Bool
+    let dense:Bool
+    private var thumbnail:some View{
+        OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight).equatable()
+            .clipShape(RoundedRectangle(cornerRadius:grid ? (dense ? 4:9):6))
+    }
+    var body:some View{
+        if grid{
+            VStack(alignment:.leading,spacing:dense ? 2:6){
+                thumbnail
+                Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+            }
+        }else{
+            HStack(spacing:10){
+                thumbnail
+                VStack(alignment:.leading){
+                    Text(title).lineLimit(1)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+            }
+        }
+    }
 }
 private final class OMPFileFacts {
     var visibleKey:OMPVisibleLibraryKey?
@@ -13386,16 +13435,14 @@ struct PlayerView: View {
         let thumbHeight=max(32,min(300,width*0.75))
         let tileHeight=thumbHeight+(dense ? 23:54)
         let tilePadding:CGFloat=dense ? 3:6
+        let favorite=state.favorites.contains(item.id)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:dense ? "":libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:max(1,width-2*tilePadding),thumbHeight:thumbHeight,grid:true,dense:dense)
         return OMPLibraryHover{hovered in
         ZStack(alignment:.topTrailing){
             Button{openMediaSelection(item)}label:{
-                VStack(alignment:.leading,spacing:dense ? 2:6){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:max(1,width-2*tilePadding),height:thumbHeight).equatable().clipShape(RoundedRectangle(cornerRadius:dense ? 4:9))
-                    Text(state.mediaDisplay(item)).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
-                    if !dense{Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
-                }.padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPPressFadeStyle())
-            Button{state.toggleFavorite(item)}label:{Image(systemName:state.favorites.contains(item.id) ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(state.favorites.contains(item.id) ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPPressFadeStyle()).padding(dense ? 4:10).opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id)).help(I18n.text("Favorites"))
+                label.equatable().padding(tilePadding).frame(width:width,height:tileHeight,alignment:.topLeading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white).frame(width:dense ? 20:34,height:dense ? 20:34).background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).opacity(hovered || favorite ? 1:0).allowsHitTesting(hovered || favorite).help(I18n.text("Favorites"))
         }.frame(width:width,height:tileHeight)
             .background(libraryCardFill(selected:selected),in:RoundedRectangle(cornerRadius:dense ? 5:12))
             .overlay(RoundedRectangle(cornerRadius:dense ? 5:12).strokeBorder(selected || keyboardItemID==item.id ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
@@ -13403,17 +13450,20 @@ struct PlayerView: View {
             .contextMenu{songMenu(item)}
         }
     }
+    private func libraryCellDetail(_ item:MediaEntry)->String{
+        item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
+    }
     private func browserRow(_ item:MediaEntry)->some View {
-        OMPLibraryHover{hovered in
+        let favorite=state.favorites.contains(item.id)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item),accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),thumbWidth:84*CGFloat(safeFileDensity),thumbHeight:48*CGFloat(safeFileDensity),grid:false,dense:false)
+        return OMPLibraryHover{hovered in
         HStack(spacing:6){
             Button{openMediaSelection(item)}label:{
-                HStack(spacing:10){
-                    OMPMediaThumbnail(item:item,accent:accent,online:state.onlineMetadata,revision:state.artworkRevision(item.id),width:84*CGFloat(safeFileDensity),height:48*CGFloat(safeFileDensity)).equatable().clipShape(RoundedRectangle(cornerRadius:6))
-                    VStack(alignment:.leading){Text(state.mediaDisplay(item)).lineLimit(1);Text(item.kind == .streams ? (item.group ?? I18n.text("IPTV / Streams")):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))).font(.caption).foregroundStyle(.secondary)}
-                    Spacer(minLength:0)
-                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
-            }.buttonStyle(OMPPressFadeStyle())
-            icon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}.opacity(hovered || state.favorites.contains(item.id) ? 1:0).allowsHitTesting(hovered || state.favorites.contains(item.id))
+                label.equatable().frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle()).clipped()
+            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            Button{state.toggleFavorite(item)}label:{Image(systemName:favorite ? "heart.fill":"heart").font(.system(size:17,weight:.medium)).frame(width:40,height:40).contentShape(Rectangle())}
+                .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Favorites")).accessibilityLabel(I18n.text("Favorites"))
+                .opacity(hovered || favorite ? 1:0).allowsHitTesting(hovered || favorite)
         }.padding(5).frame(maxWidth:.infinity).background(selectedMedia.contains(item.id) || keyboardItemID==item.id ? accent.opacity(0.2):panel,in:RoundedRectangle(cornerRadius:8)).clipped().id(item.id).contextMenu{songMenu(item)}
         }
     }
