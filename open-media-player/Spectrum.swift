@@ -576,6 +576,23 @@ private final class OMPSpectrumFrameStore:ObservableObject{
     var frames=OMPSpectrumFrames()
     lazy var reader=OMPSpectrumReader()
 }
+// Main-run-loop counters enabled only during the existing local benchmark.
+// Submission counts are not proof of actual on-screen presentation.
+enum OMPSpectrumBenchmarkCounters{
+    private static var enabled=false
+    private(set) static var directCallbacks:UInt64=0
+    private(set) static var directSubmitted:UInt64=0
+    private(set) static var legacySubmitted:UInt64=0
+    static func start(){
+        directCallbacks=0;directSubmitted=0;legacySubmitted=0;enabled=true
+    }
+    static func stop(){enabled=false}
+    static func callback(){if enabled{directCallbacks &+= 1}}
+    static func submitted(direct:Bool){
+        guard enabled else{return}
+        if direct{directSubmitted &+= 1}else{legacySubmitted &+= 1}
+    }
+}
 // Experimental Metal path for Soft Mist. The same sampled envelope and
 // five Bezier curves feed one GPU pass instead of rebuilding SwiftUI paths
 // on each display tick. Other presets and unsupported hardware use Canvas.
@@ -1094,6 +1111,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
             // CAMetalDisplayLink supplies the drawable before the callback.
             // Commit rendering before requesting its presentation.
             if direct{drawable.present()}
+            OMPSpectrumBenchmarkCounters.submitted(direct:direct)
             return true
         }
     }
@@ -1247,6 +1265,7 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         }
         func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
             guard self.link === link else{return}
+            OMPSpectrumBenchmarkCounters.callback()
             if legacyVisibilityPolling{updatePresentation()}
             guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
             let drawable=update.drawable

@@ -3095,6 +3095,7 @@ final class PlayerState: ObservableObject {
     private var musicTagAttempts=[String:String]()
     private var localPresentationVisible=true
     private var nextLibraryMetadataCheck=Date.distantPast
+    private let legacyResumeMetadataSweep=UserDefaults.standard.bool(forKey:"media.metadata.legacyResumeSweep")
     fileprivate func setLocalPresentationVisible(_ visible:Bool){
         guard localPresentationVisible != visible else{return}
         localPresentationVisible=visible
@@ -3102,9 +3103,13 @@ final class PlayerState: ObservableObject {
         if !visible{
             libraryMetadataTask?.cancel()
             warmupTask?.cancel();warmupTask=nil
-        }else{
+        }else if legacyResumeMetadataSweep || current?.kind != .music || !playing{
             nextLibraryMetadataCheck=Date.distantPast
         }
+        // While music continues playing, retain the existing sweep deadline.
+        // Brief hide/show cycles must not restart bulk artwork/lyric work
+        // ahead of its normal 60-second cadence. Current-track enrichment,
+        // explicit library rescans and metadata settings remain independent.
         refreshBackgroundVideo()
         configurePlaybackTimer()
         if visible{refresh()}
@@ -14364,6 +14369,8 @@ struct PlayerView: View {
     }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
+        OMPSpectrumBenchmarkCounters.start()
+        defer{OMPSpectrumBenchmarkCounters.stop()}
         let request=directory.appendingPathComponent("request")
         let response=directory.appendingPathComponent("response.json")
         var selected:MediaEntry?
@@ -14441,6 +14448,12 @@ struct PlayerView: View {
                     "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "nativeVideoOutput":state.player.hasVideoOut,
                     "renderedFrameCount":state.frameOutput.frameCount,
+                    "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
+                    "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
+                    "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
+                    "spectrumRequestedHz":spectrumRefreshRate,
+                    "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
+                    "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
                     "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
