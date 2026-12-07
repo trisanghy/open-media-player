@@ -1881,39 +1881,48 @@ private struct OMPMediaViewportReader<Content:View>:View{
 }
 // Artwork is independent of the playback engine, library and navigation.
 // Observe only actual artwork/backdrop consumers, including external TV.
-fileprivate final class OMPCoverState:ObservableObject{
-    let objectWillChange=ObservableObjectPublisher()
+fileprivate final class OMPCoverState{
     private(set) var image:NSImage?
+    // Deliver the actual image directly to the three artwork consumers.
+    // CurrentValueSubject also supplies the latest value on reattachment.
+    // Publication remains synchronous; there is no delayed artwork work
+    // or benchmark-only path.
+    private let subject=CurrentValueSubject<NSImage?,Never>(nil)
+    var images:AnyPublisher<NSImage?,Never>{subject.eraseToAnyPublisher()}
     func setImage(_ next:NSImage?){
         guard image !== next else{return}
-        // Same synchronous will-change semantics as @Published. Measure the
-        // notification separately from replacing/retaining the actual image.
         var phase=OMPVideoSwipePhases.clock()
-        objectWillChange.send()
-        OMPVideoSwipePhases.mark("coverNotify",&phase)
         image=next
         OMPVideoSwipePhases.mark("coverStore",&phase)
+        subject.send(next)
+        OMPVideoSwipePhases.mark("coverNotify",&phase)
     }
 }
 // Observe artwork with explicit presentation inputs rather than a closure
 // capturing the entire player or TV view. Parent-driven layout can skip
 // unchanged readers; model notifications still update the reader itself.
 private struct OMPCoverBackdropReader:View,Equatable{
-    @ObservedObject var model:OMPCoverState
+    let model:OMPCoverState
     let songID:String?
     let reduceMotion:Bool
     var light=false
     var visible=true
+    @OMPState private var image:NSImage?
+    init(model:OMPCoverState,songID:String?,reduceMotion:Bool,light:Bool=false,visible:Bool=true){
+        self.model=model;self.songID=songID;self.reduceMotion=reduceMotion;self.light=light;self.visible=visible
+        _image=OMPState(initialValue:model.image)
+    }
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.model === rhs.model && lhs.songID==rhs.songID &&
         lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible
     }
     var body:some View{
-        OMPCoverBackdrop(cover:model.image,songID:songID,reduceMotion:reduceMotion,light:light,visible:visible).equatable()
+        OMPCoverBackdrop(cover:image,songID:songID,reduceMotion:reduceMotion,light:light,visible:visible).equatable()
+            .onReceive(model.images){next in if image !== next{image=next}}
     }
 }
 private struct OMPAlbumCoverReader:View,Equatable{
-    @ObservedObject var model:OMPCoverState
+    let model:OMPCoverState
     let size:CGFloat
     let accent:Color
     let panel:Color
@@ -1922,6 +1931,13 @@ private struct OMPAlbumCoverReader:View,Equatable{
     let artworkPending:Bool
     var skipTrackCrossfade=false
     var djCat:NSImage?=nil
+    @OMPState private var image:NSImage?
+    init(model:OMPCoverState,size:CGFloat,accent:Color,panel:Color,spectrum:OMPSpectrumView?,songID:String?,
+         artworkPending:Bool,skipTrackCrossfade:Bool=false,djCat:NSImage?=nil){
+        self.model=model;self.size=size;self.accent=accent;self.panel=panel;self.spectrum=spectrum;self.songID=songID
+        self.artworkPending=artworkPending;self.skipTrackCrossfade=skipTrackCrossfade;self.djCat=djCat
+        _image=OMPState(initialValue:model.image)
+    }
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.model === rhs.model && lhs.size==rhs.size && lhs.accent==rhs.accent &&
         lhs.panel==rhs.panel && lhs.spectrum==rhs.spectrum && lhs.songID==rhs.songID &&
@@ -1929,9 +1945,10 @@ private struct OMPAlbumCoverReader:View,Equatable{
         lhs.djCat === rhs.djCat
     }
     var body:some View{
-        OMPAlbumArtwork(size:size,cover:model.image,accent:accent,panel:panel,record:true,
+        OMPAlbumArtwork(size:size,cover:image,accent:accent,panel:panel,record:true,
             spectrum:spectrum,songID:songID,artworkPending:artworkPending,
             skipTrackCrossfade:skipTrackCrossfade,djCat:djCat).equatable()
+            .onReceive(model.images){next in if image !== next{image=next}}
     }
 }
 // Volume changes need only invalidate the transport controls, not the
@@ -2104,6 +2121,29 @@ private struct OMPWindowedTransportTimeline:View,Equatable{
     var body:some View{
         OMPTransportTimeline(clock:state.playbackClock,duration:duration,
             canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music && !Self.legacySlider,seek:state.seek)
+    }
+}
+// Keep the windowed volume slider and mute button independent of the
+// parent navigation/layout graph. Live writes still use PlayerState.volume.
+private struct OMPWindowedVolumeControl:View,Equatable{
+    let state:PlayerState
+    let accent:Color
+    let effectsEnabled:Bool
+    let muteTitle:String
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.state === rhs.state && lhs.accent==rhs.accent &&
+        lhs.effectsEnabled==rhs.effectsEnabled && lhs.muteTitle==rhs.muteTitle
+    }
+    var body:some View{
+        OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
+            HStack(spacing:3){
+                Button{state.volume=state.volume==0 ? 0.8:0}label:{
+                    OMPTransportSymbol(name:value==0 ? "speaker.slash":"speaker.wave.2").equatable()
+                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+                    .help(muteTitle).accessibilityLabel(muteTitle)
+                Slider(value:binding,in:0...1).tint(accent)
+            }
+        }
     }
 }
 // Countdown ticks are independent of the player graph, just like playback time.
@@ -10587,19 +10627,25 @@ private final class OMPFullscreenIdle{var last=0.0;var mouse=NSPoint(x:-1,y:-1)}
 // Observe cover changes inside the smallest transport-specific view.
 // No closure captures PlayerView or its navigation / playback dependencies.
 private struct OMPTransportCoverReader:View,Equatable{
-    @ObservedObject var model:OMPCoverState
+    let model:OMPCoverState
     let size:CGFloat
     let accent:Color
     let panel:Color
     let light:Bool
     let reduceMotion:Bool
+    @OMPState private var image:NSImage?
+    init(model:OMPCoverState,size:CGFloat,accent:Color,panel:Color,light:Bool,reduceMotion:Bool){
+        self.model=model;self.size=size;self.accent=accent;self.panel=panel;self.light=light;self.reduceMotion=reduceMotion
+        _image=OMPState(initialValue:model.image)
+    }
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.model === rhs.model && lhs.size==rhs.size && lhs.accent==rhs.accent &&
         lhs.panel==rhs.panel && lhs.light==rhs.light && lhs.reduceMotion==rhs.reduceMotion
     }
     var body:some View{
-        OMPTransportArtwork(size:size,cover:model.image,accent:accent,panel:panel,
+        OMPTransportArtwork(size:size,cover:image,accent:accent,panel:panel,
             light:light,reduceMotion:reduceMotion).equatable()
+            .onReceive(model.images){next in if image !== next{image=next}}
     }
 }
 private struct OMPTransportArtwork:View,Equatable{
@@ -15666,9 +15712,8 @@ struct PlayerView: View {
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }.frame(height:48).offset(y:navigationDrop)
-                OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
-                    HStack(spacing:3){transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0};Slider(value:binding,in:0...1).tint(accent)}
-                }.frame(height:32)
+                OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
+                    .equatable().frame(height:32)
             }.frame(width:(state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))
         }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background{
