@@ -1502,6 +1502,16 @@ private final class OMPMainWindowReopen{
     }
 }
 private final class OMPPhotoWindowSnapshot{
+    // Only populated by opt-in local benchmarking; no file I/O or logging
+    // inside the native window transaction. Keep measured work synchronous.
+    private(set) static var benchmarkPhases:[String:Double]=[:]
+    static func resetBenchmarkPhases(){benchmarkPhases.removeAll(keepingCapacity:true)}
+    private func markPhase(_ name:String,_ start:inout TimeInterval){
+        guard OMPBenchmark.active else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        Self.benchmarkPhases[name,default:0]+=(now-start)*1000
+        start=now
+    }
     weak var window:NSWindow?
     let frame:NSRect
     let style:NSWindow.StyleMask
@@ -1530,6 +1540,7 @@ private final class OMPPhotoWindowSnapshot{
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
+        var phaseStart=ProcessInfo.processInfo.systemUptime
         if borderless{
             // A hidden title is still a titled AppKit window and can retain a
             // top strip and rounded corners. Remove the titlebar itself, but
@@ -1538,11 +1549,14 @@ private final class OMPPhotoWindowSnapshot{
             if window.styleMask.contains(.titled) || window.styleMask != [.resizable]{
                 window.styleMask=[.resizable]
             }
+            markPhase("style", &phaseStart)
             if window.hasShadow{window.hasShadow=false}
             if window.backgroundColor != .black{window.backgroundColor = .black}
             if window.level != .normal{window.level = .normal}
             let options:NSApplication.PresentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
+            markPhase("windowAppearance", &phaseStart)
             if NSApp.presentationOptions != options{NSApp.presentationOptions=options}
+            markPhase("presentationOptions", &phaseStart)
         }else{
             window.styleMask.insert(.fullSizeContentView)
             NSApp.presentationOptions=[.autoHideDock,.autoHideMenuBar]
@@ -1556,23 +1570,30 @@ private final class OMPPhotoWindowSnapshot{
         for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{
             if let button=window.standardWindowButton(type),!button.isHidden{button.isHidden=true}
         }
+        markPhase("windowChrome", &phaseStart)
         // Let AppKit coalesce layout and display on its normal update cycle.
         // The geometry and fullscreen state still change in this transaction.
         if window.frame != target{
             window.setFrame(target,display:false,animate:false)
             window.contentView?.needsDisplay=true
         }
+        markPhase("frame", &phaseStart)
         if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
         // AppKit's normal layout pass handles the changed frame; avoid a
         // second forced synchronous SwiftUI layout in the input callback.
         window.contentView?.needsLayout=true
+        markPhase("layoutAndFocus", &phaseStart)
     }
     func restore(){
+        var phaseStart=ProcessInfo.processInfo.systemUptime
         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
+        markPhase("presentationOptions", &phaseStart)
         guard let window else{return}
         if window.level != level{window.level=level}
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
+        markPhase("windowLevel", &phaseStart)
         if window.styleMask != style{window.styleMask=style}
+        markPhase("style", &phaseStart)
         if window.titleVisibility != titleVisibility{window.titleVisibility=titleVisibility}
         if window.titlebarAppearsTransparent != titlebarTransparent{window.titlebarAppearsTransparent=titlebarTransparent}
         restoreTitlebarSeparator(window)
@@ -1582,12 +1603,15 @@ private final class OMPPhotoWindowSnapshot{
         for (index,type) in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].enumerated(){
             if let button=window.standardWindowButton(type),button.isHidden != buttonsHidden[index]{button.isHidden=buttonsHidden[index]}
         }
+        markPhase("windowChrome", &phaseStart)
         if window.frame != frame{
             window.setFrame(frame,display:false,animate:false)
             window.contentView?.needsDisplay=true
         }
+        markPhase("frame", &phaseStart)
         window.contentView?.needsLayout=true
         if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
+        markPhase("layoutAndFocus", &phaseStart)
     }
 }
 private struct OMPLayoutTestWindow: NSViewRepresentable {
@@ -9451,6 +9475,13 @@ struct PlayerView: View {
         }
         notchViewport.anchor?.publish()
     }
+    // Moving/resizing on the same display cannot change its refresh rate.
+    // Screen-change notifications still refresh that rate immediately.
+    // Only a live notch viewport needs geometry work on move/resize.
+    private func refreshNotchGeometry(){
+        guard notchActive else{return}
+        notchViewport.anchor?.publish()
+    }
     private func readNotchViewport(_ anchor:OMPNotchViewportAnchor){
         guard notchActive else{return}
         notchViewport.anchor=anchor
@@ -14508,10 +14539,10 @@ struct PlayerView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)){note in
-            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
         }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)){note in
-            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchInset()}
+            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification)){_ in refreshNotchInset();refreshExternalDisplays()}
         )
@@ -15003,9 +15034,12 @@ struct PlayerView: View {
                 if !(await wait(check,limit:3)){interrupted=true}
                 return
             }
+            let fullscreenAction=name.hasSuffix("_fullscreen_enter") || name.hasSuffix("_fullscreen_exit")
+            if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases()}
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
+            let nativePhases=fullscreenAction ? OMPPhotoWindowSnapshot.benchmarkPhases:[:]
             var gaps:[Double]=[],tickHandlers:[Double]=[]
             var last=start,tickIndex=0
             while ProcessInfo.processInfo.systemUptime-start<seconds && focused(){
@@ -15028,6 +15062,7 @@ struct PlayerView: View {
             var row:[String:Any]=["action":name,"input":kind,"status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
+            if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
                 row["gestureTickMaxMs"]=tickHandlers.max() ?? 0
