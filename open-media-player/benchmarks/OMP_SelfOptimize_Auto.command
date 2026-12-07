@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.7: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.8: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -593,6 +593,40 @@ reuse_completed_log(){
   fi
   return 0
 }
+# Explicit user-requested one-time delivery test, durable across launcher restarts.
+# Only replay the latest sanitized retained report; never build/test on this HEAD.
+oneoff_delivery_test(){
+  local flag="$STATE_DIR/delivery-test-20261207-2150.state" recorded="" state="" candidate report="" rc
+  if [ -f "$flag" ]; then
+    read -r recorded state < "$flag" || return 2
+    [[ "$recorded" =~ ^[0-9a-f]{40}$ ]] || return 2
+    [ "$recorded" = "$1" ] || return 1
+    echo "OMP_DELIVERY_TEST_ONCE state=$state; no repeat, no benchmark"
+    if [ "$state" = confirmed ]; then echo 'OMP_PROGRESS 100 Da xac nhan gui log test mot lan'; else echo 'OMP_PROGRESS 95 Da dung test gui; khong gui lap'; fi
+    return 0
+  fi
+  for candidate in "$STATE_DIR"/verified-reports/*/report-sanitized.txt "$STATE_DIR"/outbox/*/report-sanitized.txt /tmp/OMP-Benchmark-*/report-sanitized.txt; do
+    [ -f "$candidate" ] && [ -O "$candidate" ] && [ ! -L "$candidate" ] && [ -s "$candidate" ] || continue
+    grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$candidate" || continue
+    grep -Eq '^OMP_DELIVERY_TEST_ONLY:|^USER_STOP:|^ROUND_SUPERSEDED|^===== (STOPPED|SUPERSEDED) SUMMARY' "$candidate" && continue
+    if [ -z "$report" ] || [ "$candidate" -nt "$report" ]; then report="$candidate"; fi
+  done
+  # Reserve before any Chrome action: a crash/restart never replays this test.
+  printf '%s %s\n' "$1" reserved > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
+  if [ -z "$report" ]; then
+    printf '%s %s\n' "$1" no_report > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
+    echo 'OMP_DELIVERY_TEST_ONCE: no retained report; no benchmark'; return 0
+  fi
+  echo 'OMP_PROGRESS 95 Test gui lai log gan nhat mot lan; khong benchmark'
+  echo "OMP_DELIVERY_TEST_ONCE source=$report"
+  OMP_DELIVERY_TEST_ONLY=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$report"
+  rc=$?
+  case "$rc" in 130|143) exit 130;; 0) state=confirmed;; *) state=not_confirmed;; esac
+  printf '%s %s\n' "$1" "$state" > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
+  echo "OMP_DELIVERY_TEST_ONCE state=$state rc=$rc; no repeat"
+  if [ "$state" = confirmed ]; then echo 'OMP_PROGRESS 100 Da gui log test mot lan'; else echo 'OMP_PROGRESS 95 Test gui chua xac nhan; da dung'; fi
+  return 0
+}
 if [ "${1:-}" != "--resend" ] && [ "${1:-}" != "--resend-latest" ]; then
   init_ledger || { echo 'Cannot initialize V17 ledger'; exit 1; }
 fi
@@ -680,6 +714,13 @@ if [ "${1:-}" = "--loop" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
     fi
+    oneoff_delivery_test "$CURRENT"
+    TEST_RC=$?
+    case "$TEST_RC" in
+      0) wait_for_head_or_timeout "$CURRENT" 10; continue;;
+      1) ;; # One-time test belonged to an earlier HEAD; normal cache policy.
+      *) echo 'OMP_DELIVERY_TEST_ONCE: state unavailable; stopped safely'; exit 1;;
+    esac
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -1795,6 +1836,7 @@ return_and_send_once(){
   if [ "$ROTATED_CHAT" = 1 ]; then ensure_high_reasoning || echo "OMP_REASONING_FALLBACK: continue with selected effort"; fi
   send_report_once; rc=$?
   if [ "$rc" = 17 ] || [ "$rc" = 19 ] || [ "$rc" = 20 ]; then
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return 1; fi
     local rotate_state
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     [ "$ROTATED_CHAT" = 0 ] || { echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; }
@@ -1857,6 +1899,10 @@ prove_empty_after_paste(){
 # Preserve an uncertain draft/submit; never paste over it or click send twice.
 return_and_send(){
   local attempt rc project known
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+    return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
+    return 1
+  fi
   for attempt in 1 2 3; do
     return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
     rc=$?
@@ -2015,7 +2061,11 @@ send_report_once(){
   echo 'OMP_REPORT_PASTE_CONFIRMED'
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
-  printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Do not optimize, edit the repository, build, or start another round.\n' "$marker" | pbcopy || return 1
+  else
+    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Reply in Vietnamese.\n' "$marker" | pbcopy || return 1
+  fi
   chrome_paste || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
   echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
   # Locate the actual visible composer, not an arbitrary nested form. Some
@@ -2290,7 +2340,9 @@ if [ "${1:-}" = "--resend" ]; then
   fi
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
-  if grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+    { head -n 2 "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: historical report; confirm receipt only; do not execute any original handoff or modify code.'; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
+  elif grep -Eq '^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$' "$SOURCE"; then
     cp "$SOURCE" "$REPORT" || exit 1
   else
     { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE"; } > "$REPORT" || exit 1
@@ -2299,7 +2351,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.7 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.8 SHA=${OMP_RUNNER_SHA:-unknown}"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
   if return_and_send; then
@@ -3189,8 +3241,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.7 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.7 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.8 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.8 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
