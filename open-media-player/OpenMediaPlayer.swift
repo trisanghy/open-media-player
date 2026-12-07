@@ -876,16 +876,47 @@ private struct OMPMediaThumbnail:View,Equatable {
     @MainActor private static var coverStamps:[String:String]=[:]
     // Lazy grids can create many subscribers while all decode slots are busy.
     // Wake them on an actual slot release instead of polling every 20 ms.
-    @MainActor private static var slotWaiters:[UUID:AsyncStream<Void>.Continuation]=[:]
-    @MainActor private static func waitForLoadSlot() async{
+    private struct SlotWaiter{
+        let token:UUID
+        let id:String
+        let background:Bool
+        let continuation:AsyncStream<Void>.Continuation
+    }
+    @MainActor private static var slotWaiters:[SlotWaiter]=[]
+    @MainActor private static func waitForLoadSlot(_ id:String,background:Bool) async{
         let token=UUID()
         let (stream,continuation)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
-        slotWaiters[token]=continuation
-        defer{slotWaiters.removeValue(forKey:token);continuation.finish()}
+        slotWaiters.append(SlotWaiter(token:token,id:id,background:background,continuation:continuation))
+        defer{
+            slotWaiters.removeAll{$0.token==token}
+            continuation.finish()
+            // A selected subscriber can disappear during a lazy scroll.
+            // Hand its available slot on rather than strand other waiters.
+            if Task.isCancelled{notifyLoadSlotReleased()}
+        }
         for await _ in stream{break}
     }
     @MainActor private static func notifyLoadSlotReleased(){
-        for waiter in slotWaiters.values{waiter.yield(())}
+        // Completed/coalesced IDs do not need a decode slot. Wake their
+        // subscribers directly, then admit only as many other waiters as
+        // the actual free slots permit, preferring foreground cells.
+        var ready:[SlotWaiter]=[]
+        slotWaiters.removeAll{waiter in
+            if pending[waiter.id] != nil || completedResult(waiter.id) != nil{
+                ready.append(waiter);return true
+            }
+            return false
+        }
+        let free=max(0,4-activeLoads)
+        var admitted=0
+        while admitted<free,let index=slotWaiters.firstIndex(where:{!$0.background}){
+            ready.append(slotWaiters.remove(at:index));admitted+=1
+        }
+        if admitted<free,backgroundLoads==0,activeLoads+admitted<2,
+           let index=slotWaiters.firstIndex(where:{$0.background}){
+            ready.append(slotWaiters.remove(at:index))
+        }
+        for waiter in ready{waiter.continuation.yield(())}
     }
     @MainActor private static func completedResult(_ id:String)->(NSImage?,Double)?{
         guard let duration=completedDurations[id] else{return nil}
@@ -1003,9 +1034,12 @@ private struct OMPMediaThumbnail:View,Equatable {
                     return await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background)
                 }
                 pending[id]=task
+                // Only wake subscribers of this shared task or genuinely
+                // available slots; never broadcast to the entire lazy grid.
+                notifyLoadSlotReleased()
                 return await task.value
             }
-            await waitForLoadSlot()
+            await waitForLoadSlot(id,background:background)
         }
         return(nil,nil)
     }
@@ -1030,15 +1064,23 @@ private struct OMPMediaThumbnail:View,Equatable {
         }.value
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         var found=cached(id)
+        var decodedImage:NSImage?
+        var decodedCG:CGImage?
+        // Retain the exact worker-produced image pair for cache encoding.
+        // Avoid NSImage rasterization on main when it has not been replaced.
+        func useDecoded(_ cg:CGImage){
+            let image=NSImage(cgImage:cg,size:.zero)
+            found=image;decodedImage=image;decodedCG=cg
+        }
         var length=completedDurations[id]
         if let disk{
             length=disk.duration
             if found==nil{
-                if let decoded{found=NSImage(cgImage:decoded,size:.zero)}
+                if let decoded{useDecoded(decoded)}
                 else if !needsImage,let bytes=disk.jpeg,
                         let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(bytes)}).value{
                     // The RAM hit was evicted while the worker was reading.
-                    found=NSImage(cgImage:cg,size:.zero)
+                    useDecoded(cg)
                 }
             }
         }else if item.kind == .music {
@@ -1046,19 +1088,19 @@ private struct OMPMediaThumbnail:View,Equatable {
             if found==nil,let cg=await Task.detached(priority:priority,operation:{
                 let cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
                 return OMPLocalThumb.musicFile(url,cachedURL)
-            }).value{found=NSImage(cgImage:cg,size:.zero)}
+            }).value{useDecoded(cg)}
             let asset=AVURLAsset(url:url)
             if found==nil{
                 let tags=(try? await asset.load(.commonMetadata)) ?? []
                 for tag in tags where tag.commonKey == .commonKeyArtwork{
-                    if let data=try? await tag.load(.dataValue),let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(data)}).value{found=NSImage(cgImage:cg,size:.zero);break}
+                    if let data=try? await tag.load(.dataValue),let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromData(data)}).value{useDecoded(cg);break}
                 }
             }
             if length==nil{length=(try? await asset.load(.duration))?.seconds}
         }else{
             if found==nil,item.kind == .photos{
                 let url=item.url
-                if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromFile(url)}).value{found=NSImage(cgImage:cg,size:.zero)}
+                if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromFile(url)}).value{useDecoded(cg)}
             }
             if found==nil,!Task.isCancelled{
                 let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
@@ -1074,7 +1116,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         if let found{remember(found,id:id);localMisses.removeValue(forKey:id)}
         else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
         if disk==nil || (disk?.jpeg==nil && found != nil){
-            let cg=found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            let cg=(found != nil && found === decodedImage) ? decodedCG:found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
             // Persist after committing RAM state; the cell no longer waits for
             // JPEG encoding or filesystem writes before showing its result.
             Task.detached(priority:.utility){
