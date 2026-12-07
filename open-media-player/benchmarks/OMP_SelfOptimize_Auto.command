@@ -828,6 +828,45 @@ APPLESCRIPT
 # OMP project routing: keep private URLs on this Mac, not in Git or reports.
 PROJECT_URL_FILE="$STATE_DIR/omp-project-url"
 PROJECT_CHAT_FILE="$STATE_DIR/omp-project-chat-url"
+# Persist the rotation across controller reloads, retries and app restarts.
+# This journal is private local state, not a report or a submit confirmation.
+ROTATION_FILE="$STATE_DIR/omp-rotation-pending"
+project_composer_url_ok(){
+  local u="${1%%\#*}" project="$2"
+  u="${u%%\?*}"; u="${u%/}"
+  project_url_valid "$project" || return 1
+  [ "$u" = "$project" ]
+}
+rotation_wait(){
+  local i actual state token deadline=$((SECONDS+45))
+  for i in $(seq 1 45); do
+    check_superseded
+    [ "$SECONDS" -lt "$deadline" ] || break
+    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || break
+    actual=$(chrome_url 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    if project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
+      CHROME_URL="$actual"
+      state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+      case "$state" in
+        QUOTA_OR_RATE_LIMIT) echo 'QUOTA_OR_RATE_LIMIT: rotation paused' >> "$DIR/chrome-error.txt"; return 1;;
+        DRAFT_EXISTS) echo 'OMP_ROTATION_PENDING: existing draft; no duplicate paste' >> "$DIR/chrome-error.txt"; return 1;;
+        READY)
+          token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=""
+          if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
+            CHROME_DOC_TOKEN="$token"
+            echo 'OMP_ROTATION_COMPOSER_READY' >> "$DIR/chrome-error.txt"
+            return 0
+          fi;;
+      esac
+    elif ! same_chat_route "$actual" "$ROTATED_FROM"; then
+      # Unknown destination: never paste, click or redirect it.
+      echo 'OMP_ROTATION_PENDING: waiting for verified project URL' >> "$DIR/chrome-error.txt"
+    fi
+    sleep 1
+  done
+  echo 'OMP_ROTATION_PENDING: new composer not ready; preserving tab and journal without reopening old chat' >> "$DIR/chrome-error.txt"
+  return 1
+}
 project_url_valid(){
   [[ "$1" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/project$ ]]
 }
@@ -972,17 +1011,26 @@ ensure_project_chat(){
   [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
   [ ! -s "$PROJECT_CHAT_FILE" ] || chat=$(cat "$PROJECT_CHAT_FILE")
   if ! project_url_valid "$project"; then project=""; chat=""; fi
-  local pending="${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending" pendingProject="" pendingTab="" pendingFrom=""
+  local pending="$ROTATION_FILE" legacy="${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
+  local pendingProject="" pendingTab="" pendingFrom=""
+  # Adopt old-format journals instead of forgetting a navigation in flight.
+  if [ ! -s "$pending" ] && [ -s "$legacy" ]; then
+    cp "$legacy" "$pending.tmp.$$" && mv "$pending.tmp.$$" "$pending" || return 1
+  fi
   if [ -s "$pending" ]; then
     pendingProject=$(sed -n '1p' "$pending"); pendingTab=$(sed -n '2p' "$pending"); pendingFrom=$(sed -n '3p' "$pending")
-    if [ "$pendingProject" = "$project" ] && project_chat_scope_ok "$pendingFrom" "$project" &&
-       /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
-       [ "$CHROME_TAB" = "$pendingTab" ] && [ "$CHROME_URL" = "$project" ]; then
+    if [ "$pendingProject" != "$project" ] || ! project_chat_scope_ok "$pendingFrom" "$project" || ! [[ "$pendingTab" =~ ^[0-9]+$ ]]; then
+      echo 'OMP_ROTATION_PENDING: invalid or mismatched journal; no navigation' >> "$DIR/chrome-error.txt"
+      return 1
+    fi
+    if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind && [ "$CHROME_TAB" = "$pendingTab" ]; then
       ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$pendingFrom"
       echo 'CHROME_REUSE_NEW_COMPOSER' >> "$DIR/chrome-error.txt"
-      return 0
+      rotation_wait
+      return $?
     fi
-    rm -f "$pending"
+    echo 'OMP_ROTATION_PENDING: original tab not active; no navigation or duplicate chat' >> "$DIR/chrome-error.txt"
+    return 1
   fi
   if [ -n "$project" ] && [ -n "$chat" ] && project_chat_scope_ok "$chat" "$project"; then
     if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
@@ -1126,7 +1174,7 @@ APPLE
 prepare_chrome(){
   ensure_project_chat || return 1
   if [ "$ROTATED_CHAT" = 1 ]; then
-    [ "$CHROME_URL" = "$ROTATED_PROJECT" ] && project_url_valid "$ROTATED_PROJECT" || return 1
+    project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" || return 1
   else
     project_chat_scope_ok "$CHROME_URL" "$(cat "$PROJECT_URL_FILE")" || return 1
   fi
@@ -1183,7 +1231,8 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
     // during a slow page load. Only inspect notices and visible UI actions.
     const archived=/this (chat|conversation) (is|has been) archived|(?:cuoc tro chuyen|doan chat) (?:nay )?da (?:duoc )?luu tru/;
     const unarchive=/^(unarchive( (this )?(chat|conversation))?|bo luu tru( (cuoc tro chuyen|doan chat))?|huy luu tru( (cuoc tro chuyen|doan chat))?)([.!])?$/;
-    if(archived.test(text)||buttons.some(b=>unarchive.test(norm(b.innerText||b.getAttribute('aria-label')||b.title))))return 'CHAT_ARCHIVED';
+    const archiveNotice=[...document.querySelectorAll('main p,main span,main div')].some(e=>e.childElementCount===0&&outside(e)&&!e.closest('[data-testid*="conversation-turn"],[data-turn],[data-message-id]')&&visible(e)&&archived.test(norm(e.textContent)));
+    if(archived.test(text)||archiveNotice||buttons.some(b=>[b.innerText,b.getAttribute('aria-label'),b.title].some(t=>unarchive.test(norm(t)))))return 'CHAT_ARCHIVED';
   }
   if(!editor)return 'NO_EDITOR';
   if(disabled)return 'EDITOR_DISABLED';
@@ -1261,7 +1310,8 @@ return '\''HIGH_UNVERIFIED'\'';
     [ "$state" != HIGH_VERIFIED ] || { echo 'OMP_REASONING_HIGH_VERIFIED' >> "$DIR/chrome-error.txt"; return 0; }
     sleep 1
   done
-  echo 'OMP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao in new chat.' >> "$DIR/chrome-error.txt"
+  echo 'OMP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao in the same new chat.' >> "$DIR/chrome-error.txt"
+  echo 'OMP_ROTATION_PENDING: High/Cao not verified; do not reopen old chat.'
   return 1
 }
 new_chat(){
@@ -1278,6 +1328,10 @@ new_chat(){
   chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
   ROTATED_PROJECT=""
   case "$destination" in */project) ROTATED_PROJECT="$destination";; esac
+  # Write before navigation; even an AppleScript timeout may have changed the tab.
+  [ ! -s "$ROTATION_FILE" ] || { echo 'OMP_ROTATION_PENDING: already requested; no second navigation' >> "$DIR/chrome-error.txt"; return 1; }
+  printf '%s\n' "$destination" "$CHROME_TAB" "$before" > "$ROTATION_FILE.tmp.$$" &&
+    mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   bounded 8 /usr/bin/osascript - "$before" "$CHROME_TAB" "$destination" >"$DIR/new-chat-tab.txt" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -1298,20 +1352,8 @@ APPLE
   ROTATED_CHAT=1
   ROTATED_FROM="$before"
   CHROME_URL="$destination"
-  printf '%s\n' "$destination" "$CHROME_TAB" "$before" > "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
-  local i
-  for i in $(seq 1 60); do
-    check_superseded
-    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
-    if [ "$(chrome_url)" = "$destination" ]; then
-      chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
-      echo 'Opened new composer in verified OMP project.' >&2
-      return 0
-    fi
-    sleep 1
-  done
-  echo 'New chat navigation not verified' >> "$DIR/chrome-error.txt"
-  return 1
+  rotation_wait
+
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
@@ -1383,11 +1425,14 @@ return_and_send(){
       if [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then return 1; fi
     fi
     echo "OMP_CHAT_ROTATION reason=$rotate_state" >> "$DIR/chrome-error.txt"
-    new_chat || return 1
+    local navigation_rc=0
+    new_chat || navigation_rc=$?
+    # Explicit rejection only; a durable pending journal prevents navigating
+    # back to the old chat if the new composer is not ready yet.
+    if [ "$rc" = 17 ] && [ -s "$ROTATION_FILE" ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
+    [ "$navigation_rc" = 0 ] || return 1
     ensure_high_reasoning || return 1
     CHROME_DOC_TOKEN=""
-    # Clear a submit reservation ONLY for explicit thread-length rejection.
-    if [ "$rc" = 17 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$REV" ]; then rm -f "$OMP_HOLD_SHA_FILE"; fi
     send_report_once; rc=$?
     if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then echo 'THREAD_FULL or CHAT_ARCHIVED in new conversation; stopped after one rotation' >> "$DIR/chrome-error.txt"; return 1; fi
   fi
@@ -1397,7 +1442,7 @@ return_and_send(){
     project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
     if project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; then
       save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || true
-      rm -f "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
+      rm -f "$ROTATION_FILE" "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"
     fi
     return 0
   fi
@@ -1661,7 +1706,7 @@ JS
       CHROME_URL="$next_url"
       # Only after the report and final route are verified. Cleanup failure
       # cannot make a confirmed delivery eligible for a second submission.
-      if [ "$ROTATED_CHAT" = 1 ]; then save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" || true; fi
+      if [ "$ROTATED_CHAT" = 1 ]; then save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" && rm -f "$ROTATION_FILE" "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending" || true; fi
       chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || log 'CHROME_POST_SEND_CLEANUP_PENDING: delivery confirmed, no resend'
       if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then printf '%s\n' "$CHROME_URL" > "$OMP_CHAT_ROUTE_FILE.tmp.$$" && mv "$OMP_CHAT_ROUTE_FILE.tmp.$$" "$OMP_CHAT_ROUTE_FILE" || return 1; fi
       echo 'SEND_CONFIRMED_UI: report visible; proceeding to HEAD watch' | tee -a "$DIR/chrome-error.txt"; return 0
@@ -1743,7 +1788,7 @@ finish(){
         else echo "Outbox write failed; raw report remains: $DIR/report-sanitized.txt"; fi
       fi
     fi
-    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|THREAD_FULL.*in new conversation|CHAT_ARCHIVED in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
+    if [ "$INTERRUPTED" -eq 0 ] && [ "$persisted" = 1 ] && { [ "$ROTATED_CHAT" = 1 ] || ! grep -q THREAD_FULL "$DIR/chrome-error.txt" 2>/dev/null; } && ! grep -Eq 'QUOTA_OR_RATE_LIMIT|OMP_ROTATION_PENDING|OMP_REASONING_HIGH_UNVERIFIED|THREAD_FULL.*in new conversation|CHAT_ARCHIVED in new conversation|Conversation changed|Conversation URL changed|Chrome tab changed|Original conversation changed|WRONG_SITE' "$DIR/chrome-error.txt" 2>/dev/null; then
       # 2 means saved, not confirmed. Parent waits for a new commit, without a resend.
       SEND_OK=2
       echo 'SEND_UNCONFIRMED_AUTOMATIC_CONTINUE' | tee -a "$DIR/chrome-error.txt"
