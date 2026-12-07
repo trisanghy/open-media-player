@@ -2272,6 +2272,18 @@ private enum OMPPlaybackSessionStore{
         }
     }
 }
+// Metadata status is displayed only by the subtitle sheet. Keep it out
+// of the broad player invalidation path during media switching.
+fileprivate final class OMPMetadataStatus:ObservableObject{
+    @Published var value=""
+}
+private struct OMPMetadataStatusLabel:View{
+    @ObservedObject var model:OMPMetadataStatus
+    let language:String
+    var body:some View{
+        Text(I18n.message(model.value)).font(.caption).foregroundStyle(.secondary)
+    }
+}
 final class PlayerState: ObservableObject {
     fileprivate let viewportState=OMPMediaViewportState()
     fileprivate var sharedMediaViewport:OMPSharedMediaViewport{viewportState.value}
@@ -3611,7 +3623,11 @@ final class PlayerState: ObservableObject {
     @Published var subtitleKey = ""
     @Published var subdlKey = ""
     @Published var subtitleToken = ""
-    @Published var metadataStatus = ""
+    fileprivate let metadataStatusModel=OMPMetadataStatus()
+    var metadataStatus:String{
+        get{metadataStatusModel.value}
+        set{if metadataStatusModel.value != newValue{metadataStatusModel.value=newValue}}
+    }
     @Published var artist = ""
     @Published var trackTitle = ""
     @Published var quickControls = UserDefaults.standard.bool(forKey:"media.quickControls") {
@@ -9068,6 +9084,21 @@ private struct OMPChannelPresentationKey:Equatable{
     let channelSort:String
     let folderOrder:Data
 }
+// A grid row has a fixed height and a stable identity independent of
+// its individual buttons. Avoid asking LazyVGrid to negotiate every
+// cell's placement for a layout whose columns are already fixed.
+private struct OMPLibraryGridRow:Identifiable{
+    let id:String
+    let entries:ArraySlice<MediaEntry>
+    static func make(_ entries:[MediaEntry],columns:Int)->[Self]{
+        guard !entries.isEmpty else{return []}
+        let count=max(1,columns)
+        return stride(from:0,to:entries.count,by:count).map{start in
+            Self(id:identity(entries[start]),entries:entries[start..<min(entries.count,start+count)])
+        }
+    }
+    static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
+}
 private final class OMPFileFacts {
     var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry])?
     var visibleKey:OMPVisibleLibraryKey?
@@ -9075,6 +9106,19 @@ private final class OMPFileFacts {
     private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
     private var viewOrder:[OMPVisibleLibraryKey]=[]
     private var cachedRevision:UInt64?
+    // Reuse the fixed grid slices for the same immutable visible roster
+    // and column count. Do not retain an unbounded cache of old rosters.
+    private var gridKey:OMPVisibleLibraryKey?
+    private var gridColumns=0
+    private var gridRows:[OMPLibraryGridRow]=[]
+    func rowsForGrid(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int)->[OMPLibraryGridRow]{
+        guard let key else{return OMPLibraryGridRow.make(entries,columns:columns)}
+        if gridKey != key || gridColumns != columns{
+            gridRows=OMPLibraryGridRow.make(entries,columns:columns)
+            gridKey=key;gridColumns=columns
+        }
+        return gridRows
+    }
     // Share the deduplicated, visibility-checked base library across tabs.
     // The revision already covers library/queue membership, hidden folders
     // and source masks. Preserve the first occurrence in the original order.
@@ -9095,6 +9139,7 @@ private final class OMPFileFacts {
     }
     func invalidateViews(){
         visibleKey=nil;visible=[]
+        gridKey=nil;gridColumns=0;gridRows=[]
         views.removeAll();viewOrder.removeAll();cachedRevision=nil
         baseRevision=nil;baseRows=[];baseKinds=[:]
     }
@@ -9104,6 +9149,7 @@ private final class OMPFileFacts {
         if cachedRevision != key.revision{
             views.removeAll();viewOrder.removeAll();cachedRevision=key.revision
             if visibleKey?.revision != key.revision{visibleKey=nil;visible=[]}
+            gridKey=nil;gridColumns=0;gridRows=[]
         }
         guard let rows=views[key] else{return nil}
         viewOrder.removeAll{$0==key};viewOrder.append(key)
@@ -15160,21 +15206,6 @@ struct PlayerView: View {
         let selectedRowFill:Color
         var dense:Bool{density<0.60}
     }
-    // A grid row has a fixed height and a stable identity independent of
-    // its individual buttons. Avoid asking LazyVGrid to negotiate every
-    // cell's placement for a layout whose columns are already fixed.
-    private struct LibraryGridRow:Identifiable{
-        let id:String
-        let entries:ArraySlice<MediaEntry>
-        static func make(_ entries:[MediaEntry],columns:Int)->[Self]{
-            guard !entries.isEmpty else{return []}
-            let count=max(1,columns)
-            return stride(from:0,to:entries.count,by:count).map{start in
-                Self(id:identity(entries[start]),entries:entries[start..<min(entries.count,start+count)])
-            }
-        }
-        static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
-    }
     private struct LibraryGridGeometry{
         let width:CGFloat
         let thumbHeight:CGFloat
@@ -15495,6 +15526,9 @@ struct PlayerView: View {
     }
     private var homePanel:some View {
         let rows=visible
+        // Management rows bypass the visible-library cache. Capture the
+        // key here, not later when GeometryReader executes its closure.
+        let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
         let style=LibraryCellStyle(density:CGFloat(safeFileDensity),accent:accent,panel:panel,
             online:state.onlineMetadata,effects:effectsEnabled,favoriteTitle:I18n.text("Favorites"),
             normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),selectedRowFill:accent.opacity(0.2))
@@ -15506,7 +15540,7 @@ struct PlayerView: View {
             let columns=max(1,Int((available+gap)/(158*style.density)))
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
-            let gridRows=gridView ? LibraryGridRow.make(rows,columns:columns):[]
+            let gridRows=gridView ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
@@ -15529,7 +15563,7 @@ struct PlayerView: View {
                     guard let id else{return}
                     let target:String
                     if gridView,let index=rows.firstIndex(where:{$0.id==id}){
-                        target=LibraryGridRow.identity(rows[(index/columns)*columns])
+                        target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
                     }else{target=id}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
                     withTransaction(tx){proxy.scrollTo(target,anchor:.center)}
@@ -16165,7 +16199,7 @@ struct PlayerView: View {
             subtitleToolbar
             Button(action:copySubtitleAIPrompt){Label(I18n.text(copiedSubtitlePrompt ? "Prompt copied":"Copy AI subtitle prompt"),systemImage:copiedSubtitlePrompt ? "checkmark":"sparkles")}
             if copiedSubtitlePrompt{Text((uiLanguage == "vi" ? "Dán prompt vào AI để tìm trên Internet; chỉ tải tệp gốc nếu tìm không thành công. Sau đó nhập kết quả." : "Paste the prompt into your AI to search online; attach the original only if searching fails, then import the result.")).font(.caption).foregroundStyle(.secondary)}
-            Text(I18n.message(state.metadataStatus)).font(.caption).foregroundStyle(.secondary)
+            OMPMetadataStatusLabel(model:state.metadataStatusModel,language:uiLanguage)
             DisclosureGroup(I18n.text("Subtitle appearance")){ccAppearanceOptions}
             Menu(I18n.text("Subtitle tracks")){
                 Button(I18n.text("Off"),action:state.disableSubtitles)
