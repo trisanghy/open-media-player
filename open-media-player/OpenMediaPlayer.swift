@@ -7060,18 +7060,27 @@ private struct OMPLyricTypography:Hashable {
 // A transparent viewport mask hides clipped glyphs without covering the artwork.
 private struct OMPLyricViewportFade: ViewModifier {
     let lineHeight:CGFloat
+    // Timed lyrics already have a viewport measurement. Reuse it instead
+    // of introducing another geometry dependency into their scroll mask.
+    var viewportHeight:CGFloat?=nil
+    private static let legacyGeometry=UserDefaults.standard.bool(forKey:"media.lyrics.legacyViewportFadeGeometry")
+    private func gradient(height:CGFloat)->LinearGradient{
+        let edge=min(0.22,lineHeight/max(1,height))
+        return LinearGradient(stops:[
+            .init(color:.clear,location:0),
+            .init(color:.white.opacity(0.45),location:edge*0.45),
+            .init(color:.white,location:edge),
+            .init(color:.white,location:1-edge),
+            .init(color:.white.opacity(0.45),location:1-edge*0.45),
+            .init(color:.clear,location:1)
+        ],startPoint:.top,endPoint:.bottom)
+    }
     func body(content:Content)->some View {
         content.mask {
-            GeometryReader { geo in
-                let edge=min(0.22,lineHeight/max(1,geo.size.height))
-                LinearGradient(stops:[
-                    .init(color:.clear,location:0),
-                    .init(color:.white.opacity(0.45),location:edge*0.45),
-                    .init(color:.white,location:edge),
-                    .init(color:.white,location:1-edge),
-                    .init(color:.white.opacity(0.45),location:1-edge*0.45),
-                    .init(color:.clear,location:1)
-                ],startPoint:.top,endPoint:.bottom)
+            if let viewportHeight,viewportHeight>0,!Self.legacyGeometry{
+                gradient(height:viewportHeight)
+            }else{
+                GeometryReader { geo in gradient(height:geo.size.height) }
             }
         }
     }
@@ -7305,7 +7314,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24)).ompThinScrollIndicator(enabled:!hideScroller)
                 }
                 .coordinateSpace(name:"ompTimedLyricsViewport")
-                .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight))
+                .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight,viewportHeight:geo.size.height))
                 .onAppear{
                     if !Self.legacyRowUpdates{selection.update(active)}
                     if let active{proxy.scrollTo(active,anchor:.center)}else if !lines.isEmpty{proxy.scrollTo(0,anchor:.top)}
