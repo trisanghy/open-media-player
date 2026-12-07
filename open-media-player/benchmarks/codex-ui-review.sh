@@ -77,11 +77,24 @@ cat "$ARCHIVE/benchmark.txt"
 } > "$ARCHIVE/prompt.txt"
 cd "$WORK" || exit 1
 echo 'OMP_CODEX_STAGE analyze'
-run_guarded 1200 "$CODEX" exec --sandbox workspace-write --ask-for-approval never --config 'sandbox_workspace_write.network_access=false' --output-last-message "$ARCHIVE/proposal.txt" - < "$ARCHIVE/prompt.txt" > "$ARCHIVE/codex.log" 2>&1
+run_guarded 1200 "$CODEX" --ask-for-approval never exec --sandbox workspace-write --config 'sandbox_workspace_write.network_access=false' --output-last-message "$ARCHIVE/proposal.txt" - < "$ARCHIVE/prompt.txt" > "$ARCHIVE/codex.log" 2>&1
 RC=$?
 cd "$DIR" || exit 1
 note "CODEX_EXIT=$RC"
-[ "$RC" = 0 ] || { note 'CODEX_FAILED: no candidate approved; ChatGPT may independently diagnose.'; echo 'OMP_CODEX_STAGE fallback'; exit 0; }
+if [ "$RC" != 0 ]; then
+  # Keep full stderr local: it can contain paths or other private context.
+  # Emit only fixed diagnostic categories, never arbitrary CLI output.
+  if grep -Eiq 'unexpected argument|unrecognized (argument|option)|unknown (argument|option)|invalid value|^Usage:' "$ARCHIVE/codex.log"; then
+    note 'CODEX_FAILURE_CLASS=cli_arguments'
+  elif [ "$RC" = 44 ] || [ "$RC" = 124 ]; then
+    note 'CODEX_FAILURE_CLASS=guard_interrupted'
+  else
+    note 'CODEX_FAILURE_CLASS=unclassified_local_log'
+  fi
+  note 'CODEX_FAILED: no candidate approved; ChatGPT may independently diagnose.'
+  echo 'OMP_CODEX_STAGE fallback'
+  exit 0
+fi
 echo 'OMP_CODEX_STAGE validate'
 [ "$(git -C "$WORK" rev-parse HEAD)" = "$REV" ] || { note 'CODEX_REJECTED: HEAD changed'; exit 0; }
 git -C "$WORK" diff --check "$REV" > "$ARCHIVE/validation.txt" 2>&1 || { note 'CODEX_REJECTED: git diff --check failed'; exit 0; }
