@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.17: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.18: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2025,7 +2025,7 @@ JS
 # Passive receipt observer, reinstalled after a natural page reload.
 IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
 ((marker,stop)=>{
-  const key='__ompDeliveryReceiptV1317',old=window[key];
+  const key='__ompDeliveryReceiptV1318',old=window[key];
   if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
   if(!/^OMP-SELFOPT3-[0-9]+-[0-9]+$/.test(marker))return 'NOT_YET';
   const nodes=role=>{
@@ -2042,7 +2042,54 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     }
     return [...new Set(result)].filter(e=>!e.closest('form,[contenteditable=true]'));
   };
-  const content=e=>e.innerText||e.textContent||'';
+  // Normalize formatting characters only; retain exact report identity.
+  const clean=t=>(t||'').replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,'').replace(/\u00A0/g,' ').replace(/[\u2010\u2011]/g,'-').trim();
+  const content=e=>clean(e.innerText||e.textContent||'');
+  const flat=t=>clean(t).replace(/\s+/g,' ');
+  const excluded=e=>!e||!!e.closest('form,[contenteditable=true],#prompt-textarea,[data-type="unified-composer"],nav,aside,[role="dialog"],[aria-hidden="true"],[role="textbox"],textarea');
+  const visible=e=>!excluded(e)&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const ack='OMP_ACK: '+marker;
+  const ackLine=t=>clean(t).split(/\r?\n/).some(line=>flat(line)===ack);
+  const promptText=t=>{
+    const x=flat(t);
+    return x.startsWith(marker+' - ') && x.includes('OMP_ACK: '+marker) &&
+      (x.includes('Analyze this OMP Self Optimize FULL UI benchmark')||x.includes('ONE-TIME DELIVERY TEST ONLY'));
+  };
+  // Some ChatGPT layouts no longer expose role attributes consistently.
+  // Match independent, ordered transcript blocks, not arbitrary page text.
+  // Requiring the exact submitted instruction AND a separate exact ACK
+  // prevents confirmation from an empty composer, quoted request or draft.
+  const transcriptPair=()=>{
+    const root=document.querySelector('main,[role="main"]')||document.body;
+    if(!root)return null;
+    const candidates=[...root.querySelectorAll('p,pre,code,div,span,article,[data-message-id]')];
+    const prompts=[],acks=[];
+    for(const e of candidates){
+      if(excluded(e))continue;
+      // Reject broad containers before reading innerText.
+      const raw=e.textContent||'';
+      if(raw.length>2400||!raw.includes(marker.slice(-8)))continue;
+      if(!visible(e))continue;
+      const t=content(e);
+      if(promptText(t))prompts.push(e);
+      if(ackLine(t)&&flat(t)===ack)acks.push(e);
+    }
+    for(const a of acks){
+      const author=a.closest('[data-message-author-role]');
+      if(author&&author.getAttribute('data-message-author-role')==='user')continue;
+      for(const p of prompts){
+        if(p===a||p.contains(a)||a.contains(p))continue;
+        if(!(p.compareDocumentPosition(a)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
+        // The instruction and ACK must be in separate DOM blocks. Never
+        // accept an ACK inside the submitted prompt's message container.
+        const pTurn=p.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
+        const aTurn=a.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
+        if(pTurn&&aTurn&&pTurn===aTurn)continue;
+        return a;
+      }
+    }
+    return null;
+  };
   const idOf=e=>{
     const id=e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||e.querySelector('[data-message-id]')?.getAttribute('data-message-id')||'';
     return /^[A-Za-z0-9_-]{1,128}$/.test(id)?id:'-';
@@ -2050,17 +2097,17 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   const exact=new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])');
   const scan=()=>{
     const users=nodes('user');
-    for(const e of users)if(exact.test(content(e))||exact.test(e.textContent||''))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
+    for(const e of users)if(!excluded(e)&&(exact.test(content(e))||exact.test(clean(e.textContent))))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
     const assistants=nodes('assistant');
-    const ack='OMP_ACK: '+marker;
-    const clean=t=>(t||'').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\u00A0/g,' ').trim();
     for(const e of assistants){
-      const lines=content(e).split(/\r?\n/).map(clean);
-      if(lines.includes(ack))return 'ASSISTANT_ACK~'+idOf(e);
+      if(excluded(e))continue;
+      if(ackLine(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
       for(const p of e.querySelectorAll('p,pre,code')){
-        if(clean(p.innerText||p.textContent)===ack)return 'ASSISTANT_ACK~'+idOf(e);
+        if(!excluded(p)&&flat(p.innerText||p.textContent)===ack)return 'ASSISTANT_ACK~'+idOf(e);
       }
     }
+    const pair=transcriptPair();
+    if(pair)return 'ASSISTANT_ACK_PAIR~'+idOf(pair);
     return 'NOT_YET';
   };
   if(old?.marker!==marker){
@@ -2074,7 +2121,11 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   }
   const state=window[key],fresh=scan();
   if(fresh!=='NOT_YET'){state.result=fresh;state.route=location.href;state.observer?.disconnect();return fresh}
-  return state.route===location.href?state.result:'NOT_YET';
+  if(state.route===location.href&&state.result!=='NOT_YET')return state.result;
+  // Only counts/status flags, no chat contents in diagnostics.
+  const root=document.querySelector('main,[role="main"]')||document.body;
+  const text=content(root||document.documentElement);
+  return 'NOT_YET~user='+nodes('user').length+',assistant='+nodes('assistant').length+',marker='+(exact.test(text)?1:0)+',ack='+(ackLine(text)?1:0);
 })
 JS
 # After submission, observe URL + UI + delivery evidence in ONE read-only JS
@@ -2298,15 +2349,16 @@ confirm_report_delivery(){
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
   # Restore the original exact marker selector if the observer fails.
-  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}if(evidence==='NOT_YET'||evidence==='OBSERVER_ERROR'){try{if(($DELIVERY_JS('$marker',''))==='USER_MESSAGE_VISIBLE')evidence='USER_MESSAGE_VISIBLE~-'}catch(e){}}return location.href+'|'+evidence})()"
+  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}if(evidence.startsWith('NOT_YET')||evidence==='OBSERVER_ERROR'){try{if(($DELIVERY_JS('$marker',''))==='USER_MESSAGE_VISIBLE')evidence='USER_MESSAGE_VISIBLE~-'}catch(e){}}return location.href+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
+    if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'OMP_PROGRESS 95 Dang xac minh gui bao cao'; fi
     echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (UI marker or ACK; no resend)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
       next_url="${probe%|*}"; result="${probe##*|}"
       printf 'Delivery check %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
-      if [[ "$result" == USER_MESSAGE_VISIBLE~* || "$result" == ASSISTANT_ACK~* ]]; then
+      if [[ "$result" == USER_MESSAGE_VISIBLE~* || "$result" == ASSISTANT_ACK~* || "$result" == ASSISTANT_ACK_PAIR~* ]]; then
         method="${result%%~*}"; message_id="${result#*~}"
         [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
         DELIVERY_PHASE=confirmed
@@ -2491,7 +2543,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.17 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.18 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3398,8 +3450,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.17 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.17 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.18 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.18 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
