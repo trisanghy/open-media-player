@@ -265,7 +265,10 @@ enum EnrichmentTools {
     // Only threshold-based callers use this overload. Preserve exact
     // accepted scores, including the original order-independent comparison.
     private static func artistSimilarity(_ left:String,_ right:String,minimum:Double)->Double{
-        let a=artistKey(left),b=artistKey(right)
+        artistSimilarityKeys(artistKey(left),artistKey(right),minimum:minimum)
+    }
+    // Compare already-normalized keys without re-running metadata cleanup.
+    private static func artistSimilarityKeys(_ a:String,_ b:String,minimum:Double)->Double{
         guard !a.isEmpty,!b.isEmpty else{return 0}
         if a==b{return 1}
         let aa=a.split(separator:" ").sorted(),bb=b.split(separator:" ").sorted()
@@ -522,10 +525,10 @@ enum EnrichmentTools {
             add([("track_name",titles[0]),("artist_name",alias)])
         }
         // MusicBrainz can recover canonical accented metadata from fuzzy tokens.
-        let words=songKey(titles[0]).split(separator:" ").map(String.init)
+        let words=query.scoreTitles[0].split(separator:" ").map(String.init)
         if !artist.isEmpty,!words.isEmpty,!Task.isCancelled {
             let rec=words.map{$0+"~1"}.joined(separator:" AND ")
-            let ar=artistKey(artist).split(separator:" ").joined(separator:" ")
+            let ar=query.artist.split(separator:" ").joined(separator:" ")
             let q="recording:("+rec+") AND artist:("+ar+")"
             if let u=url("https://musicbrainz.org/ws/2/recording",[("query",q),("fmt","json"),("limit","5")]),
                let data=try? await json(u),let rows=data["recordings"] as? [[String:Any]] {
@@ -533,15 +536,15 @@ enum EnrichmentTools {
                     guard let t=r["title"] as? String,similarity(songKey(t),songKey(titles[0]))>=0.82 else{continue}
                     let credits=r["artist-credit"] as? [[String:Any]] ?? []
                     let a=credits.compactMap{$0["name"] as? String}.joined(separator:" ")
-                    if artistSimilarity(a,artist,minimum:0.65)>=0.65{add([("track_name",t),("artist_name",a)])}
+                    if artistSimilarityKeys(artistKey(a),query.artist,minimum:0.65)>=0.65{add([("track_name",t),("artist_name",a)])}
                 }
             }
         }
         for t in titles.prefix(3) {
-            if !artist.isEmpty{add([("track_name",t),("artist_name",artist)]);add([("track_name",songKey(t)),("artist_name",artistKey(artist))])}
+            if !artist.isEmpty{add([("track_name",t),("artist_name",artist)]);add([("track_name",songKey(t)),("artist_name",query.artist)])}
             add([("q",t)])
         }
-        if !artist.isEmpty{add([("q",artistKey(artist))])}
+        if !artist.isEmpty{add([("q",query.artist)])}
         var best:([String:Any],Double)?
         // Reserve the same short-title fallback used by manual search.
         // Do not let the primary-query cap silently drop these candidates.
@@ -564,7 +567,7 @@ enum EnrichmentTools {
                         // The identity title keys were prepared once per lookup.
                         let performer=row["artistName"] as? String ?? ""
                         if row["instrumental"] as? Bool != true,
-                           artistSimilarity(artist,performer,minimum:0.75)>=0.75{
+                           artistSimilarityKeys(query.artist,artistKey(performer),minimum:0.75)>=0.75{
                             let name=songKey(songTitle(row["trackName"] as? String ?? ""))
                             matches=query.identityTitles.contains{similarity($0,name,minimum:0.93)>=0.93}
                         }else{matches=false}
@@ -576,8 +579,8 @@ enum EnrichmentTools {
                 if best == nil || score>best!.1{best=(row,score)}
             }
             if let b=best,b.1>=98,!(b.0["syncedLyrics"] as? String ?? "").isEmpty,
-               songKey(b.0["trackName"] as? String ?? "")==songKey(titles[0]),
-               artistSimilarity(b.0["artistName"] as? String ?? "",artist,minimum:0.92)>=0.92{return b.0}
+               songKey(b.0["trackName"] as? String ?? "")==query.scoreTitles[0],
+               artistSimilarityKeys(artistKey(b.0["artistName"] as? String ?? ""),query.artist,minimum:0.92)>=0.92{return b.0}
         }
         if let result=best?.0{return result}
         if let result=plainCandidate{return result}
