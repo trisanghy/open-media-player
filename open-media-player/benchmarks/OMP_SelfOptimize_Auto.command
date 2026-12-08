@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.26: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.27: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -536,7 +536,7 @@ cache_find_latest(){
   [ -n "$best" ] || return 1
   case "$best" in "$STATE_DIR"/verified-reports/*/report-sanitized.txt) printf '%s\n' "$best"; return 0;; esac
   dir=$(dirname "$best"); state=uncertain
-  if grep -q '^SEND_CONFIRMED_UI:' "$dir/chrome-error.txt" 2>/dev/null; then
+  if grep -Eq '^SEND_CONFIRMED_UI: .*method=ASSISTANT_ACK(_PAIR)?([[:space:]]|$)' "$dir/chrome-error.txt" 2>/dev/null; then
     state=confirmed
   elif [ -f "$dir/chrome-error.txt" ] && [ ! -s "$dir/send-marker.txt" ] &&
        grep -Eq 'OMP_REASONING_HIGH_UNVERIFIED|High/Cao not verified|Conversation URL changed|Chrome tab changed|CHROME_REUSE_NEW_COMPOSER|OMP_DELIVERY_BLOCKED' "$dir/chrome-error.txt"; then
@@ -564,7 +564,11 @@ reuse_completed_log(){
   if [ "$status" = confirmed ]; then
     printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
     printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
-    echo 'OMP_PROGRESS 100 Đã gửi báo cáo; đang chờ phiên bản mới'
+    if grep -Eq '^method=ASSISTANT_ACK(_PAIR)?$' "$dir/delivery.receipt" 2>/dev/null; then
+      echo 'OMP_PROGRESS 100 Báo cáo cũ đã được xác nhận; đang chờ phiên bản mới'
+    else
+      echo 'OMP_PROGRESS 95 Có kết quả cũ đã lưu; chưa xác minh ACK, không gửi trùng'
+    fi
     wait_for_head_or_timeout "$current" 10
     return 0
   fi
@@ -2250,7 +2254,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     }
     for(const a of acks){
       const author=a.closest('[data-message-author-role]');
-      if(author&&author.getAttribute('data-message-author-role')==='user')continue;
+      if(!author||author.getAttribute('data-message-author-role')!=='assistant'||a.closest('pre,code,blockquote'))continue;
       for(const p of prompts){
         const promptAuthor=p.closest('[data-message-author-role],[data-turn]');
         if(promptAuthor&&(promptAuthor.getAttribute('data-message-author-role')==='assistant'||promptAuthor.getAttribute('data-turn')==='assistant'))continue;
@@ -2273,12 +2277,12 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   const exact=new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])');
   const scan=()=>{
     const users=nodes('user');
-    for(const e of users)if(!excluded(e)&&(exact.test(content(e))||exact.test(clean(e.textContent))))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
+    // Seeing the submitted user message is not an assistant acknowledgement.
     const assistants=nodes('assistant');
     for(const e of assistants){
       if(excluded(e))continue;
-      if(ackLine(content(e))||ackStart(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
-      for(const p of e.querySelectorAll('p,pre,code')){
+      if(ackStart(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
+      for(const p of e.querySelectorAll('p')){
         if(!excluded(p)&&ackStart(p.innerText||p.textContent))return 'ASSISTANT_ACK~'+idOf(e);
       }
     }
@@ -2547,7 +2551,7 @@ confirm_report_delivery(){
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
   # Restore the original exact marker selector if the observer fails.
-  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}if(evidence.startsWith('NOT_YET')||evidence==='OBSERVER_ERROR'){try{if(($DELIVERY_JS('$marker',''))==='USER_MESSAGE_VISIBLE')evidence='USER_MESSAGE_VISIBLE~-'}catch(e){}}return location.href+'|'+evidence})()"
+  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}return location.href+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
@@ -2555,8 +2559,8 @@ confirm_report_delivery(){
     echo "Đang xác nhận gửi báo cáo: $((SECONDS-delivery_start))/${delivery_budget} giây (chờ mã xác nhận; không gửi trùng)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
       next_url="${probe%|*}"; result="${probe##*|}"
-      printf 'Delivery check %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
-      if [[ "$result" == USER_MESSAGE_VISIBLE~* || "$result" == ASSISTANT_ACK~* || "$result" == ASSISTANT_ACK_PAIR~* ]]; then
+      printf 'Kiểm tra xác nhận báo cáo lần %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
+      if [[ "$result" == ASSISTANT_ACK~* || "$result" == ASSISTANT_ACK_PAIR~* ]]; then
         method="${result%%~*}"; message_id="${result#*~}"
         [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
         DELIVERY_PHASE=confirmed
@@ -2569,7 +2573,7 @@ confirm_report_delivery(){
             sleep 1
             route_probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt") || continue
             route_candidate="${route_probe%|*}"; route_evidence="${route_probe##*|}"
-            case "$route_evidence" in USER_MESSAGE_VISIBLE~*|ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*)
+            case "$route_evidence" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*)
               if chat_route_key "$route_candidate" >/dev/null; then CHROME_URL="$route_candidate"; break; fi;;
             esac
           done
@@ -2772,7 +2776,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.26 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.27 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3696,8 +3700,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.26 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.26 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.27 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.27 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
