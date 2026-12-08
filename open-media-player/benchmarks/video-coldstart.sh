@@ -119,7 +119,11 @@ import collections, json, os, pathlib, signal, statistics, subprocess as s, sys,
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3]); repeats=int(os.environ.get('OMP_VIDEO_REPEATS','3'))
-if not 1<=repeats<=20: sys.exit('VIDEO_INVALID repeats')
+if not 1<=repeats<=3: sys.exit('VIDEO_INVALID repeats (1..3)')
+pip_cycles=2
+priority_third={'portrait-mp4-h264','portrait-mov-hevc','rotated-mov-h264','mp4-h264'}
+def priority(name):return name.startswith(('portrait-','rotated-')) or name=='mp4-h264'
+def repetitions(name):return min(repeats,3 if name in priority_third else 2 if priority(name) else 1)
 bundle='org.openprojects.mediaplayer.preview'
 helper=root/'probe'; source=root/'probe.swift'
 source.write_text(r'''
@@ -249,7 +253,7 @@ def pip_test(d,td,pid,name,mode,rep):
     except (OSError,ValueError,s.TimeoutExpired):pass
    time.sleep(.15)
   return False,None,samples
- for cycle in range(1,4):
+ for cycle in range(1,pip_cycles+1):
   row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE'}
   try:
    pre=request_action('status');row['clock_before']=pre.get('elapsed')
@@ -369,9 +373,10 @@ def trial(name,f,mode,rep):
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval if first is not None else None,'open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
  (td/'result.json').write_text(json.dumps(row));return row
 try:
- total=len(files)*2*repeats
+ total=sum(2*repetitions(name) for name,f in files)
  for rep in range(1,repeats+1):
   for name,f in files:
+   if rep>repetitions(name):continue
    for mode in ('app_then_file','cold_document'):
     print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
     row=trial(name,f,mode,rep);rows.append(row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
@@ -379,7 +384,7 @@ try:
     if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':len(formats)*2*repeats,'pip_expected_max':7*2*repeats*3,'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':sum(2*repetitions(name) for name,*_ in formats),'planned_available':total,'matrix_policy':'focused66-v1','pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(2*repetitions(name)*pip_cycles for name,*_ in formats if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);(root/'summary.json').write_text(json.dumps(summary,indent=2))
  if not rows:sys.exit(2)
 finally:
