@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.53: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.54: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.53: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.54: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.53: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.54: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.53: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.54: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1579,7 +1579,7 @@ write_handoff(){
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
-Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 16 nhóm codec/container, 3 lần cho mỗi kịch bản app_then_file và cold_document (96 lượt dự kiến). Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), 3 lần cho mỗi kịch bản app_then_file và cold_document (132 lượt dự kiến). Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử 3 chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock, tối đa 126 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
     return 0
@@ -3901,7 +3901,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.53 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.54 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4160,7 +4160,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
   video_rc=${PIPESTATUS[0]}
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_SUMMARY |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_SUMMARY |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -4893,8 +4893,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.53 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.53 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.54 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.54 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
