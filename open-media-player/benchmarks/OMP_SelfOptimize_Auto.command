@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.103: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.104: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-10
+# OMP_LISTEN_JOB=20261208-short-11
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4083,6 +4083,16 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     }
     if(value.length>65536)return done('NO_SUPPORTED_TRANSPORT');
     insert(sep+value);
+    if(action==='stage-test'&&value.includes('===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====')&&value.includes('Synthetic transport only; no app data; no code changes. ID=')){
+      // Use the actual editor result of our insertion, not its serialization
+      // versus the source file. The synthetic test has no meaningful data.
+      const compact=t=>canon(t).replace(/\s+/g,'');
+      const variants=[read(),structured(),e.textContent].filter(t=>typeof t==='string');
+      if(variants.some(t=>compact(t).includes(compact(marker))&&compact(t).includes(compact(end))&&compact(t).includes(compact('OMP_ACK: '+marker)))){
+        proof.testSnapshot=read();
+        return done('INLINE_STAGED');
+      }
+    }
     return done(equal(proof.expected)?'INLINE_STAGED':'INLINE_UNCERTAIN');
   }
   const p=window[key];
@@ -4095,7 +4105,9 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!equal(p.expected))return done(mismatch(p.expected));
   }else{
     if(cards.length)return done('UNRELATED_CARD');
-    if(!equal(p.expected))return done(mismatch(p.expected));
+    if(typeof p.testSnapshot==='string'){
+      if(!read().trim()||read()!==p.testSnapshot)return done('DRAFT_CHANGED_AFTER_TEST_PASTE');
+    }else if(!equal(p.expected))return done(mismatch(p.expected));
   }
   if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
   if(action==='verify')return done('DRAFT_VERIFIED');
@@ -4155,7 +4167,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.103: one transaction directory per immutable compact report.
+# V13.104: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4357,6 +4369,43 @@ OMP_KNOWN_SHORT09
     mv "$d/external-receipt.tmp.$$" "$d/external-receipt" && tx_state RECEIVED_EXTERNAL || return 1
   echo "OMP_SHORT09_EXTERNAL_ACK_ACCEPTED marker=$marker; no automatic send credit" | tee -a "$DIR/chrome-error.txt"
 }
+tx_accept_manual_short10(){
+  local d="$1" marker digest actual expected observed ready
+  [ "$(cat "$d/state" 2>/dev/null)" = STAGED_OR_UNCERTAIN ] || return 1
+  [ ! -e "$d/submit-intent" ] && [ ! -e "$d/user-receipt" ] || return 1
+  [ "$(cat "$d/source" 2>/dev/null)" = 3cdc7cea2d79ea2530da07e43ae353024f55266a ] || return 1
+  marker=$(cat "$d/marker" 2>/dev/null) || return 1
+  [ "$marker" = OMP-SELFOPT3-1796743877-60082 ] || return 1
+  digest=$(cat "$d/payload-sha256" 2>/dev/null) || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  actual=$(/usr/bin/shasum -a 256 "$d/payload.txt" | awk '{print $1}')
+  [ "$actual" = "$digest" ] || return 1
+  expected=$(LC_ALL=C tr -d '[:space:]' <<'OMP_KNOWN_SHORT10'
+OMP-SELFOPT3-1796743877-60082
+===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====
+Target commit: 3cdc7cea2d79ea2530da07e43ae353024f55266a
+OMP_DELIVERY_TEST_ONLY: typing-race delivery test; historical report; ACK only; do not optimize or modify code.
+Synthetic transport only; no app data; no code changes. ID=93da01b2-238a-4980-ba59-61214d70a0c9
+Synthetic test row 0000: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0001: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0002: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0003: alpha beta gamma delta epsilon zeta eta theta.
+
+===== OMP REPORT DELIVERY END ===== OMP-SELFOPT3-1796743877-60082
+
+OMP-SELFOPT3-1796743877-60082 - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: OMP-SELFOPT3-1796743877-60082 on its own line. Do not optimize or modify code.
+OMP_KNOWN_SHORT10
+  )
+  observed=$(LC_ALL=C tr -d '[:space:]' < "$d/payload.txt") || return 1
+  [ "$observed" = "$expected" ] || { echo 'OMP_SHORT10_EXTERNAL_PAYLOAD_MISMATCH'; return 1; }
+  same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)" || return 1
+  ready=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','retire-proof','$digest')" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "${ready%%~*}" = EMPTY ] || return 1
+  TX_DIR="$d"
+  printf '%s\n' 'method=USER_SUPPLIED_SYNTHETIC_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$digest" 'automatic_send=false' > "$d/external-receipt.tmp.$$" &&
+    mv "$d/external-receipt.tmp.$$" "$d/external-receipt" && tx_state RECEIVED_EXTERNAL || return 1
+  echo "OMP_SHORT10_EXTERNAL_ACK_ACCEPTED marker=$marker; no automatic send credit" | tee -a "$DIR/chrome-error.txt"
+}
 tx_prepare(){
   local marker="$1" root="$STATE_DIR/delivery-tx-v1" d state
   mkdir -p "$root" || return 1
@@ -4368,7 +4417,7 @@ tx_prepare(){
     [ -d "$d" ] || continue
     state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
     case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
-    if tx_accept_uploaded_report "$d" || tx_accept_manual_short09 "$d"; then continue; fi
+    if tx_accept_uploaded_report "$d" || tx_accept_manual_short09 "$d" || tx_accept_manual_short10 "$d"; then continue; fi
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && tx_retire_failed_test "$d"; then continue; fi
     TX_DIR="$d"; DELIVERY_PHASE=submit
     if { [ "$state" = SUBMIT_INTENT ] || [ -e "$d/submit-intent" ]; } && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
@@ -5008,7 +5057,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.103 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.104 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6832,8 +6881,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.103 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.103 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.104 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.104 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
