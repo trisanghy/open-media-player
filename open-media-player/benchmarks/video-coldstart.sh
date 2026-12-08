@@ -121,6 +121,8 @@ app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3]); repeats=int(os.environ.get('OMP_VIDEO_REPEATS','3'))
 if not 1<=repeats<=3: sys.exit('VIDEO_INVALID repeats (1..3)')
 pip_cycles=2
+# Keep observing for only one second after the first verified colored frame.
+post_visible_hold_s=1.0
 priority_third={'portrait-mp4-h264','portrait-mov-hevc','rotated-mov-h264','mp4-h264'}
 def priority(name):return name.startswith(('portrait-','rotated-')) or name=='mp4-h264'
 def repetitions(name):return min(repeats,3 if name in priority_third else 2 if priority(name) else 1)
@@ -351,7 +353,9 @@ def trial(name,f,mode,rep):
       if visible and first is None:
        first=after;first_interval=[before,after];(td/'first-visible.png').write_bytes(png.read_bytes())
      samples.append({'t':after,'pixels':pair,'state':st})
-    if opened is not None and (time.monotonic()-opened>=18 or (first is not None and time.monotonic()-opened>=max(5,first+2))):break
+    if opened is not None:
+     elapsed_since_open=time.monotonic()-opened
+     if elapsed_since_open>=18 or (first is not None and elapsed_since_open>=first+post_visible_hold_s):break
     time.sleep(.18)
    if (name.startswith('portrait-') or name.startswith('rotated-') or name=='mp4-h264') and pid is not None and last.get('playing') and last.get('videoOutput'):
     pip_test(d,td,pid,name,mode,rep)
@@ -384,7 +388,7 @@ try:
     if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':sum(2*repetitions(name) for name,*_ in formats),'planned_available':total,'matrix_policy':'focused66-v1','pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(2*repetitions(name)*pip_cycles for name,*_ in formats if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':sum(2*repetitions(name) for name,*_ in formats),'planned_available':total,'matrix_policy':'focused66-v2-fast','post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(2*repetitions(name)*pip_cycles for name,*_ in formats if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);(root/'summary.json').write_text(json.dumps(summary,indent=2))
  if not rows:sys.exit(2)
 finally:
