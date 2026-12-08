@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.37: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.38: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2199,7 +2199,9 @@ new_chat(){
 # automation. It uses only the already authorized Chrome JavaScript bridge,
 # no private endpoint, no Accessibility/TCC changes and no network request.
 BROWSER_PASTE=0
+BROWSER_MUTATION=0
 chrome_browser_paste(){
+  BROWSER_MUTATION=0
   local file="$1" kind="$2" marker token result chunk chunks="$DIR/browser-paste-chunks.txt"
   [ -f "$file" ] && [ -s "$file" ] || return 1
   marker=$(cat "$DIR/send-marker.txt") || return 1
@@ -2212,8 +2214,8 @@ chrome_browser_paste(){
 import base64,sys
 with open(sys.argv[1],"rb") as f: data=f.read(1048577)
 if not data or len(data)>1048576: sys.exit(1)
-for i in range(0,len(data),6000):
-    print(base64.b64encode(data[i:i+6000]).decode("ascii"))
+for i in range(0,len(data),24000):
+    print(base64.b64encode(data[i:i+24000]).decode("ascii"))
 PY
   ) || return 1
   result=$(chrome_js "(()=>{window.__ompPasteStageV1330={marker:'$marker',kind:'$kind',parts:[]};return 'STAGED'})()" 2>>"$DIR/chrome-error.txt") || return 1
@@ -2242,11 +2244,44 @@ PY
   const current=e.value??e.innerText??'';
   if(kind==='report'){
     if(current.trim())return 'EXISTING_DRAFT';
-    // Use the composer paste handler for a long text report. If the page
-    // ignores synthetic events, do not assume success or send an empty log.
+    // Avoid rendering a huge paste in ProseMirror. Use the actual composer
+    // file picker when uniquely identifiable; the full report stays intact.
+    // No private endpoint and no submit here. A change event is not a receipt.
+    const dt=new DataTransfer();
+    dt.items.add(new File([value],marker+'-report-sanitized.txt',{type:'text/plain'}));
+    const accepts=f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim())));
+    let root=e.parentElement, picker=null;
+    for(let n=0;root&&n<10&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
+      if(root.querySelector('[data-message-author-role]'))break;
+      const candidates=[...root.querySelectorAll('input[type=file]')].filter(accepts);
+      if(candidates.length>1)break;
+      if(candidates.length===1){picker=candidates[0];break;}
+    }
+    if(picker){
+      try{picker.files=dt.files;}catch(err){return 'FILE_PICKER_UNAVAILABLE';}
+      if(picker.files?.length!==1||picker.files[0].size!==dt.files[0].size)return 'FILE_SELECTION_UNCONFIRMED';
+      picker.dispatchEvent(new Event('change',{bubbles:true}));
+      return 'BROWSER_FILE_CHANGE_DISPATCHED';
+    }
+    // Prefer the same browser editing mechanism used successfully for
+    // clearing the composer. No second dispatch after a possible mutation.
     e.focus();
-    const dt=new DataTransfer();dt.setData('text/plain',value);
-    e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true,composed:true}));
+    if(e.isContentEditable&&document.queryCommandSupported('insertText')){
+      const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
+      const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
+      const inserted=document.execCommand('insertText',false,value);
+      const t=e.innerText||e.textContent||'';
+      if(t.includes(marker)&&t.includes('===== OMP REPORT DELIVERY END ====='))return 'BROWSER_TEXT_INSERTED';
+      return inserted||t.trim()?'INSERT_UNCONFIRMED':'INSERT_NO_EFFECT';
+    }
+    if(e.tagName==='TEXTAREA'){
+      const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+      setter.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));
+      return e.value===value?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
+    }
+    // Only use a synthetic paste when direct browser editing is unavailable.
+    const paste=new DataTransfer();paste.setData('text/plain',value);
+    e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:paste,bubbles:true,cancelable:true,composed:true}));
     return 'BROWSER_PASTE_DISPATCHED';
   }
   if(current.includes(marker+' - '))return 'INSTRUCTION_ALREADY_PRESENT';
@@ -2265,9 +2300,14 @@ PY
 JS
   # A dispatched event is not evidence of successful paste. The existing
   # attachment and send-button probes must verify the result before submit.
+  BROWSER_MUTATION=1
   result=$(chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
   echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
-  case "$result" in BROWSER_PASTE_DISPATCHED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED) return 0;; *) return 1;; esac
+  case "$result" in
+    BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
+    NO_STAGE|INVALID_PAYLOAD|NO_EDITOR|EXISTING_DRAFT|FILE_PICKER_UNAVAILABLE) BROWSER_MUTATION=0; return 1;;
+    *) return 1;;
+  esac
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
@@ -2314,7 +2354,10 @@ chrome_paste(){
     added_paste_flag=1
   fi
   if [ "$prior_phase" = prepaste ]; then DELIVERY_PHASE=paste; fi
-  if [ "$BROWSER_PASTE" = 1 ]; then chrome_browser_paste "$file" "$kind"; return $?; fi
+  if [ "$BROWSER_PASTE" = 1 ]; then
+    echo "OMP_PROGRESS 95 Đang chuyển báo cáo qua cơ chế nhập của Chrome"
+    chrome_browser_paste "$file" "$kind"; return $?
+  fi
   echo "OMP_NATIVE_PASTE_BEGIN phase=$prior_phase" | tee -a "$DIR/chrome-error.txt"
   paste_result=$(bounded 15 /usr/bin/osascript - 2>"$DIR/native-paste-error.txt" <<'APPLE'
 tell application "System Events"
@@ -2477,7 +2520,18 @@ return_and_send_locked(){
     check_superseded
     echo "OMP_DELIVERY_ATTEMPT attempt=$attempt phase=$DELIVERY_PHASE rc=$rc" | tee -a "$DIR/chrome-error.txt"
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return "$rc"; fi
-    if [ "$DELIVERY_PHASE" = paste ]; then prove_empty_after_paste || return "$rc"; fi
+    if [ "$DELIVERY_PHASE" = paste ]; then
+      # A file upload may arrive late even while the editor looks empty.
+      # Do not re-dispatch an uncertain browser event.
+      if [ "$BROWSER_PASTE" = 1 ] && [ "$BROWSER_MUTATION" = 1 ]; then
+        echo 'OMP_BROWSER_DELIVERY_UNCERTAIN: report retained; no duplicate upload'
+        echo 'OMP_PROGRESS 95 Chưa xác nhận tệp; giữ báo cáo và kiểm tra ô nhập'
+        return "$rc"
+      fi
+      prove_empty_after_paste || return "$rc"
+      BROWSER_PASTE=1
+      echo 'OMP_DELIVERY_FALLBACK: native paste empty or browser preflight failed; retry using verified composer'
+    fi
     [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
     [ "$INTERRUPTED" = 0 ] || return 1
     if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
@@ -2760,31 +2814,33 @@ send_report_once(){
   chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" >> "$DIR/chrome-error.txt" 2>&1 || true
   # Paste report first, then its independent short instruction. This avoids
   # converting the marker itself into the pasted-text attachment.
-  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } > "$DIR/report-paste.txt" || return 1
+  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; } > "$DIR/report-paste.txt" || return 1
   pbcopy < "$DIR/report-paste.txt" || return 1
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
-  local pasted=0 paste_start=$SECONDS token
-  while [ $((SECONDS-paste_start)) -lt 90 ]; do
+  local pasted=0 paste_start=$SECONDS token paste_budget=20
+  echo 'OMP_PROGRESS 95 Đang xác nhận tệp hoặc nội dung báo cáo đã xuất hiện'
+  while [ $((SECONDS-paste_start)) -lt "$paste_budget" ]; do
     check_superseded
-    if [ "$ROTATED_CHAT" = 0 ]; then
-      result=$(chrome_js "$DELIVERY_JS('$marker','$baseline')" 2>>"$DIR/chrome-error.txt") || return 1
-      case "$result" in USER_MESSAGE_VISIBLE)
-        DELIVERY_PHASE=submit
-        confirm_report_delivery "$marker"; return $?;; esac
+    # Read these states in a single AppleEvent, rather than three full
+    # round-trips per poll. Still check quota and the pinned document.
+    local probe
+    probe=$(chrome_js "(()=>{return [($CHROME_LOAD_JS),($CHROME_UI_JS),($DELIVERY_JS('$marker','$baseline'))].join('|')})()" 2>>"$DIR/chrome-error.txt") || return 1
+    IFS='|' read -r token ui result <<< "$probe"
+    if [ "$ROTATED_CHAT" = 0 ] && [ "$result" = USER_MESSAGE_VISIBLE ]; then
+      DELIVERY_PHASE=submit
+      confirm_report_delivery "$marker"; return $?
     fi
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) return 1;; esac
-    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
     if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
     if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
-      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||"")&&(e.innerText||e.value||"").includes("===== OMP REPORT DELIVERY END ====="))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
       if [ "$result" = PASTED ]; then pasted=1; break; fi
     fi
     sleep 1
   done
-  [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  [ "$pasted" = 1 ] || { echo "PASTE_UNCONFIRMED: elapsed=$((SECONDS-paste_start))s; retained, no repeat" | tee -a "$DIR/chrome-error.txt"; return 1; }
   DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
@@ -2823,7 +2879,7 @@ send_report_once(){
   if(button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return 'SEND_DISABLED';
   // A long paste may be represented by a card with a truncated benchmark
   // heading instead of a file name. Inspect nearby composer ancestors only.
-  let hasLog=/===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)/.test(t);
+  let hasLog=/===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)/.test(t)&&t.includes('===== OMP REPORT DELIVERY END =====');
   for(let n=0;!hasLog&&root&&n<5&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
     const text=norm(root.innerText);
     hasLog=/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(text)||[...root.querySelectorAll('[aria-label],[title],[data-testid]')].some(x=>visible(x)&&/remove (file|attachment)|delete (file|attachment)|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(label(x)));
@@ -2839,9 +2895,10 @@ JS
   verify_js="$DELIVERY_JS('$marker','$baseline')"
   # Require the unique marker in the submitted user turn, not a generic file card.
   verify_js="(()=>{const evidence=($verify_js);return evidence==='USER_MESSAGE_VISIBLE'?evidence:'NOT_YET'})()"
-  local draft_start=$SECONDS
+  local draft_start=$SECONDS draft_budget=45
+  echo 'OMP_PROGRESS 95 Đang kiểm tra tải tệp và nút gửi'
   i=0
-  while [ $((SECONDS-draft_start)) -lt 300 ]; do
+  while [ $((SECONDS-draft_start)) -lt "$draft_budget" ]; do
     check_superseded
     i=$((i+1))
     # Upload/render can temporarily make JavaScript probes unavailable.
@@ -2870,7 +2927,7 @@ JS
     sleep 2
   done
   # A stale READY from a previous poll must never authorize a submit.
-  if [ "$result" = READY_TO_SEND ] && [ $((SECONDS-draft_start)) -ge 300 ]; then
+  if [ "$result" = READY_TO_SEND ] && [ $((SECONDS-draft_start)) -ge "$draft_budget" ]; then
     result=WAIT_ATTACHMENT
   fi
   case "$result" in
@@ -3158,7 +3215,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.37 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.38 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3749,7 +3806,11 @@ ui_audit_rows(){
       $duplicates++ if $names{$name}++;
       my $status=$s->{status}//"MEASURED"; $counts{$status}++;
       if($status eq "PASS_CACHED"){ print "UI_CACHED_MILESTONE action=$name source=".($s->{sourceSHA}//"unknown")."\n"; next; }
-      next if $status eq "SKIP" || $status eq "INVALID";
+      if($status eq "SKIP" || $status eq "INVALID"){
+        my $reason=$s->{reason}//$s->{invalidReason}//"not_recorded";
+        $reason =~ s/[\r\n\t]+/ /g;
+        print "UI_UNSCORED action=$name status=$status reason=$reason\n"; next;
+      }
       my @why;
       my ($h,$p,$m,$g,$n)=@{$s}{qw(handlerMs mainGapP95Ms mainGapMaxMs gapOver33Pct samples)};
       push @why,"STATE" unless $s->{stateMatched};
@@ -3781,7 +3842,9 @@ ui_audit_rows(){
       print "UI_AUDIT_CURRENT_SHA_VERIFIED=".($ok?"yes":"no")."\n";
       exit($ok?0:2);
     }
-  ' "$file" "$kind" >> "$REPORT" 2>&1
+  ' "$file" "$kind" 2>&1 | tee -a "$REPORT"
+  local audit_rc=${PIPESTATUS[0]}
+  return "$audit_rc"
 }
 ui_profile_replay(){
   # Profile only a separate replay. Never mix sample overhead into scored windows.
@@ -4119,8 +4182,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.37 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.37 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.38 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.38 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
