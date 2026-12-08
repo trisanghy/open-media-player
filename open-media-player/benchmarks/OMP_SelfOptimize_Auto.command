@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.65: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.66: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.65: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.66: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.65: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.66: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.65: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.66: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -4018,7 +4018,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.65 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.66 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5249,7 +5249,12 @@ for i,(name,ext,codec,pix) in enumerate(formats):
   if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed: '+r.stderr.decode(errors='replace')[-400:])
   if name.startswith('rotated-'):
    rotated=root/'rotate-temp.mov'
-   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',f,'-c','copy','-metadata:s:v:0','rotate=90',rotated],check=True,timeout=45);rotated.replace(f)
+   # Modern FFmpeg writes the display matrix from an input rotation override.
+   # Keep coded dimensions unchanged; validate the actual metadata below.
+   r=run(['ffmpeg','-hide_banner','-loglevel','error','-y','-display_rotation:v:0','90','-i',f,'-c','copy',rotated],capture_output=True,timeout=45)
+   if r.returncode:
+    run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',f,'-c','copy','-metadata:s:v:0','rotate=90',rotated],check=True,timeout=45)
+   rotated.replace(f)
   probe=out(['ffprobe','-v','error','-show_streams','-of','json',f])
   if name.startswith('rotated-') and not any(abs(float(x.get('rotation',0)))==90 for y in json.loads(probe or '{}').get('streams',[]) for x in y.get('side_data_list',[])):raise ValueError('rotation_metadata_missing')
   if not probe:raise ValueError('probe_failed')
@@ -5356,7 +5361,7 @@ def trial(name,f,mode,rep):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
  td=root/('%s-%s-%02d'%(name,mode,rep));td.mkdir()
- first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];pid=None;proc=None;err=None
+ first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];clock_samples=[];pid=None;proc=None;err=None
  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
   d=P(raw);os.chmod(d,0o700);t0=time.monotonic()
   try:
@@ -5382,7 +5387,8 @@ def trial(name,f,mode,rep):
     if st and opened is not None and st.get('extension','').lower()==f.suffix[1:].lower():
      last=st;elapsed=time.monotonic()-opened
      if st.get('playing'):
-      maxclock=max(maxclock,float(st.get('elapsed',0) or 0))
+      clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
+      clock_samples.append((elapsed,clock))
       if first_play is None:first_play=elapsed
      if st.get('videoOutput') and first_vout is None:first_vout=elapsed
     if opened is not None and win:
@@ -5406,6 +5412,22 @@ def trial(name,f,mode,rep):
      elapsed_since_open=time.monotonic()-opened
      if elapsed_since_open>=18 or (first is not None and elapsed_since_open>=first+post_visible_hold_s):break
     time.sleep(.18)
+   # Status responses arrive asynchronously. One second of visual observation
+   # is unchanged; take a terminal IPC sample when the existing samples do
+   # not yet demonstrate clock movement. Do not infer a stall from an
+   # absolute position less than 0.5 seconds.
+   if first is not None and pid is not None and opened is not None:
+    deadline=time.monotonic()+.65
+    while time.monotonic()<deadline and (len(clock_samples)<2 or clock_samples[-1][1]-clock_samples[0][1]<.05):
+     check()
+     if pid not in pids():raise RuntimeError('process_exited')
+     st=status(d)
+     if st and st.get('extension','').lower()==f.suffix[1:].lower():
+      last=st
+      if st.get('playing'):
+       clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
+       clock_samples.append((time.monotonic()-opened,clock))
+     time.sleep(.06)
    if (name.startswith('portrait-') or name.startswith('rotated-') or name=='mp4-h264') and pid is not None and last.get('playing') and last.get('videoOutput'):
     pip_test(d,td,pid,name,mode,rep)
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
@@ -5422,8 +5444,12 @@ def trial(name,f,mode,rep):
  if (err and 'process_exited' in err) or any(x['format']==name and x['scenario']==mode and x['repeat']==rep and x['result']=='CRASH' for x in piprows):
   evidence=crash_evidence(pid);print('VIDEO_CRASH '+json.dumps({'format':name,'scenario':mode,'repeat':rep,'evidence':evidence}),flush=True);(td/'crash-summary.json').write_text(json.dumps(evidence,indent=2))
  if not stopped:err='process_not_stopped'
- result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or maxclock<.5 else 'PASS' if first<=1 else 'SLOW'
- row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval if first is not None else None,'open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ clock_advance=clock_samples[-1][1]-clock_samples[0][1] if len(clock_samples)>=2 else None
+ clock_span=clock_samples[-1][0]-clock_samples[0][0] if len(clock_samples)>=2 else 0
+ clock_confirmed=clock_advance is not None and clock_advance>=.05
+ clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
+ result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
+ row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval if first is not None else None,'open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
  (td/'result.json').write_text(json.dumps(row));return row
 try:
  total=len(files)
@@ -5497,8 +5523,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.65 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.65 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.66 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.66 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi

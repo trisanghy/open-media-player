@@ -4246,6 +4246,7 @@ final class PlayerState: ObservableObject {
     fileprivate weak var tvVideoContainer:OMPVideoContainer?
     fileprivate weak var tvPresentationWindow:NSWindow?
     private var videoSurfaceGeneration=UUID()
+    fileprivate private(set) var debugPiPReturnStage="idle"
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
     // The main representable has already synchronized its surface and
@@ -4260,7 +4261,7 @@ final class PlayerState: ObservableObject {
         if pendingVideo || (localVideoDemand && suspendedVideo != nil){return true}
         return !useFrameOutput && (player.drawable as? NSView) !== host.native
     }
-    func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false){
+    func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false,returningFromPiP:Bool=false){
         guard streamSwitchTarget==nil,!casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
         let moved=afterWindowMove || connectedVideoWindow !== window || connectedVideoParent !== parent
@@ -4276,6 +4277,68 @@ final class PlayerState: ObservableObject {
         if useFrameOutput{
             if moved{host.invalidateSizing()}
             startVideoIfReady();return
+        }
+        if moved,returningFromPiP,current?.kind == .video,current?.url.isFileURL == true{
+            // Returning from PiP must not unconditionally destroy a working
+            // native output. The old same-tick disable/enable can race VLC's
+            // asynchronous vout teardown while the main NSView is reattached.
+            let generation=UUID();videoSurfaceGeneration=generation
+            let playback=playbackGeneration,engine=player
+            let savedTrack=engine.currentVideoTrackIndex
+            let savedSubtitle=engine.currentVideoSubTitleIndex
+            debugPiPReturnStage="rebind"
+            engine.drawable=host.native
+            host.invalidateSizing()
+            if engine.isPlaying{videoOutputDeadline=Date().addingTimeInterval(5)}
+            startVideoIfReady()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.25){[weak self,weak host] in
+                guard let self,let host,self.videoSurfaceGeneration==generation,
+                      self.playbackGeneration==playback,self.player === engine,
+                      self.videoHost === host,host.window === self.connectedVideoWindow,
+                      host.superview === self.connectedVideoParent,!self.videoHostAway,
+                      !self.casting,!self.useFrameOutput else{return}
+                if engine.hasVideoOut{
+                    self.debugPiPReturnStage="vout-retained"
+                    return
+                }
+                guard savedTrack>=0,engine.isPlaying,!self.userPausedPlayback,
+                      self.suspendedVideo==nil,self.localVideoDemand else{
+                    self.debugPiPReturnStage="deferred"
+                    return
+                }
+                self.debugPiPReturnStage="teardown"
+                self.debugEvent("PiP return: native vout missing; staged track restoration")
+                // Save audio/session/track selection. Give libVLC a separate
+                // run-loop interval to release its old native video output.
+                engine.currentVideoTrackIndex = -1
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.18){[weak self] in
+                    guard let self,self.playbackGeneration==playback,
+                          self.player === engine,!self.casting,!self.useFrameOutput,
+                          self.suspendedVideo==nil else{return}
+                    // If the user moved the host again during the short
+                    // teardown, restore the track against its current target.
+                    if let activeHost=self.videoHost,activeHost.window != nil{
+                        self.nativeDrawable=activeHost.native
+                        engine.drawable=nil
+                        engine.drawable=activeHost.native
+                        activeHost.invalidateSizing()
+                    }
+                    if engine.currentVideoTrackIndex<0{engine.currentVideoTrackIndex=savedTrack}
+                    if savedSubtitle>=0,engine.currentVideoSubTitleIndex<0{
+                        engine.currentVideoSubTitleIndex=savedSubtitle
+                    }
+                    self.debugPiPReturnStage="track-restored"
+                    self.videoOutputDeadline=Date().addingTimeInterval(5)
+                    self.startVideoIfReady()
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.8){[weak self] in
+                        guard let self,self.playbackGeneration==playback,
+                              self.videoSurfaceGeneration==generation,self.player === engine else{return}
+                        self.debugPiPReturnStage=engine.hasVideoOut ? "vout-restored":"vout-missing"
+                        self.debugEvent("PiP return: "+self.debugPiPReturnStage)
+                    }
+                }
+            }
+            return
         }
         if moved{
             // libVLC's macOS output can retain the former NSWindow even though
@@ -8097,14 +8160,18 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             guard let self else{return}
             defer{self.closing=false}
             guard let owner,!owner.videoHostAway else{return}
-            if let video,owner.videoHost === video{
-                owner.mainVideoContainer?.restoreHost()
-                owner.reconnectVideoSurface(video,afterWindowMove:true)
-            }
             if returnToMain,let main=originalMain,NSApp.windows.contains(where:{$0 === main}),!(main is NSPanel){
                 if main.isMiniaturized{main.deminiaturize(nil)}
                 main.makeKeyAndOrderFront(nil)
                 if !NSApp.isActive{NSApp.activate(ignoringOtherApps:true)}
+                main.contentView?.layoutSubtreeIfNeeded()
+            }
+            // Make the destination visible and resolve its final geometry
+            // before reattaching VLC's native drawable.
+            if let video,owner.videoHost === video{
+                owner.mainVideoContainer?.restoreHost()
+                owner.mainVideoContainer?.layoutSubtreeIfNeeded()
+                owner.reconnectVideoSurface(video,afterWindowMove:true,returningFromPiP:true)
             }
         }
     }
@@ -19741,6 +19808,7 @@ struct PlayerView: View {
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
                     "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
                     "recoveryCount":state.debugRecoveryCount,
+                    "pipReturnStage":state.debugPiPReturnStage,
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
