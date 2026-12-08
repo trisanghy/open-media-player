@@ -11049,6 +11049,7 @@ private struct OMPShortcutSettings:View{
                 if recording != nil || choosing != nil{Button(tr("Cancel","Hủy")){finish()}}
             }
             if !message.isEmpty{Text(message).font(.caption).foregroundStyle(.secondary)}
+            LazyVStack(alignment:.leading,spacing:10){
             ForEach(OMPKeyAction.allCases){action in
                 VStack(alignment:.leading,spacing:6){
                     HStack{
@@ -11073,6 +11074,7 @@ private struct OMPShortcutSettings:View{
                     }
                 }.padding(.vertical,5)
                 Divider()
+            }
             }
         }.onDisappear{finish()}
     }
@@ -11630,6 +11632,31 @@ private struct OMPSettingsSidebar:View{
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             .environment(\.locale,Locale(identifier:language))
+    }
+}
+private enum OMPSettingsLayoutEngine{
+    static let fixed=ProcessInfo.processInfo.environment["OMP_SETTINGS_LAYOUT"] != "stack" &&
+        !UserDefaults.standard.bool(forKey:"media.settings.useLegacyLayout")
+}
+@available(macOS 13.0,*)
+private struct OMPSettingsFixedLayout:Layout{
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        CGSize(width:760,height:500)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        // Five explicit slots, no ideal-size probes of either scroll tree.
+        guard subviews.count==5 else{return}
+        let w=max(0,bounds.width),h=max(0,bounds.height)
+        let measured=subviews[0].sizeThatFits(ProposedViewSize(width:w,height:nil)).height
+        let header=min(h,measured.isFinite ? max(0,measured):60)
+        let line=min(1,max(0,h-header))
+        let body=max(0,h-header-line)
+        let sidebar=min(206,w),verticalLine=min(1,max(0,w-sidebar))
+        subviews[0].place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,proposal:ProposedViewSize(width:w,height:header))
+        subviews[1].place(at:CGPoint(x:bounds.minX,y:bounds.minY+header),anchor:.topLeading,proposal:ProposedViewSize(width:w,height:line))
+        subviews[2].place(at:CGPoint(x:bounds.minX,y:bounds.minY+header+line),anchor:.topLeading,proposal:ProposedViewSize(width:sidebar,height:body))
+        subviews[3].place(at:CGPoint(x:bounds.minX+sidebar,y:bounds.minY+header+line),anchor:.topLeading,proposal:ProposedViewSize(width:verticalLine,height:body))
+        subviews[4].place(at:CGPoint(x:bounds.minX+sidebar+verticalLine,y:bounds.minY+header+line),anchor:.topLeading,proposal:ProposedViewSize(width:max(0,w-sidebar-verticalLine),height:body))
     }
 }
 private struct OMPSettingsPageHost:View{
@@ -17035,34 +17062,46 @@ struct PlayerView: View {
             }
         }.padding(20).frame(width:620,height:470)
     }
-    private var metadataSheet: some View {
+    private var settingsHeader:some View{
         let strings=I18n.viewTranslations(uiLanguage)
-        return VStack(spacing:0){
-            HStack{
-                Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
-                Text(strings.text("Settings")).font(.title2.bold())
-                Spacer()
-                Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
-            }.padding(18)
-            Divider()
-            HStack(spacing:0){
-                OMPScrollView{
-                    OMPSettingsSidebar(selection:settingsPageSelection,accent:accent,language:uiLanguage)
-                }.frame(width:206).background(panel.opacity(0.55))
-                Divider()
-                OMPScrollView{
-                    // Keep sheet chrome and the native scroll container mounted.
-                    // Only the navigation selection and page contents observe
-                    // page changes. Offscreen controls mount as needed.
-                    OMPSettingsPageHost(selection:settingsPageSelection){page in
-                        // Pass the observed page explicitly and avoid wrapping
-                        // an already type-erased page in another AnyView.
-                        settingsPageView(page)
+        return HStack{
+            Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
+            Text(strings.text("Settings")).font(.title2.bold())
+            Spacer()
+            Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
+        }.padding(18)
+    }
+    private var settingsNavigation:some View{
+        OMPScrollView{
+            OMPSettingsSidebar(selection:settingsPageSelection,accent:accent,language:uiLanguage)
+        }.frame(width:206).background(panel.opacity(0.55))
+    }
+    private var settingsContent:some View{
+        OMPScrollView{
+            OMPSettingsPageHost(selection:settingsPageSelection){page in settingsPageView(page)}
+        }
+    }
+    private var metadataSheet:some View{
+        Group{
+            if #available(macOS 13.0,*),OMPSettingsLayoutEngine.fixed,libraryLayoutDirection == .leftToRight{
+                OMPSettingsFixedLayout{
+                    settingsHeader
+                    Rectangle().fill(Color(nsColor:.separatorColor)).frame(height:1)
+                    settingsNavigation
+                    Rectangle().fill(Color(nsColor:.separatorColor)).frame(width:1)
+                    settingsContent
+                }
+            }else{
+                VStack(spacing:0){
+                    settingsHeader
+                    Divider()
+                    HStack(spacing:0){
+                        settingsNavigation
+                        Divider()
+                        settingsContent
                     }
                 }
             }
-        // The explicit frame already supplies the sheet's fixed dimensions.
-        // Avoid an additional ideal-size layout negotiation at attachment.
         }.frame(width:760,height:500)
             .background(dark)
             .foregroundStyle(Color.primary)
@@ -17963,7 +18002,7 @@ struct PlayerView: View {
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
         let recheckGrid=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.127"
-        let recheckSettings=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.129"
+        let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let cached=retestAll ? [:]:ledger.filter{
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
             if recheckGrid && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key=="grid_mode" || $0.key=="list_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
