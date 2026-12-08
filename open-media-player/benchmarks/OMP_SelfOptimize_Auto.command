@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.109: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.110: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -4070,10 +4070,13 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(canon(read())===canon(expected))return true;
     const s=structured();
     if(s!==null&&canon(s)===canon(expected))return true;
-    // The synthetic delivery test is not sensitive to display whitespace.
-    if(!expected.startsWith(marker+'\n===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====')||!expected.includes('Synthetic transport only; no app data; no code changes. ID=')||!expected.includes(marker+' - ONE-TIME DELIVERY TEST ONLY.'))return false;
-    const dense=v=>canon(v).replace(/\s+/g,'');
-    return [read(),s,e.textContent].some(v=>typeof v==='string'&&dense(v)===dense(expected));
+    // Browser rendering adds blank lines between ProseMirror blocks.
+    // Compare complete payload; never send a marker-only draft.
+    const withoutBlankLines=v=>canon(v).split('\n').filter(l=>l.trim()).join('\n');
+    const withoutLineBreaks=v=>canon(v).replace(/\n/g,'');
+    const words=v=>canon(v).replace(/\s+/g,' ').trim();
+    const variants=[read(),s,e.textContent].filter(v=>typeof v==='string');
+    return variants.some(v=>withoutBlankLines(v)===withoutBlankLines(expected)||withoutLineBreaks(v)===withoutLineBreaks(expected)||words(v)===words(expected));
   };
   const mismatch=expected=>{
     const a=canon(read()),b=canon(expected);let i=0;
@@ -4164,6 +4167,13 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
     return done('NATIVE_POINT_'+sx+'_'+sy);
   };
+  // Independent mouse targeting: this branch checks only the actual enabled
+  // send button, not file names, payload serialization or transaction state.
+  // The caller has already verified and reserved the complete draft.
+  if(action==='mouse-send-point'){
+    if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
+    return nativePoint(button);
+  }
   if(action==='native-editor'){
     if(cards.length||read().includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(read()))return done('EXISTING_DRAFT');
     return nativePoint(e);
@@ -4314,7 +4324,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.109: one transaction directory per immutable compact report.
+# V13.110: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4743,12 +4753,10 @@ APPLE
   echo 'OMP_NATIVE_FIXED_WINDOW: calibrated left half'
 }
 tx_native_click(){
-  local marker="$1" action="${2:-native-point}" point x y output rc helper="$HOME/Applications/OMP-Mouse/OMPClick"
+  local point="$1" x y output rc helper="$HOME/Applications/OMP-Mouse/OMPClick"
   [ -x "$helper" ] || { echo 'OMP_CLICK_HELPER_MISSING'; return 10; }
-  case "$action" in native-editor|native-point) ;; *) return 10;; esac
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
-  refresh_bound_route || return 10
-  point=$(tx_bridge "$action" "$marker") || return 10
+  # No DOM content inspection, browser paste, or ACK lookup in mouse driver.
   [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point"; return 10; }
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
   bounded 8 /usr/bin/osascript -e 'tell application "System Events" to set frontmost of process "Google Chrome" to true' >>"$DIR/chrome-error.txt" 2>&1 || return 10
@@ -4811,8 +4819,9 @@ tx_verify_submit(){
         tx_state DRAFT_VERIFIED || return 1
         verify_delivery_head || return 18
         if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
-          point=$(tx_bridge native-point "$marker") || return 1
+          point=$(tx_bridge mouse-send-point "$marker") || return 1
           [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
+          echo "OMP_MOUSE_INDEPENDENT_READY $point"
         fi
         # Exclusive marker intent, shared by all future versions/restarts.
         if [ "$intent" = 0 ]; then
@@ -4824,7 +4833,7 @@ tx_verify_submit(){
         tx_state SUBMIT_INTENT || return 1
         DELIVERY_PHASE=submit
         if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
-          tx_native_click "$marker"; click_rc=$?
+          tx_native_click "$point"; click_rc=$?
           case "$click_rc" in
             0) result=NATIVE_CLICK_DISPATCHED;;
             10) next=$((SECONDS+20)); echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
@@ -4927,7 +4936,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5336,7 +5345,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.109 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.110 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7160,8 +7169,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.109 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.109 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.110 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.110 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
