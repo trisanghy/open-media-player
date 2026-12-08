@@ -9179,23 +9179,35 @@ private struct OMPFixedGridCellLabelLayout:Layout{
     let width:CGFloat
     let thumbHeight:CGFloat
     let gap:CGFloat
-    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
-        let w=max(1,width)
-        var h=thumbHeight
-        for child in subviews.dropFirst(){
-            h += gap+child.sizeThatFits(ProposedViewSize(width:w,height:nil)).height
-        }
-        return CGSize(width:w,height:h)
+    private static let reuseMeasurements=ProcessInfo.processInfo.environment["OMP_CELL_MEASURE_CACHE"] != "0"
+    struct Cache{
+        var width:CGFloat = -1
+        var heights:[CGFloat]=[]
     }
-    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+    func makeCache(subviews:Subviews)->Cache{Cache()}
+    func updateCache(_ cache:inout Cache,subviews:Subviews){cache=Cache()}
+    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache)->[CGFloat]{
+        // One proposal per cell. SwiftUI invalidates on subview/layout
+        // changes; width is checked independently for window/density changes.
+        if Self.reuseMeasurements,cache.width==w,cache.heights.count==max(0,subviews.count-1){return cache.heights}
+        let heights=subviews.dropFirst().map{$0.sizeThatFits(ProposedViewSize(width:w,height:nil)).height}
+        cache.width=w;cache.heights=heights
+        return heights
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
+        let w=max(1,width)
+        let heights=measureText(subviews,width:w,cache:&cache)
+        return CGSize(width:w,height:thumbHeight+heights.reduce(0,+)+CGFloat(heights.count)*gap)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
         guard let image=subviews.first else{return}
         let w=max(1,width)
+        let heights=measureText(subviews,width:w,cache:&cache)
         image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
             proposal:ProposedViewSize(width:w,height:thumbHeight))
         var y=bounds.minY+thumbHeight
-        for child in subviews.dropFirst(){
+        for (child,h) in zip(subviews.dropFirst(),heights){
             y += gap
-            let h=child.sizeThatFits(ProposedViewSize(width:w,height:nil)).height
             child.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
                 proposal:ProposedViewSize(width:w,height:h))
             y += h
@@ -13338,7 +13350,11 @@ struct PlayerView: View {
     @OMPState private var selectionAnchor: String?
     @OMPNavigationPreference("media.view.gridView.v1") private var gridView = true
     @OMPNavigationPreference("media.view.fileDensity.v1") private var fileDensity = 1.0
-    private var safeFileDensity:Double{min(1.9,max(0.40,fileDensity.isFinite ? fileDensity:1))}
+    @OMPState private var benchmarkDensityOverride:Double? = nil
+    private var safeFileDensity:Double{
+        let value=benchmarkDensityOverride ?? fileDensity
+        return min(1.9,max(0.40,value.isFinite ? value:1))
+    }
     private func handleLibraryDensity(_ event:NSEvent)->Bool{
         guard event.type == .magnify else{return false}
         let delta=Double(event.magnification)
@@ -18008,6 +18024,7 @@ struct PlayerView: View {
         }
         let oldSection=section,oldFilter=mediaFilter,oldFolder=folderFilter,oldQuery=query
         let oldGrid=gridView,oldSidebar=sidebar,oldExpanded=expandedPlayer,oldVolume=state.volume
+        let oldBenchmarkDensity=benchmarkDensityOverride
         let oldShuffle=state.shuffle,oldRepeat=state.repeatMode
         let oldCurrent=state.current,oldContext=state.nowPlayingEntries
         let oldElapsed=state.elapsed,oldPlaying=state.player.isPlaying
@@ -18024,6 +18041,7 @@ struct PlayerView: View {
             state.volume=oldVolume;state.shuffle=oldShuffle;state.repeatMode=oldRepeat
             changeSection(oldSection);mediaFilter=oldFilter;folderFilter=oldFolder
             query=oldQuery;gridView=oldGrid;sidebar=oldSidebar;expandedPlayer=oldExpanded
+            benchmarkDensityOverride=oldBenchmarkDensity
         }
         var rows:[[String:Any]]=[]
         var interrupted=false
@@ -18052,7 +18070,7 @@ struct PlayerView: View {
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
-        let recheckGrid=["0.10.2.127","0.10.2.132","0.10.2.133"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
+        let recheckGrid=["0.10.2.127","0.10.2.132","0.10.2.133","0.10.2.135"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let cached=retestAll ? [:]:ledger.filter{
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
@@ -18256,7 +18274,9 @@ struct PlayerView: View {
                          "gapOver33Pct":over,"samples":gaps.count,"scrollEvents":handlers.count,"scrollItemCount":itemCount,
                          "scrollDistancePx":Double(travel),"scrollStartY":Double(initial.y),"scrollEndY":Double(final.y),
                          "scrollTopY":Double(final.top),"scrollBottomY":Double(final.bottom),
-                         "scrollReachedEdge":reached,"scrollDurationMs":(ProcessInfo.processInfo.systemUptime-start)*1000])
+                         "scrollReachedEdge":reached,"scrollDurationMs":(ProcessInfo.processInfo.systemUptime-start)*1000,
+                         "scrollViewportWidth":Double(scroll.contentView.bounds.width),"scrollViewportHeight":Double(scroll.contentView.bounds.height),
+                         "scrollDensity":safeFileDensity,"scrollDensityOverride":benchmarkDensityOverride != nil])
         }
         func fullLibraryTraversal(_ tab:String,grid:Bool) async{
             guard focused() else{interrupted=true;return}
@@ -18269,10 +18289,24 @@ struct PlayerView: View {
             let count=visible.count
             // Allow view mounting and saved-scroll restoration before the timed traversal.
             try? await Task.sleep(nanoseconds:650_000_000)
-            guard let root=window.contentView,let scroll=libraryScroll(in:root,key:key) else{
+            let previousDensity=benchmarkDensityOverride
+            defer{benchmarkDensityOverride=previousDensity}
+            guard let root=window.contentView,let initialScroll=libraryScroll(in:root,key:key) else{
                 skip(prefix+"_scroll_bottom","library_scroller_not_ready");skip(prefix+"_scroll_top","library_scroller_not_ready");return
             }
-            let bounds=edges(scroll)
+            var scroll=initialScroll
+            var bounds=edges(scroll)
+            // When actual items fit, use a supported lower display density
+            // (larger cards) only for setup, never duplicate media or score a
+            // no-op. Record the exact viewport/density for comparability.
+            if grid,abs(bounds.bottom-bounds.top)<=2,count>0,safeFileDensity<1.9{
+                benchmarkDensityOverride=1.9
+                try? await Task.sleep(nanoseconds:650_000_000)
+                guard focused(),let root=window.contentView,let mounted=libraryScroll(in:root,key:key) else{
+                    skip(prefix+"_scroll_bottom","library_scroller_not_ready_after_density");skip(prefix+"_scroll_top","library_scroller_not_ready_after_density");return
+                }
+                scroll=mounted;bounds=edges(scroll)
+            }
             guard abs(bounds.bottom-bounds.top)>2 else{
                 skip(prefix+"_scroll_bottom","content_fits_viewport");skip(prefix+"_scroll_top","content_fits_viewport");return
             }
