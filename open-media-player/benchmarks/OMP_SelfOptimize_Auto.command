@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.101: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.102: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-08
+# OMP_LISTEN_JOB=20261208-short-09
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -2094,7 +2094,7 @@ save_private_route(){
 # Select an existing exact tab; in dedicated single-tab mode reuse a tab
 # instead of allocating one on every retry. Route checks still gate sending.
 chrome_open_exact(){
-  local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome
+  local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome rc
   [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
   if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
     /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
@@ -2105,7 +2105,7 @@ chrome_open_exact(){
     alias1="${project%/project}/c/$key"
     alias2="${project%%/g/*}/c/$key"
   fi
-  outcome=$(bounded 12 /usr/bin/osascript - "$url" "$alias1" "$alias2" <<'APPLE'
+  outcome=$(bounded 25 /usr/bin/osascript - "$url" "$alias1" "$alias2" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on sameURL(actual, wanted)
   if wanted is "" then return false
   considering case
@@ -2140,7 +2140,7 @@ on run argv
   end tell
 end run
 APPLE
-  ) || return 1
+  ) || { rc=$?; echo "OMP_CHROME_OPEN_FAILED rc=$rc" | tee -a "$DIR/chrome-error.txt"; return 1; }
   echo "$outcome" >> "$DIR/chrome-error.txt"
 }
 chrome_focus_any_chatgpt(){
@@ -2183,8 +2183,10 @@ chrome_prepare_single_tab(){
   if [ "$strict" = 1 ] && ! chat_route_key "$wanted" >/dev/null; then
     echo 'OMP_SINGLE_TAB_BLOCK: pending report has no verified chat route' | tee -a "$DIR/chrome-error.txt"; return 1
   fi
-  if [ "$strict" = 0 ] && /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind; then
+  if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind &&
+     { [ "$strict" = 0 ] || same_chat_route "$CHROME_URL" "$wanted"; }; then
     wanted="$CHROME_URL"
+    echo 'OMP_SINGLE_TAB_ACTIVE_MATCH: existing tab verified; no reopen' | tee -a "$DIR/chrome-error.txt"
   else
     if ! chat_route_key "$wanted" >/dev/null; then
       if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_focus_any_chatgpt && chrome_bind; then
@@ -4148,7 +4150,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.101: one transaction directory per immutable compact report.
+# V13.102: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4388,25 +4390,10 @@ PY
   done < "$DIR/tx-chunks"
   rm -f "$DIR/tx-chunks"
   verify_delivery_head || return 1
-  if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
-    if ! tx_native_fullscreen; then
-      tx_state ABORTED_PREMUTATION || return 1
-      echo 'OMP_NATIVE_FULLSCREEN_BLOCK: no report inserted; check Accessibility and Automation'; return 1
-    fi
-    sleep 1
-    if ! tx_native_click "$marker" native-editor; then
-      tx_state ABORTED_PREMUTATION || return 1
-      echo 'OMP_NATIVE_EDITOR_BLOCK: no report inserted'; return 1
-    fi
-    # Browser insertion preserves the existing clipboard and appends to the
-    # verified editor. Native Cmd+V is not used until clipboard-safe tested.
-    local focused
-    focused=$(tx_bridge inspect-focus "$marker") || focused=UNKNOWN
-    if [ "$focused" != FOCUSED ]; then
-      tx_state ABORTED_PREMUTATION || return 1
-      echo "OMP_NATIVE_FOCUS_BLOCK $focused; no report inserted"; return 1
-    fi
-  fi
+  # Browser paste already addresses the verified editor directly; native
+  # mouse permission is needed only for the actual send. Do not gate the
+  # known browser insertion on a redundant physical editor-focus click.
+  echo 'OMP_TX_PASTE_BROWSER_FIRST: existing browser staging; native click reserved for send' | tee -a "$DIR/chrome-error.txt"
   tx_state STAGE_INTENT || return 1
   BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
@@ -4974,7 +4961,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.101 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.102 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6798,8 +6785,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.101 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.101 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.102 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.102 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
