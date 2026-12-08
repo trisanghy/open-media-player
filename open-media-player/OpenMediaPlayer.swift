@@ -9213,13 +9213,16 @@ private struct OMPLibraryCellLabel:View,Equatable{
     let thumbHeight:CGFloat
     let grid:Bool
     let dense:Bool
-    @Environment(\.layoutDirection) private var layoutDirection
+    // Pass the resolved direction-dependent engine choice as a plain value.
+    // Keep synthesized Equatable and let environment changes invalidate the
+    // parent; the new value then participates in the cell comparison.
+    let fixedGridLayout:Bool
     private var thumbnail:some View{
         OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight,cornerRadius:grid ? (dense ? 4:9):6).equatable()
     }
     var body:some View{
         if grid{
-            if #available(macOS 13.0,*),OMPLibraryCellLayoutEngine.fixed,layoutDirection == .leftToRight{
+            if #available(macOS 13.0,*),fixedGridLayout{
                 OMPFixedGridCellLabelLayout(width:thumbWidth,thumbHeight:thumbHeight,gap:dense ? 2:6){
                     thumbnail
                     Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
@@ -16140,7 +16143,7 @@ struct PlayerView: View {
     private func mediaTile(_ item:MediaEntry,geometry:LibraryGridGeometry,style:LibraryCellStyle)->some View {
         let selected=style.selectedIDs.contains(item.id)
         let favorite=style.favoriteIDs.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense,fixedGridLayout:OMPLibraryCellLayoutEngine.fixed && libraryLayoutDirection == .leftToRight)
         return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
             selected:selected,keyboardSelected:style.keyboardID==item.id,favorite:favorite,accent:style.accent,
             fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
@@ -16151,7 +16154,7 @@ struct PlayerView: View {
     }
     private func browserRow(_ item:MediaEntry,style:LibraryCellStyle)->some View {
         let favorite=style.favoriteIDs.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:84*style.density,thumbHeight:48*style.density,grid:false,dense:false)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:84*style.density,thumbHeight:48*style.density,grid:false,dense:false,fixedGridLayout:false)
         return OMPLibraryListCell(label:label,favorite:favorite,
             fill:style.selectedIDs.contains(item.id) || style.keyboardID==item.id ? style.selectedRowFill:style.panel,
             effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
@@ -18044,7 +18047,7 @@ struct PlayerView: View {
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
-        let recheckGrid=["0.10.2.127","0.10.2.132"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
+        let recheckGrid=["0.10.2.127","0.10.2.132","0.10.2.133"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let cached=retestAll ? [:]:ledger.filter{
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
