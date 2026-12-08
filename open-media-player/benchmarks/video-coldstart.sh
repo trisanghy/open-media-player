@@ -118,14 +118,14 @@ exec python3 - "$@" <<'PY'
 import collections, json, os, pathlib, signal, statistics, subprocess as s, sys, tempfile, time
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
-superseded=P(sys.argv[3]); repeats=int(os.environ.get('OMP_VIDEO_REPEATS','3'))
-if not 1<=repeats<=3: sys.exit('VIDEO_INVALID repeats (1..3)')
-pip_cycles=2
+superseded=P(sys.argv[3])
+# User-requested fast iteration: exactly one cold launch per available profile.
+# Keep the original app-then-first-file reproduction; direct document launch
+# is a separate validation scenario, not part of this short matrix.
+pip_cycles=1
 # Keep observing for only one second after the first verified colored frame.
 post_visible_hold_s=1.0
-priority_third={'portrait-mp4-h264','portrait-mov-hevc','rotated-mov-h264','mp4-h264'}
 def priority(name):return name.startswith(('portrait-','rotated-')) or name=='mp4-h264'
-def repetitions(name):return min(repeats,3 if name in priority_third else 2 if priority(name) else 1)
 bundle='org.openprojects.mediaplayer.preview'
 helper=root/'probe'; source=root/'probe.swift'
 source.write_text(r'''
@@ -377,18 +377,16 @@ def trial(name,f,mode,rep):
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval if first is not None else None,'open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
  (td/'result.json').write_text(json.dumps(row));return row
 try:
- total=sum(2*repetitions(name) for name,f in files)
- for rep in range(1,repeats+1):
-  for name,f in files:
-   if rep>repetitions(name):continue
-   for mode in ('app_then_file','cold_document'):
-    print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
-    row=trial(name,f,mode,rep);rows.append(row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
-    (root/'results.json').write_text(json.dumps(rows,indent=2))
-    if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
+ total=len(files)
+ mode='app_then_file';rep=1
+ for name,f in files:
+  print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
+  row=trial(name,f,mode,rep);rows.append(row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
+  (root/'results.json').write_text(json.dumps(rows,indent=2))
+  if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':sum(2*repetitions(name) for name,*_ in formats),'planned_available':total,'matrix_policy':'focused66-v2-fast','post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(2*repetitions(name)*pip_cycles for name,*_ in formats if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':len(formats),'planned_available':total,'matrix_policy':'single22-v1-fast','scenarios':['app_then_file'],'excluded_scenarios':['cold_document'],'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);(root/'summary.json').write_text(json.dumps(summary,indent=2))
  if not rows:sys.exit(2)
 finally:
