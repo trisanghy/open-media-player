@@ -2032,7 +2032,7 @@ return_and_send_once(){
     # The receipt already succeeded; remaining local bookkeeping is optional.
     local project
     project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
-    if project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; then
+    if project_url_valid "$project" && { project_chat_scope_ok "$CHROME_URL" "$project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$project" ] && chat_route_key "$CHROME_URL" >/dev/null; }; }; then
       save_private_route "$PROJECT_CHAT_FILE" "${CHROME_URL%%\?*}" || true
       rm -f "$ROTATION_FILE"
       if [ "${OMP_DELIVERY_TEST_RECOVERY:-0}" != 1 ]; then rm -f "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"; fi
@@ -2526,7 +2526,9 @@ confirm_report_delivery(){
         if chat_route_key "$CHROME_URL" >/dev/null; then
           if save_private_route "$LAST_CHAT_FILE" "${CHROME_URL%%\?*}"; then echo 'OMP_CHAT_URL_SAVED: confirmed chat URL retained locally' | tee -a "$DIR/chrome-error.txt"; else echo 'OMP_CHAT_URL_SAVE_FAILED' | tee -a "$DIR/chrome-error.txt"; fi
           if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then save_private_route "$OMP_CHAT_ROUTE_FILE" "$CHROME_URL" || true; fi
-          if [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/c/ ]]; then
+          local saved_project=""
+          [ ! -s "$PROJECT_URL_FILE" ] || saved_project=$(cat "$PROJECT_URL_FILE")
+          if project_url_valid "$saved_project" && { project_chat_scope_ok "$CHROME_URL" "$saved_project" || { [ "$ROTATED_CHAT" = 1 ] && [ "$ROTATED_PROJECT" = "$saved_project" ]; }; }; then
             save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" || true
           fi
         fi
