@@ -1,9 +1,10 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.73: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.74: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
+export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-1}"
 set -u
 umask 077
 # Unified payloads: extracted into the private session, never sourced into supervisor.
@@ -810,7 +811,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.73: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.74: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +877,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.73: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.74: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +943,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.73: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.74: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1630,7 +1631,7 @@ write_handoff(){
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
-Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định, manifest SHA256 và metadata, công cụ probe theo toolchain, Git objects, log gốc theo SHA; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. OGV/Theora dùng mẫu tổng hợp nhúng đã xác minh SHA256, ghép Vorbis bằng stream-copy nếu thiếu libtheora; không bỏ qua OGV chỉ vì thiếu encoder. Nếu VIDEO_SUMMARY coverage_complete=true và completion_state=COMPLETE hoặc COMPLETE_CACHED, xác nhận hoàn thành vòng nhanh, không sửa mã app hay tăng version tiếp chỉ vì runner yêu cầu vòng mới. Giữ trạng thái chờ HEAD mới sau xác nhận gửi, không chạy lại hay gửi lại báo cáo đã xác nhận. Phân biệt pending_profiles_at_start với pending_profiles còn lại và passes_on_installed_sha; lịch sử không thay thế xác nhận toàn diện. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên lúc chụp xong ảnh đã xác minh, không gồm phân tích pixel; cận dưới là lúc bắt đầu mẫu âm tính gần nhất (hoặc 0), không phải lúc bắt đầu mẫu dương tính. Ghi riêng độ trễ phân tích pixel và threshold_boundary_uncertain; giữ PASS chỉ khi cận trên <=1 giây, không hạ chuẩn. So sánh số liệu V13.72 trở đi với cùng phương pháp đo; không quy chênh lệch phép đo thành tăng tốc app. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+Yêu cầu của Sang: TEST FULL video và tiếp tục tối ưu hiệu năng. CHỈ video, không chạy 118 mục UI. Mặc định OMP_VIDEO_RETEST_ALL=1: 22 profile (16 ngang, 5 dọc, 1 MOV xoay 90°), 2 kịch bản app_then_file và cold_document, 3 lần mỗi kịch bản = 132 lượt khởi động lạnh; 7 profile ưu tiên PiP (6 dọc/xoay + H264 ngang đối chứng), 3 chu kỳ PiP mỗi lượt = tối đa 126 chu kỳ. Crash hoặc lỗi PiP dừng chu kỳ của lượt hiện tại, không bỏ các lượt sau; thiếu chu kỳ phải tính là thiếu, không PASS. Cache video, metadata, FFmpeg, probe, Git, build và log; PASS lịch sử chỉ làm đối chứng, không bỏ qua phép đo FULL trên phiên bản mới. OMP_VIDEO_RETEST_ALL=0 mới dùng vòng nhanh. VIDEO_PROFILE là tổng hợp từng định dạng, chỉ PASS nếu tất cả lượt bắt buộc PASS; giữ cả lỗi xen kẽ, không lấy kết quả lần cuối. Mục tiêu cold-start cận trên <=1 giây, tối ưu P95 hướng tới 500ms; PiP không crash, không mất hình, clock tăng, mục tiêu thoát PiP hướng tới 500ms nhưng báo cáo riêng với PASS chức năng. Không hạ ngưỡng hoặc đổi phương pháp đo để tạo cải thiện giả; báo riêng cận dưới/cận trên, chỉ so sánh các phép đo cùng phương pháp, codec, scenario và điều kiện nguồn điện. Quan sát thêm 1 giây sau khung hình đầu; PiP đo đủ. Thiếu quyền chụp, IPC, fixture hoặc mẫu ảnh xác minh => INCONCLUSIVE/SKIP. Thu log, crash stack, renderer, recovery, frame counters. Đánh giá p95, median, max theo định dạng, kiểm tra lỗi bất định. Nếu có bằng chứng hãy sửa kiến trúc/pipeline/decoder/renderer, không giảm chất lượng, giữ PiP/Cast/phụ đề và signing; tăng version.sh khi thay mã app; chỉ commit fast-forward vào experiment/open-media-player-self-optimize, không main/lab/force-push/release. Mỗi bản app thay đổi phải xác nhận FULL lại, so với baseline cùng phép đo; rollback bằng commit mới nếu hồi quy. Không chạy lại cùng SHA chỉ do gửi lỗi. Nếu đủ FULL PASS và không còn cải tiến có căn cứ, dừng tăng version vô ích; không kết luận ổn định dài hạn từ mẫu tổng hợp ngắn. ACK chính xác và trả lời tiếng Việt.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
     return 0
@@ -4018,7 +4019,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.73 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.74 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4100,7 +4101,11 @@ if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
 if [ "$AUDIT_SCOPE" = video_coldstart ]; then
-  log "VIDEO MODE: incremental 22 profiles; fixture cache and historical PASS ledger; only pending cases; app_then_file; no UI audit"
+  if [ "${OMP_VIDEO_RETEST_ALL:-1}" = 1 ]; then
+    log 'VIDEO MODE: FULL 22 profiles; 132 cold launches; 126 planned PiP cycles; 3 repeats per scenario; cache fixtures only; no UI audit'
+  else
+    log 'VIDEO MODE: incremental 22 profiles; only pending cases; no UI audit'
+  fi
 else
   log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
 fi
@@ -4366,7 +4371,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -5191,11 +5196,12 @@ import base64, collections, gzip, hashlib, json, os, pathlib, shutil, signal, st
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3])
-# User-requested fast iteration: exactly one cold launch per available profile.
-# Keep the original app-then-first-file reproduction; direct document launch
-# is a separate validation scenario, not part of this short matrix.
-pip_cycles=1
-# Keep observing for only one second after the first verified colored frame.
+# Full video validation by default, with explicit fast opt-out.
+full=os.environ.get('OMP_VIDEO_RETEST_ALL','1')=='1'
+scenarios=('app_then_file','cold_document') if full else ('app_then_file',)
+repeats=3 if full else 1
+pip_cycles=3 if full else 1
+# Keep the same visual observation policy for comparable cold-start samples.
 post_visible_hold_s=1.0
 def priority(name):return name.startswith(('portrait-','rotated-')) or name=='mp4-h264'
 bundle='org.openprojects.mediaplayer.preview'
@@ -5265,7 +5271,6 @@ state_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
 ledger_path=state_dir/'results.json'
 installed_sha=os.environ.get('OMP_VIDEO_INSTALLED_SHA','unknown')
 target_sha=os.environ.get('OMP_VIDEO_TARGET_SHA','unknown')
-full=os.environ.get('OMP_VIDEO_RETEST_ALL','0')=='1'
 def atomic_json(path,obj):
  fd,tmp=tempfile.mkstemp(prefix='.write-',dir=path.parent)
  try:
@@ -5292,6 +5297,7 @@ if not ledger.get('seeded'):
 def passed(category,name):
  return not full and ledger[category].get(name,{}).get('result')=='PASS'
 def remember(category,row):
+ if full:return # full verdicts are aggregated after all scheduled trials
  name=row['format']
  ledger[category][name]={'result':row['result'],'measured_sha':installed_sha,'runner_sha':target_sha,'source':'local-fresh','evidence':str(root/('%s-%s-%02d'%(name,row['scenario'],row['repeat']))),'open_to_visible_s':row.get('open_to_visible_s'),'exit_request_to_main_frame_s':row.get('exit_request_to_main_frame_s')}
  atomic_json(ledger_path,ledger)
@@ -5346,7 +5352,7 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  if ext=='m4v':cmd+=['-f','mp4']
  needs_trial=not passed('cold',name) or (priority(name) and not passed('pip',name))
  for category in ('cold','pip'):
-  if (category=='cold' or priority(name)) and passed(category,name):
+  if (category=='cold' or priority(name)) and (passed(category,name) or full and ledger[category].get(name,{}).get('result')=='PASS'):
    item={'format':name,'category':category,**ledger[category][name]}
    historical.append(item);print('VIDEO_HISTORICAL_PASS '+json.dumps(item,separators=(',',':')),flush=True)
  # Verify every cached fixture before use. Import previous material without
@@ -5461,16 +5467,16 @@ def pip_test(d,td,pid,name,mode,rep):
   row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE'}
   try:
    pre=request_action('status');row['clock_before']=pre.get('elapsed')
-   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:x for k,x in v.items() if k!='rustSearchBuild'}
+   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state')}
    if v.get('result')!='ok' or not v.get('pip'):row['result']='PIP_ENTER_FAILED';raise ValueError('enter_not_verified')
-   row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix)
-   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:x for k,x in v.items() if k!='rustSearchBuild'}
+   row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix);pip_samples=len(pix)
+   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state')}
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix,exit_request_to_main_frame_s=time.monotonic()-t if back else None)
    post=request_action('status');row['clock_after']=post.get('elapsed')
    row['post_state']={k:post.get(k) for k in ('pipReturnStage','pip','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height')}
    advance=float(post.get('elapsed') or 0)-float(pre.get('elapsed') or 0);row['clock_advance_s']=advance
-   row['result']='INCONCLUSIVE' if not permission else 'PIP_BLACK' if not ok else 'MAIN_BLACK' if not back else 'PLAYBACK_STALLED' if advance<.25 or not post.get('playing') else 'PASS'
+   row['result']='INCONCLUSIVE' if not permission or not pip_samples or not pix else 'PIP_BLACK' if not ok else 'MAIN_BLACK' if not back else 'PLAYBACK_STALLED' if advance<.25 or not post.get('playing') else 'PASS'
    row['phase']='done'
   except Exception as e:
    row['error']=str(e)[:160]
@@ -5478,7 +5484,7 @@ def pip_test(d,td,pid,name,mode,rep):
    elif row['result']=='INCONCLUSIVE' and isinstance(e,TimeoutError):row['result']='PIP_TIMEOUT'
   piprows.append(row);remember('pip',row);print('VIDEO_PIP '+json.dumps(row,ensure_ascii=False),flush=True)
   (root/'pip-results.json').write_text(json.dumps(piprows,indent=2))
-  if row['result'] not in ('PASS','INCONCLUSIVE'):break
+  if row['result']!='PASS':break
  return
 def crash_evidence(pid):
  if not pid:return {'status':'no_pid'}
@@ -5611,7 +5617,7 @@ def trial(name,f,mode,rep):
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
  (td/'result.json').write_text(json.dumps(row));return row
 try:
- total=len(files)
+ total=len(files)*len(scenarios)*repeats
  if files:
   # The helper is pure tooling. Key its compiled executable by source,
   # Swift compiler, SDK and OS build. Never cache permission or window state.
@@ -5634,15 +5640,42 @@ try:
   permission=out([helper,'permission'])=='yes'
   if not permission:print('VIDEO_WARNING screen_capture_permission_missing; no visible-frame PASS without pixels',flush=True)
  print('VIDEO_CACHE '+json.dumps({'fixture_hits':fixture_hits,'fixture_imports':fixture_imports,'fixture_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped)}),flush=True)
- mode='app_then_file';rep=1
+ # Prioritize all portrait/rotation profiles and landscape control.
+ # No historical PASS is used to skip a full trial.
  for name,f in files:
-  print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
-  row=trial(name,f,mode,rep);rows.append(row);remember('cold',row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
-  (root/'results.json').write_text(json.dumps(rows,indent=2))
-  if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
+  for mode in scenarios:
+   for rep in range(1,repeats+1):
+    check()
+    print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
+    row=trial(name,f,mode,rep);rows.append(row);remember('cold',row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
+    atomic_json(root/'results.json',rows)
+    if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
+ if full:
+  # Never let a later PASS overwrite an earlier failure or missing cycle.
+  # Commit aggregate results only after the whole matrix has been attempted.
+  atomic_json(root/'previous-ledger.json',ledger)
+  profile_stats=[]
+  for category,records in [('cold',rows),('pip',piprows)]:
+   for name,*_ in formats:
+    if category=='pip' and not priority(name):continue
+    expected=len(scenarios)*repeats*(pip_cycles if category=='pip' else 1)
+    subset=[x for x in records if x['format']==name]
+    measured_keys={(x['scenario'],x['repeat'],x.get('cycle',0)) for x in subset}
+    counts=dict(collections.Counter(x['result'] for x in subset))
+    actual=len(subset)
+    verdict='PASS' if actual==expected==len(measured_keys) and counts.get('PASS')==expected else 'FAIL' if any(x['result'] not in ('PASS','INCONCLUSIVE') for x in subset) else 'INCONCLUSIVE'
+    metric='open_to_visible_s' if category=='cold' else 'exit_request_to_main_frame_s'
+    times=sorted(x[metric] for x in subset if x.get(metric) is not None)
+    import math
+    stat={'format':name,'category':category,'result':verdict,'expected':expected,'measured':actual,'missing':max(0,expected-len(measured_keys)),'counts':counts,'median_s':statistics.median(times) if times else None,'p95_s':times[math.ceil(.95*len(times))-1] if times else None,'max_s':max(times) if times else None,'measured_sha':installed_sha,'runner_sha':target_sha,'source':'full-matrix','evidence':str(root)}
+    profile_stats.append(stat)
+    ledger[category][name]=stat
+    print('VIDEO_PROFILE '+json.dumps(stat,separators=(',',':')),flush=True)
+  atomic_json(root/'profile-summary.json',profile_stats)
+  atomic_json(ledger_path,ledger)
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':len(formats),'planned_available':total,'matrix_policy':'incremental22-v3-fast','measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':['app_then_file'],'excluded_scenarios':['cold_document'],'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':len(formats)*len(scenarios)*repeats,'planned_available':total,'matrix_policy':'full22-v1' if full else 'incremental22-v3-fast','measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':list(scenarios),'excluded_scenarios':[] if full else ['cold_document'],'repeats_per_scenario':repeats,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles*len(scenarios)*repeats for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles*len(scenarios)*repeats for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  # Distinguish scheduled work from remaining work after the ledger update.
  cold_names=[name for name,*_ in formats]
  pip_names=[name for name in cold_names if priority(name)]
@@ -5650,11 +5683,11 @@ try:
  pip_pending=[name for name in pip_names if ledger['pip'].get(name,{}).get('result')!='PASS']
  remaining=sorted(set(cold_pending+pip_pending))
  current_sha_pass=sum(ledger[category].get(name,{}).get('result')=='PASS' and ledger[category].get(name,{}).get('measured_sha')==installed_sha for category,names in [('cold',cold_names),('pip',pip_names)] for name in names)
- summary.update(pending_profiles_at_start=summary['pending_profiles'],pending_profiles=len(remaining),remaining_cold=cold_pending,remaining_pip=pip_pending,cumulative_cold_pass=len(cold_names)-len(cold_pending),cumulative_pip_pass=len(pip_names)-len(pip_pending),passes_on_installed_sha=current_sha_pass,coverage_complete=not remaining,no_new_measurements=not rows and not piprows,completion_state=('COMPLETE_CACHED' if not remaining and not rows and not piprows else 'COMPLETE' if not remaining else 'PENDING'))
+ summary.update(full_matrix_required=full,full_matrix_pass=full and not remaining and len(rows)==summary['expected'] and len(piprows)==summary['pip_expected_max'],pending_profiles_at_start=summary['pending_profiles'],pending_profiles=len(remaining),remaining_cold=cold_pending,remaining_pip=pip_pending,cumulative_cold_pass=len(cold_names)-len(cold_pending),cumulative_pip_pass=len(pip_names)-len(pip_pending),passes_on_installed_sha=current_sha_pass,coverage_complete=not remaining,no_new_measurements=not rows and not piprows,completion_state=('COMPLETE_CACHED' if not remaining and not rows and not piprows else 'COMPLETE' if not remaining else 'PENDING'))
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);atomic_json(root/'summary.json',summary)
  if not remaining:
   atomic_json(state_dir/'last-complete.json',{'installed_sha':installed_sha,'runner_sha':target_sha,'evidence':str(root/'summary.json'),'summary':summary})
-  print('VIDEO_COMPLETE cumulative_cold=%d/%d cumulative_pip=%d/%d new_measurements=%d current_sha_pass=%d; no further optimization required by this fast matrix'%(len(cold_names),len(cold_names),len(pip_names),len(pip_names),len(rows)+len(piprows),current_sha_pass),flush=True)
+  print('VIDEO_COMPLETE cumulative_cold=%d/%d cumulative_pip=%d/%d new_measurements=%d current_sha_pass=%d; matrix functional coverage complete; evaluate latency separately'%(len(cold_names),len(cold_names),len(pip_names),len(pip_names),len(rows)+len(piprows),current_sha_pass),flush=True)
  if not rows and not historical:sys.exit(2)
 finally:
  if files:quit_all()
@@ -5715,8 +5748,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.73 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.73 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.74 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.74 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
