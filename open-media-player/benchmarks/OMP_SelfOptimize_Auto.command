@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.43: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.44: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -679,6 +679,24 @@ acknowledge_received_v1342(){
     echo "OMP_USER_CONFIRMED_RECEIPT $marker"
   fi
 }
+# Exact confirmed receipt from the conversation, not a generic ack=1 flag.
+finish_received_typing_test_v1344(){
+  local current="$1" dest="$STATE_DIR/verified-reports/typing-delivery-v1343"
+  local marker=OMP-SELFOPT3-1796722197-67637 stamp="$STATE_DIR/typing-delivery-v1344-hold"
+  [ -d "$dest" ] && [ -O "$dest" ] && [ ! -L "$dest" ] || return 1
+  [ "$(cat "$dest/send-marker.txt" 2>/dev/null)" = "$marker" ] || return 1
+  cache_status_write "$dest/delivery.state" confirmed || return 1
+  if [ ! -s "$stamp" ]; then
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 1
+  fi
+  [ "$(cat "$stamp")" = "$current" ] || return 1
+  printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+  printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+  echo "OMP_USER_CONFIRMED_RECEIPT $marker"
+  echo 'OMP_PROGRESS 100 Đã nhận ACK bài thử; không gửi lại, không benchmark; chờ commit mới'
+  wait_for_head_or_timeout "$current" 10
+  return 0
+}
 # Explicit one-time typing-race test requested after receipt of the old log.
 # Reuse the same measured payload; no install, playback, or benchmark.
 typing_delivery_test_v1343(){
@@ -1094,8 +1112,13 @@ if [ "${1:-}" = "--loop" ]; then
     # Do not let its state or inherited test-only flags intercept real reports.
     unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_DELIVERY_TEST_PROJECT_HOME OMP_RUN_ONEOFF_DELIVERY_TEST
     # Explicit resend takes precedence over hold state and FORCE_FIRST.
-    if typing_delivery_test_v1343 "$CURRENT"; then continue; fi
-    if recover_requested_report_v1340 "$CURRENT"; then continue; fi
+    # The exact V13.43 test reached ChatGPT and its ACK was returned.
+    # Preserve old logs; never resend this acknowledged one-time test.
+    if finish_received_typing_test_v1344 "$CURRENT"; then continue; fi
+    acknowledge_received_v1342 || true
+    if [ "$CURRENT" = 42ea8f05cb201aac8e5673bf73776a79ee360210 ]; then
+      if typing_delivery_test_v1343 "$CURRENT"; then continue; fi
+    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -2418,20 +2441,8 @@ PY
       if(box.querySelector('[data-message-author-role]'))break;
       if([...box.querySelectorAll('button[aria-label],button[title]')].some(b=>visible(b)&&/remove (file|attachment|image)|delete attachment|xóa (tệp|văn bản|ảnh)|gỡ (tệp|văn bản|ảnh)/i.test((b.getAttribute('aria-label')||'')+' '+(b.title||''))))return 'EXISTING_ATTACHMENT';
     }
-    // Guard only this document's composer during the short transaction;
-    // no system keyboard interception, no permissions change, auto-expiry.
+    // No keyboard interception. Browser edits are short, checked transactions.
     window.__ompReportPriority?.release?.();
-    const guard={marker,release:null,timer:null,internal:true};
-    // execCommand can emit trusted beforeinput too. Do not block our own edit.
-    setTimeout(()=>{guard.internal=false},0);
-    const isEditorTarget=t=>t instanceof Element&&!!t.closest(selector)&&!t.closest('[data-message-author-role]');
-    const blockInput=ev=>{if(!guard.internal&&ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
-    const blockEnter=ev=>{if(ev.key==='Enter'&&ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
-    guard.release=()=>{document.removeEventListener('beforeinput',blockInput,true);document.removeEventListener('keydown',blockEnter,true);clearTimeout(guard.timer);if(window.__ompReportPriority===guard)delete window.__ompReportPriority;};
-    document.addEventListener('beforeinput',blockInput,true);
-    document.addEventListener('keydown',blockEnter,true);
-    guard.timer=setTimeout(guard.release,90000);
-    window.__ompReportPriority=guard;
     if(current.trim()){
       e.focus();
       if(e.isContentEditable){
@@ -2442,7 +2453,7 @@ PY
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'');
         e.dispatchEvent(new Event('input',{bubbles:true}));
       }
-      if((e.value??e.innerText??'').trim()){guard.release();return 'PRIORITY_CLEAR_FAILED';}
+      if((e.value??e.innerText??'').trim())return 'PRIORITY_CLEAR_FAILED';
     }
     // Avoid rendering a huge paste in ProseMirror. Use the actual composer
     // file picker when uniquely identifiable; the full report stays intact.
@@ -2466,7 +2477,7 @@ PY
     // Prefer the same browser editing mechanism used successfully for
     // clearing the composer. No second dispatch after a possible mutation.
     e.focus();
-    if(e.isContentEditable&&document.queryCommandSupported('insertText')){
+    if(value.length<=16000&&e.isContentEditable&&document.queryCommandSupported('insertText')){
       const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
       const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
       const inserted=document.execCommand('insertText',false,value);
@@ -2474,7 +2485,7 @@ PY
       if(t.includes(marker)&&t.includes('===== OMP REPORT DELIVERY END ====='))return 'BROWSER_TEXT_INSERTED';
       return inserted||t.trim()?'INSERT_UNCONFIRMED':'INSERT_NO_EFFECT';
     }
-    if(e.tagName==='TEXTAREA'){
+    if(value.length<=16000&&e.tagName==='TEXTAREA'){
       const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
       setter.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));
       return e.value===value?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
@@ -2501,7 +2512,7 @@ JS
   # A dispatched event is not evidence of successful paste. The existing
   # attachment and send-button probes must verify the result before submit.
   BROWSER_MUTATION=1
-  result=$(OMP_CHROME_JS_TIMEOUT=30 chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
+  result=$(OMP_CHROME_JS_TIMEOUT=8 chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
   echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
   case "$result" in
     BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
@@ -2856,50 +2867,15 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     const instruction=x.slice(i+prefix.length);
     return (instruction.startsWith('Analyze this OMP Self Optimize FULL UI benchmark')||instruction.startsWith('ONE-TIME DELIVERY TEST ONLY'))&&instruction.includes('OMP_ACK: '+marker);
   };
-  // Some ChatGPT layouts no longer expose role attributes consistently.
-  // Match independent, ordered transcript blocks, not arbitrary page text.
-  // Requiring the exact submitted instruction AND a separate exact ACK
-  // prevents confirmation from an empty composer, quoted request or draft.
-  const transcriptPair=()=>{
-    // Search all transcript roots; some layouts have an empty first main.
-    const root=document.body;
-    if(!root)return null;
-    const candidates=[...root.querySelectorAll('main p,main pre,main code,main div,main span,main article,[role="main"] p,[role="main"] div,[data-message-id],[data-testid^="conversation-turn-"],[data-turn]')];
-    const prompts=[],acks=[];
-    for(const e of candidates){
-      if(excluded(e))continue;
-      // Reject broad containers before reading innerText.
+  // Role-less layout fallback: exact ACK in a small, visible transcript
+  // block, never in a composer, code, quote, explicit user turn or prompt.
+  // The unique current marker is generated once for the submitted report.
+  const transcriptAck=()=>{
+    for(const e of document.querySelectorAll('main p,[role="main"] p,main [data-message-id],main [data-turn="assistant"],main article [role="paragraph"]')){
+      if(excluded(e)||e.closest('pre,code,blockquote,[data-turn="user"],[data-message-author-role="user"],[data-testid="user-message"]'))continue;
       const raw=e.textContent||'';
-      if(!raw.includes(marker))continue;
-      if(!visible(e))continue;
-      const t=content(e);
-      if(raw.length<=12000&&promptText(t))prompts.push(e);
-      if(raw.length<=12000&&ackStart(t)&&!promptText(t))acks.push(e);
-    }
-    for(const a of acks){
-      const author=a.closest('[data-message-author-role]');
-      // A role-less transcript must still contain a separate exact ACK
-      // after the exact submitted prompt. Reject an explicitly user-owned
-      // ACK or code/quote. Do not require an attribute absent in this UI.
-      if((author&&author.getAttribute('data-message-author-role')!=='assistant')||a.closest('pre,code,blockquote'))continue;
-      for(const p of prompts){
-        const promptAuthor=p.closest('[data-message-author-role],[data-turn]');
-        if(promptAuthor&&(promptAuthor.getAttribute('data-message-author-role')==='assistant'||promptAuthor.getAttribute('data-turn')==='assistant'))continue;
-        if(p===a||p.contains(a)||a.contains(p))continue;
-        if(!(p.compareDocumentPosition(a)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
-        // The instruction and ACK must be in separate DOM blocks. Never
-        // accept an ACK inside the submitted prompt's message container.
-        const pTurn=p.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
-        const aTurn=a.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
-        if(pTurn&&aTurn&&pTurn===aTurn)continue;
-        if(!author){
-          // Role-less fallback: independent visible leaf-like blocks in the
-          // transcript, not an ancestor encompassing navigation or composer.
-          if(!p.closest('main,[role="main"],article,[data-testid^="conversation-turn-"]')||!a.closest('main,[role="main"],article,[data-testid^="conversation-turn-"]'))continue;
-          if(!ackLine(content(a))&&!ackStart(content(a)))continue;
-        }
-        return a;
-      }
+      if(raw.length>2048||!ackStart(raw)||promptText(raw)||!visible(e))continue;
+      return e;
     }
     return null;
   };
@@ -2930,25 +2906,14 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
       if(raw.includes(marker)&&promptText(raw))return 'USER_MESSAGE_RECEIPT~'+idOf(e);
       if(raw.includes(marker)&&promptText(content(e)))return 'USER_MESSAGE_RECEIPT~'+idOf(e);
     }
-    const pair=transcriptPair();
-    if(pair)return 'ASSISTANT_ACK_PAIR~'+idOf(pair);
+    const exactAck=transcriptAck();
+    if(exactAck)return 'ASSISTANT_ACK_PAIR~'+idOf(exactAck);
     return 'NOT_YET';
   };
-  if(old?.marker!==marker){
-    if(old){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending)}
-    const state={marker,result:'NOT_YET',route:'',observer:null,pending:null,expire:null};
-    const record=()=>{state.pending=null;const result=scan();if(result!=='NOT_YET'){state.result=result;state.route=location.href;state.observer?.disconnect()}};
-    state.observer=new MutationObserver(()=>{if(state.pending===null)state.pending=setTimeout(record,75)});
-    state.observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-message-id','data-message-author-role','data-testid','data-turn']});
-    state.expire=setTimeout(()=>{state.observer?.disconnect();clearTimeout(state.pending)},300000);
-    window[key]=state;record();
-  }
-  const state=window[key],fresh=scan();
-  if(fresh!=='NOT_YET'){state.result=fresh;state.route=location.href;state.observer?.disconnect();return fresh}
-  if(state.route===location.href&&state.result!=='NOT_YET')return state.result;
-  // Only counts/status flags, no chat contents in diagnostics.
-  const text=[...document.querySelectorAll('main,[role="main"]')].map(content).join('\n')||content(document.body||document.documentElement);
-  return 'NOT_YET~user='+nodes('user').length+',assistant='+nodes('assistant').length+',marker='+(exact.test(text)?1:0)+',ack='+(ackLine(text)?1:0);
+  // No document-wide MutationObserver or full-transcript innerText scan.
+  // Polling is bounded by the existing pinned-tab delivery loop.
+  if(old){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}
+  return scan();
 })
 JS
 # After submission, observe URL + UI + delivery evidence in ONE read-only JS
@@ -3027,24 +2992,10 @@ resume_existing_inline_report(){
   // from the inserted plain text; compare semantic text, not DOM whitespace.
   const canonical=v=>v.replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
   const matches=()=>canonical(read())===canonical(expected);
-  // Keep priority through draft repair AND the final click. Never block
-  // the runner's own edit, or intercept keys outside this composer.
-  let guard=window.__ompReportPriority;
-  if(!guard||guard.marker!==marker){
-    guard?.release?.();
-    guard={marker,internal:false,timer:null,release:null};
-    const inside=ev=>ev.target instanceof Node&&e.contains(ev.target);
-    const block=ev=>{if(!guard.internal&&ev.isTrusted&&ev.cancelable&&inside(ev)&&(ev.type==='beforeinput'||ev.key==='Enter'))ev.preventDefault();};
-    guard.release=()=>{document.removeEventListener('beforeinput',block,true);document.removeEventListener('keydown',block,true);clearTimeout(guard.timer);if(window.__ompReportPriority===guard)delete window.__ompReportPriority;};
-    document.addEventListener('beforeinput',block,true);
-    document.addEventListener('keydown',block,true);
-    guard.timer=setTimeout(guard.release,90000);
-    window.__ompReportPriority=guard;
-  }
+  // Never hold keys while preparing or submitting a report.
+  window.__ompReportPriority?.release?.();
   if(!matches()){
     if(submit)return 'DRAFT_CHANGED';
-    guard.internal=true;
-    try{
     e.focus();
     if(e.tagName==='TEXTAREA'){
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,expected);
@@ -3065,7 +3016,6 @@ resume_existing_inline_report(){
     }
     if(!matches())return 'EDIT_UNCONFIRMED';
     return 'INSTRUCTION_READY';
-    }finally{guard.internal=false;}
   }
   const norm=x=>(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
   const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(norm(b.getAttribute('aria-label')||b.title));
@@ -3660,7 +3610,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.43 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.44 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4627,8 +4577,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.43 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.43 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.44 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.44 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
