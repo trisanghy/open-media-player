@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.100: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.101: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-07
+# OMP_LISTEN_JOB=20261208-short-08
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4148,7 +4148,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.100: one transaction directory per immutable compact report.
+# V13.101: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4974,7 +4974,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.100 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.101 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6798,8 +6798,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.100 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.100 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.101 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.101 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
@@ -6823,12 +6823,39 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
             if [ "$count" = 1 ]; then
               OMP_EXPECT_CHAT_URL="$saved_route"
             elif [ "$count" = 0 ]; then
-              OMP_EXPECT_CHAT_URL=$(/usr/bin/osascript -e 'tell application "Google Chrome" to return URL of active tab of front window' 2>/dev/null) || OMP_EXPECT_CHAT_URL=""
-              OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\?*}"; OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\#*}"
-              project=$(cat "$STATE_DIR/omp-project-url" 2>/dev/null) || project=""
-              if ! [[ "$project" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/project$ ]] ||
-                 [[ "$OMP_EXPECT_CHAT_URL" != "${project%/project}"/c/* ]]; then
+              # Prefer the exact, locally verified OMP report already received
+              # in the owner's chat. No private URL is embedded in the repo.
+              trusted_route=""; trusted_count=0
+              for d in "$STATE_DIR"/delivery-tx-v1/*; do
+                [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
+                [ "$(cat "$d/state" 2>/dev/null)" = RECEIVED_EXTERNAL ] || continue
+                [ "$(cat "$d/source" 2>/dev/null)" = 2483faf1a0cf1afe424dbf868e8d452719d13878 ] || continue
+                [ "$(cat "$d/marker" 2>/dev/null)" = OMP-SELFOPT3-1796740435-52084 ] || continue
+                [ "$(cat "$d/payload-sha256" 2>/dev/null)" = 0d35d6693680f0444d98bd2a56000739879bcf1188f469d313fd44354052e5da ] || continue
+                grep -Fxq 'method=USER_UPLOADED_EXACT_PAYLOAD' "$d/external-receipt" 2>/dev/null || continue
+                grep -Fxq 'automatic_send=false' "$d/external-receipt" 2>/dev/null || continue
+                candidate=$(cat "$d/route" 2>/dev/null) || continue
+                candidate="${candidate%%\?*}"; candidate="${candidate%%\#*}"; candidate="${candidate%/}"
+                [[ "$candidate" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]] || continue
+                trusted_route="$candidate"; trusted_count=$((trusted_count+1))
+              done
+              if [ "$trusted_count" = 1 ]; then
+                OMP_EXPECT_CHAT_URL="$trusted_route"
+                echo 'OMP_LISTENER_ROUTE verified_external_report'
+              elif [ "$trusted_count" = 0 ]; then
+                OMP_EXPECT_CHAT_URL=$(/usr/bin/osascript -e 'tell application "Google Chrome" to return URL of active tab of front window' 2>/dev/null) || OMP_EXPECT_CHAT_URL=""
+                OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\?*}"; OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\#*}"
+                project=$(cat "$STATE_DIR/omp-project-url" 2>/dev/null) || project=""
+                if ! [[ "$project" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/project$ ]] ||
+                   [[ "$OMP_EXPECT_CHAT_URL" != "${project%/project}"/c/* ]]; then
+                  OMP_EXPECT_CHAT_URL=""
+                  echo 'OMP_LISTENER_ROUTE_BLOCK no saved project match'
+                else
+                  echo 'OMP_LISTENER_ROUTE verified_active_project'
+                fi
+              else
                 OMP_EXPECT_CHAT_URL=""
+                echo 'OMP_LISTENER_ROUTE_BLOCK ambiguous external receipts'
               fi
             else
               OMP_EXPECT_CHAT_URL=""
@@ -6853,7 +6880,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
           echo "OMP_LISTENER_ALREADY_SEEN job=$job state=$(cat "$J/state" 2>/dev/null || echo UNKNOWN) rc=$(cat "$J/rc" 2>/dev/null || echo UNKNOWN)"
         fi
         while :; do
-          echo 'OMP_PROGRESS 95 Đang chờ chỉ thị OMP mới; không chạy benchmark'
+          echo 'OMP_PROGRESS 0 Đang chờ chỉ thị OMP mới; không chạy benchmark'
           sleep 5
           NOW=$(head_sha) || continue
           [ "$NOW" = "$SHA" ] || exit 46
