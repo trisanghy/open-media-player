@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.31: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.32: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -98,6 +98,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       select((select($screen), $|=1)[0]);
     } else { undef $screen; }
     my ($buf,$last,$pct,$stage)=("","",0,"Đang tìm commit hoặc runner");
+    my ($build_since,$build_done,$build_pct,$build_stage)=(0,0,0,"");
     my $draw=sub {
       return unless $screen;
       my $header="Open Media Player v$version | App ".substr($appsha,0,8);
@@ -106,6 +107,10 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       my $status=$stage=~/^Đang chờ/?"Đang chờ":$stage=~/^Gặp lỗi|^Báo cáo chờ/?"Chờ thử lại":$stage eq "Đã dừng"?"Đã dừng":"Đang xử lý";
       my @lines=($header,"Vòng lặp: $round","$status | $pct%");
       push @lines,sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60);
+      if($build_since){
+        my $bt=int(($build_done||clock_gettime(CLOCK_MONOTONIC))-$build_since);
+        push @lines,sprintf("Build: %d%% | %02d:%02d | %s",$build_pct,int($bt/60),$bt%60,$build_stage);
+      }
       my $width=$ENV{COLUMNS}//80;
       $width=80 unless $width=~/^\d+$/ && $width>1;
       @lines=map{substr($_,0,$width-1)}@lines;
@@ -129,7 +134,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/^OMP_TARGET_SHA\s+([0-9a-f]{40})\s*$/){$headsha=$1;$draw->();return;}
       if($l=~/^OMP_RELOAD\s*$/){$reload=1;$show->(0,"Đang nạp launcher mới");return;}
       if($l=~/^OMP_ROUND\s+(\d+)\s*$/){
-        my $n=$1; if($n>0 && $n!=$round){$round=$n; $show->(0,"Đang bắt đầu vòng mới");} return;
+        my $n=$1; if($n>0 && $n!=$round){$round=$n; ($build_since,$build_done,$build_pct,$build_stage)=(0,0,0,""); $show->(0,"Đang bắt đầu vòng mới");} return;
       }
       if($l=~/^OMP_PROGRESS\s+(\d+)\s+(.+)$/){
         my ($p,$m)=($1,$2);
@@ -155,7 +160,21 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
         if($m=~/trang thai/){$show->($p,"Đang kiểm tra trạng thái");return;}
         $show->($p,"Đang xử lý");return;
       }
-      if($l=~/Build:\s*(\d+)%/){$show->(10+int($1*0.30),"Đang cài đặt");return;}
+      if($l=~/^OMP_BUILD_STAGE\s+(\d+)\s+(.+)$/){
+        my ($p,$m)=($1,$2);
+        $build_since||=clock_gettime(CLOCK_MONOTONIC);
+        $build_pct=$p if $p>$build_pct;
+        $build_stage=$m;
+        $show->(10+int($build_pct*0.30),$m);return;
+      }
+      if($l=~/Build:\s*(\d+)%/){
+        my $p=$1;
+        $build_since||=clock_gettime(CLOCK_MONOTONIC);
+        $build_pct=$p if $p>$build_pct;
+        if($p==100){$build_done=clock_gettime(CLOCK_MONOTONIC);$build_stage="Hoàn tất"}
+        elsif(!$build_stage){$build_stage="Chuẩn bị build"}
+        $show->(10+int($build_pct*0.30),$build_stage);return;
+      }
       if($l=~/HEAD moi|HEAD changed|HEAD vua doi|HEAD da thay doi/){$show->(0,"Đang tìm commit hoặc runner");return;}
       if($l=~/Dang tai bai test GitHub/){$show->(5,"Đang tải runner");return;}
       if($l=~/Da xac minh cu phap runner/){$show->(8,"Đang kiểm tra runner");return;}
@@ -2913,7 +2932,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.31 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.32 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3078,13 +3097,16 @@ else
   printf 'Build: 10%%\r'
   OMP_GUI_UPDATE=1 OMP_FAST_BUILD=1 OMP_BUILD_ARCH="$(uname -m)" /bin/bash "$LAUNCHER" install "$REV" "$APP" 2>&1 | tee "$DIR/install.txt" | awk '
     BEGIN{p=10}
-    function progress(n){if(n>p){p=n;printf "\rBuild: %d%% ",p;fflush()}}
-    /Using developer tools:/{progress(20)}
-    /Fetching latest experimental source/{progress(30)}
-    /Compiling source /{progress(45)}
-    /Signing local app with persistent Keychain identity/{progress(85)}
-    /New build verified|Previous designated requirement verified/{progress(90)}
-    /Installed Open Media Player /{progress(95)}
+    function progress(n,m){if(n>p){p=n;printf "\nOMP_BUILD_STAGE %d %s\n",p,m;fflush()}}
+    /^OMP_BUILD_STAGE [0-9]+ /{n=$2+0;if(n>=p){p=n;print;fflush()}next}
+    /^BUILD_TIMING /{print;fflush();next}
+    /swift-driver.*(Compiling|Scheduling)|^remark:.*Compiling/{if(p>=65&&p<80){print "OMP_BUILD_DETAIL Swift incremental";fflush()}}
+    /Using developer tools:/{progress(20,"Kiểm tra SDK")}
+    /Fetching latest experimental source/{progress(30,"Đồng bộ mã nguồn")}
+    /Compiling source /{progress(45,"Chuẩn bị biên dịch")}
+    /Signing local app with persistent Keychain identity/{progress(85,"Ký Apple Development")}
+    /New build verified|Previous designated requirement verified/{progress(90,"Xác minh chữ ký")}
+    /Installed Open Media Player /{progress(95,"Đã cài đặt")}
     END{printf "\n";fflush()}
   '
   BUILD_RC=${PIPESTATUS[0]}
@@ -3116,7 +3138,12 @@ if [ "$SIGNED_BEFORE" = 1 ]; then
 else
   log 'Apple Development migration completed; macOS may ask for permissions once'
 fi
-if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
+if [ -f "$DIR/install.txt" ]; then
+  printf 'Build: 100%%\n'
+  { echo "===== BUILD TIMINGS (seconds) ====="; grep "^BUILD_TIMING " "$DIR/install.txt" || true; } | tee -a "$REPORT"
+else
+  echo "BUILD_TIMING reused_installed_app=true" | tee -a "$REPORT"
+fi
 echo 'OMP_PROGRESS 40 Đang kiểm tra chữ ký và bản cài đặt'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
 # Real installed binary identity; target may differ for runner-only changes.
@@ -3841,8 +3868,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.31 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.31 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.32 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.32 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi

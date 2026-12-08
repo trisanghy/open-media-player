@@ -7,6 +7,8 @@ BUILD_ARCH="${OMP_BUILD_ARCH:-$HOST_ARCH}"
 case "$HOST_ARCH" in arm64|x86_64) ;; *) echo "Unsupported macOS host" >&2; exit 1;; esac
 case "$BUILD_ARCH" in arm64|x86_64) TARGET_ARCHS=("$BUILD_ARCH");; universal) TARGET_ARCHS=(arm64 x86_64);; *) echo "Invalid OMP_BUILD_ARCH" >&2; exit 2;; esac
 mkdir -p dist
+build_total_started=$SECONDS
+phase_started=$SECONDS
 SOURCE_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
 APP_VERSION="$(/bin/bash ./version.sh "$SOURCE_SHA")"
@@ -17,8 +19,11 @@ if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Locali
   echo "ERROR: Swift enum comparisons require spaces around == or !=." >&2
   exit 1
 fi
+echo "OMP_BUILD_STAGE 47 Kiểm tra cú pháp Swift"
 echo "Checking Swift source syntax..."
 xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift
+echo "BUILD_TIMING swift_parse_seconds=$((SECONDS-phase_started))"
+phase_started=$SECONDS
 
 # Fail early with the compiler/SDK information, before downloading VLCKit.
 xcrun swiftc --version
@@ -60,6 +65,9 @@ fi
 rm -rf "$PROBE"
   if [[ -n "$fast" ]]; then touch "$compiler/state-probe.ok"; fi
 fi
+echo "BUILD_TIMING compiler_setup_seconds=$((SECONDS-phase_started))"
+phase_started=$SECONDS
+echo "OMP_BUILD_STAGE 50 Chuẩn bị framework VLC"
 APP="$PWD/dist/Open Media Player.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # The official archive is verified against the fixed digest recorded by previous CI.
@@ -111,6 +119,7 @@ fi
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
 rm -rf "$WORK"
+echo "BUILD_TIMING framework_prepare_seconds=$((SECONDS-phase_started))"
 du -sh "$APP"
 df -h .
 # ARM64 Rust/Swift hybrid experiment. Never download or mutate a toolchain
@@ -139,6 +148,7 @@ prepare_rust_search(){
     echo "OMP_RUST_SEARCH: RUST_TOOLCHAIN_MISSING; using Swift"
     return 0
   fi
+  echo "OMP_BUILD_STAGE 53 Kiểm tra cache Rust"
   target=aarch64-apple-darwin
   archive="$PWD/dist/libomp_rust_search.a"
   native_log="$PWD/dist/rust-search-build.log"
@@ -172,6 +182,7 @@ prepare_rust_search(){
     fi
   fi
   if [[ "$cache_hit" != true ]]; then
+  echo "OMP_BUILD_STAGE 55 Biên dịch Rust ARM64"
   phase_start=$SECONDS
   if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --crate-type staticlib --target "$target" -C opt-level=3 -C panic=abort --print native-static-libs RustSearchCore.rs -o "$archive" > "$native_log" 2>&1 || [[ ! -s "$archive" ]]; then
     printf '%s\n' '{"status":"RUST_COMPILE_FAILED"}' > "$report"
@@ -188,6 +199,7 @@ prepare_rust_search(){
   # rustc's documented native-static-libs output contains linker arguments.
   for flag in $native_libs; do link_flags+=(-Xlinker "$flag"); done
   if [[ "$cache_hit" != true ]]; then
+  echo "OMP_BUILD_STAGE 58 Biên dịch kiểm tra Swift/Rust"
   phase_start=$SECONDS
   if ! xcrun swiftc -target arm64-apple-macos13.0 -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
     printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
@@ -196,6 +208,7 @@ prepare_rust_search(){
     return 0
   fi
   swift_s=$((SECONDS-phase_start))
+  echo "OMP_BUILD_STAGE 61 Đối chiếu Rust và Swift A/B"
   phase_start=$SECONDS
   if ! dist/omp-rust-search-check "$report"; then
     printf '%s\n' '{"status":"PARITY_FAILED"}' > "$report"
@@ -239,9 +252,13 @@ if [[ -n "$fast" ]]; then
   # Keep only one generation of five Swift files and the Objective-C bridge.
   prepare_rust_search "$BUILD_ARCH"
   compile_dir="$compiler/inputs"
-  if [[ -d "$compile_dir" && "$(cat "$compile_dir/rust-engine" 2>/dev/null || true)" != "$rust_engine" ]]; then rm -rf "$compile_dir"; fi
+  # Link inputs are part of executable identity. Do not trust Swift's
+  # incremental driver to notice an independently rebuilt static archive.
+  link_key="$({ printf '%s\n' "$rust_engine" "$digest" "${rust_flags[@]+"${rust_flags[@]}"}"; if [[ "$rust_engine" == rust ]]; then shasum -a 256 "${rust_flags[2]}"; fi; } | shasum -a 256 | awk '{print $1}')"
+  if [[ -d "$compile_dir" && "$(cat "$compile_dir/link-key" 2>/dev/null || true)" != "$link_key" ]]; then rm -rf "$compile_dir"; fi
   mkdir -p "$compile_dir"
   printf '%s\n' "$rust_engine" > "$compile_dir/rust-engine"
+  printf '%s\n' "$link_key" > "$compile_dir/link-key"
   for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
     if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
   done
@@ -263,16 +280,40 @@ if [[ -n "$fast" ]]; then
   "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"}
 }
 OMP_MAP
-  echo "FAST BUILD: Swift -O incremental, 2 jobs, $target"
+  # Only reuse an exact, locally compiled executable with a verified digest.
+  # Preserve -O, ABI, target, compiler/SDK, and all link/source inputs.
+  swift_jobs="${OMP_SWIFT_BUILD_JOBS:-2}"
+  case "$swift_jobs" in 1|2|3|4) ;; *) swift_jobs=2;; esac
+  swift_key="$({ printf '%s\n' 'omp-swift-executable-v1' "$key" "$link_key" "$target" "$swift_jobs"; shasum -a 256 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
   swift_started=$SECONDS
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+  swift_cache_hit=false
+  if [[ "${OMP_FORCE_RECOMPILE:-0}" != 1 && -x "$compile_dir/OpenMediaPlayer" &&
+        -f "$compile_dir/executable.key" && "$(cat "$compile_dir/executable.key")" == "$swift_key" &&
+        -s "$compile_dir/executable.sha256" ]] &&
+     (cd "$compile_dir" && shasum -a 256 -c executable.sha256 >/dev/null 2>&1) &&
+     lipo "$compile_dir/OpenMediaPlayer" -verify_arch "$arch"; then
+    swift_cache_hit=true
+    echo "OMP_BUILD_STAGE 80 Dùng executable đã xác minh"
+    echo "CACHE HIT: exact locally compiled Swift executable"
+  else
+    if [[ "${OMP_FORCE_RECOMPILE:-0}" == 1 || "$(cat "$compile_dir/executable.key" 2>/dev/null || true)" == "$swift_key" ]]; then
+      rm -f "$compile_dir"/*.o "$compile_dir"/*.swiftdeps "$compile_dir"/*.swiftdeps~ "$compile_dir/OpenMediaPlayer"
+      (cd "$compile_dir" && xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o FrameOutput.o)
+    fi
+    rm -f "$compile_dir/executable.key" "$compile_dir/executable.sha256"
+    echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
+    echo "FAST BUILD: Swift -O incremental, $swift_jobs jobs, $target"
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
     echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
     grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
     echo "Incremental compile failed; cache invalidated. Existing installed app unchanged." >&2
     exit 1
   fi
-  echo "BUILD_TIMING swift_compile_seconds=$((SECONDS-swift_started))"
+    (cd "$compile_dir" && shasum -a 256 OpenMediaPlayer > executable.sha256)
+    printf '%s\n' "$swift_key" > "$compile_dir/executable.key"
+  fi
+  echo "BUILD_TIMING swift_compile_seconds=$((SECONDS-swift_started)) swift_cache=$swift_cache_hit"
   cp "$compile_dir/OpenMediaPlayer" "dist/OpenMediaPlayer-$arch"
 else
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
@@ -280,10 +321,13 @@ for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
   echo "LOCAL COMPILE: $target"
   prepare_rust_search "$arch"
+  echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
   xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
   xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
+phase_started=$SECONDS
+echo "OMP_BUILD_STAGE 81 Đóng gói ứng dụng"
 if [[ "$BUILD_ARCH" == universal ]]; then
   lipo -create dist/OpenMediaPlayer-arm64 dist/OpenMediaPlayer-x86_64 -output "$APP/Contents/MacOS/OpenMediaPlayer"
 else
@@ -338,10 +382,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </array>
 </dict></plist>
 PLIST
+echo "OMP_BUILD_STAGE 83 Ký và kiểm tra app"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 file "$APP/Contents/MacOS/OpenMediaPlayer"
 lipo "$APP/Contents/MacOS/OpenMediaPlayer" -verify_arch "${TARGET_ARCHS[@]}"
+echo "BUILD_TIMING package_sign_seconds=$((SECONDS-phase_started)) total_build_seconds=$((SECONDS-build_total_started))"
 # Preserve the signed native app independently of disk image staging.
 if [[ "${OMP_SKIP_DMG:-0}" == 1 ]]; then echo "Local APP ready; DMG creation skipped."; exit 0; fi
 # Use the same mount, signature and checksum validation as the local-test assembler.

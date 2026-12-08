@@ -151,6 +151,9 @@ if ! find_tools; then
   exit 1
 fi
 echo "Using developer tools: $DEVELOPER_DIR"
+install_total_started=$SECONDS
+source_started=$SECONDS
+echo "OMP_BUILD_STAGE 25 Đồng bộ mã nguồn"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
 branch=experiment/open-media-player-self-optimize
@@ -219,12 +222,14 @@ if [[ -n "$cached_source" ]]; then rm -rf dist; fi
 test ! -e dist
 # Refuse tracked source modifications in the cache.
 /usr/bin/git diff --quiet HEAD --
+echo "BUILD_TIMING source_sync_seconds=$((SECONDS-source_started))"
 printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
 # The shared build script downloads VLCKit, compiles Swift/Obj-C, signs the bundle.
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
 build_started=$SECONDS
 GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
 echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
+sign_started=$SECONDS
 test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
 test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
 app="$PWD/dist/Open Media Player.app"
@@ -267,6 +272,7 @@ if [[ "$mode" == install ]]; then
     if [[ -n "$previous_identity" && "$identity" != "$previous_identity" ]]; then
       echo "Signing identity change refused; existing app left unchanged." >&2; exit 1
     fi
+    echo "OMP_BUILD_STAGE 85 Ký Apple Development"
     echo "Signing local app with persistent Keychain identity: $identity"
     /usr/bin/codesign --force --deep --sign "$identity" "$app/Contents/Frameworks/VLCKit.framework"
     /usr/bin/codesign --force --sign "$identity" "$app"
@@ -369,6 +375,9 @@ if [[ "$mode" == try ]]; then
   /usr/bin/open -n -W "$app"
   echo "Application exited; removing temporary source and app."
 else
+  echo "BUILD_TIMING identity_verify_seconds=$((SECONDS-sign_started))"
+  install_started=$SECONDS
+  echo "OMP_BUILD_STAGE 92 Cài đặt app đã xác minh"
   # Stage the verified app beside the destination, without administrator rights.
   # Do not touch existing installations until a new build has succeeded.
   dest="$destination"
@@ -401,6 +410,7 @@ else
     echo "Installation or launch failed; restoring previous app if present." >&2
     exit 1
   fi
+  echo "BUILD_TIMING install_launch_seconds=$((SECONDS-install_started)) total_install_seconds=$((SECONDS-install_total_started))"
   echo "Installed Open Media Player $version ($sha) at $dest"
   echo "The app stays installed after quitting; temporary files are removed."
 fi
