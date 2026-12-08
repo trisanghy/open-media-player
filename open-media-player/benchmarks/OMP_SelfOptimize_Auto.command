@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.63: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.64: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -688,7 +688,7 @@ finish_received_typing_test_v1344(){
   [ "$(cat "$dest/send-marker.txt" 2>/dev/null)" = "$marker" ] || return 1
   cache_status_write "$dest/delivery.state" confirmed || return 1
   if [ ! -s "$stamp" ]; then
-    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 1
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 1
   fi
   [ "$(cat "$stamp")" = "$current" ] || return 1
   printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
@@ -762,7 +762,7 @@ typing_delivery_test_v1346(){
   local dest="$STATE_DIR/verified-reports/typing-delivery-v1346" source statusfile status marker="" prepared rc
   local stamp="$STATE_DIR/typing-delivery-v1346-request-sha"
   if [ ! -s "$stamp" ]; then
-    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
   fi
   if [ "$(cat "$stamp")" = 93eeef5215daea9a75dbc15a5f1ead53f372a5e2 ] || [ "$(cat "$stamp")" = faca82be1273992244dc9eec5b500bdfca58be41 ] || [ "$(cat "$stamp")" = d30d1cd99bb72245b33b0516c126aa9977fd1e3e ]; then
     (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.63: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.64: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -830,7 +830,7 @@ typing_delivery_test_v1350(){
   local dest="$STATE_DIR/verified-reports/typing-delivery-v1350" source statusfile status marker="" prepared rc
   local stamp="$STATE_DIR/typing-delivery-v1350-request-sha"
   if [ ! -s "$stamp" ]; then
-    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
   fi
   [ "$(cat "$stamp")" = "$current" ] || return 1
   if ! cache_same_app_source "$old" "$current"; then
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.63: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.64: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -896,7 +896,7 @@ typing_delivery_test_v1351(){
   local dest="$STATE_DIR/verified-reports/typing-delivery-v1351" source statusfile status marker="" prepared rc
   local stamp="$STATE_DIR/typing-delivery-v1351-request-sha"
   if [ ! -s "$stamp" ]; then
-    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
   fi
   [ "$(cat "$stamp")" = "$current" ] || return 1
   if ! cache_same_app_source "$old" "$current"; then
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.63: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.64: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1138,7 +1138,7 @@ reuse_completed_log(){
   echo 'OMP_PROGRESS 95 Đã kiểm tra; đang gửi lại báo cáo mới nhất'
   rm -f "$OMP_CHAT_ROUTE_FILE"
   if [ -n "$replay" ]; then
-    printf '%s\n' uncertain > "$replay.tmp.$" && mv "$replay.tmp.$" "$replay" || return 0
+    printf '%s\n' uncertain > "$replay.tmp.$$" && mv "$replay.tmp.$$" "$replay" || return 0
   fi
   OMP_DELIVERY_TEST_ONLY=0 OMP_DELIVERY_TEST_RECOVERY=0 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
@@ -1146,7 +1146,7 @@ reuse_completed_log(){
     replay_state=uncertain
     if [ "$rc" = 0 ]; then replay_state=confirmed
     elif [ "$(cat "$statusfile" 2>/dev/null)" = unsent ]; then replay_state=unsent; fi
-    printf '%s\n' "$replay_state" > "$replay.tmp.$" && mv "$replay.tmp.$" "$replay" || true
+    printf '%s\n' "$replay_state" > "$replay.tmp.$$" && mv "$replay.tmp.$$" "$replay" || true
   fi
   case "$rc" in 130|143) exit 130;; esac
   if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
@@ -1175,9 +1175,9 @@ oneoff_delivery_test(){
   if [ ! -f "$flag" ] && [ -s "$prior" ]; then
     read -r prior_sha prior_state < "$prior" || true
     if [ "$prior_state" = confirmed ] || grep -q "^SEND_CONFIRMED_UI:" "$priorlog" 2>/dev/null; then
-      printf '%s confirmed\n' "$1" > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
+      printf '%s confirmed\n' "$1" > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
     elif grep -Eq "OMP_REPORT_PASTE_KEY_SENT|OMP_INSTRUCTION_PASTE_KEY_SENT|Report submitted|OMP_PASTE_NATIVE_UNCERTAIN" "$priorlog" 2>/dev/null; then
-      printf '%s not_confirmed\n' "$1" > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
+      printf '%s not_confirmed\n' "$1" > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
     fi
   fi
   if [ -f "$flag" ]; then
@@ -1200,7 +1200,7 @@ oneoff_delivery_test(){
     if [ -z "$report" ] || [ "$candidate" -nt "$report" ]; then report="$candidate"; fi
   done
   # Reserve before any Chrome action: a crash/restart never replays this test.
-  printf '%s %s\n' "$1" reserved > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
+  printf '%s %s\n' "$1" reserved > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
   if [ -z "$report" ]; then
     printf '%s %s\n' "$1" no_report > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
     echo 'OMP_PROGRESS 95 Không tìm thấy báo cáo hoàn chỉnh; không đo lại'; return 0
@@ -1359,8 +1359,8 @@ if [ "${1:-}" = "--loop" ]; then
             echo 'OMP_DELIVERY_PAUSED: three safe retries exhausted; retained report, no further paste'
             continue
           fi
-          printf '%s\n' "$((10#$RETRY_COUNT+1))" > "$RETRY_COUNT_FILE.tmp.$" &&
-            mv "$RETRY_COUNT_FILE.tmp.$" "$RETRY_COUNT_FILE" || { sleep 15; continue; }
+          printf '%s\n' "$((10#$RETRY_COUNT+1))" > "$RETRY_COUNT_FILE.tmp.$$" &&
+            mv "$RETRY_COUNT_FILE.tmp.$$" "$RETRY_COUNT_FILE" || { sleep 15; continue; }
           OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$PENDING"
           RETRY_RC=$?
           [ "$RETRY_RC" -ne 130 ] && [ "$RETRY_RC" -ne 143 ] || exit 130
@@ -1576,8 +1576,8 @@ verify_delivery_head(){
   local head
   head=$(latest_head) || { log 'DELIVERY_BLOCKED: cannot verify current HEAD'; return 1; }
   if [ "$head" != "$REV" ]; then
-    printf '%s\n' "$head" > "$DIR/superseded.delivery.$"
-    mv "$DIR/superseded.delivery.$" "$DIR/superseded"
+    printf '%s\n' "$head" > "$DIR/superseded.delivery.$$"
+    mv "$DIR/superseded.delivery.$$" "$DIR/superseded"
     check_superseded
     return 1
   fi
@@ -2676,7 +2676,7 @@ PY
   while IFS= read -r chunk; do
     check_superseded
     [[ "$chunk" =~ ^[A-Za-z0-9+/=]+$ ]] || return 1
-    result=$(chrome_js "(()=>{const s=window.__ompPasteStageV1330;if(!s||s.marker!=='$marker'||s.kind!=='$kind')return 'NO_STAGE';s.parts.push('$chunk');return 'CHUNK_OK'})()" 2>>"$DIR/chrome-error.txt") || return 1
+    result=$(chrome_js "(()=>{const s=window.__ompPasteStageV1330;if(!s||s.marker!=='$marker'||s.kind!=='$kind')return 'NO_STAGE';s.parts.push('$chunk');return 'CHUNK_OK'})()" 2>>"$DIR/chrome-error.txt") || { echo 'OMP_DELIVERY_STAGE_FAILED reason=chunk_bridge' | tee -a "$DIR/chrome-error.txt"; return 1; }
     [ "$result" = CHUNK_OK ] || return 1
   done < "$chunks"
   rm -f "$chunks"
@@ -3512,19 +3512,25 @@ send_report_once(){
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" | tee -a "$DIR/chrome-error.txt"
-  echo 'OMP_PROGRESS 95 Đang dán báo cáo vào cuộc trò chuyện'
+  echo 'OMP_PROGRESS 95 Đang xác minh mã báo cáo và ô nhập'
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
   marker="${POST_FULL_RECOVERY_MARKER:-}"
   if [ -z "$marker" ] && [ -s "$DIR/send-marker.txt" ]; then marker=$(cat "$DIR/send-marker.txt"); fi
-  if [ -z "$marker" ]; then marker="OMP-SELFOPT3-$(date +%s)-$"; fi
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
-  baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
-  [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
+  if [ -z "$marker" ]; then marker="OMP-SELFOPT3-$(date +%s)-$$"; fi
+  if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
+    echo 'OMP_DELIVERY_PRECHECK_FAILED reason=invalid_marker' | tee -a "$DIR/chrome-error.txt"
+    return 1
+  fi
+  echo "OMP_DELIVERY_MARKER_READY $marker" | tee -a "$DIR/chrome-error.txt"
+  baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || { echo 'OMP_DELIVERY_PRECHECK_FAILED reason=baseline_probe' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || { echo 'OMP_DELIVERY_PRECHECK_FAILED reason=invalid_baseline' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  echo 'OMP_DELIVERY_BASELINE_READY' | tee -a "$DIR/chrome-error.txt"
   DELIVERY_BASELINE="$baseline"
   result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
-  [ "$result" = FOCUSED ] || return 1
+  [ "$result" = FOCUSED ] || { echo "OMP_DELIVERY_PRECHECK_FAILED reason=editor_focus state=$result" | tee -a "$DIR/chrome-error.txt"; return 1; }
+  echo 'OMP_DELIVERY_EDITOR_FOCUSED' | tee -a "$DIR/chrome-error.txt"
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
   if [ -n "${CACHE_STATUS_FILE:-}" ]; then
     (umask 077; cp "$DIR/send-marker.txt" "$(dirname "$CACHE_STATUS_FILE")/send-marker.txt") || true
@@ -3545,6 +3551,7 @@ send_report_once(){
     return 1
   fi
   if [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/report-paste.txt" || return 1; fi
+  echo "OMP_DELIVERY_PAYLOAD_READY bytes=$(wc -c < "$DIR/report-paste.txt" | tr -d ' ')" | tee -a "$DIR/chrome-error.txt"
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
@@ -3952,7 +3959,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.63 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.64 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3976,7 +3983,7 @@ if [ "${1:-}" = "--resend" ]; then
     *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
   esac
   if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$" && mv "$OMP_HOLD_SHA_FILE.tmp.$" "$OMP_HOLD_SHA_FILE"
+    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE"
     echo 'OMP_DELIVERY_UNCERTAIN: no automatic duplicate paste or submit'
   fi
   # Do not overwrite the user's clipboard while a draft may be present.
@@ -5046,15 +5053,15 @@ prepare_tools(){
     prefix="$TOOLS/miniforge-$release-$arch"
     if [ -x "$prefix/bin/conda" ]; then conda="$prefix/bin/conda"; else
       # Never overwrite a partial installation or relocate a Conda prefix.
-      [ ! -e "$prefix" ] || prefix="$prefix-$(date +%s)-$"
+      [ ! -e "$prefix" ] || prefix="$prefix-$(date +%s)-$$"
       asset="Miniforge3-$release-MacOSX-$arch.sh"
       installer="$TOOLS/$asset"
       if [ ! -f "$installer" ] || [ "$(shasum -a 256 "$installer" | awk '{print $1}')" != "$hash" ]; then
-        if /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 600 "https://github.com/conda-forge/miniforge/releases/download/$release/$asset" -o "$installer.tmp.$" &&
-           [ "$(shasum -a 256 "$installer.tmp.$" | awk '{print $1}')" = "$hash" ]; then
-          mv "$installer.tmp.$" "$installer"
+        if /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 600 "https://github.com/conda-forge/miniforge/releases/download/$release/$asset" -o "$installer.tmp.$$" &&
+           [ "$(shasum -a 256 "$installer.tmp.$$" | awk '{print $1}')" = "$hash" ]; then
+          mv "$installer.tmp.$$" "$installer"
         else
-          rm -f "$installer.tmp.$"
+          rm -f "$installer.tmp.$$"
           echo 'VIDEO_TOOL_SETUP_FAILED miniforge_download_or_checksum'
         fi
       fi
@@ -5423,16 +5430,16 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   AUTO="$WORK/oneclick-auto-$SHA.sh"
   EMBED="$WORK/embedded-runner-$SHA.sh"
   VIDEO_EMBED="$WORK/embedded-video-runner.sh"
-  omp_emit_controller > "$AUTO.tmp.$" && omp_emit_runner > "$EMBED.tmp.$" && omp_emit_video_runner > "$VIDEO_EMBED.tmp.$" || exit 45
-  /bin/bash -n "$AUTO.tmp.$" && /bin/bash -n "$EMBED.tmp.$" &&
-    /bin/bash -n "$VIDEO_EMBED.tmp.$" && grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=3' "$VIDEO_EMBED.tmp.$" || exit 45
-  mv -f "$AUTO.tmp.$" "$AUTO" && mv -f "$EMBED.tmp.$" "$EMBED" && mv -f "$VIDEO_EMBED.tmp.$" "$VIDEO_EMBED" || exit 45
+  omp_emit_controller > "$AUTO.tmp.$$" && omp_emit_runner > "$EMBED.tmp.$$" && omp_emit_video_runner > "$VIDEO_EMBED.tmp.$$" || exit 45
+  /bin/bash -n "$AUTO.tmp.$$" && /bin/bash -n "$EMBED.tmp.$$" &&
+    /bin/bash -n "$VIDEO_EMBED.tmp.$$" && grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=3' "$VIDEO_EMBED.tmp.$$" || exit 45
+  mv -f "$AUTO.tmp.$$" "$AUTO" && mv -f "$EMBED.tmp.$$" "$EMBED" && mv -f "$VIDEO_EMBED.tmp.$$" "$VIDEO_EMBED" || exit 45
   export OMP_EMBEDDED_RUNNER="$EMBED"
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.63 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.63 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.64 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.64 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
