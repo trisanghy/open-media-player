@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.120: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.121: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-01-bind-fix
+# OMP_LISTEN_JOB=20261209-file-delivery-01-resume-rejected
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4612,7 +4612,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.120: one transaction directory per immutable compact report.
+# V13.121: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4715,6 +4715,7 @@ tx_receipt(){
     result=$(chrome_js "$TX_RECEIPT_JS('$marker',$history)" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     IFS='~' read -r kind mid ms diag <<< "$result"
     echo "OMP_TX_RECEIPT kind=$kind dom_ms=$ms attempt=$i $diag" >> "$DIR/chrome-error.txt"
+    [ "$i" != 1 ] && [ $((i%5)) != 0 ] || echo "OMP_ACK_WAIT kind=$kind attempt=$i"
     [ "$kind" != DUPLICATE ] || { echo 'OMP_TX_DUPLICATE_DETECTED: retain and stop'; return 1; }
     case "$kind" in
       USER) [ -e "$TX_DIR/user-receipt" ] || { printf '%s\n' "$mid" > "$TX_DIR/user-receipt.tmp.$$" && mv "$TX_DIR/user-receipt.tmp.$$" "$TX_DIR/user-receipt" || return 1; };;
@@ -4751,6 +4752,7 @@ tx_receipt(){
         return 0;;
     esac
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
+    [ "$i" != 1 ] && [ $((i%5)) != 0 ] || echo "OMP_ACK_UI state=$ui"
     case "$ui" in
       THREAD_FULL)
         full_samples=$((full_samples+1))
@@ -5143,8 +5145,8 @@ tx_rotate_rejected(){
     if [ -e "$TX_DIR/rotation-resume-v13118" ]; then
       [ "$marker" = OMP-SELFOPT3-1796749660-86071 ] &&
         grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
-        [ ! -e "$TX_DIR/rotation-resume-v13119" ] || { echo 'OMP_ROTATE_BLOCK bounded_recovery_exhausted'; return 1; }
-      (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13119") || return 1
+        [ ! -e "$TX_DIR/rotation-resume-v13121" ] || { echo 'OMP_ROTATE_BLOCK bounded_recovery_exhausted'; return 1; }
+      (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13121") || return 1
     else
       (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13118") || return 1
     fi
@@ -5339,6 +5341,39 @@ tx_reconcile(){
       DELIVERY_PHASE=confirmed
       return 0
     fi
+  fi
+  # Resume the single synthetic test whose full-thread rejection was
+  # already observed twice and durably recorded before a failed High check.
+  # Reloading the rejected chat can remove the transient error banner.
+  # Never use this migration for production reports or quota failures.
+  if [ "$state" = ROTATION_INTENT ] &&
+     [ "$marker" = OMP-SELFOPT3-1796749660-86071 ] &&
+     [ "$(cat "$TX_DIR/source" 2>/dev/null)" = 69b301760fb4bac48194c072dc5dbb363dde84b8 ] &&
+     [ -O "$TX_DIR" ] && [ ! -L "$TX_DIR" ] &&
+     [ -f "$TX_DIR/payload.txt" ] && [ ! -L "$TX_DIR/payload.txt" ] &&
+     [ -e "$TX_DIR/rotation-intent" ] && [ -e "$TX_DIR/rotation-resume-v13118" ] &&
+     [ ! -e "$TX_DIR/rejected-submit-intent" ] &&
+     [ ! -e "$TX_DIR/rotation-resume-v13121" ] &&
+     [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] &&
+     same_chat_route "$(cat "$TX_DIR/rotation-intent")" "$route" &&
+     grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
+     grep -Fq "$marker - ONE-TIME DELIVERY TEST ONLY." "$TX_DIR/payload.txt"; then
+    actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+    [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
+    local rejection_check receipt_check
+    rejection_check=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || rejection_check=UNKNOWN
+    case "$rejection_check" in READY|THREAD_FULL) ;; *) echo "OMP_REJECTED_TEST_BLOCK ui=$rejection_check"; return 1;; esac
+    receipt_check=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || receipt_check=UNKNOWN
+    case "$receipt_check" in
+      ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) tx_receipt "$marker" external; return $?;;
+      NOT_YET~*|USER~*) ;;
+      *) echo 'OMP_REJECTED_TEST_BLOCK receipt uncertain'; return 1;;
+    esac
+    echo 'OMP_PROGRESS 95 Khôi phục test bị từ chối vì chat đầy; không chạy benchmark'
+    echo "OMP_ROTATE_DURABLE_REJECTION_RESUME ui=$rejection_check"
+    export OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1
+    DELIVERY_PHASE=submit
+    tx_rotate_rejected "$marker" "$route"; return $?
   fi
   if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
     DELIVERY_PHASE=submit
@@ -5769,7 +5804,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.120 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.121 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7608,8 +7643,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.120 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.120 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.121 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.121 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
