@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.20: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.20.1: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1669,10 +1669,14 @@ APPLE
   echo "$result"
 }
 prepare_chrome(){
-  # Prefer the user-selected current ChatGPT tab. Do not reopen saved routes.
-  if ! chrome_bind; then
-    chrome_focus_any_chatgpt || chrome_open_exact 'https://chatgpt.com/' || return 1
-    for _ in $(seq 1 15); do chrome_bind && break; sleep 1; done
+  # Other runners may have left the single tab on a different project.
+  # Only use the verified OMP project binding, never another repo's chat.
+  local project=""
+  [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
+  if project_url_valid "$project" && chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project"; then
+    :
+  else
+    ensure_project_chat || return 1
   fi
   [ -n "$CHROME_TAB" ] && [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
   ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""
@@ -1997,6 +2001,22 @@ prove_empty_after_paste(){
 # Retry the SAME report, not the benchmark, when nothing has been pasted.
 # Preserve an uncertain draft/submit; never paste over it or click send twice.
 return_and_send(){
+  # The same advisory lock is used by every Self-Optimize runner.
+  # The shell retains the inherited open file description during delivery.
+  local shared="$HOME/Library/Application Support/AllSelfOptimize" rc
+  mkdir -p "$shared" || return 1
+  exec 9>>"$shared/chrome-delivery.lock" || return 1
+  while ! python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' 2>/dev/null; do
+    if [ "$INTERRUPTED" -ne 0 ]; then exec 9>&-; return 1; fi
+    sleep 1
+    check_superseded
+  done
+  return_and_send_locked; rc=$?
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_UN)' || true
+  exec 9>&-
+  return "$rc"
+}
+return_and_send_locked(){
   local attempt rc project known
   # Allow safe pre-paste retries, including recovery from a proven empty
   # composer. An observed draft or possible submit is never repeated.
@@ -2639,7 +2659,7 @@ watch_revision
 # On each supervisor session open the project once; delivery reopens if closed.
 if [ -z "${OMP_SUPERVISOR_DIR:-}" ] || [ ! -e "$OMP_SUPERVISOR_DIR/project-open-attempted" ]; then
   echo 'OMP_PROGRESS 5 Dang mo chat OMP'
-  prepare_chrome || log 'OMP_CHAT_STARTUP: route unavailable; benchmark continues and report will be retained if needed'
+  log 'OMP_CHAT_STARTUP: Chrome preparation deferred until shared delivery lock'
   if [ -n "${OMP_SUPERVISOR_DIR:-}" ]; then touch "$OMP_SUPERVISOR_DIR/project-open-attempted"; fi
 fi
 # Bootstrap errors are recorded without user paths or credentials, and can
