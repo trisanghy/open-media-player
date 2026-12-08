@@ -7053,6 +7053,9 @@ private struct OMPInteractiveMusicArtwork<Content:View>:View{
     private var pressed:Bool{gestureDown && !pressCancelled && !longPressConsumed && visibleCat==nil && !reduceMotion}
     private func reveal(){
         guard let songID,visibleCat==nil else{return}
+        // Decode the optional artwork and draw its link only on demand,
+        // before starting the reveal animation. Static assets stay cached.
+        OMPDJAssets.preload()
         guard let image=OMPDJAssets.cat else{return}
         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.65)){cat=image;revealedSongID=songID}
     }
@@ -20092,7 +20095,8 @@ private final class OMPAppPlayerOwner:ObservableObject{
         let player=playerOwner.player
         let _=menuLanguage
         Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
-            OMPDJAssets.preload()
+            // DJ artwork is used only by the music long-press reveal.
+            // Do not decode or draw it on the video cold-document path.
             if OMPLaunchFlags.ci,let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
                 player.library=LibraryTools.scan([URL(fileURLWithPath:folder,isDirectory:true)])
             }

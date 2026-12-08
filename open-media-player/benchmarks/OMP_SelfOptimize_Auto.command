@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.141: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.142: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5875,7 +5875,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.141 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.142 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7522,6 +7522,9 @@ def quit_all():
  return False
 formats=[('mp4-h264','mp4','libx264','yuv420p'),('mov-h264','mov','libx264','yuv420p'),('mkv-hevc','mkv','libx265','yuv420p'),('mp4-hevc10','mp4','libx265','yuv420p10le'),('webm-vp9','webm','libvpx-vp9','yuv420p'),('mkv-av1','mkv','libaom-av1','yuv420p'),('avi-mpeg4','avi','mpeg4','yuv420p'),('ts-h264','ts','libx264','yuv420p'),('m2ts-h264','m2ts','libx264','yuv420p'),('mpg-mpeg2','mpg','mpeg2video','yuv420p'),('flv-h264','flv','libx264','yuv420p'),('wmv-wmv2','wmv','wmv2','yuv420p'),('m4v-h264','m4v','libx264','yuv420p'),('mov-prores','mov','prores_ks','yuv422p10le'),('3gp-h264','3gp','libx264','yuv420p'),('ogv-theora','ogv','libtheora','yuv420p')]
 formats += [('portrait-mp4-h264','mp4','libx264','yuv420p'),('portrait-mov-hevc','mov','libx265','yuv420p'),('portrait-mp4-hevc10','mp4','libx265','yuv420p10le'),('portrait-webm-vp9','webm','libvpx-vp9','yuv420p'),('portrait-mkv-av1','mkv','libaom-av1','yuv420p'),('rotated-mov-h264','mov','libx264','yuv420p')]
+# Extra adaptive diagnostic, not a change to the explicitly requested
+# 22-profile full matrix. Match the rotated Full HD HEVC10 real-file class.
+if not full:formats += [('rotated-mov-hevc10-fhd','mov','libx265','yuv420p10le')]
 formats.sort(key=lambda x: 0 if x[0].startswith(('portrait-','rotated-')) else 1 if x[0]=='mp4-h264' else 2)
 # Fast incremental policy: PASS is historical, never a new measurement.
 # Cache fixtures independently of app commits. The fixture recipe revision
@@ -7560,6 +7563,7 @@ if not ledger.get('seeded'):
 # mistake it for current-build evidence. Known historical PiP regressions
 # need extra verification once per installed source, even after a quick PASS.
 known_risk={'rotated-mov-h264':3,'portrait-mp4-h264':2,'portrait-mkv-av1':2}
+if not full:known_risk['rotated-mov-hevc10-fhd']=2
 risk=dict(known_risk)
 recent_failure={}
 cached_pip_rows={}
@@ -7721,6 +7725,7 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  check(); print('OMP_PROGRESS %d Chuẩn bị video mẫu %s (%d/%d)'%(41+i*8//len(formats),name,i+1,len(formats)),flush=True)
  f=fixture_cache/(name+'.'+ext)
  portrait=name.startswith('portrait-'); dims='360x640' if portrait else '640x360'; split='180' if portrait else '320'; height='640' if portrait else '360'
+ if name=='rotated-mov-hevc10-fhd':dims='1920x1080';split='960';height='1080'
  cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s='+dims+':r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x='+split+':y=0:w='+split+':h='+height+':color=lime:t=fill','-t','40','-c:v',codec,'-pix_fmt',pix,'-threads','2','-c:a',{'webm':'libopus','ogv':'libvorbis','wmv':'wmav2','avi':'libmp3lame','mpg':'mp2'}.get(ext,'aac'),'-b:a','96k']
  if codec=='libx264':cmd+=['-preset','ultrafast']
  if codec=='libx265':cmd+=['-preset','ultrafast','-x265-params','pools=2:frame-threads=2']
@@ -7775,7 +7780,7 @@ for i,(name,ext,codec,pix) in enumerate(formats):
   else:r=run(cmd+[f],capture_output=True,timeout=180)
   if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed: '+r.stderr.decode(errors='replace')[-400:])
   if name.startswith('rotated-'):
-   rotated=root/'rotate-temp.mov'
+   rotated=root/(name+'-rotate-temp.mov')
    # Modern FFmpeg writes the display matrix from an input rotation override.
    # Keep coded dimensions unchanged; validate the actual metadata below.
    r=run(['ffmpeg','-hide_banner','-loglevel','error','-y','-display_rotation:v:0','90','-i',f,'-c','copy',rotated],capture_output=True,timeout=45)
@@ -8394,7 +8399,7 @@ try:
   atomic_json(ledger_path,ledger)
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','extra_diagnostic_profiles':[] if full else ['rotated-mov-hevc10-fhd'],'measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  # Distinguish scheduled work from remaining work after the ledger update.
  cold_names=[name for name,*_ in formats]
  pip_names=[name for name in cold_names if priority(name)]
@@ -8540,8 +8545,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.141 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.141 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.142 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.142 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
