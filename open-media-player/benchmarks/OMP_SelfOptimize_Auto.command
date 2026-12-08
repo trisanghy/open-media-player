@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.88: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.89: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -44,7 +44,7 @@ resolve_installed_identity(){
   )
 }
 if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
-  case "${1:-}" in --resend|--resend-latest|--check|--status) ;; *)
+  case "${1:-}" in --resend|--resend-latest|--check|--status|--delivery-test) ;; *)
     OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; };;
   esac
 fi
@@ -53,7 +53,7 @@ export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 export OMP_CHROME_SINGLE_TAB=1
 
 case "${1:-}" in
-  ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop) ;;
+  ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop|--delivery-test) ;;
   *) echo 'Dùng: --check | --once | --loop [--reuse-first|--force-build] | --status | --installed-only | --resend-latest | --resend FILE' >&2; exit 2;;
 esac
 mkdir -p "$STATE_DIR/console" || exit 1
@@ -417,6 +417,23 @@ pbcopy(){ LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 /usr/bin/pbcopy "$@"; }
 umask 077
 # Finder double-click and bare Terminal invocation must continue watching HEAD.
 if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
+if [ "${1:-}" = "--delivery-test" ]; then
+  [ "$#" -eq 2 ] || { echo 'Usage: --delivery-test short|long'; exit 2; }
+  case "$2" in short|long) ;; *) exit 2;; esac
+  test_report=$(mktemp /tmp/OMP-DeliveryTest-XXXXXX) || exit 1
+  python3 - "$test_report" "$2" "${OMP_RUNNER_SHA:-unknown}" <<'PY'
+import sys,uuid
+p,mode,sha=sys.argv[1:]
+with open(p,"w",encoding="utf-8") as f:
+    f.write("===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====\nTarget commit: "+sha+"\nSynthetic transport only; no app data; no code changes. ID="+str(uuid.uuid4())+"\n")
+    for i in range(4 if mode=="short" else 520): f.write("Synthetic test row %04d: alpha beta gamma delta epsilon zeta eta theta.\n"%i)
+PY
+  [ "$?" = 0 ] || exit 1
+  export OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1
+  export OMP_AUTO_REPORT_SHA="${OMP_RUNNER_SHA:-}"
+  unset OMP_RESUME_INLINE_MARKER OMP_RECOVERY_EXISTING_CARD OMP_RECOVERY_THREAD_FULL_MARKER OMP_CACHE_RESEND_STATUS
+  set -- --resend "$test_report"
+fi
 if [ "${1:-}" = "--once" ]; then shift; [ "$#" -eq 0 ] || exit 2; fi
 REPO=https://github.com/trisanghy/open-media-player.git
 REF=refs/heads/experiment/open-media-player-self-optimize
@@ -1368,6 +1385,16 @@ if [ "${1:-}" = "--loop" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
     fi
+    # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
+    tx_pending=0
+    for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
+      [ -d "$tx_candidate" ] || continue
+      [ "$(cat "$tx_candidate/state" 2>/dev/null)" = ACK ] || { tx_pending=1; break; }
+    done
+    if [ "$tx_pending" = 1 ]; then
+      echo 'OMP_PROGRESS 95 Giao dịch gửi chưa xác nhận; giữ nguyên log, không benchmark'
+      wait_for_head_or_timeout "$CURRENT" 10; continue
+    fi
     # Archive snapshots do not require a duplicate report. Preserve the
     # actual confirmed SHA and any pending evidence separately.
     if { [ "$FORCE_FIRST" != 1 ] || [ "$ROUND" != 0 ]; } && archive_report_not_required "$CURRENT"; then
@@ -2168,7 +2195,7 @@ chrome_prepare_single_tab(){
   fi
   refresh_bound_route || return 1
   # Closing other tabs is explicitly requested; no history or site data is erased.
-  chrome_close_other_tabs || { echo 'OMP_SINGLE_TAB_BLOCK: cleanup incomplete' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  # Keep unrelated Chrome tabs and their drafts intact; the tab ID is pinned.
   refresh_bound_route || return 1
   if [ -n "$routefile" ] && chat_route_key "$CHROME_URL" >/dev/null; then
     save_private_route "$routefile" "${CHROME_URL%%\?*}" || return 1
@@ -3156,9 +3183,8 @@ return_and_send_once(){
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$rotate_state" in THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
     echo "OMP_CHAT_ROTATION reason=$rotate_state" | tee -a "$DIR/chrome-error.txt"
-    new_chat || return 1
-    chrome_close_other_tabs || return 1
-    send_report_once; rc=$?
+    echo "OMP_TX_BLOCK select a new chat manually after confirmed $rotate_state; no automatic mutation"
+    return 1
   fi
   if [ "$rc" = 0 ]; then
     # The receipt already succeeded; remaining local bookkeeping is optional.
@@ -3218,25 +3244,9 @@ return_and_send(){
     check_superseded
   done
   echo 'OMP_DELIVERY_LOCK: acquired'
-  if [ -n "${OMP_RECOVERY_EXISTING_CARD:-}" ]; then
-    recover_existing_project_card "$OMP_RECOVERY_THREAD_FULL_MARKER"; rc=$?
-    # 52 is returned ONLY before any draft mutation, on an exact old route.
-    # The prior V13.83 attempt was blocked before it appended or submitted.
-    if [ "$rc" = 52 ]; then
-      echo 'OMP_CARD_RECOVERY: old full conversation active; recover retained report once'
-      recover_rejected_thread_report "$OMP_RECOVERY_THREAD_FULL_MARKER"; rc=$?
-    fi
-  elif [ -n "${OMP_RECOVERY_THREAD_FULL_MARKER:-}" ]; then
-    recover_rejected_thread_report "$OMP_RECOVERY_THREAD_FULL_MARKER"; rc=$?
-  elif [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
-    resume_existing_inline_report "$OMP_RESUME_INLINE_MARKER"; rc=$?
-    echo "OMP_RECOVERY_TRANSITION rc=$rc phase=$DELIVERY_PHASE append=${OMP_USER_REQUESTED_APPEND_RETRY:-0}" | tee -a "$DIR/chrome-error.txt"
-    if [ "$rc" = 2 ] && [ "${OMP_USER_REQUESTED_APPEND_RETRY:-0}" = 1 ] && [ "$DELIVERY_PHASE" = draft ]; then
-      resume_append_after_missing "$OMP_RESUME_INLINE_MARKER"; rc=$?
-      echo "OMP_RECOVERY_RESULT rc=$rc phase=$DELIVERY_PHASE" | tee -a "$DIR/chrome-error.txt"
-    elif [ "$rc" != 0 ] && [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ]; then
-      recover_inline_after_reload "$OMP_RESUME_INLINE_MARKER"; rc=$?
-    fi
+  if [ -n "${OMP_RECOVERY_EXISTING_CARD:-}${OMP_RECOVERY_THREAD_FULL_MARKER:-}${OMP_RESUME_INLINE_MARKER:-}" ]; then
+    echo 'OMP_TX_LEGACY_RECOVERY_BLOCK: old draft/submit lacks transaction proof; retained' | tee -a "$DIR/chrome-error.txt"
+    DELIVERY_PHASE=submit; rc=1
   else
     return_and_send_locked; rc=$?
   fi
@@ -3905,6 +3915,225 @@ dst.write_text('\n'.join(out)+'\n',encoding='utf-8')
 print('OMP_DELIVERY_COMPACT bytes='+str(dst.stat().st_size)+' raw_bytes='+str(len(raw))+' removed_duplicate_rows='+str(removed))
 PY
 }
+IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
+((marker,token,action,digest)=>{
+  const started=performance.now(), key='__ompDeliveryTxV1389';
+  const done=s=>s+'~'+Math.round(performance.now()-started);
+  if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
+  const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,form textarea';
+  const editors=[...document.querySelectorAll(selector)].filter(visible);
+  const e=editors[0];
+  if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e))||e.disabled||e.readOnly||e.getAttribute('aria-disabled')==='true')return done('NO_UNIQUE_EDITOR');
+  const read=()=>e.value??e.innerText??'';
+  const canon=s=>s.replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  const label=b=>[b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
+  const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
+  const isRemove=b=>/^(remove|delete|xoa|go|bo) (?:an? )?(file|attachment|image|tep|van ban|anh)(\s|$)/.test(label(b));
+  const roots=[];let button=null;
+  for(let r=e.parentElement,n=0;r&&n<12&&r!==document.body&&r.tagName!=='MAIN';r=r.parentElement,n++){
+    if(r.querySelector('[data-message-author-role],[data-testid^="conversation-turn-"]'))break;
+    roots.push(r);
+    const bs=[...r.querySelectorAll('button')].filter(b=>visible(b)&&isSend(b));
+    if(bs.length>1)return done('AMBIGUOUS_SEND');
+    if(bs.length===1&&!button)button=bs[0];
+  }
+  if(!roots.length)return done('NO_COMPOSER');
+  const cards=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('button[aria-label],button[title]')].filter(b=>visible(b)&&isRemove(b))))];
+  const cardMatches=name=>{
+    if(cards.length!==1)return false;
+    for(let r=cards[0].parentElement,n=0;r&&n<8&&roots.some(x=>x.contains(r));r=r.parentElement,n++){
+      if(r.contains(e))break;
+      const matches=x=>[x.getAttribute('title'),x.getAttribute('aria-label'),x.childElementCount===0?x.textContent:''].some(t=>t===name||t==='Remove '+name||t==='Remove file '+name);
+      if(matches(r)||[...r.querySelectorAll('[title],[aria-label],span,p,div')].some(x=>visible(x)&&matches(x)))return true;
+    }return false;
+  };
+  const insert=text=>{
+    if(e.tagName==='TEXTAREA'){
+      const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
+      if(!setter)return false;setter.call(e,read()+text);e.dispatchEvent(new Event('input',{bubbles:true}));return true;
+    }
+    if(!e.isContentEditable||!document.queryCommandSupported('insertText'))return false;
+    e.focus();const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
+    const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);return document.execCommand('insertText',false,text);
+  };
+  if(action==='stage'){
+    const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
+    if(!stage||stage.marker!==marker||stage.kind!=='report'||window[key])return done('STAGE_CONFLICT');
+    const bytes=[];for(const part of stage.parts)for(const ch of atob(part))bytes.push(ch.charCodeAt(0));
+    const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
+    const end='===== OMP REPORT DELIVERY END ===== '+marker;
+    const idx=value.lastIndexOf(end);
+    if(!value.startsWith(marker+'\n')||idx<0)return done('INVALID_PAYLOAD');
+    const instruction=value.slice(idx+end.length).trim();
+    if(!instruction.startsWith(marker+' - ')||!instruction.includes('OMP_ACK: '+marker))return done('INVALID_INSTRUCTION');
+    const original=read();
+    if(cards.length||original.includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(original))return done('EXISTING_DRAFT');
+    const sep=original?'\n\n':'';
+    const proof={marker,token,digest,original,expected:original+sep+value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
+    window[key]=proof;
+    // Prefer inline for short reports. For long reports use a unique named card.
+    if(value.length>12000){
+      const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
+      if(pickers.length===1){
+        proof.mode='file';proof.name=marker+'-'+digest.slice(0,16)+'-report.txt';
+        const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(bytes)],proof.name,{type:'text/plain'}));
+        try{pickers[0].files=dt.files;}catch(err){return done('FILE_ASSIGN_UNCERTAIN')}
+        if(pickers[0].files?.length!==1||pickers[0].files[0].name!==proof.name||pickers[0].files[0].size!==bytes.length)return done('FILE_ASSIGN_UNCERTAIN');
+        proof.expected=original+sep+instruction;
+        pickers[0].dispatchEvent(new Event('change',{bubbles:true}));return done('FILE_STAGED');
+      }
+    }
+    if(value.length>65536)return done('NO_SUPPORTED_TRANSPORT');
+    insert(sep+value);
+    return done(canon(read())===canon(proof.expected)?'INLINE_STAGED':'INLINE_UNCERTAIN');
+  }
+  const p=window[key];
+  if(!p||p.marker!==marker||p.token!==token||p.digest!==digest||p.clicked)return done('NO_TRANSACTION_PROOF');
+  if(p.mode==='file'){
+    if(!cardMatches(p.name))return done('WAIT_EXACT_CARD');
+    if(action==='verify'&&!p.instructionAttempted&&read()===p.original){
+      p.instructionAttempted=true;insert((p.original?'\n\n':'')+p.instruction);
+    }
+    if(canon(read())!==canon(p.expected))return done('DRAFT_CHANGED');
+  }else{
+    if(cards.length||canon(read())!==canon(p.expected))return done('DRAFT_CHANGED');
+  }
+  if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
+  if(action==='verify')return done('DRAFT_VERIFIED');
+  if(action!=='submit')return done('INVALID_ACTION');
+  p.clicked=true;button.click();return done('CLICKED');
+})
+OMP_TX_JS
+IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
+((marker)=>{
+  const started=performance.now();
+  const clean=s=>(s||'').replace(/[\u200b-\u200f\uFEFF]/g,'').replace(/\s+/g,' ').trim();
+  const all=[...document.querySelectorAll('[data-message-author-role="user"],[data-message-author-role="assistant"],[data-turn="user"],[data-turn="assistant"]')].filter(e=>!e.closest('form,[contenteditable=true],nav,aside,[role=dialog]'));
+  const turns=all.filter(e=>!all.some(x=>x!==e&&x.contains(e))).slice(-24);
+  let user=null,ack=null;
+  for(const e of turns){
+    const role=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
+    const raw=clean(e.textContent);
+    if(role==='user'&&raw.includes(marker+' - ')&&raw.includes('OMP_ACK: '+marker)){user=e;ack=null;}
+    if(user&&role==='assistant'&&(raw==='OMP_ACK: '+marker||raw.startsWith('OMP_ACK: '+marker+' ')||[...e.querySelectorAll('p')].some(p=>clean(p.textContent)==='OMP_ACK: '+marker)))ack=e;
+  }
+  const id=e=>{const s=e?.getAttribute('data-message-id')||e?.closest('[data-message-id]')?.getAttribute('data-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-'};
+  return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
+})
+OMP_TX_RECEIPT_JS
+# V13.89: one transaction directory per immutable compact report.
+# Never infer a receipt from a generic card, event dispatch, or optimistic banner.
+TX_DIR=""; TX_DIGEST=""
+tx_state(){
+  [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] || return 1
+  printf '%s\n' "$1" > "$TX_DIR/state.tmp.$$" && mv "$TX_DIR/state.tmp.$$" "$TX_DIR/state"
+}
+tx_receipt(){
+  local marker="$1" result kind mid ms ui i=0 start=$SECONDS route
+  route=$(cat "$TX_DIR/route") || return 1
+  while [ $((SECONDS-start)) -lt 120 ]; do
+    i=$((i+1))
+    refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_BLOCK route_changed'; return 1; }
+    result=$(chrome_js "$TX_RECEIPT_JS('$marker')" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    IFS='~' read -r kind mid ms <<< "$result"
+    echo "OMP_TX_RECEIPT kind=$kind dom_ms=$ms attempt=$i" >> "$DIR/chrome-error.txt"
+    case "$kind" in
+      USER) [ -e "$TX_DIR/user-receipt" ] || { printf '%s\n' "$mid" > "$TX_DIR/user-receipt.tmp.$$" && mv "$TX_DIR/user-receipt.tmp.$$" "$TX_DIR/user-receipt" || return 1; };;
+      ACK)
+        [ -e "$TX_DIR/user-receipt" ] || { printf '%s\n' 'paired' > "$TX_DIR/user-receipt.tmp.$$" && mv "$TX_DIR/user-receipt.tmp.$$" "$TX_DIR/user-receipt" || return 1; }
+        mkdir -p "$STATE_DIR/delivery-receipts" || return 1
+        local dest="$STATE_DIR/delivery-receipts/$marker.receipt"
+        printf 'marker=%s\nmethod=ASSISTANT_ACK_PAIR\nmessage_id=%s\nsource_sha=%s\nconfirmed_at=%s\nchat_url=%s\npayload_sha256=%s\n' "$marker" "$mid" "$(cat "$TX_DIR/source")" "$(date -u +%FT%TZ)" "$route" "$(cat "$TX_DIR/payload-sha256")" > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest" || return 1
+        tx_state ACK || return 1
+        chrome_js "(()=>{const p=window.__ompDeliveryTxV1389;if(p&&p.marker==='$marker')delete window.__ompDeliveryTxV1389;return 'OK'})()" >/dev/null 2>&1 || true
+        DELIVERY_PHASE=confirmed
+        echo "SEND_CONFIRMED_UI: marker=$marker method=ASSISTANT_ACK_PAIR; durable journal" | tee -a "$DIR/chrome-error.txt"
+        echo 'OMP_PROGRESS 100 Đã gửi và nhận ACK'
+        return 0;;
+    esac
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
+    case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;; esac
+    # A HEAD change must not interrupt read-only confirmation of an existing click.
+    sleep 1
+  done
+  echo 'OMP_TX_UNCERTAIN: no paired ACK; journal retained; no replay'
+  return 1
+}
+tx_prepare(){
+  local marker="$1" root="$STATE_DIR/delivery-tx-v1" d state
+  mkdir -p "$root" || return 1
+  TX_DIGEST=$(/usr/bin/shasum -a 256 "$DIR/report-delivery.txt" | awk '{print $1}')
+  [[ "$TX_DIGEST" =~ ^[0-9a-f]{64}$ ]] || return 1
+  # Global pending barrier: a changed HEAD must not mint another marker while
+  # any previous mutation is unresolved. Reconcile only on the same chat.
+  for d in "$root"/*; do
+    [ -d "$d" ] || continue
+    state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
+    case "$state" in ACK) continue;; esac
+    TX_DIR="$d"; DELIVERY_PHASE=submit
+    if [ "$state" = SUBMIT_INTENT ] && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
+      local oldmarker
+      oldmarker=$(cat "$d/marker" 2>/dev/null) || return 1
+      [[ "$oldmarker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+      if tx_receipt "$oldmarker"; then
+        if [ "$d" = "$root/$TX_DIGEST" ]; then return 2; fi
+        echo 'OMP_TX_RECONCILED_PREVIOUS: current report not sent'
+      fi
+    fi
+    DELIVERY_PHASE=submit
+    echo "OMP_TX_BLOCK pending=$state; retain original draft; no new mutation" | tee -a "$DIR/chrome-error.txt"
+    return 1
+  done
+  TX_DIR="$root/$TX_DIGEST"
+  if [ -d "$TX_DIR" ]; then
+    [ "$(cat "$TX_DIR/state" 2>/dev/null)" = ACK ] || return 1
+    DELIVERY_PHASE=confirmed; echo 'OMP_TX_ALREADY_ACK: no duplicate'; return 2
+  fi
+  # Reserve before the first browser mutation, including the file picker.
+  mkdir "$TX_DIR" || return 1
+  cp "$DIR/report-paste.txt" "$TX_DIR/payload.txt" &&
+  printf '%s\n' "$marker" > "$TX_DIR/marker" &&
+  printf '%s\n' "$CHROME_URL" > "$TX_DIR/route" &&
+  printf '%s\n' "$CHROME_TAB" > "$TX_DIR/tab" &&
+  printf '%s\n' "$CHROME_DOC_TOKEN" > "$TX_DIR/document" &&
+  printf '%s\n' "${REV:-${OMP_RUNNER_SHA:-unknown}}" > "$TX_DIR/source" &&
+  (set -o pipefail; /usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}' > "$TX_DIR/payload-sha256") || return 1
+  wc -c < "$TX_DIR/payload.txt" > "$TX_DIR/payload-bytes" || return 1
+  tx_state PREPARED
+}
+tx_bridge(){
+  local action="$1" marker="$2" digest result start=$SECONDS
+  digest=$(cat "$TX_DIR/payload-sha256") || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  result=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','$action','$digest')" 2>>"$DIR/chrome-error.txt") || result=BRIDGE_UNCERTAIN
+  printf 'OMP_TX_BRIDGE action=%s result=%s wall_s=%s\n' "$action" "$result" "$((SECONDS-start))" >> "$DIR/chrome-error.txt"
+  printf '%s\n' "${result%%~*}"
+}
+tx_stage(){
+  local marker="$1" chunk result
+  python3 - "$TX_DIR/payload.txt" > "$DIR/tx-chunks" <<'PY'
+import base64,sys
+data=open(sys.argv[1],"rb").read(1048577)
+if not data or len(data)>1048576: sys.exit(1)
+for i in range(0,len(data),24000): print(base64.b64encode(data[i:i+24000]).decode("ascii"))
+PY
+  [ "$?" = 0 ] || return 1
+  result=$(chrome_js "(()=>{window.__ompPasteStageV1330={marker:'$marker',kind:'report',parts:[]};return 'OK'})()" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$result" = OK ] || return 1
+  while IFS= read -r chunk; do
+    check_superseded
+    [[ "$chunk" =~ ^[A-Za-z0-9+/=]+$ ]] || return 1
+    result=$(chrome_js "(()=>{const s=window.__ompPasteStageV1330;if(!s||s.marker!=='$marker')return 'NO';s.parts.push('$chunk');return 'OK'})()" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$result" = OK ] || return 1
+  done < "$DIR/tx-chunks"
+  rm -f "$DIR/tx-chunks"
+  verify_delivery_head || return 1
+  tx_state STAGE_INTENT || return 1
+  DELIVERY_PHASE=paste
+  result=$(tx_bridge stage "$marker") || return 1
+  case "$result" in INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;; *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;; esac
+}
 send_report_once(){
   local result="" i=0 marker next_url verify_js ready_js ui baseline ready_start=$SECONDS
   # Wait for actual composer readiness, not document.readyState. Background
@@ -3961,193 +4190,52 @@ send_report_once(){
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
-  marker="${POST_FULL_RECOVERY_MARKER:-}"
-  if [ -z "$marker" ] && [ -s "$DIR/send-marker.txt" ]; then marker=$(cat "$DIR/send-marker.txt"); fi
-  if [ -z "$marker" ]; then marker="OMP-SELFOPT3-$(date +%s)-$$"; fi
-  if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
-    echo 'OMP_DELIVERY_PRECHECK_FAILED reason=invalid_marker' | tee -a "$DIR/chrome-error.txt"
-    return 1
-  fi
-  echo "OMP_DELIVERY_MARKER_READY $marker" | tee -a "$DIR/chrome-error.txt"
-  baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || { echo 'OMP_DELIVERY_PRECHECK_FAILED reason=baseline_probe' | tee -a "$DIR/chrome-error.txt"; return 1; }
-  [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || { echo 'OMP_DELIVERY_PRECHECK_FAILED reason=invalid_baseline' | tee -a "$DIR/chrome-error.txt"; return 1; }
-  echo 'OMP_DELIVERY_BASELINE_READY' | tee -a "$DIR/chrome-error.txt"
-  DELIVERY_BASELINE="$baseline"
-  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
-  [ "$result" = FOCUSED ] || { echo "OMP_DELIVERY_PRECHECK_FAILED reason=editor_focus state=$result" | tee -a "$DIR/chrome-error.txt"; return 1; }
-  echo 'OMP_DELIVERY_EDITOR_FOCUSED' | tee -a "$DIR/chrome-error.txt"
-  printf '%s\n' "$marker" > "$DIR/send-marker.txt"
-  if [ -n "${CACHE_STATUS_FILE:-}" ]; then
-    (umask 077; cp "$DIR/send-marker.txt" "$(dirname "$CACHE_STATUS_FILE")/send-marker.txt") || true
-  fi
-  # Install observer before paste, but do not block the existing send path.
-  chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" >> "$DIR/chrome-error.txt" 2>&1 || true
-  # The attached report is self-contained. Its ACK request is embedded in
-  # the file as well as in a short composer message for receipt matching.
-  # A request inside a user file is never an assistant receipt.
+  # Require an existing conversation ID, never infer a new route after submit.
+  chat_route_key "$CHROME_URL" >/dev/null || { echo 'OMP_TX_BLOCK select an existing conversation'; return 1; }
+  marker="OMP-SELFOPT3-$(date +%s)-$$"
+  printf '%s\n' "$marker" > "$DIR/send-marker.txt" || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     printf '\n%s - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize or modify code.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   else
     printf '\n%s - Analyze this OMP Self Optimize benchmark (follow the AUDIT_SCOPE and handoff in the report), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   fi
   { printf '%s\n' "$marker"; cat "$DIR/report-delivery.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; cat "$DIR/instruction-paste.txt"; } > "$DIR/report-paste.txt" || return 1
-  if [ "$(wc -c < "$DIR/report-paste.txt" | tr -d ' ')" -gt 1048576 ]; then
-    echo 'OMP_DELIVERY_SIZE_BLOCKED: report exceeds browser staging limit; no paste attempted' | tee -a "$DIR/chrome-error.txt"
-    return 1
+  [ "$(wc -c < "$DIR/report-paste.txt" | tr -d ' ')" -le 1048576 ] || return 1
+  local prepared=0
+  tx_prepare "$marker" || prepared=$?
+  [ "$prepared" != 2 ] || return 0
+  [ "$prepared" = 0 ] || return 1
+  if [ -n "${CACHE_STATUS_FILE:-}" ]; then
+    cp "$DIR/send-marker.txt" "$(dirname "$CACHE_STATUS_FILE")/send-marker.txt" || return 1
+    cache_status_write "$CACHE_STATUS_FILE" uncertain || return 1
   fi
-  if [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/report-paste.txt" || return 1; fi
-  echo "OMP_DELIVERY_PAYLOAD_READY bytes=$(wc -c < "$DIR/report-paste.txt" | tr -d ' ')" | tee -a "$DIR/chrome-error.txt"
-  chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
-  echo 'OMP_REPORT_PASTE_KEY_SENT'
-  # Wait for actual pasted report/attachment, not an arbitrary sleep.
-  local pasted=0 paste_start=$SECONDS token paste_budget=45 last_paste_state=""
-  echo 'OMP_PROGRESS 95 Đang xác nhận tệp hoặc nội dung báo cáo đã xuất hiện'
-  while [ $((SECONDS-paste_start)) -lt "$paste_budget" ]; do
+  echo 'OMP_PROGRESS 95 Đang xác minh báo cáo theo giao dịch'
+  tx_stage "$marker" || return 1
+  local start=$SECONDS
+  while [ $((SECONDS-start)) -lt 60 ]; do
     check_superseded
-    # Read these states in a single AppleEvent, rather than three full
-    # round-trips per poll. Still check quota and the pinned document.
-    local probe
-    # Avoid a full transcript scan immediately after a large editor insertion.
-    probe=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "(()=>{return [($CHROME_LOAD_JS),($CHROME_UI_JS),($DELIVERY_JS('$marker','$baseline'))].join('|')})()" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
-    IFS='|' read -r token ui result <<< "$probe"
-    # Record bounded state transitions only, not draft contents or URLs.
-    local paste_state="ui=$ui result=$result"
-    if [ "$paste_state" != "$last_paste_state" ]; then
-      printf 'OMP_PASTE_OBSERVATION %s\n' "$paste_state" >> "$DIR/chrome-error.txt"
-      last_paste_state="$paste_state"
-    fi
-    if [ "$ROTATED_CHAT" = 0 ] && [ "$result" = USER_MESSAGE_VISIBLE ]; then
-      DELIVERY_PHASE=submit
-      confirm_report_delivery "$marker"; return $?
-    fi
-    case "$ui" in THREAD_FULL) return 17;; QUOTA_OR_RATE_LIMIT) return 1;; esac
-    if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
-    if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
-      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||"")&&(e.innerText||e.value||"").includes("===== OMP REPORT DELIVERY END ====="))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
-      if [ "$result" = PASTED ]; then pasted=1; break; fi
-    fi
-    sleep 1
-  done
-  [ "$pasted" = 1 ] || { echo "PASTE_UNCONFIRMED: elapsed=$((SECONDS-paste_start))s; retained, no repeat" | tee -a "$DIR/chrome-error.txt"; return 1; }
-  DELIVERY_PHASE=draft
-  echo 'OMP_REPORT_PASTE_CONFIRMED'
-  # No artificial typing delay: send as soon as the report is ready.
-  # Complete inline reports can finish in the same verified composer without
-  # a second paste. File-card reports continue through the attachment path.
-  if resume_existing_inline_report "$marker"; then return 0; else
-    local inline_rc=$?
-    [ "$inline_rc" = 2 ] || return "$inline_rc"
-  fi
-  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
-  [ "$result" = FOCUSED ] || return 1
-  if [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/instruction-paste.txt" || return 1; fi
-  chrome_paste "$DIR/instruction-paste.txt" instruction || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
-  echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
-  # Locate the actual visible composer, not an arbitrary nested form. Some
-  # layouts place pasted-text cards above the editor, outside its immediate parent.
-  # All labels use ASCII escapes so AppleScript cannot corrupt Vietnamese text.
-  IFS= read -r -d '' ready_js <<'JS' || true
-((marker,submit)=>{
-  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
-  const sent=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')].some(e=>((e.innerText||'')+"\n"+(e.textContent||'')).includes(marker)&&!e.closest('form,[contenteditable=true]'));
-  if(sent)return 'USER_MESSAGE_VISIBLE';
-  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
-  if(!e)return 'NO_EDITOR';
-  const t=e.innerText||e.value||'';
-  if(!t.includes(marker))return 'MARKER_MISSING';
-  const label=b=>norm([b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' '));
-  const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
-  let root=e.parentElement,button=null;
-  for(let n=0;root&&n<14&&root!==document.body;n++,root=root.parentElement){
-    if(root.querySelector('[data-message-author-role]'))break;
-    const candidates=[...root.querySelectorAll('button')].filter(b=>visible(b)&&isSend(b));
-    if(candidates.length===1){button=candidates[0];break;}
-    if(candidates.length>1)return 'AMBIGUOUS_SEND';
-  }
-  if(!button)return 'NO_VISIBLE_SEND';
-  if(button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return 'SEND_DISABLED';
-  // A long paste may be represented by a card with a truncated benchmark
-  // heading instead of a file name. Inspect nearby composer ancestors only.
-  let hasLog=/===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)/.test(t)&&t.includes('===== OMP REPORT DELIVERY END =====');
-  for(let n=0;!hasLog&&root&&n<5&&root!==document.body&&root.tagName!=='MAIN';n++,root=root.parentElement){
-    const text=norm(root.innerText);
-    hasLog=/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(text)||[...root.querySelectorAll('[aria-label],[title],[data-testid]')].some(x=>visible(x)&&/remove (file|attachment)|delete (file|attachment)|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(label(x)));
-    // Never inspect a transcript ancestor for attachment evidence.
-    if(root.querySelector('[data-message-author-role]'))return 'WAIT_ATTACHMENT';
-  }
-  if(!hasLog)return 'WAIT_ATTACHMENT';
-  if(!submit)return 'READY_TO_SEND';
-  // One checked action; do not resend if delivery is ambiguous.
-  button.click();return 'CLICKED';
-})
-JS
-  verify_js="$DELIVERY_JS('$marker','$baseline')"
-  # Require the unique marker in the submitted user turn, not a generic file card.
-  verify_js="(()=>{const evidence=($verify_js);return evidence==='USER_MESSAGE_VISIBLE'?evidence:'NOT_YET'})()"
-  local draft_start=$SECONDS draft_budget=45
-  echo 'OMP_PROGRESS 95 Đang kiểm tra tải tệp và nút gửi'
-  i=0
-  while [ $((SECONDS-draft_start)) -lt "$draft_budget" ]; do
-    check_superseded
-    i=$((i+1))
-    # Upload/render can temporarily make JavaScript probes unavailable.
-    # Keep the existing draft; retry read-only on the same tab/document.
-    if ! result=$(chrome_js "$verify_js" 2>>"$DIR/chrome-error.txt"); then
-      echo 'OMP_DELIVERY_WAIT reason=draft; receipt probe temporarily unavailable'
-      sleep 3; continue
-    fi
-    case "$result" in USER_MESSAGE_VISIBLE|USER_ATTACHMENT_VISIBLE) break;; esac
-    if ! ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt"); then
-      echo 'OMP_DELIVERY_WAIT reason=draft; composer probe temporarily unavailable'
-      sleep 3; continue
-    fi
-    case "$ui" in
-      THREAD_FULL) return 17;;
-      QUOTA_OR_RATE_LIMIT) echo "$ui" >> "$DIR/chrome-error.txt"; return 1;;
-      CHAT_ARCHIVED) return 19;;
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
+    case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) return 1;; esac
+    result=$(tx_bridge verify "$marker") || return 1
+    case "$result" in
+      DRAFT_VERIFIED)
+        tx_state DRAFT_VERIFIED || return 1
+        verify_delivery_head || return 18
+        # Exclusive marker intent, shared by all future versions/restarts.
+        (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
+        tx_state SUBMIT_INTENT || return 1
+        DELIVERY_PHASE=submit
+        result=$(tx_bridge submit "$marker") || result=BRIDGE_UNCERTAIN
+        echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
+        tx_receipt "$marker"; return $?;;
+      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN) sleep 1;;
+      *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
-    if ! result=$(chrome_js "$ready_js('$marker',false)" 2>>"$DIR/chrome-error.txt"); then
-      echo 'OMP_DELIVERY_WAIT reason=draft; send readiness probe temporarily unavailable'
-      sleep 3; continue
-    fi
-    printf 'Composer check %s: %s\n' "$i" "$result" >> "$DIR/chrome-error.txt"
-    case "$result" in READY_TO_SEND|USER_MESSAGE_VISIBLE) break;; esac
-    if [ "$i" = 1 ] || [ $((i % 10)) = 0 ]; then echo "Waiting for report upload/send button: $result"; fi
-    sleep 2
   done
-  # A stale READY from a previous poll must never authorize a submit.
-  if [ "$result" = READY_TO_SEND ] && [ $((SECONDS-draft_start)) -ge "$draft_budget" ]; then
-    result=WAIT_ATTACHMENT
-  fi
-  case "$result" in
-    USER_MESSAGE_VISIBLE) DELIVERY_PHASE=submit; echo 'Report already sent; checking delivery...';;
-    READY_TO_SEND)
-      verify_delivery_head || return 18
-      # Persist the click intent for every send path before the action.
-      if [ -n "${POST_FULL_RECOVERY_MARKER:-}" ] && [ "$marker" = "$POST_FULL_RECOVERY_MARKER" ]; then
-        local recovery_submit="$STATE_DIR/rejected-resend-submit-$marker.state"
-        (umask 077; set -C; printf '%s\n' "$marker" > "$recovery_submit") || { echo 'OMP_RECOVERY_SUBMIT_ALREADY_JOURNALED: no duplicate click'; return 1; }
-      fi
-      if [ -n "${CACHE_STATUS_FILE:-}" ]; then
-        local submit_journal="$(dirname "$CACHE_STATUS_FILE")/submit-$marker"
-        (umask 077; printf '%s\n' "$marker" > "$submit_journal.tmp.$$" && mv "$submit_journal.tmp.$$" "$submit_journal") || return 1
-      fi
-      DELIVERY_PHASE=submit
-      if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
-        printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
-      fi
-      echo 'OMP_PROGRESS 95 Đang bấm nút gửi báo cáo'
-      if ! result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt"); then
-        echo 'OMP_SUBMIT_UNCERTAIN: read-only confirmation; never click again' >> "$DIR/chrome-error.txt"
-        confirm_report_delivery "$marker"; return $?
-      fi
-      case "$result" in CLICKED|USER_MESSAGE_VISIBLE) echo 'Report submitted; checking chat delivery...';; *) echo "Send not attempted: $result" >> "$DIR/chrome-error.txt"; return 1;; esac
-      ;;
-    *) echo "Report not ready: $result" >> "$DIR/chrome-error.txt"; return 1;;
-  esac
-  confirm_report_delivery "$marker"
+  echo 'OMP_TX_VERIFY_TIMEOUT: retained; no repeat'
+  return 1
 }
+
 confirm_report_delivery(){
   local marker="$1" next_url result receipt_dir receipt_file method message_id i
   # Same chat: confirm immediately. A newly created tab may pass through
@@ -4457,7 +4545,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.88 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.89 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6278,8 +6366,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.88 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.88 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.89 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.89 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
@@ -6345,6 +6433,7 @@ while :; do
   RC=$?
   rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh" "$WORK/embedded-runner-$SHA.sh"
   LAST_SHA="$SHA"; FIRST=0
+  [ "${1:-}" != --delivery-test ] || exit "$RC"
   case "$RC" in
     130|143) exit 130;;
     44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
