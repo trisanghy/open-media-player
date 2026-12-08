@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.84: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.85: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -1225,6 +1225,64 @@ if [ "${1:-}" != "--resend" ] && [ "${1:-}" != "--resend-latest" ]; then
   init_ledger || { echo 'Cannot initialize V17 ledger'; exit 1; }
 fi
 if [ "${1:-}" = "--status" ]; then ledger_report; exit 0; fi
+# Skip documentation-only revisions only with positive ancestry and a complete
+# bounded list of changed files. Never mark the skipped revision as delivered.
+archive_only_compare(){
+  local base="$1" target="$2" policy="${3:-archive}" f="$ROUTE_DIR/archive-compare.json" i=0 name status launcher=0 archive=0
+  [[ "$base" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$base" != "$target" ] || return 1
+  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 "https://api.github.com/repos/trisanghy/open-media-player/compare/$base...$target" -o "$f" || return 1
+  [ "$(/usr/bin/plutil -extract status raw -o - "$f" 2>/dev/null)" = ahead ] &&
+  [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$f" 2>/dev/null)" = "$base" ] || return 1
+  while name=$(/usr/bin/plutil -extract "files.$i.filename" raw -o - "$f" 2>/dev/null); do
+    status=$(/usr/bin/plutil -extract "files.$i.status" raw -o - "$f" 2>/dev/null) || return 1
+    case "$name:$status" in
+      archive/README.md:modified|archive/README.md:added) archive=1;;
+      open-media-player/benchmarks/OMP_SelfOptimize_Auto.command:modified) [ "$policy" = migration ] || return 1; launcher=1;;
+      *) return 1;;
+    esac
+    i=$((i+1)); [ "$i" -lt 300 ] || return 1
+  done
+  [ "$i" -gt 0 ] && [ "$archive" = 1 ] || return 1
+  if [ "$policy" = migration ]; then [ "$launcher" = 1 ] && [ "$i" = 2 ] || return 1; fi
+}
+archive_report_not_required(){
+  local current="$1" confirmed="" skipped="" hold="" receipt="" baseline=""
+  [ -s "$OMP_CONFIRMED_SHA_FILE" ] && confirmed=$(cat "$OMP_CONFIRMED_SHA_FILE")
+  [ -s "$ROUTE_DIR/archive-skip-sha" ] && skipped=$(cat "$ROUTE_DIR/archive-skip-sha")
+  [ -s "$OMP_HOLD_SHA_FILE" ] && hold=$(cat "$OMP_HOLD_SHA_FILE")
+  if [ "$skipped" = "$current" ]; then return 0; fi
+  # An uncertain report on a genuine benchmark revision is NOT superseded
+  # by a documentation commit. Exception: this exact duplicate archive round
+  # was triggered by a README-only commit after a positively received report.
+  if [ "$hold" = 53639469d3ff80de8bf5e54cf0f1a59639dadb0d ] && [ "$confirmed" = c13891bf168e0dd498d3f67082d1b5b7fee55297 ]; then
+    receipt="$STATE_DIR/delivery-receipts/OMP-SELFOPT3-1796735381-75399.receipt"
+    if [ -f "$receipt" ] && [ -O "$receipt" ] && [ ! -L "$receipt" ] &&
+       grep -Fxq 'marker=OMP-SELFOPT3-1796735381-75399' "$receipt" &&
+       grep -Fxq 'source_sha=c13891bf168e0dd498d3f67082d1b5b7fee55297' "$receipt" &&
+       grep -Eq '^method=(ASSISTANT_ACK|ASSISTANT_ACK_PAIR|USER_MESSAGE_RECEIPT)$' "$receipt" &&
+       archive_only_compare "$confirmed" "$current" migration; then
+      # Retain the duplicate outbox, browser draft and original receipt.
+      # No browser actions and no claim that the duplicate was delivered.
+      printf '%s\n' "$current" > "$ROUTE_DIR/archive-skip-sha.tmp.$$" &&
+      mv "$ROUTE_DIR/archive-skip-sha.tmp.$$" "$ROUTE_DIR/archive-skip-sha" || return 1
+      echo 'OMP_ARCHIVE_DUPLICATE_SKIPPED: prior benchmark confirmed; redundant archive round preserved locally; no send'
+      return 0
+    fi
+  fi
+  if [ -n "$skipped" ]; then
+    baseline="$skipped"
+  elif [ -n "$confirmed" ] && [ "$hold" = "$confirmed" ]; then
+    baseline="$confirmed"
+  else
+    return 1
+  fi
+  [ "$current" != "$baseline" ] && archive_only_compare "$baseline" "$current" || return 1
+  printf '%s\n' "$current" > "$ROUTE_DIR/archive-skip-sha.tmp.$$" &&
+  mv "$ROUTE_DIR/archive-skip-sha.tmp.$$" "$ROUTE_DIR/archive-skip-sha" || return 1
+  echo 'OMP_ARCHIVE_ONLY_SKIPPED: no benchmark or delivery required'
+  return 0
+}
 # Interrupt backoff as soon as a different HEAD is observed; no Chrome dependency.
 wait_for_head_or_timeout(){
   local old="$1" duration="$2" deadline=$((SECONDS+$2)) next
@@ -1309,6 +1367,15 @@ if [ "${1:-}" = "--loop" ]; then
     if [ -n "${OMP_SUPERVISOR_DIR:-}" ] && [ -n "${OMP_RUNNER_SHA:-}" ] && [ "$CURRENT" != "$OMP_RUNNER_SHA" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
+    fi
+    # Archive snapshots do not require a duplicate report. Preserve the
+    # actual confirmed SHA and any pending evidence separately.
+    if { [ "$FORCE_FIRST" != 1 ] || [ "$ROUND" != 0 ]; } && archive_report_not_required "$CURRENT"; then
+      if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:archive-skip" ]; then
+        echo 'OMP_PROGRESS 100 Bản sao lưu không cần gửi báo cáo mới; giữ báo cáo đã nhận ACK'
+        WAIT_DISPLAY_KEY="$CURRENT:archive-skip"
+      fi
+      wait_for_head_or_timeout "$CURRENT" 10; continue
     fi
     # Production mode: the successful one-time delivery test is finished.
     # Do not let its state or inherited test-only flags intercept real reports.
@@ -3926,7 +3993,7 @@ send_report_once(){
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
-  local pasted=0 paste_start=$SECONDS token paste_budget=45
+  local pasted=0 paste_start=$SECONDS token paste_budget=45 last_paste_state=""
   echo 'OMP_PROGRESS 95 Đang xác nhận tệp hoặc nội dung báo cáo đã xuất hiện'
   while [ $((SECONDS-paste_start)) -lt "$paste_budget" ]; do
     check_superseded
@@ -3936,6 +4003,12 @@ send_report_once(){
     # Avoid a full transcript scan immediately after a large editor insertion.
     probe=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "(()=>{return [($CHROME_LOAD_JS),($CHROME_UI_JS),($DELIVERY_JS('$marker','$baseline'))].join('|')})()" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     IFS='|' read -r token ui result <<< "$probe"
+    # Record bounded state transitions only, not draft contents or URLs.
+    local paste_state="ui=$ui result=$result"
+    if [ "$paste_state" != "$last_paste_state" ]; then
+      printf 'OMP_PASTE_OBSERVATION %s\n' "$paste_state" >> "$DIR/chrome-error.txt"
+      last_paste_state="$paste_state"
+    fi
     if [ "$ROTATED_CHAT" = 0 ] && [ "$result" = USER_MESSAGE_VISIBLE ]; then
       DELIVERY_PHASE=submit
       confirm_report_delivery "$marker"; return $?
@@ -4377,7 +4450,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.84 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.85 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6198,8 +6271,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.84 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.84 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.85 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.85 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
