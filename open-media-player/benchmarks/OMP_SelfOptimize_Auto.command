@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.32: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.33: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -79,6 +79,7 @@ if [ -n "${OMP_ONECLICK_SESSION:-}" ] && [ -s "$OMP_ONECLICK_SESSION/round-count
 if [ "${OMP_VERBOSE:-0}" != 1 ]; then
   exec > >(/usr/bin/perl -e '
     use strict; use warnings; use utf8;
+    use Encode qw(decode);
     use IO::Select; use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
     my ($path,$version,$appsha,$headsha,$round)=@ARGV;
     my $since=clock_gettime(CLOCK_MONOTONIC);
@@ -119,6 +120,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       my $first=($last eq ""); $last=$display;
       print $screen "\e[2J" if $first;
       for my $i(0..$#lines){printf $screen "\e[%d;1H\e[2K%s",$i+1,$lines[$i];}
+      printf $screen "\e[5;1H\e[2K" unless $build_since;
     };
     my $show=sub {
       my ($p,$m)=@_;
@@ -128,6 +130,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     };
     my $handle=sub {
       my ($l)=@_;
+      $l=decode("UTF-8",$l);
       if($l=~/^OMP_IDENTITY\s+(\d+(?:\.\d+){1,3}|-)\s+([0-9a-f]{40}|-)\s+([0-9a-f]{40}|-)\s*$/){
         ($version,$appsha,$headsha)=map{$_ eq "-"?"?":$_}($1,$2,$3);$draw->();return;
       }
@@ -181,7 +184,10 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/Dang cho commit (?:moi|hoac runner moi)/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
       if($l=~/SEND_CONFIRMED_UI:/){$show->(100,"Đã gửi và xác nhận báo cáo");return;}
       if($l=~/Checking delivery|Report submitted/){$show->(95,"Đang gửi báo cáo");return;}
-      if($l=~/SIGNING_CERTIFICATE_UNAVAILABLE|Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){$show->($pct,"Gặp lỗi - tự thử lại");return;}
+      if($l=~/SIGNING_CERTIFICATE_UNAVAILABLE|Runner loi|Runner ket thuc|Khong lay duoc HEAD|Khong tai duoc runner|RUNNER_EXIT_ERROR|BUILD FAILED/){
+        if($build_since&&!$build_done){$build_done=clock_gettime(CLOCK_MONOTONIC);$build_stage="Lỗi build"}
+        $show->($pct,"Gặp lỗi - tự thử lại");return;
+      }
       if($l=~/OMP_DELIVERY_WAIT reason=quota|QUOTA_OR_RATE_LIMIT/){$show->(95,"Chờ hết giới hạn ChatGPT");return;}
       if($l=~/OMP_DELIVERY_WAIT reason=draft|SEND_DISABLED|WAIT_ATTACHMENT|DRAFT_EXISTS/){$show->(95,"Đã lưu bản nháp - chờ nút Gửi");return;}
       if($l=~/OMP_DELIVERY_WAIT reason=uncertain/){$show->(95,"Chờ xác nhận - không gửi trùng");return;}
@@ -2932,7 +2938,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.32 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.33 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3100,7 +3106,7 @@ else
     function progress(n,m){if(n>p){p=n;printf "\nOMP_BUILD_STAGE %d %s\n",p,m;fflush()}}
     /^OMP_BUILD_STAGE [0-9]+ /{n=$2+0;if(n>=p){p=n;print;fflush()}next}
     /^BUILD_TIMING /{print;fflush();next}
-    /swift-driver.*(Compiling|Scheduling)|^remark:.*Compiling/{if(p>=65&&p<80){print "OMP_BUILD_DETAIL Swift incremental";fflush()}}
+    /swift-driver.*(Compiling|Scheduling)|^remark:.*Compiling/{if(p>=65&&p<80){print "OMP_BUILD_STAGE 65 Biên dịch Swift incremental";fflush()}}
     /Using developer tools:/{progress(20,"Kiểm tra SDK")}
     /Fetching latest experimental source/{progress(30,"Đồng bộ mã nguồn")}
     /Compiling source /{progress(45,"Chuẩn bị biên dịch")}
@@ -3868,8 +3874,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.32 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.32 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.33 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.33 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
