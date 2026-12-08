@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.22: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.23: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1091,8 +1091,22 @@ chrome_tab_id(){
 # may change while Chrome hydrates. Never follow a different conversation.
 refresh_bound_route(){
   local actual a b
-  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
-  actual=$(chrome_url) || return 1
+  # Resolve the pinned tab by ID, not by whichever Chrome window is frontmost.
+  actual=$(bounded 8 /usr/bin/osascript - "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
+on run argv
+  set wantedID to (item 1 of argv) as text
+  tell application "Google Chrome"
+    repeat with wi from 1 to count of windows
+      repeat with ti from 1 to count of tabs of window wi
+        set t to tab ti of window wi
+        if ((id of t) as text) is wantedID then return (URL of t) as text
+      end repeat
+    end repeat
+  end tell
+  error "Pinned Chrome tab not found"
+end run
+APPLE
+  ) || return 1
   [[ "$actual" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
   [ "$actual" != "$CHROME_URL" ] || return 0
   a="${actual%%\?*}"; a="${a%%\#*}"; a="${a%/}"
@@ -1102,6 +1116,7 @@ refresh_bound_route(){
   fi
   return 1
 }
+
 chrome_js(){
   refresh_bound_route || return 1
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$CHROME_URL" "$1" "$CHROME_TAB" <<'APPLESCRIPT'
@@ -1110,13 +1125,17 @@ on run argv
     set jsCode to item 2 of argv
     tell application "Google Chrome"
         if (count of windows) is 0 then error "No Chrome window"
-        set t to active tab of front window
-        set actualURL to (URL of t) as text
-        if ((id of t) as text) is not (item 3 of argv) then error "Chrome tab changed"
-        considering case
-            if actualURL is not wantedURL then error ("Conversation URL changed: " & actualURL)
-        end considering
-        tell t to execute javascript jsCode
+        set wantedID to (item 3 of argv) as text
+        repeat with wi from 1 to count of windows
+          repeat with ti from 1 to count of tabs of window wi
+            set t to tab ti of window wi
+            if ((id of t) as text) is wantedID then
+              if ((URL of t) as text) is not wantedURL then error "Conversation URL changed"
+              tell t to return execute javascript jsCode
+            end if
+          end repeat
+        end repeat
+        error "Pinned Chrome tab not found"
     end tell
 end run
 APPLESCRIPT
@@ -1362,11 +1381,22 @@ error "No ChatGPT tab"
 APPLE
 }
 chrome_bind(){
-  CHROME_URL=$(chrome_url 2>>"$DIR/chrome-error.txt") || return 1
-  [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
-  CHROME_TAB=$(chrome_tab_id 2>>"$DIR/chrome-error.txt") || return 1
-  [ -n "$CHROME_TAB" ]
+  local snapshot url tab
+  snapshot=$(bounded 8 /usr/bin/osascript 2>>"$DIR/chrome-error.txt" <<'APPLE'
+tell application "Google Chrome"
+  if (count of windows) is 0 then error "No Chrome window"
+  set t to active tab of front window
+  set tabID to (id of t) as text
+  set tabURL to (URL of t) as text
+  return tabID & "|" & tabURL
+end tell
+APPLE
+  ) || return 1
+  tab="${snapshot%%|*}"; url="${snapshot#*|}"
+  [[ "$tab" =~ ^[0-9]+$ ]] && [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
+  CHROME_TAB="$tab"; CHROME_URL="$url"
 }
+
 # Find an exact project-name link; never derive IDs from a guessed URL.
 IFS= read -r -d '' OMP_PROJECT_DISCOVERY_JS <<'JS' || true
 (()=>{
@@ -1677,6 +1707,7 @@ try_chat_composer(){
     check_superseded
     if chrome_bind; then
       state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+      if [ "$i" = 1 ] || [ "$i" = 8 ]; then echo "OMP_COMPOSER_PROBE state=$state tab=$CHROME_TAB" | tee -a "$DIR/chrome-error.txt"; fi
       case "$state" in
         READY)
           token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=''
@@ -1739,7 +1770,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
 (()=>{
   if(location.hostname!=='chatgpt.com'&&location.hostname!=='chat.openai.com')return 'WRONG_SITE';
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
@@ -1819,7 +1850,7 @@ IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
   // The composer itself is the readiness authority. Streaming, skeletons,
   // late resources and transcript virtualization are not composer blockers.
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea';
+  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const editor=[...document.querySelectorAll(selectors)].find(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!e.readOnly);
   if(!editor)return 'NO_EDITABLE_COMPOSER';
   const token=String(Math.floor(performance.timeOrigin));
@@ -1836,8 +1867,23 @@ activate_chrome(){
 on run argv
   tell application "Google Chrome"
     if (count of windows) is 0 then error "No Chrome window"
-    if ((URL of active tab of front window) as text) is not (item 1 of argv) then error "Conversation changed"
-    if ((id of active tab of front window) as text) is not (item 2 of argv) then error "Chrome tab changed"
+    set wantedURL to (item 1 of argv) as text
+    set wantedID to (item 2 of argv) as text
+    set foundWindow to missing value
+    repeat with wi from 1 to count of windows
+      repeat with ti from 1 to count of tabs of window wi
+        set t to tab ti of window wi
+        if ((id of t) as text) is wantedID then
+          if ((URL of t) as text) is not wantedURL then error "Conversation changed"
+          set active tab index of window wi to ti
+          set foundWindow to id of window wi
+          exit repeat
+        end if
+      end repeat
+      if foundWindow is not missing value then exit repeat
+    end repeat
+    if foundWindow is missing value then error "Pinned Chrome tab not found"
+    set index of window id foundWindow to 1
   end tell
   -- Hide the player, including its floating windows, without stopping music.
   tell application "System Events"
@@ -1922,7 +1968,7 @@ chrome_paste(){
     [ "$token" = "$CHROME_DOC_TOKEN" ] || { echo 'PASTE_BLOCKED: document/composer changed' >> "$DIR/chrome-error.txt"; return 1; }
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
-    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     [ "$focus" != FOCUSED ] || break
     sleep .5
   done
@@ -1984,7 +2030,7 @@ return_and_send_once(){
     return 1
   fi
   refresh_bound_route || { echo "OMP_PREFLIGHT_ROUTE_CHANGED"; return 1; }
-  chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || { echo "OMP_PREFLIGHT_TAB_CLEANUP_FAILED"; tail -10 "$DIR/chrome-error.txt"; return 1; }
+  # Tab cleanup is housekeeping, not a precondition for a valid composer.
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   # Activation may lag after an interrupted fullscreen/sheet transition.
   # No paste or submit has happened yet. Retry only the same pinned route.
@@ -1997,6 +2043,11 @@ return_and_send_once(){
     check_superseded
   done
   [ "$focused" = 1 ] || return 1
+  # Cleanup after focus; a Chrome window reorder must not discard a ready report.
+  if ! chrome_close_other_tabs 2>>"$DIR/chrome-error.txt"; then
+    echo 'OMP_TAB_CLEANUP_DEFERRED: sending on verified tab' | tee -a "$DIR/chrome-error.txt"
+  fi
+  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
   # Preserve the currently selected reasoning effort.
   send_report_once; rc=$?
   if [ "$rc" = 20 ] && [ "$DELIVERY_PHASE" = prepaste ]; then
@@ -2124,7 +2175,7 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   const snap=turns.length+':'+signature(last);
   if(!marker)return snap;
   if(turns.some(e=>text(e).includes(marker)))return 'USER_MESSAGE_VISIBLE';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   if(!editor||text(editor).trim()||(editor.value||'').trim())return 'NOT_YET';
   const composer=editor.closest('form')||editor.closest('[data-type="unified-composer"]')||editor.parentElement?.parentElement;
   if(composer&&[...composer.querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)/.test(norm((e.getAttribute('aria-label')||'')+' '+(e.title||'')))))return 'NOT_YET';
@@ -2337,7 +2388,7 @@ send_report_once(){
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   DELIVERY_BASELINE="$baseline"
-  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
   # Install observer before paste, but do not block the existing send path.
@@ -2362,7 +2413,7 @@ send_report_once(){
     token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
     if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
     if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
-      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
       if [ "$result" = PASTED ]; then pasted=1; break; fi
     fi
     sleep 1
@@ -2370,7 +2421,7 @@ send_report_once(){
   [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' | tee -a "$DIR/chrome-error.txt"; return 1; }
   DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
-  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" | pbcopy || return 1
@@ -2388,7 +2439,7 @@ send_report_once(){
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
   const sent=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')].some(e=>((e.innerText||'')+"\n"+(e.textContent||'')).includes(marker)&&!e.closest('form,[contenteditable=true]'));
   if(sent)return 'USER_MESSAGE_VISIBLE';
-  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(visible);
+  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   if(!e)return 'NO_EDITOR';
   const t=e.innerText||e.value||'';
   if(!t.includes(marker))return 'MARKER_MISSING';
@@ -2705,7 +2756,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.22 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.23 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3629,8 +3680,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.22 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.22 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.23 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.23 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
