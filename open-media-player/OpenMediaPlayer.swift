@@ -4416,7 +4416,12 @@ final class PlayerState: ObservableObject {
                     self.debugPiPReturnStage=enteringPiP ? "enter-track-restored":"track-restored"
                     self.videoOutputDeadline=Date().addingTimeInterval(5)
                     self.startVideoIfReady()
-                    DispatchQueue.main.asyncAfter(deadline:.now()+0.75){[weak self] in
+                    // V13.139: AV1 often waits for the bounded random-access
+                    // recovery after native ES restoration. Check missing vout
+                    // earlier on return only; preserve the entry settling time
+                    // and the separate 200ms native teardown release interval.
+                    let recoveryDelay:Double=enteringPiP ? 0.75:0.45
+                    DispatchQueue.main.asyncAfter(deadline:.now()+recoveryDelay){[weak self] in
                         guard let self,self.playbackGeneration==playback,
                               self.videoSurfaceGeneration==generation,self.player === engine,
                               self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,!self.casting,!self.useFrameOutput else{return}

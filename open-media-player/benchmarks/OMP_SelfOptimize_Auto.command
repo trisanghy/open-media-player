@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.139: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.140: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5875,7 +5875,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.139 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.140 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8425,6 +8425,7 @@ try:
  real_summary['ipc_latency_by_scenario']={mode:real_metrics([x for x in real_rows if x['scenario']==mode],'open_to_verified_ipc_s',1) for mode in ('cold_document','app_then_file')}
  real_summary['pip_ipc_latency']=real_metrics(real_rows,'pip_exit_to_ipc_output_s',.5)
  real_summary['pip_ack_latency']=real_metrics(real_rows,'pip_exit_ack_s',.5)
+ real_summary['pip_enter_observed_output_gap']=sum(any(not y['output'] for y in x.get('pip_enter_samples',[])) for x in real_rows)
  real_summary['pip_exit_observed_output_gap']=sum(any(not y['output'] for y in x.get('pip_exit_samples',[])) for x in real_rows)
  real_summary['pip_exit_stage_counts']=dict(collections.Counter(y['stage'] for x in real_rows for y in x.get('pip_exit_samples',[])))
  real_summary['status_roundtrip_latency']=real_metrics(real_rows,'pre_pip_status_roundtrip_s',.5)
@@ -8445,7 +8446,7 @@ try:
  # Check the complete local candidate ledger, not just this batch's count.
  pending_known=sum(1 for x in real_ledger.values() if isinstance(x,dict) and (real_failed(x) or (int(x.get('risk_required',1))>1 and (x.get('sha')!=installed_sha or x.get('risk_confirmations',0)<int(x.get('risk_required',1))))))
  if pending_known:gate_reasons.append('known_real_risk_pending')
- if real_summary['pip_exit_observed_output_gap']:gate_reasons.append('real_output_gap_observed')
+ if real_summary['pip_enter_observed_output_gap'] or real_summary['pip_exit_observed_output_gap']:gate_reasons.append('real_output_gap_observed')
  gate={'policy':'video-ui-v1','ready':not gate_reasons,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':gate_reasons,'known_real_risk_pending':pending_known,'real_visual_verified':False,'full_matrix_current_verified':bool(summary['full_matrix_pass'])}
  print('VIDEO_PHASE_GATE '+json.dumps(gate,separators=(',',':')),flush=True)
  atomic_json(root/'phase-gate.json',gate)
@@ -8522,8 +8523,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.139 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.139 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.140 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.140 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
