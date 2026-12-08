@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.29: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.30: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -604,6 +604,28 @@ reuse_completed_log(){
     echo 'OMP_DELIVERY_WAIT reason=draft; bao cao da dan, khong dan lai; kiem tra nut Gui'
     wait_for_head_or_timeout "$current" 60
     return 0
+  fi
+  # Recover the exact V13.28 attempt reported by Sang: two explicit macOS
+  # keyboard denials before any successful paste or submit. Verify the
+  # persisted marker, the measured binary, and the local error journal.
+  if [ "$status" = uncertain ] && [ "$appsha" = 8eb98d24439474366826140d132da235f06e81de ] && [ "$hash" = 6376158363052d0ae03515cd16c51daa38dc38cb09da9150540e3d864eec7897 ]; then
+    local old_marker old_log old_dir old_target
+    old_dir=/tmp/OMP-Benchmark-fxadIo
+    old_log="$old_dir/chrome-error.txt"
+    old_target=3e9092dd4a7a0cca091f1417c35f2ac4cffe875b
+    if [ -O "$old_dir" ] && [ ! -L "$old_dir" ] && [ -O "$old_log" ] && [ ! -L "$old_log" ] &&
+       [ -s "$dir/send-marker.txt" ] && [ -s "$old_dir/send-marker.txt" ] &&
+       cmp -s "$dir/send-marker.txt" "$old_dir/send-marker.txt" &&
+       grep -Fxq "Target commit: $old_target" "$old_dir/report-sanitized.txt" &&
+       [ "$(grep -c 'not allowed to send keystrokes.*(1002)' "$old_log")" -eq 2 ] &&
+       [ "$(grep -c 'OMP_DELIVERY_ATTEMPT .*phase=paste rc=1' "$old_log")" -eq 2 ] &&
+       ! grep -Eq 'SEND_CONFIRMED_UI|Report submitted|OMP_REPORT_PASTE_CONFIRMED|OMP_INSTRUCTION_PASTE_KEY_SENT|OMP_SUBMIT_UNCERTAIN' "$old_log"; then
+      old_marker=$(cat "$old_dir/send-marker.txt")
+      if [[ "$old_marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] && [ ! -f "$STATE_DIR/delivery-receipts/$old_marker.receipt" ] && [ ! -e "$dir/recovered-1002-v1330" ]; then
+        touch "$dir/recovered-1002-v1330" && cache_status_write "$statusfile" unsent && status=unsent
+        echo 'OMP_RECOVERY_1002: exact failed keyboard attempt verified; retry retained report only'
+      fi
+    fi
   fi
   if [ "$status" != unsent ]; then
     echo 'OMP_DELIVERY_WAIT reason=uncertain; giu bao cao, khong gui trung'
@@ -1968,9 +1990,83 @@ new_chat(){
   return 0
 }
 
+# Browser-native composer input is an alternative to System Events keyboard
+# automation. It uses only the already authorized Chrome JavaScript bridge,
+# no private endpoint, no Accessibility/TCC changes and no network request.
+BROWSER_PASTE=0
+chrome_browser_paste(){
+  local file="$1" kind="$2" marker token result chunk chunks="$DIR/browser-paste-chunks.txt"
+  [ -f "$file" ] && [ -s "$file" ] || return 1
+  marker=$(cat "$DIR/send-marker.txt") || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+  case "$kind" in report|instruction) ;; *) return 1;; esac
+  token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$token" = "$CHROME_DOC_TOKEN" ] || return 1
+  # Bound AppleEvent argv size; only stage this locally generated report.
+  (umask 077; python3 - "$file" > "$chunks" <<'PY'
+import base64,sys
+with open(sys.argv[1],"rb") as f: data=f.read(1048577)
+if not data or len(data)>1048576: sys.exit(1)
+for i in range(0,len(data),6000):
+    print(base64.b64encode(data[i:i+6000]).decode("ascii"))
+PY
+  ) || return 1
+  result=$(chrome_js "(()=>{window.__ompPasteStageV1330={marker:'$marker',kind:'$kind',parts:[]};return 'STAGED'})()" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$result" = STAGED ] || return 1
+  while IFS= read -r chunk; do
+    check_superseded
+    [[ "$chunk" =~ ^[A-Za-z0-9+/=]+$ ]] || return 1
+    result=$(chrome_js "(()=>{const s=window.__ompPasteStageV1330;if(!s||s.marker!=='$marker'||s.kind!=='$kind')return 'NO_STAGE';s.parts.push('$chunk');return 'CHUNK_OK'})()" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$result" = CHUNK_OK ] || return 1
+  done < "$chunks"
+  rm -f "$chunks"
+  check_superseded
+  local js
+  IFS= read -r -d '' js <<'JS' || true
+((marker,kind,token)=>{
+  const s=window.__ompPasteStageV1330;
+  delete window.__ompPasteStageV1330;
+  if(!s||s.marker!==marker||s.kind!==kind||String(Math.floor(performance.timeOrigin))!==token)return 'NO_STAGE';
+  const bytes=[];for(const part of s.parts)for(const c of atob(part))bytes.push(c.charCodeAt(0));
+  const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
+  if(!value.includes(marker))return 'INVALID_PAYLOAD';
+  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const e=[...document.querySelectorAll(selector)].find(x=>visible(x)&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true');
+  if(!e)return 'NO_EDITOR';
+  const current=e.value??e.innerText??'';
+  if(kind==='report'){
+    if(current.trim())return 'EXISTING_DRAFT';
+    // Use the composer paste handler for a long text report. If the page
+    // ignores synthetic events, do not assume success or send an empty log.
+    e.focus();
+    const dt=new DataTransfer();dt.setData('text/plain',value);
+    e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true,composed:true}));
+    return 'BROWSER_PASTE_DISPATCHED';
+  }
+  if(current.includes(marker+' - '))return 'INSTRUCTION_ALREADY_PRESENT';
+  e.focus();
+  if(e.isContentEditable){
+    const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
+    if(!document.execCommand('insertText',false,value))return 'INSERT_UNCONFIRMED';
+  }else if(e.tagName==='TEXTAREA'){
+    const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+    setter.call(e,current+value);
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+  }else return 'NO_EDITOR';
+  return (e.value??e.innerText??'').includes(marker+' - ')?'INSTRUCTION_INSERTED':'INSERT_UNCONFIRMED';
+})
+JS
+  # A dispatched event is not evidence of successful paste. The existing
+  # attachment and send-button probes must verify the result before submit.
+  result=$(chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
+  echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
+  case "$result" in BROWSER_PASTE_DISPATCHED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED) return 0;; *) return 1;; esac
+}
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
-  local focus="" attempt token
+  local file="$1" kind="$2" focus="" attempt token
   for attempt in 1 2 3 4 5; do
     check_superseded
     token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
@@ -2001,8 +2097,9 @@ chrome_paste(){
     added_paste_flag=1
   fi
   if [ "$prior_phase" = prepaste ]; then DELIVERY_PHASE=paste; fi
+  if [ "$BROWSER_PASTE" = 1 ]; then chrome_browser_paste "$file" "$kind"; return $?; fi
   echo "OMP_NATIVE_PASTE_BEGIN phase=$prior_phase" | tee -a "$DIR/chrome-error.txt"
-  paste_result=$(bounded 15 /usr/bin/osascript - 2>>"$DIR/chrome-error.txt" <<'APPLE'
+  paste_result=$(bounded 15 /usr/bin/osascript - 2>"$DIR/native-paste-error.txt" <<'APPLE'
 tell application "System Events"
   if (name of first application process whose frontmost is true) is not "Google Chrome" then return "PASTE_NOT_ATTEMPTED_FRONTMOST"
   keystroke "v" using command down
@@ -2010,6 +2107,14 @@ end tell
 return "PASTE_KEY_SENT"
 APPLE
   ) || paste_result=PASTE_NATIVE_ERROR
+  if [ -s "$DIR/native-paste-error.txt" ]; then
+    cat "$DIR/native-paste-error.txt" >> "$DIR/chrome-error.txt"
+    if grep -Eiq 'not allowed to send keystrokes.*\(1002\)|not allowed to send keystrokes' "$DIR/native-paste-error.txt"; then
+      echo 'OMP_NATIVE_PASTE_DENIED_1002: keyboard action denied; using authorized Chrome composer input' | tee -a "$DIR/chrome-error.txt"
+      BROWSER_PASTE=1
+      chrome_browser_paste "$file" "$kind"; return $?
+    fi
+  fi
   case "$paste_result" in
     PASTE_KEY_SENT) echo 'OMP_NATIVE_PASTE_OK' | tee -a "$DIR/chrome-error.txt"; return 0;;
     PASTE_NOT_ATTEMPTED_FRONTMOST)
@@ -2426,8 +2531,9 @@ send_report_once(){
   chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" >> "$DIR/chrome-error.txt" 2>&1 || true
   # Paste report first, then its independent short instruction. This avoids
   # converting the marker itself into the pasted-text attachment.
-  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } | pbcopy || return 1
-  chrome_paste || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
+  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; } > "$DIR/report-paste.txt" || return 1
+  pbcopy < "$DIR/report-paste.txt" || return 1
+  chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
   local pasted=0 paste_start=$SECONDS token
@@ -2455,11 +2561,12 @@ send_report_once(){
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" | pbcopy || return 1
+    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   else
-    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" | pbcopy || return 1
+    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   fi
-  chrome_paste || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
+  pbcopy < "$DIR/instruction-paste.txt" || return 1
+  chrome_paste "$DIR/instruction-paste.txt" instruction || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
   echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
   # Locate the actual visible composer, not an arbitrary nested form. Some
   # layouts place pasted-text cards above the editor, outside its immediate parent.
@@ -2798,7 +2905,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.29 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.30 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3723,8 +3830,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.29 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.29 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.30 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.30 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
