@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.47: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.48: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -763,7 +763,7 @@ typing_delivery_test_v1346(){
   if [ ! -s "$stamp" ]; then
     (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
   fi
-  if [ "$(cat "$stamp")" = 93eeef5215daea9a75dbc15a5f1ead53f372a5e2 ]; then
+  if [ "$(cat "$stamp")" = 93eeef5215daea9a75dbc15a5f1ead53f372a5e2 ] || [ "$(cat "$stamp")" = faca82be1273992244dc9eec5b500bdfca58be41 ]; then
     (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
   fi
   [ "$(cat "$stamp")" = "$current" ] || return 1
@@ -809,7 +809,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.47: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.48: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -2637,11 +2637,10 @@ chrome_paste(){
     local live_state
     live_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     if [ "$live_state" = DRAFT_EXISTS ]; then
-      clear_composer_before_report || return 1
-      paste_result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,form textarea,form [contenteditable=true]");if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"NO_FOCUS"})()' 2>>"$DIR/chrome-error.txt") || return 1
-      [ "$paste_result" = FOCUSED ] || return 1
-      [ "$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt")" = "$CHROME_DOC_TOKEN" ] || return 1
-      live_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+      # Switch to append-only browser input instead of native paste replacing
+      # the user's current selection.
+      BROWSER_PASTE=1
+      chrome_paste "$file" "$kind"; return $?
     fi
     [ "$live_state" = READY ] || return 1
   fi
@@ -3258,9 +3257,8 @@ send_report_once(){
           echo 'OMP_PRIORITY_DRAFT: append report while preserving typed text'
           break
         fi
-        if clear_composer_before_report; then continue; fi
-        echo 'OMP_CHAT_STATE DRAFT_EXISTS: clear unconfirmed; report retained' | tee -a "$DIR/chrome-error.txt"
-        return 1;;
+        BROWSER_PASTE=1
+        continue;;
       BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
@@ -3286,9 +3284,15 @@ send_report_once(){
   fi
   # Install observer before paste, but do not block the existing send path.
   chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" >> "$DIR/chrome-error.txt" 2>&1 || true
-  # Paste report first, then its independent short instruction. This avoids
-  # converting the marker itself into the pasted-text attachment.
-  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; } > "$DIR/report-paste.txt" || return 1
+  # The attached report is self-contained. Its ACK request is embedded in
+  # the file as well as in a short composer message for receipt matching.
+  # A request inside a user file is never an assistant receipt.
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize or modify code.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
+  else
+    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
+  fi
+  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; cat "$DIR/instruction-paste.txt"; } > "$DIR/report-paste.txt" || return 1
   pbcopy < "$DIR/report-paste.txt" || return 1
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
@@ -3327,11 +3331,6 @@ send_report_once(){
   fi
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
-  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
-  else
-    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
-  fi
   pbcopy < "$DIR/instruction-paste.txt" || return 1
   chrome_paste "$DIR/instruction-paste.txt" instruction || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
   echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
@@ -3701,7 +3700,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.47 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.48 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4668,8 +4667,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.47 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.47 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.48 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.48 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
