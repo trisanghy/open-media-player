@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.138: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.139: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5875,7 +5875,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.138 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.139 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7627,6 +7627,11 @@ def cached_pip_latency(name,record):
  if not ipc or not frame:return result
  return {'status':'CACHED_STAGE_DIAGNOSTIC','new_measurement':False,'samples':expected,'target_s':0.5,'over_target':sum(x>0.5 for x in total),'exit_ipc_median_s':statistics.median(ipc),'main_frame_after_ack_median_s':statistics.median(frame),'exit_to_main_median_s':statistics.median(total),'exit_to_main_p95_s':sorted(total)[math.ceil(.95*len(total))-1]}
 # Precompute once so a later PASS cannot change the active plan mid-round.
+# The phase gate needs current-app visual PiP evidence for all priority
+# profiles, not only the three crash-risk profiles. Revalidate one additional
+# stale PASS per round; preserve the existing crash-risk schedule.
+stale_pip_candidates=[name for name,*_ in formats if priority(name) and name not in risk and ledger['pip'].get(name,{}).get('result')=='PASS' and ledger['pip'][name].get('measured_sha')!=installed_sha]
+stale_pip_probe=next(iter(stale_pip_candidates),None)
 plan={}
 for name,*_ in formats:
  if full:
@@ -7648,7 +7653,8 @@ for name,*_ in formats:
  hevc_visual_probe=(name=='portrait-mp4-hevc10' and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
     and ledger['pip'].get(name,{}).get('hevc_visual_probe_v13135')!=installed_sha
     and passed('pip',name))
- if latency_probe or hevc_visual_probe:pip_needed=True
+ current_pip_probe=name==stale_pip_probe
+ if latency_probe or hevc_visual_probe or current_pip_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
  cold_record=ledger['cold'].get(name,{})
@@ -7657,9 +7663,9 @@ for name,*_ in formats:
  # The aggregate ledger also protects failures after evidence ages out.
  cold_failed=cold_needed and (bool(cold_failure) or cold_record.get('result') in ('FAIL','INCONCLUSIVE'))
  cold_crashed=cold_needed and (cold_failure=='CRASH' or cold_counts.get('CRASH',0)>0)
- count=max(2 if latency_probe or hevc_visual_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_crashed else 2 if cold_failed else 1)
+ count=max(2 if latency_probe or hevc_visual_probe or current_pip_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_crashed else 2 if cold_failed else 1)
  modes=[('app_then_file' if i%2==0 else 'cold_document',i//2+1) for i in range(count)]
- plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe}
+ plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe}
 print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
  return # aggregate all planned attempts atomically; never last-result-wins
@@ -8516,8 +8522,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.138 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.138 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.139 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.139 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.

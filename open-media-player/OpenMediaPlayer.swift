@@ -2669,7 +2669,15 @@ final class PlayerState: ObservableObject {
         let flags:Int
     }
     private let castDiscovery=OMPCastDiscovery()
-    private let castPhotoPlayer=VLCMediaPlayer()
+    // Local playback does not require a second VLC session. Allocate the
+    // photo Cast player only when photo Cast is actually selected.
+    private var castPhotoPlayerStorage:VLCMediaPlayer?
+    private var castPhotoPlayer:VLCMediaPlayer{
+        if let existing=castPhotoPlayerStorage{return existing}
+        let instance=VLCMediaPlayer()
+        castPhotoPlayerStorage=instance
+        return instance
+    }
     @Published private(set) var castDevices:[CastDevice]=[]
     @Published private(set) var castScanning=false
     @Published private(set) var castName=""
@@ -4514,7 +4522,7 @@ final class PlayerState: ObservableObject {
         configurePlaybackTimer()
         if !OMPLaunchFlags.ci {systemControls.bind(self);syncSystemControls()}
     }
-    deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayer.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
