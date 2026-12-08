@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.58: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.59: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.58: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.59: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.58: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.59: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.58: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.59: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -2966,6 +2966,7 @@ return_and_send(){
   # The same advisory lock is used by every Self-Optimize runner.
   # The shell retains the inherited open file description during delivery.
   local shared="$HOME/Library/Application Support/AllSelfOptimize" rc
+  compact_delivery_report || return 1
   command -v python3 >/dev/null || { echo "OMP_SHARED_LOCK: Python 3 required"; return 1; }
   mkdir -p "$shared" || return 1
   exec 9>>"$shared/chrome-delivery.lock" || return 1
@@ -3019,7 +3020,7 @@ return_and_send_locked(){
     fi
     [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
     [ "$INTERRUPTED" = 0 ] || return 1
-    if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
+    if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'OMP_DELIVERY_SIZE_BLOCKED|QUOTA_OR_RATE_LIMIT|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
     [ "$attempt" -lt 3 ] || break
     echo "OMP_PROGRESS 95 Đang mở lại cuộc trò chuyện và dán báo cáo (lần $((attempt+1))/3)"
     # On next attempt prefer a verified current project composer; otherwise
@@ -3417,6 +3418,38 @@ recover_inline_after_reload(){
   echo 'OMP_PROGRESS 95 Đã tải lại trang, gửi lại đúng log đã lưu'
   send_report_once
 }
+compact_delivery_report(){
+  python3 - "$DIR/report-sanitized.txt" "$DIR/report-delivery.txt" <<'PY'
+import sys,json,hashlib,pathlib
+src,dst=map(pathlib.Path,sys.argv[1:])
+raw=src.read_bytes()
+lines=raw.decode('utf-8').splitlines()
+if not any(x.startswith('AUDIT_SCOPE=video_coldstart') for x in lines):
+    dst.write_bytes(raw);sys.exit(0)
+seen=set();out=[];removed=0;rust=0
+for line in lines:
+    if line.startswith(('VIDEO_PIP ','VIDEO_TRIAL ','VIDEO_CRASH ','VIDEO_SUMMARY ')):
+        tag,payload=line.split(' ',1)
+        try:
+            obj=json.loads(payload)
+            for k in ('enter_state','exit_state','state'):
+                state=obj.get(k)
+                if isinstance(state,dict) and 'rustSearchBuild' in state:
+                    state.pop('rustSearchBuild');rust+=1
+            line=tag+' '+json.dumps(obj,ensure_ascii=False,separators=(',',':'))
+        except (ValueError,TypeError):
+            pass
+        if line in seen:
+            removed+=1;continue
+        seen.add(line)
+    elif line.startswith('OMP_PROGRESS '):
+        continue
+    out.append(line)
+out.append('OMP_DELIVERY_COMPACT raw_sha256='+hashlib.sha256(raw).hexdigest()+' duplicate_rows_removed='+str(removed)+' repeated_rust_metadata_removed='+str(rust)+' raw_bytes='+str(len(raw)))
+dst.write_text('\n'.join(out)+'\n',encoding='utf-8')
+print('OMP_DELIVERY_COMPACT bytes='+str(dst.stat().st_size)+' raw_bytes='+str(len(raw))+' removed_duplicate_rows='+str(removed))
+PY
+}
 send_report_once(){
   local result="" i=0 marker next_url verify_js ready_js ui baseline ready_start=$SECONDS
   # Wait for actual composer readiness, not document.readyState. Background
@@ -3473,7 +3506,10 @@ send_report_once(){
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
-  marker="${POST_FULL_RECOVERY_MARKER:-OMP-SELFOPT3-$(date +%s)-$$}"
+  marker="${POST_FULL_RECOVERY_MARKER:-}"
+  if [ -z "$marker" ] && [ -s "$DIR/send-marker.txt" ]; then marker=$(cat "$DIR/send-marker.txt"); fi
+  if [ -z "$marker" ]; then marker="OMP-SELFOPT3-$(date +%s)-$"; fi
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   DELIVERY_BASELINE="$baseline"
@@ -3493,8 +3529,12 @@ send_report_once(){
   else
     printf '\n%s - Analyze this OMP Self Optimize benchmark (follow the AUDIT_SCOPE and handoff in the report), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   fi
-  { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; cat "$DIR/instruction-paste.txt"; } > "$DIR/report-paste.txt" || return 1
-  pbcopy < "$DIR/report-paste.txt" || return 1
+  { printf '%s\n' "$marker"; cat "$DIR/report-delivery.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; cat "$DIR/instruction-paste.txt"; } > "$DIR/report-paste.txt" || return 1
+  if [ "$(wc -c < "$DIR/report-paste.txt" | tr -d ' ')" -gt 1048576 ]; then
+    echo 'OMP_DELIVERY_SIZE_BLOCKED: report exceeds browser staging limit; no paste attempted' | tee -a "$DIR/chrome-error.txt"
+    return 1
+  fi
+  if [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/report-paste.txt" || return 1; fi
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
@@ -3532,7 +3572,7 @@ send_report_once(){
   fi
   result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
-  pbcopy < "$DIR/instruction-paste.txt" || return 1
+  if [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/instruction-paste.txt" || return 1; fi
   chrome_paste "$DIR/instruction-paste.txt" instruction || { echo 'OMP_INSTRUCTION_PASTE_FAILED'; return 1; }
   echo 'OMP_INSTRUCTION_PASTE_KEY_SENT'
   # Locate the actual visible composer, not an arbitrary nested form. Some
@@ -3771,9 +3811,9 @@ finish(){
     fi
   fi
   if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
-  { echo '===== COMPARISON ====='; cat "$SUMMARY"; if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING )' "$SUMMARY" || true; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  pbcopy < "$DIR/report-sanitized.txt"
+  # Browser-first delivery must not overwrite the operator clipboard.
   cat "$SUMMARY"
   echo "Raw logs: $DIR"
   CACHE_STATUS_FILE=""
@@ -3805,7 +3845,7 @@ finish(){
         cache_status_write "$CACHE_STATUS_FILE" draft_wait || true
         echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
     esac
-    if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
+    if [ "$DELIVERY_PHASE" = prepaste ] && [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
     echo 'SelfOptimize-Full-3: Bao cao da luu; gui chua xac nhan.'
     echo "Chi tiết gửi báo cáo qua Chrome: $DIR/chrome-error.txt"
     tail -8 "$DIR/chrome-error.txt" 2>/dev/null || true
@@ -3823,7 +3863,7 @@ finish(){
         if [ "$persisted" = 1 ]; then
           echo "Unconfirmed report retained: $outpath"
           # Queue only reports with no possible submit action for this SHA.
-          if [ "$INTERRUPTED" -eq 0 ] && [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_PENDING_REPORT_FILE:-}" ] &&
+          if [ "$DELIVERY_PHASE" = prepaste ] && [ "$INTERRUPTED" -eq 0 ] && [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_PENDING_REPORT_FILE:-}" ] &&
              { [ ! -s "$OMP_HOLD_SHA_FILE" ] || [ "$(cat "$OMP_HOLD_SHA_FILE")" != "$REV" ]; }; then
             { echo '===== DELIVERY ERROR ====='; tail -30 "$DIR/chrome-error.txt" 2>/dev/null || true; } |
               sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' >> "$outpath/report-sanitized.txt"
@@ -3840,7 +3880,7 @@ finish(){
     fi
     echo 'OMP_REPORT_NOT_CONFIRMED: round remains pending'
   fi
-  if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
+  if [ "$DELIVERY_PHASE" = prepaste ] && [ "$BROWSER_PASTE" != 1 ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
   echo "Full report saved: $DIR/report-sanitized.txt"
   if [ "$SEND_OK" = 1 ]; then echo 'OMP_PROGRESS 100 Đã gửi và xác nhận báo cáo; đang chờ phiên bản mới'; else echo 'OMP_PROGRESS 95 Chưa gửi xong báo cáo; giữ nguyên vòng hiện tại'; fi
 }
@@ -3902,7 +3942,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.58 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.59 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3925,6 +3965,10 @@ if [ "${1:-}" = "--resend" ]; then
       echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
     *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
   esac
+  if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+    printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$" && mv "$OMP_HOLD_SHA_FILE.tmp.$" "$OMP_HOLD_SHA_FILE"
+    echo 'OMP_DELIVERY_UNCERTAIN: no automatic duplicate paste or submit'
+  fi
   # Do not overwrite the user's clipboard while a draft may be present.
   echo "Chưa xác nhận gửi thành công. Đã lưu báo cáo đầy đủ. Chi tiết lỗi: $DIR/chrome-error.txt"
   cat "$DIR/chrome-error.txt" 2>/dev/null || true; exit 1
@@ -5182,10 +5226,10 @@ def pip_test(d,td,pid,name,mode,rep):
   row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE'}
   try:
    pre=request_action('status');row['clock_before']=pre.get('elapsed')
-   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']=v
+   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:x for k,x in v.items() if k!='rustSearchBuild'}
    if v.get('result')!='ok' or not v.get('pip'):row['result']='PIP_ENTER_FAILED';raise ValueError('enter_not_verified')
    row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix)
-   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']=v
+   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:x for k,x in v.items() if k!='rustSearchBuild'}
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix)
    post=request_action('status');row['clock_after']=post.get('elapsed')
@@ -5370,8 +5414,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.58 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.58 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.59 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.59 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
