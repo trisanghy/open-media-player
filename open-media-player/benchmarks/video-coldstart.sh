@@ -69,6 +69,7 @@ def quit_all():
  return False
 formats=[('mp4-h264','mp4','libx264','yuv420p'),('mov-h264','mov','libx264','yuv420p'),('mkv-hevc','mkv','libx265','yuv420p'),('mp4-hevc10','mp4','libx265','yuv420p10le'),('webm-vp9','webm','libvpx-vp9','yuv420p'),('mkv-av1','mkv','libaom-av1','yuv420p'),('avi-mpeg4','avi','mpeg4','yuv420p'),('ts-h264','ts','libx264','yuv420p'),('m2ts-h264','m2ts','libx264','yuv420p'),('mpg-mpeg2','mpg','mpeg2video','yuv420p'),('flv-h264','flv','libx264','yuv420p'),('wmv-wmv2','wmv','wmv2','yuv420p'),('m4v-h264','m4v','libx264','yuv420p'),('mov-prores','mov','prores_ks','yuv422p10le'),('3gp-h264','3gp','libx264','yuv420p'),('ogv-theora','ogv','libtheora','yuv420p')]
 formats += [('portrait-mp4-h264','mp4','libx264','yuv420p'),('portrait-mov-hevc','mov','libx265','yuv420p'),('portrait-mp4-hevc10','mp4','libx265','yuv420p10le'),('portrait-webm-vp9','webm','libvpx-vp9','yuv420p'),('portrait-mkv-av1','mkv','libaom-av1','yuv420p'),('rotated-mov-h264','mov','libx264','yuv420p')]
+formats.sort(key=lambda x: 0 if x[0].startswith(('portrait-','rotated-')) else 1 if x[0]=='mp4-h264' else 2)
 files=[]; skipped=[]; rows=[]; piprows=[]
 for i,(name,ext,codec,pix) in enumerate(formats):
  check(); print('OMP_PROGRESS %d Chuẩn bị video mẫu %s (%d/%d)'%(41+i*8//len(formats),name,i+1,len(formats)),flush=True)
@@ -162,6 +163,32 @@ def pip_test(d,td,pid,name,mode,rep):
   (root/'pip-results.json').write_text(json.dumps(piprows,indent=2))
   if row['result'] not in ('PASS','INCONCLUSIVE'):break
  return
+def crash_evidence(pid):
+ if not pid:return {'status':'no_pid'}
+ roots=[P.home()/'Library/Logs/DiagnosticReports',P('/Library/Logs/DiagnosticReports')]
+ deadline=time.monotonic()+6
+ while time.monotonic()<deadline:
+  check()
+  for base in roots:
+   try: paths=sorted(base.glob('OpenMediaPlayer*.ips'),key=lambda p:p.stat().st_mtime,reverse=True)[:5]
+   except OSError:continue
+   for p in paths:
+    try:
+     if time.time()-p.stat().st_mtime>180 or p.stat().st_size>8_000_000:continue
+     raw=p.read_text(errors='replace');dec=json.JSONDecoder();meta,end=dec.raw_decode(raw.lstrip());body,_=dec.raw_decode(raw.lstrip()[end:].lstrip())
+     if int(body.get('pid',-1))!=pid:continue
+     threads=body.get('threads',[]);fault=body.get('faultingThread',-1)
+     frames=threads[fault].get('frames',[])[:12] if isinstance(fault,int) and 0<=fault<len(threads) else []
+     images=body.get('usedImages',[])
+     safe=[]
+     for frame in frames:
+      idx=frame.get('imageIndex',-1);im=images[idx].get('name','') if isinstance(idx,int) and 0<=idx<len(images) else ''
+      safe.append({'image':str(im).rsplit('/',1)[-1][:100],'symbol':str(frame.get('symbol',''))[:240],'offset':frame.get('imageOffset')})
+     exc=body.get('exception',{});term=body.get('termination',{})
+     return {'status':'found','exception':{k:exc.get(k) for k in ('type','signal','codes')},'termination':{k:term.get(k) for k in ('namespace','code')},'frames':safe}
+    except (ValueError,OSError,TypeError,IndexError):continue
+  time.sleep(.5)
+ return {'status':'report_not_available'}
 def trial(name,f,mode,rep):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
@@ -182,6 +209,8 @@ def trial(name,f,mode,rep):
      pid=ps[0]
      if out([helper,'path',pid])!=str(app):raise RuntimeError('unexpected_app')
     elif pid is not None:raise RuntimeError('process_exited')
+    elif proc is not None and proc.poll() is not None:
+     pid=proc.pid;raise RuntimeError('process_exited_before_window')
     win=out([helper,'window',pid]) if pid else ''
     if win and first_window is None:first_window=time.monotonic()-t0
     if win and opened is None:
@@ -225,6 +254,8 @@ def trial(name,f,mode,rep):
     try:
      with (td/'unified.log').open('w') as lf:run(['/usr/bin/log','show','--last','2m','--style','compact','--predicate','processID == '+str(pid)],stdout=lf,stderr=s.STDOUT,timeout=12)
     except (OSError,s.TimeoutExpired):pass
+ if (err and 'process_exited' in err) or any(x['format']==name and x['scenario']==mode and x['repeat']==rep and x['result']=='CRASH' for x in piprows):
+  evidence=crash_evidence(pid);print('VIDEO_CRASH '+json.dumps({'format':name,'scenario':mode,'repeat':rep,'evidence':evidence}),flush=True);(td/'crash-summary.json').write_text(json.dumps(evidence,indent=2))
  if not stopped:err='process_not_stopped'
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or maxclock<.5 else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval if first is not None else None,'open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
