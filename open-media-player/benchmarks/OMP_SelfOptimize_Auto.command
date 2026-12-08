@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.135: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.136: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5873,7 +5873,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.135 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.136 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8007,7 +8007,10 @@ except (OSError,ValueError):real_ledger={}
 # Reconfirm previously failing profiles twice on the current app SHA.
 def real_profile_risk(meta):
  return meta.get('container')=='flv' or (meta.get('codec')=='hevc' and meta.get('rotation') in (90,270) and '10' in meta.get('pixel_format',''))
+def real_failed(record):
+ return bool(record) and (record.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or record.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED'))
 def real_required(record,f):
+ if real_failed(record):return max(2,int(record.get('risk_required',1)))
  if 'risk_required' in record:return int(record['risk_required'])
  if record and (f.suffix.lower()=='.flv' or (f.suffix.lower()=='.mov' and record.get('scenario')=='app_then_file' and record.get('pip_result')!='NOT_PLANNED')):return 2
  return 1
@@ -8016,7 +8019,8 @@ def real_stable(record,f):
 def real_risk(record,f):
  if not record:return 3
  if record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED') or ('process_stopped' not in record and f.suffix.lower()=='.flv'):return 0
- if real_required(record,f)>1 or record.get('pip_result') not in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED'):return 1
+ if real_failed(record):return 0
+ if real_required(record,f)>1:return 1
  if record.get('sha')!=installed_sha:return 3
  return 2
 # Private metadata cache invalidates with file identity and probe binary.
@@ -8130,7 +8134,7 @@ def real_plan():
   # Alternate launch path; revisit the failing path, not a different one.
   mode=record.get('scenario') if failed else ('cold_document' if i%2==0 else 'app_then_file')
   if mode not in ('cold_document','app_then_file'):mode='cold_document'
-  risk=real_profile_risk(m)
+  risk=real_profile_risk(m) or real_required(record,f)>1
   profile=(m['container'],m['codec'],m['rotation'],m['width'],m['height'],m['pixel_format'])
   # Keep all already pending confirmations. Defer only newly found duplicates.
   pending_risk=risk and bool(record) and not real_stable(record,f)
@@ -8202,7 +8206,11 @@ def safe_real_stage(v):
  stage=v.get('pipReturnStage')
  return stage if stage in ('idle','waiting-main','enter-rebind','rebind','deferred','enter-teardown','teardown','enter-track-restored','track-restored','vout-restored','vout-missing','native-reseek','reseek-vout-restored','reseek-vout-missing') else 'other'
 def real_pip_snapshot(v):
- return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'clock_s':float(v.get('elapsed') or 0)}
+ state=v.get('state')
+ # Fixed VLC enum spelling only; do not emit arbitrary IPC strings.
+ import re
+ if not isinstance(state,str) or not re.fullmatch(r'VLCMediaPlayerState\(rawValue: [0-9]{1,2}\)',state):state='other'
+ return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0)}
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1')
  pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None
@@ -8260,7 +8268,7 @@ def real_trial(f,m,mode,want_pip):
       else:
        deadline=time.monotonic()+3;entered_clock=[];enter_samples=[]
        while time.monotonic()<deadline:
-        qstart=time.monotonic();pv=real_action(d,pid,'status');enter_samples.append({'t_s':time.monotonic()-start,'rtt_s':time.monotonic()-qstart,'pip':bool(pv.get('pip')),'output':real_output(pv),'clock_s':float(pv.get('elapsed') or 0),'stage':safe_real_stage(pv)})
+        qstart=time.monotonic();pv=real_action(d,pid,'status');enter_samples.append(dict(real_pip_snapshot(pv),t_s=time.monotonic()-start,rtt_s=time.monotonic()-qstart))
         if pv.get('pip') and real_output(pv):
          entered_clock.append(float(pv.get('elapsed') or 0))
          if len(entered_clock)>=2 and entered_clock[-1]-entered_clock[0]>=.05:break
@@ -8272,7 +8280,7 @@ def real_trial(f,m,mode,want_pip):
        else:
         deadline=time.monotonic()+5;after=[];exit_samples=[]
         while time.monotonic()<deadline:
-         qstart=time.monotonic();v=real_action(d,pid,'status');exit_samples.append({'t_s':time.monotonic()-start,'rtt_s':time.monotonic()-qstart,'pip':bool(v.get('pip')),'output':real_output(v),'clock_s':float(v.get('elapsed') or 0),'stage':safe_real_stage(v)});row['pip_exit_samples']=exit_samples[:12]
+         qstart=time.monotonic();v=real_action(d,pid,'status');exit_samples.append(dict(real_pip_snapshot(v),t_s=time.monotonic()-start,rtt_s=time.monotonic()-qstart));row['pip_exit_samples']=exit_samples[:12]
          if not v.get('pip') and real_output(v):
           if not after:row['pip_exit_to_ipc_output_s']=time.monotonic()-start
           after.append(float(v.get('elapsed') or 0))
@@ -8379,10 +8387,14 @@ try:
   print('OMP_PROGRESS %d Kiểm tra video thật %d/%d'%(80+min(9,9*(i-1)//max(1,len(real_files))),i,len(real_files)),flush=True)
   row=real_trial(f,m,mode,pip);row['sample']=i;real_rows.append(row)
   prior=real_ledger.get(key,{})
-  required=2 if real_profile_risk(m) else 1
+  required=max(2 if real_profile_risk(m) or row['pip_result'] not in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or row['result']!='IPC_OK_VISUAL_UNVERIFIED' or row.get('quit_result')!='GRACEFUL' else 1,real_required(prior,f))
   good=row['result']=='IPC_OK_VISUAL_UNVERIFIED' and row['process_stopped'] and row.get('quit_result')=='GRACEFUL' and row['pip_result'] in (('IPC_OK_VISUAL_UNVERIFIED',) if required==2 else ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED'))
   confirmations=(prior.get('risk_confirmations',0) if prior.get('sha')==installed_sha else 0)+1 if good else 0
   row.update(risk_required=required,risk_confirmations=confirmations)
+  # Retain expanded decoder diagnostics only for a missing output or failed PiP.
+  if row['pip_result']=='IPC_OK_VISUAL_UNVERIFIED' and all(y['output'] for phase in ('pip_enter_samples','pip_exit_samples') for y in row.get(phase,[])):
+   for phase in ('pip_enter_samples','pip_exit_samples'):
+    if phase in row:row[phase]=[{k:y[k] for k in ('t_s','rtt_s','pip','output','clock_s','stage')} for y in row[phase]]
   real_ledger[key]={'sha':installed_sha,'result':row['result'],'pip_result':row['pip_result'],'scenario':mode,'process_stopped':row['process_stopped'],'quit_result':row.get('quit_result','QUIT_UNVERIFIED'),'risk_required':required,'risk_confirmations':confirmations,'verified_at':time.time()}
   atomic_json(real_ledger_path,real_ledger)
   atomic_json(root/'real-ipc-results.json',real_rows)
@@ -8402,6 +8414,7 @@ try:
  real_summary['status_roundtrip_latency']=real_metrics(real_rows,'pre_pip_status_roundtrip_s',.5)
  real_summary['post_ack_output_latency']=real_metrics([{'post_ack':x['pip_exit_to_ipc_output_s']-x['pip_exit_ack_s']} for x in real_rows if x.get('pip_exit_to_ipc_output_s') is not None and x.get('pip_exit_ack_s') is not None],'post_ack',.5)
  real_summary['risk_confirmation_pending']=sum(x['risk_confirmations']<x['risk_required'] for x in real_rows if x['risk_required']>1)
+ real_summary['pip_failed']=sum(x['pip_result'] not in ('IPC_OK_VISUAL_UNVERIFIED','NOT_PLANNED') for x in real_rows)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
  atomic_json(root/'real-ipc-summary.json',real_summary)
  if real_blocked:sys.exit(1)
@@ -8475,8 +8488,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.135 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.135 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.136 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.136 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
