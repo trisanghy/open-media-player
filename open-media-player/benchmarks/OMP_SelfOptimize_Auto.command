@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.28: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.29: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -932,7 +932,7 @@ if [ "${1:-}" != "--resend" ] && { ! [[ "${OMP_RUNNER_SHA:-}" =~ ^[0-9a-f]{40}$ 
   exit 1
 fi
 CHROME_TAB=""; CHROME_URL=""; ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; AUTO_SEND=0; INTERRUPTED=0
-PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; DELIVERY_PHASE=prepaste; DELIVERY_BASELINE=''; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
+PID=""; STARTED=0; FINISHED=0; POWER=0; SEND_OK=0; DELIVERY_PHASE=prepaste; DELIVERY_ACTIVE=0; DELIVERY_BASELINE=''; IPC_FAILED=0; DIAG_SAMPLED=0; SELECT_REASON=""
 log(){ printf '%s\n' "$*" >> "$REPORT"; printf '%s\n' "$*" || true; }
 # A runner change is a HEAD change too: both are fetched from this one branch.
 # Watch in parallel, but never launch a second benchmark or interrupt signing.
@@ -966,6 +966,10 @@ check_superseded(){
   local next retained
   next=$(cat "$DIR/superseded")
   [[ "$next" =~ ^[0-9a-f]{40}$ ]] && [ "$next" != "$REV" ] || return 0
+  if [ "$DELIVERY_ACTIVE" = 1 ]; then
+    echo "OMP_HOT_RELOAD_DELIVERY old=$REV new=$next phase=$DELIVERY_PHASE; preserve completed report"
+    exit 44
+  fi
   echo 'OMP_PROGRESS 0 Đang chuyển sang phiên bản mới'
   log "ROUND_SUPERSEDED old=$REV observed_new=$next; partial results INVALID"
   if [ -n "$ACTIVE_PROFILE_PID" ]; then
@@ -1982,46 +1986,46 @@ chrome_paste(){
   # A failed preflight can retry; uncertain native paste must preserve the draft.
   local prior_phase="$DELIVERY_PHASE" paste_result added_paste_flag=0
   refresh_bound_route || return 1
-  # Record a possible paste durably before the native keypress. A crash or
-  # restart must not make an uncertain report eligible for a fresh paste.
+  # Separate read-only checks from the actual native keystroke. A Chrome
+  # AppleEvent timeout here is not an attempted paste.
+  paste_result=$(chrome_js '(()=>{const e=document.activeElement;return !!e&&e.isConnected&&document.hasFocus()&&(e.isContentEditable||e.tagName==="TEXTAREA")?"FOCUSED":"NO_FOCUS"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$paste_result" = FOCUSED ] || return 1
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] && [ "$(chrome_url)" = "$CHROME_URL" ] || return 1
+  check_superseded
+  # Journal before any possible mutation. The clipboard is populated by
+  # the caller; the UI is never mutated by a read-only probe.
+  cache_status_write "${CACHE_STATUS_FILE:-}" uncertain || return 1
   if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'paste-started' "$ROTATION_FILE"; then
     { cat "$ROTATION_FILE"; printf '%s\n' paste-started; } > "$ROTATION_FILE.tmp.$$" &&
       mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
     added_paste_flag=1
   fi
   if [ "$prior_phase" = prepaste ]; then DELIVERY_PHASE=paste; fi
-  paste_result=$(bounded 8 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" "$CHROME_LOAD_JS" "$CHROME_DOC_TOKEN" 2>>"$DIR/chrome-error.txt" <<'APPLE'
-on run argv
-  tell application "Google Chrome"
-    set t to active tab of front window
-    if ((URL of t) as text) is not (item 1 of argv) then return "PASTE_NOT_ATTEMPTED_ROUTE"
-    if ((id of t) as text) is not (item 2 of argv) then return "PASTE_NOT_ATTEMPTED_TAB"
-    tell t
-      set currentToken to (execute javascript (item 3 of argv)) as text
-      if currentToken is not (item 4 of argv) then return "PASTE_NOT_ATTEMPTED_TOKEN"
-      set focusResult to (execute javascript "(()=>{const e=document.activeElement;return !!e&&e.isConnected&&document.hasFocus()&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!!e.closest('#prompt-textarea,form,[data-type=unified-composer]')?'YES':'NO'})()") as text
-      if focusResult is not "YES" then return "PASTE_NOT_ATTEMPTED_FOCUS"
-    end tell
-  end tell
-  tell application "System Events"
-    if (name of first application process whose frontmost is true) is not "Google Chrome" then return "PASTE_NOT_ATTEMPTED_FRONTMOST"
-    keystroke "v" using command down
-  end tell
-  return "PASTE_KEY_SENT"
-end run
+  echo "OMP_NATIVE_PASTE_BEGIN phase=$prior_phase" | tee -a "$DIR/chrome-error.txt"
+  paste_result=$(bounded 15 /usr/bin/osascript - 2>>"$DIR/chrome-error.txt" <<'APPLE'
+tell application "System Events"
+  if (name of first application process whose frontmost is true) is not "Google Chrome" then return "PASTE_NOT_ATTEMPTED_FRONTMOST"
+  keystroke "v" using command down
+end tell
+return "PASTE_KEY_SENT"
 APPLE
-  ) || { echo 'OMP_PASTE_NATIVE_UNCERTAIN: retain draft' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  ) || paste_result=PASTE_NATIVE_ERROR
   case "$paste_result" in
-    PASTE_KEY_SENT) return 0;;
-    PASTE_NOT_ATTEMPTED_*)
+    PASTE_KEY_SENT) echo 'OMP_NATIVE_PASTE_OK' | tee -a "$DIR/chrome-error.txt"; return 0;;
+    PASTE_NOT_ATTEMPTED_FRONTMOST)
       DELIVERY_PHASE="$prior_phase"
       if [ "$added_paste_flag" = 1 ]; then
-        sed '/^paste-started$/d' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$" &&
-          mv "$ROTATION_FILE.tmp.$" "$ROTATION_FILE" || return 1
+        sed '/^paste-started$/d' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$$" &&
+          mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
       fi
       echo "$paste_result" | tee -a "$DIR/chrome-error.txt"
       return 1;;
-    *) echo 'OMP_PASTE_NATIVE_UNCERTAIN: retain draft' | tee -a "$DIR/chrome-error.txt"; return 1;;
+    *)
+      # Do not blindly send another keyboard event. Let the normal composer
+      # probe observe a late paste; only a proven empty first paste can retry.
+      echo "OMP_PASTE_NATIVE_UNCERTAIN: $paste_result; verify composer" | tee -a "$DIR/chrome-error.txt"
+      tail -5 "$DIR/chrome-error.txt" || true
+      return 0;;
   esac
 }
 return_and_send_once(){
@@ -2119,6 +2123,7 @@ prove_empty_after_paste(){
       mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
   fi
   DELIVERY_PHASE=prepaste
+  cache_status_write "${CACHE_STATUS_FILE:-}" unsent || return 1
   echo 'OMP_PASTE_EMPTY_VERIFIED: no draft and no new message; safe retry' | tee -a "$DIR/chrome-error.txt"
 }
 # Retry the SAME report, not the benchmark, when nothing has been pasted.
@@ -2147,6 +2152,7 @@ return_and_send_locked(){
   for attempt in 1 2 3; do
     return_and_send_once && { DELIVERY_PHASE=confirmed; return 0; }
     rc=$?
+    check_superseded
     echo "OMP_DELIVERY_ATTEMPT attempt=$attempt phase=$DELIVERY_PHASE rc=$rc" | tee -a "$DIR/chrome-error.txt"
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return "$rc"; fi
     if [ "$DELIVERY_PHASE" = paste ]; then prove_empty_after_paste || return "$rc"; fi
@@ -2624,8 +2630,9 @@ confirm_report_delivery(){
       echo "OMP_DELIVERY_PROBE_ERROR attempt=$i; no resend" | tee -a "$DIR/chrome-error.txt"
       tail -3 "$DIR/chrome-error.txt" 2>/dev/null || true
     fi
-    # After submit, finish read-only confirmation even if HEAD changes.
-    # Never paste or click again in this loop.
+    # A possible submit is journaled. New HEAD can leave this read-only
+    # loop without another paste or click, preserving uncertainty.
+    check_superseded
     sleep 1
   done
   chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
@@ -2668,9 +2675,9 @@ finish(){
   echo "Raw logs: $DIR"
   CACHE_STATUS_FILE=""
   cache_record_completed || true
+  DELIVERY_ACTIVE=1
   check_superseded
   echo 'OMP_PROGRESS 95 Đang gửi và xác nhận báo cáo'
-  cache_status_write "$CACHE_STATUS_FILE" uncertain || true
   if return_and_send; then
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
     SEND_OK=1
@@ -2791,10 +2798,11 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.28 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.29 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
-  cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
+  DELIVERY_ACTIVE=1
+  check_superseded
   if return_and_send; then
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
     echo "Report visible in chat: $SOURCE"; exit 0
@@ -3715,8 +3723,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.28 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.28 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.29 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.29 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
