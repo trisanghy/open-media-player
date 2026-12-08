@@ -56,6 +56,33 @@ private enum OMPNavigationPersistence{
     }
 }
 
+// A route is one coherent presentation value. Keep the existing persistence
+// keys and ordering, but do not invalidate the player graph independently
+// for section, filter, folder and expanded-player changes in one navigation.
+private struct OMPLibraryRoute:Equatable,Sendable{
+    var section:String
+    var mediaFilter:String
+    var folderFilter:String
+    var expandedPlayer:Bool
+    static func restore()->Self{
+        let defaults=UserDefaults.standard
+        return Self(section:defaults.object(forKey:"media.view.section.v1") as? String ?? "home",
+                    mediaFilter:defaults.object(forKey:"media.view.mediaFilter.v1") as? String ?? "all",
+                    folderFilter:defaults.object(forKey:"media.view.folderFilter.v1") as? String ?? "",
+                    expandedPlayer:defaults.object(forKey:"media.view.expandedPlayer.v1") as? Bool ?? false)
+    }
+    func persistChanges(from previous:Self){
+        let next=self
+        OMPNavigationPersistence.queue.async{
+            let defaults=UserDefaults.standard
+            if previous.section != next.section{defaults.set(next.section,forKey:"media.view.section.v1")}
+            if previous.expandedPlayer != next.expandedPlayer{defaults.set(next.expandedPlayer,forKey:"media.view.expandedPlayer.v1")}
+            if previous.mediaFilter != next.mediaFilter{defaults.set(next.mediaFilter,forKey:"media.view.mediaFilter.v1")}
+            if previous.folderFilter != next.folderFilter{defaults.set(next.folderFilter,forKey:"media.view.folderFilter.v1")}
+        }
+    }
+}
+
 // These opt-in diagnostics are launch configuration, not live preferences.
 // Avoid rebuilding Foundation's environment dictionary in layout probes
 // and the playback timer; leave PATH and child-process environments live.
@@ -11426,7 +11453,17 @@ struct PlayerView: View {
     @ObservedObject var state: PlayerState
     @AppStorage("media.uiLanguage") private var uiLanguage = "en"
     @OMPNavigationPreference("media.view.sidebar.v1") private var sidebar = true
-    @OMPNavigationPreference("media.view.section.v1") private var section = "home"
+    @OMPState private var libraryRoute=OMPLibraryRoute.restore()
+    private func setLibraryRoute(_ next:OMPLibraryRoute){
+        let old=libraryRoute
+        guard old != next else{return}
+        libraryRoute=next
+        next.persistChanges(from:old)
+    }
+    private var section:String{
+        get{libraryRoute.section}
+        nonmutating set{var next=libraryRoute;next.section=newValue;setLibraryRoute(next)}
+    }
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     // PlayerState owns this preference and persists every settings change.
     // The root already observes PlayerState; do not subscribe to the same
@@ -11441,7 +11478,10 @@ struct PlayerView: View {
     @OMPState private var showSpectrumPicker=false
     private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
     private var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music && !browsing}
-    @OMPNavigationPreference("media.view.expandedPlayer.v1") private var expandedPlayer = false
+    private var expandedPlayer:Bool{
+        get{libraryRoute.expandedPlayer}
+        nonmutating set{var next=libraryRoute;next.expandedPlayer=newValue;setLibraryRoute(next)}
+    }
     @AppStorage("media.videoSizing") private var videoSizing="fit"
     @AppStorage("media.avoidNotch") private var avoidNotch=true
     @OMPState private var notchTop:CGFloat=0
@@ -12798,8 +12838,14 @@ struct PlayerView: View {
     private var sectionTitle: String {
         switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";default:return MediaKind(rawValue:section)?.label ?? "Library"}
     }
-    @OMPNavigationPreference("media.view.mediaFilter.v1") private var mediaFilter = "all"
-    @OMPNavigationPreference("media.view.folderFilter.v1") private var folderFilter = ""
+    private var mediaFilter:String{
+        get{libraryRoute.mediaFilter}
+        nonmutating set{var next=libraryRoute;next.mediaFilter=newValue;setLibraryRoute(next)}
+    }
+    private var folderFilter:String{
+        get{libraryRoute.folderFilter}
+        nonmutating set{var next=libraryRoute;next.folderFilter=newValue;setLibraryRoute(next)}
+    }
     @OMPState private var selectedMedia = Set<String>()
     @OMPState private var selectionAnchor: String?
     @OMPNavigationPreference("media.view.gridView.v1") private var gridView = true
@@ -13982,7 +14028,8 @@ struct PlayerView: View {
         // Disabling animations in this transaction used to suppress the fade
         // on a downward swipe (and Escape/Show media list).
         if let previous=libraryReturnContext{
-            section=previous.section;mediaFilter=previous.mediaFilter;folderFilter=previous.folderFilter
+            setLibraryRoute(OMPLibraryRoute(section:previous.section,mediaFilter:previous.mediaFilter,
+                folderFilter:previous.folderFilter,expandedPlayer:false))
             gridView=previous.grid;mediaSort=previous.sort;mediaSortDescending=previous.descending
             savedListID=previous.savedListID;sourceID=previous.sourceID;channelGroup=previous.channelGroup
             iptvFolder=previous.iptvFolder;channelFavorites=previous.channelFavorites
@@ -14069,13 +14116,11 @@ struct PlayerView: View {
             if channelFavorites{channelFavorites=false}
             if !iptvFolder.isEmpty{iptvFolder=""}
             if showIPTVFolders{showIPTVFolders=false}
-            section=value
         }
         let nextExpanded=value=="queue" && state.current != nil
         let nextFilter=["video","music","photos"].contains(value) ? value:"all"
-        if expandedPlayer != nextExpanded{expandedPlayer=nextExpanded}
-        if mediaFilter != nextFilter{mediaFilter=nextFilter}
-        if !folderFilter.isEmpty{folderFilter=""}
+        setLibraryRoute(OMPLibraryRoute(section:value,mediaFilter:nextFilter,
+            folderFilter:"",expandedPlayer:nextExpanded))
         clearMediaSelection()
     }
     private func moveSection(_ direction:Int) {
