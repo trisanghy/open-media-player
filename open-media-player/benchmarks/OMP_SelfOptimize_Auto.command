@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.90: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.91: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -3929,9 +3929,16 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
   const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,form textarea';
-  const editors=[...document.querySelectorAll(selector)].filter(visible);
-  const e=editors[0];
-  if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e))||e.disabled||e.readOnly||e.getAttribute('aria-disabled')==='true')return done('NO_UNIQUE_EDITOR');
+  // The broad selector can match auxiliary edit fields in long conversations.
+  // Prefer the unique canonical prompt ID, not the first document-wide match.
+  const eligible=x=>visible(x)&&(x.isContentEditable||x.tagName==='TEXTAREA')&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true'&&!x.closest('[data-message-author-role],[data-testid^="conversation-turn-"],nav,aside,[role=dialog]');
+  const editors=[...document.querySelectorAll(selector)].filter(eligible);
+  const primary=editors.filter(x=>x.id==='prompt-textarea');
+  const scoped=editors.filter(x=>x.closest('[data-type="unified-composer"],[data-testid="composer"],form'));
+  const candidates=primary.length?primary:scoped.length?scoped:editors;
+  const e=candidates.length===1?candidates[0]:null;
+  if(!e)return done('NO_UNIQUE_EDITOR_'+editors.length+'_'+primary.length+'_'+scoped.length);
+  // Do not mutate any other candidate; submit still requires exact draft proof.
   const read=()=>e.value??e.innerText??'';
   const canon=s=>s.replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,'');
   const label=b=>[b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
@@ -4030,7 +4037,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
 })
 OMP_TX_RECEIPT_JS
-# V13.90: one transaction directory per immutable compact report.
+# V13.91: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4143,7 +4150,16 @@ PY
   BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
   result=$(tx_bridge stage "$marker") || return 1
-  case "$result" in INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;; *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;; esac
+  case "$result" in
+    INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
+    NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT)
+      # These returns occur before any composer mutation in TX_JS. Keep payload,
+      # and do not make the global pending barrier permanent for a rejected edit.
+      printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" || return 1
+      tx_state ABORTED_PREMUTATION || return 1
+      echo "OMP_TX_STAGE_REJECTED $result; no composer mutation; payload retained"; return 1;;
+    *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;;
+  esac
 }
 tx_verify_submit(){
   local marker="$1" ui result
@@ -4189,6 +4205,36 @@ tx_reconcile(){
     # STAGE_INTENT must precede every composer mutation.
     tx_state ABORTED_PREMUTATION || return 1
     echo 'OMP_TX_RECONCILE pre-mutation reservation retired; original payload retained; no send'
+    return 1
+  fi
+  # V13.89 migration: only retire a demonstrably rejected staging attempt.
+  # Match local saved marker, exact payload bytes and original runner revision.
+  # A missing log, submit intent, different payload, or ambiguous event blocks.
+  if [ "$state" = STAGE_INTENT ] && [ ! -e "$TX_DIR/submit-intent" ] &&
+     [ "$(cat "$TX_DIR/source" 2>/dev/null)" = 4068177bf0d188fbb979337f29d71aca984b07a7 ]; then
+    local olddir oldhash savedhash proof=0
+    savedhash=$(cat "$TX_DIR/payload-sha256" 2>/dev/null) || return 1
+    [[ "$savedhash" =~ ^[0-9a-f]{64}$ ]] || return 1
+    actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+    [ "$actual" = "$savedhash" ] || return 1
+    for olddir in /tmp/OMP-Benchmark-*; do
+      [ -d "$olddir" ] && [ -O "$olddir" ] && [ ! -L "$olddir" ] || continue
+      [ "$(cat "$olddir/send-marker.txt" 2>/dev/null)" = "$marker" ] || continue
+      [ -f "$olddir/report-paste.txt" ] && [ -f "$olddir/chrome-error.txt" ] || continue
+      oldhash=$(/usr/bin/shasum -a 256 "$olddir/report-paste.txt" | awk '{print $1}')
+      [ "$oldhash" = "$savedhash" ] || continue
+      [ "$(grep -c '^OMP_TX_BRIDGE action=stage ' "$olddir/chrome-error.txt")" = 1 ] || continue
+      grep -Eq '^OMP_TX_BRIDGE action=stage result=NO_UNIQUE_EDITOR~[0-9]+ wall_s=[0-9]+$' "$olddir/chrome-error.txt" || continue
+      ! grep -Eq 'OMP_TX_BRIDGE action=(verify|submit)|OMP_TX_SUBMIT|SEND_CONFIRMED_UI' "$olddir/chrome-error.txt" || continue
+      proof=$((proof+1))
+    done
+    if [ "$proof" = 1 ]; then
+      printf '%s\n' 'V13.89 NO_UNIQUE_EDITOR; local marker and payload SHA256 matched; no submit intent' > "$TX_DIR/pre-mutation-rejection" || return 1
+      tx_state ABORTED_PREMUTATION || return 1
+      echo 'OMP_TX_RECONCILE_PREMUTATION_RETIRED: retained payload, no send; run a fresh delivery test'
+      return 0
+    fi
+    echo 'OMP_TX_RECONCILE_LEGACY_PROOF_MISSING: keep transaction; no automatic replay'
     return 1
   fi
   route=$(cat "$TX_DIR/route") || return 1
@@ -4597,7 +4643,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.90 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.91 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6418,8 +6464,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.90 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.90 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.91 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.91 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
