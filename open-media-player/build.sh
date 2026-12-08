@@ -119,6 +119,8 @@ rust_flags=()
 rust_engine=swift
 prepare_rust_search(){
   local arch="$1" candidate rustc_path="" archive native_log native_libs report target
+  local rust_cache="" rust_key="" rust_started=$SECONDS stage_dir="" phase_start rust_s=0 swift_s=0 ab_s=0 cache_hit=false
+  local rust_version="" rust_libdir="" cache_manifest=""
   rust_flags=(); rust_engine=swift
   report="$PWD/$APP/Contents/Resources/omp-rust-search-$arch.json"
   # APP is normally a relative dist path; also accept an absolute path.
@@ -140,32 +142,96 @@ prepare_rust_search(){
   target=aarch64-apple-darwin
   archive="$PWD/dist/libomp_rust_search.a"
   native_log="$PWD/dist/rust-search-build.log"
+  # Installer's fast cache is private and already serialized by its update
+  # lock. A cache entry is valid only for the exact compiler, SDK, target,
+  # flags, and complete set of source inputs to the parity executable.
+  if [[ -n "$fast" ]]; then
+    rust_version="$("$rustc_path" -vV)" || rust_version=""
+    rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
+    if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
+      rust_key="$({ printf '%s\n' 'omp-rust-search-cache-v1' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
+        rust_cache="$fast/rust-search"
+        if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&
+              -s "$rust_cache/libomp_rust_search.a" && -s "$rust_cache/report.json" &&
+              -s "$rust_cache/native-libs.txt" && -s "$rust_cache/SHA256SUMS" ]] &&
+           (cd "$rust_cache" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) &&
+           grep -Eq '"status"[[:space:]]*:[[:space:]]*"PARITY_PASS"' "$rust_cache/report.json"; then
+          archive="$rust_cache/libomp_rust_search.a"
+          native_libs="$(cat "$rust_cache/native-libs.txt")"
+          cp "$rust_cache/report.json" "$report"
+          cache_hit=true
+          echo "CACHE HIT: validated Rust archive and parity report"
+        else
+          # Stage privately. Failed builds never publish a partial cache.
+          # The regular installer work directory is removed on exit.
+          stage_dir="$(mktemp -d "$PWD/dist/rust-search-stage.XXXXXX")"
+          archive="$stage_dir/libomp_rust_search.a"
+        fi
+      fi
+    fi
+  fi
+  if [[ "$cache_hit" != true ]]; then
+  phase_start=$SECONDS
   if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --crate-type staticlib --target "$target" -C opt-level=3 -C panic=abort --print native-static-libs RustSearchCore.rs -o "$archive" > "$native_log" 2>&1 || [[ ! -s "$archive" ]]; then
     printf '%s\n' '{"status":"RUST_COMPILE_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: RUST_COMPILE_FAILED; using Swift"
     tail -20 "$native_log" || true
     return 0
   fi
+  rust_s=$((SECONDS-phase_start))
   native_libs="$(sed -n 's/^.*native-static-libs: //p' "$native_log" | tail -1)"
+  fi
   local -a link_flags
   link_flags=("$archive")
   local flag
   # rustc's documented native-static-libs output contains linker arguments.
   for flag in $native_libs; do link_flags+=(-Xlinker "$flag"); done
+  if [[ "$cache_hit" != true ]]; then
+  phase_start=$SECONDS
   if ! xcrun swiftc -target arm64-apple-macos13.0 -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
     printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: RUST_SWIFT_LINK_FAILED; using Swift"
     tail -20 "$native_log.swift" || true
     return 0
   fi
+  swift_s=$((SECONDS-phase_start))
+  phase_start=$SECONDS
   if ! dist/omp-rust-search-check "$report"; then
     printf '%s\n' '{"status":"PARITY_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: PARITY_FAILED; using Swift"
     return 0
   fi
+  ab_s=$((SECONDS-phase_start))
+  if [[ -n "$stage_dir" && -n "$rust_cache" ]]; then
+    cp "$report" "$stage_dir/report.json"
+    printf '%s\n' "$native_libs" > "$stage_dir/native-libs.txt"
+    printf '%s\n' "$rust_key" > "$stage_dir/key"
+    (cd "$stage_dir" && shasum -a 256 libomp_rust_search.a report.json native-libs.txt > SHA256SUMS)
+    # Only the serialized local installer publishes this fixed cache path.
+    rm -rf "$rust_cache"
+    mv "$stage_dir" "$rust_cache"
+    archive="$rust_cache/libomp_rust_search.a"
+    link_flags[0]="$archive"
+  fi
+  fi
   rust_flags=(-D OMP_RUST_SEARCH "${link_flags[@]}")
   rust_engine=rust
-  echo "OMP_RUST_SEARCH: ARM64 native Rust kernel enabled after parity check"
+  # Keep the cached parity data immutable. Add current-build provenance and
+  # timing only to the installed report. Never present cached timing as new.
+  local total_s=$((SECONDS-rust_started))
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$report" "$cache_hit" "$rust_s" "$swift_s" "$ab_s" "$total_s" <<'OMP_RUST_REPORT' || true
+import json,sys,os
+p,hit,r,s,a,t=sys.argv[1:]
+with open(p,encoding="utf-8") as f: d=json.load(f)
+d.update({"cacheHit":hit=="true","parityMeasuredThisBuild":hit!="true","buildTimingSeconds":{"rustCompile":int(r),"swiftParityCompile":int(s),"parityAB":int(a),"totalPrepare":int(t)}})
+with open(p+".tmp", "w",encoding="utf-8") as f: json.dump(d,f,sort_keys=True)
+os.replace(p+".tmp",p)
+OMP_RUST_REPORT
+  fi
+  echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
+  echo "OMP_RUST_SEARCH: ARM64 native Rust kernel enabled (validated parity; cache=$cache_hit)"
 }
 # Keep separate objects and Swift executables for each architecture.
 if [[ -n "$fast" ]]; then
