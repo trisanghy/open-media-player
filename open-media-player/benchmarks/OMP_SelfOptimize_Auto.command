@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.113: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.114: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -9,6 +9,51 @@ export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 set -u
 umask 077
+if [ "${1:-}" = --mouse-agent-start ] || [ "${1:-}" = --mouse-agent-stop ]; then
+  [ "$(uname -s)" = Darwin ] || exit 1
+  exec python3 - "$0" "$1" <<'OMP_MOUSE_SERVICE_PY'
+import os,sys,pathlib,plistlib,subprocess,time,shutil
+os.umask(0o077)
+root=pathlib.Path.home()/"Applications/OMP-Mouse/remote-v1"
+root.mkdir(mode=0o700,parents=True,exist_ok=True)
+if root.is_symlink() or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077:
+    sys.exit("OMP_MOUSE_AGENT_UNSAFE_DIRECTORY")
+label="org.openprojects.omp.mouseagent"
+domain="gui/"+str(os.getuid())
+service=domain+"/"+label
+def ctl(*args):
+    return subprocess.run(["/bin/launchctl",*args],capture_output=True,text=True,timeout=12)
+if sys.argv[2]=="--mouse-agent-stop":
+    ctl("bootout",service)
+    print("OMP_MOUSE_BACKGROUND_STOPPED");sys.exit(0)
+def ready():
+    try:
+        p=root/"ready"; pid,token=p.read_text().split()
+        os.kill(int(pid),0)
+        return len(token)==32 and time.time()-p.stat().st_mtime<8
+    except (OSError,ValueError):return False
+if ready():
+    print("OMP_MOUSE_AGENT_REUSED");sys.exit(0)
+# Do not replace a currently executing service or an in-flight click.
+if ctl("print",service).returncode==0:
+    result=ctl("kickstart",service)
+else:
+    script=root/"agent.command"; plist=root/"mouseagent.plist"
+    tmp=root/("agent.command.tmp."+str(os.getpid()))
+    shutil.copyfile(sys.argv[1],tmp);os.chmod(tmp,0o700);os.replace(tmp,script)
+    config=dict(Label=label,ProgramArguments=["/bin/bash",str(script),"--mouse-agent"],RunAtLoad=True,KeepAlive=False,ProcessType="Interactive",StandardOutPath=str(root/"agent.log"),StandardErrorPath=str(root/"agent.log"),EnvironmentVariables={"PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"})
+    temp=root/("mouseagent.plist.tmp."+str(os.getpid()))
+    temp.write_bytes(plistlib.dumps(config));os.replace(temp,plist)
+    result=ctl("bootstrap",domain,str(plist))
+if result.returncode:
+    print("OMP_MOUSE_BACKGROUND_START_FAILED "+result.stderr.strip());sys.exit(1)
+for _ in range(40):
+    if ready():
+        print("OMP_MOUSE_BACKGROUND_READY");sys.exit(0)
+    time.sleep(.25)
+sys.exit("OMP_MOUSE_BACKGROUND_NOT_READY; inspect agent.log and macOS Accessibility permission")
+OMP_MOUSE_SERVICE_PY
+fi
 if [ "${1:-}" = --mouse-agent ]; then
   exec python3 -u - <<'OMP_MOUSE_AGENT_PY'
 import os, sys, pathlib, time, json, uuid, fcntl, subprocess, ctypes, re, signal, stat
@@ -55,6 +100,8 @@ def execute(q):
         return 10,"INVALID_ROUTE"
     if not re.fullmatch(r"[0-9]+",tab) or not re.fullmatch(r"OMP-SELFOPT3-[0-9]+-[0-9]+",marker):
         return 10,"INVALID_REQUEST"
+    if "/g/g-p-6b15f324f4d4819182a08de6551c88f2-omp/" not in route:
+        return 10,"OUTSIDE_OMP_PROJECT"
     x,y=int(q["x"]),int(q["y"])
     if not 0<=x<=720 or not 32<=y<=900: return 10,"INVALID_POINT"
     try:
@@ -76,7 +123,7 @@ def execute(q):
     if p.returncode==77: return 10,"PERMISSION_REQUIRED"
     if p.returncode==0 and "CLICK_DISPATCHED" in output: return 0,output.strip()
     return 1,"CLICK_UNCERTAIN "+output
-print("OMP_MOUSE_AGENT_READY — Terminal riêng, Ctrl+C để dừng; không chạm chuột trong lúc gửi.",flush=True)
+print("OMP_MOUSE_AGENT_READY — independent macOS user-session mouse service",flush=True)
 try:
     while True:
         heartbeat()
@@ -1489,6 +1536,10 @@ if [ "${1:-}" = "--loop" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
     fi
+    # Reuse a running agent; start the windowless service when absent.
+    if [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
+      /bin/bash "$OMP_MOUSE_AGENT_LAUNCHER" --mouse-agent-start >>"$STATE_DIR/mouse-service.log" 2>&1 || true
+    fi
     # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
     tx_pending=0; tx_pending_count=0; tx_pending_route=""
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
@@ -1538,6 +1589,56 @@ if [ "${1:-}" = "--loop" ]; then
         if [ "$tx_recovery_rc" = 0 ]; then echo 'OMP_TX_RECOVERY_COMPLETE'; continue; fi
       fi
       wait_for_head_or_timeout "$CURRENT" 10; continue
+    fi
+    # Explicit owner-authorized one-time replay of the received report.
+    # Reuse the exact verified payload and a fresh ACK marker. No benchmark.
+    replay_marker=OMP-SELFOPT3-1796747555-67793
+    replay_job="$STATE_DIR/owner-replay-v13114"
+    if [ ! -d "$replay_job" ]; then
+      replay_source=""; replay_route=""
+      for d in "$STATE_DIR"/delivery-tx-v1/*; do
+        [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
+        [ "$(cat "$d/marker" 2>/dev/null)" = "$replay_marker" ] || continue
+        [ "$(cat "$d/state" 2>/dev/null)" = ACK ] || continue
+        [ -s "$STATE_DIR/delivery-receipts/$replay_marker.receipt" ] || continue
+        [ "$(shasum -a 256 "$d/payload.txt" | awk '{print $1}')" = "$(cat "$d/payload-sha256")" ] || continue
+        [ -z "$replay_source" ] || { replay_source=""; break; }
+        replay_source="$d/payload.txt"; replay_route=$(cat "$d/route")
+      done
+      if [ -z "$replay_source" ]; then
+        echo 'OMP_REPLAY_WAIT: original report ACK not reconciled'
+        wait_for_head_or_timeout "$CURRENT" 10; continue
+      fi
+      [[ "$replay_route" =~ ^https://chatgpt\.com/g/g-p-6b15f324f4d4819182a08de6551c88f2-omp/c/[A-Za-z0-9_-]+$ ]] || exit 1
+      mkdir "$replay_job" || exit 1
+      python3 - "$replay_source" "$replay_job/report.txt" "$replay_marker" <<'OMP_REPLAY_PY'
+import pathlib,sys
+src,dst=map(pathlib.Path,sys.argv[1:3]);marker=sys.argv[3]
+s=src.read_text(encoding="utf-8")
+end="===== OMP REPORT DELIVERY END ===== "+marker
+assert s.startswith(marker+"\n") and s.count(end)==1
+body=s.split("\n",1)[1].split(end,1)[0].rstrip()
+assert body.startswith("===== OMP MULTIMEDIA BENCHMARK ") and "\nVIDEO_SUMMARY " in body
+dst.write_text(body+"\nOWNER_REQUESTED_REPLAY_OF="+marker+"\nHistorical report, one explicit delivery validation; no fresh measurements; ACK only.\n",encoding="utf-8")
+OMP_REPLAY_PY
+      if [ "$?" != 0 ]; then echo PREPARATION_FAILED > "$replay_job/state"; exit 1; fi
+      printf '%s\n' STARTED > "$replay_job/state" || exit 1
+      echo 'OMP_PROGRESS 95 Gửi lại đúng một lần báo cáo cũ theo yêu cầu'
+      OMP_EXPECT_CHAT_URL="$replay_route" OMP_OWNER_REPLAY_ONLY=1 OMP_AUTO_REPORT_SHA="$CURRENT" OMP_RECOVERY_MEASURED_SHA=e81bd28bb025116240da962724c4fd114a2b4943 OMP_CACHE_RESEND_STATUS="$replay_job/delivery.state" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$replay_job/report.txt"
+      replay_rc=$?
+      printf '%s\n' "$replay_rc" > "$replay_job/rc"
+      if [ "$replay_rc" = 0 ]; then echo CONFIRMED > "$replay_job/state"; else echo RETAINED > "$replay_job/state"; fi
+      [ "$replay_rc" != 130 ] && [ "$replay_rc" != 143 ] || exit 130
+      continue
+    fi
+    if [ "$(cat "$replay_job/state" 2>/dev/null)" != CONFIRMED ]; then
+      replay_new_marker=$(cat "$replay_job/send-marker.txt" 2>/dev/null) || replay_new_marker=""
+      if [[ "$replay_new_marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] && [ -s "$STATE_DIR/delivery-receipts/$replay_new_marker.receipt" ]; then
+        echo CONFIRMED > "$replay_job/state"
+      else
+        echo 'OMP_REPLAY_RETAINED: no repeated send; resolve existing replay before video'
+        wait_for_head_or_timeout "$CURRENT" 10; continue
+      fi
     fi
     # Archive snapshots do not require a duplicate report. Preserve the
     # actual confirmed SHA and any pending evidence separately.
@@ -4435,7 +4536,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.113: one transaction directory per immutable compact report.
+# V13.114: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5131,7 +5232,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|5d31f945bb18c86f8717a1fe91c6830a76410f99|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5211,7 +5312,7 @@ send_report_once(){
   fi
   marker="OMP-SELFOPT3-$(date +%s)-$$"
   printf '%s\n' "$marker" > "$DIR/send-marker.txt" || return 1
-  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] || [ "${OMP_OWNER_REPLAY_ONLY:-0}" = 1 ]; then
     printf '\n%s - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize or modify code.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   else
     printf '\n%s - Analyze this OMP Self Optimize benchmark (follow the AUDIT_SCOPE and handoff in the report), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
@@ -5540,7 +5641,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.113 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.114 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6896,11 +6997,20 @@ for name,*_ in formats:
   continue
  cold_needed=not passed('cold',name)
  pip_needed=priority(name) and not passed('pip',name)
+ # One-time latency follow-up on the two slowest cached controls. This
+ # is explicitly a performance investigation, not a delivery retry.
+ latency_probe=(name in ('mp4-h264','portrait-webm-vp9') and priority(name)
+    and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
+    and ledger['pip'].get(name,{}).get('latency_probe_v13114')!=installed_sha
+    and passed('pip',name)
+    and isinstance(ledger['pip'].get(name,{}).get('p95_s'),(int,float))
+    and ledger['pip'][name]['p95_s']>0.5)
+ if latency_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
- count=max(1,risk.get(name,1) if pip_needed else 1,3 if cold_needed and cold_failure=='CRASH' else 2 if cold_needed and cold_failure in ('NO_FRAME','PLAYBACK_UNSTABLE') else 1)
+ count=max(2 if latency_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_needed and cold_failure=='CRASH' else 2 if cold_needed and cold_failure in ('NO_FRAME','PLAYBACK_UNSTABLE') else 1)
  modes=[('app_then_file' if i%2==0 else 'cold_document',i//2+1) for i in range(count)]
- plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and name in risk else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed}
+ plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe}
 print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
  return # aggregate all planned attempts atomically; never last-result-wins
@@ -7284,6 +7394,8 @@ try:
     times=sorted(x[metric] for x in subset if x.get(metric) is not None)
     import math
     stat={'format':name,'category':category,'result':verdict,'expected':expected,'measured':actual,'missing':max(0,expected-len(measured_keys)),'counts':counts,'median_s':statistics.median(times) if times else None,'p95_s':times[math.ceil(.95*len(times))-1] if times else None,'max_s':max(times) if times else None,'measured_sha':installed_sha,'runner_sha':target_sha,'source':'full-matrix' if full else 'adaptive-risk','evidence':str(root),'verified_at':time.time(),'adaptive_verified_sha':installed_sha if category=='pip' and verdict=='PASS' and not full else None}
+    if category=='pip' and plan[name].get('latency_probe_v13114'):
+     stat['latency_probe_v13114']=installed_sha
     profile_stats.append(stat)
     ledger[category][name]=stat
     print('VIDEO_PROFILE '+json.dumps(stat,separators=(',',':')),flush=True)
@@ -7361,11 +7473,15 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
     /bin/bash -n "$VIDEO_EMBED.tmp.$$" && grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=3' "$VIDEO_EMBED.tmp.$$" || exit 45
   mv -f "$AUTO.tmp.$$" "$AUTO" && mv -f "$EMBED.tmp.$$" "$EMBED" && mv -f "$VIDEO_EMBED.tmp.$$" "$VIDEO_EMBED" || exit 45
   export OMP_EMBEDDED_RUNNER="$EMBED"
+  export OMP_MOUSE_AGENT_LAUNCHER="$0"
+  case "${1:-}" in --loop|--once|--delivery-reconcile|--delivery-test|--resend|--resend-latest|"")
+    /bin/bash "$0" --mouse-agent-start || echo 'OMP_MOUSE_BACKGROUND_WAIT: permission/startup may require owner approval';;
+  esac
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.113 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.113 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.114 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.114 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
