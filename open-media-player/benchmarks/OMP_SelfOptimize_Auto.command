@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.56: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.57: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.56: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.57: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.56: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.57: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.56: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.57: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -3902,7 +3902,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.56 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.57 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3983,6 +3983,29 @@ if [ "$AUDIT_SCOPE" = video_coldstart ]; then
   log "VIDEO MODE: 22 codec/container profiles; 132 planned cold launches; portrait PiP first; no UI audit"
 else
   log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+fi
+if [ "$AUDIT_SCOPE" = video_coldstart ]; then
+  echo 'OMP_PROGRESS 5 Đang kiểm tra công cụ tạo và xác minh video mẫu'
+  log '===== VIDEO TOOL PREFLIGHT ====='
+  VIDEO_RUNNER="$DIR/video-coldstart.sh"
+  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/benchmarks/video-coldstart.sh" -o "$VIDEO_RUNNER" ||
+     ! /bin/bash -n "$VIDEO_RUNNER" || ! grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=3' "$VIDEO_RUNNER"; then
+    log 'VIDEO_RUNNER_DOWNLOAD_FAILED'; finish; exit 1
+  fi
+  /bin/bash "$VIDEO_RUNNER" --prepare-tools "$DIR/video-tool-bin" 2>&1 | tee "$DIR/video-tool-setup.log"
+  tool_rc=${PIPESTATUS[0]}
+  grep -E '^VIDEO_(TOOL|BLOCKED|WARNING)' "$DIR/video-tool-setup.log" >> "$REPORT" || true
+  check_superseded
+  if [ "$tool_rc" -ne 0 ] || [ ! -s "$DIR/video-tool-bin" ]; then
+    log "VIDEO_TOOL_PREFLIGHT_FAILED rc=$tool_rc; no app build attempted"
+    tail -40 "$DIR/video-tool-setup.log" >> "$REPORT"
+    finish; exit 1
+  fi
+  OMP_VIDEO_TOOL_BIN=$(cat "$DIR/video-tool-bin")
+  if [[ "$OMP_VIDEO_TOOL_BIN" != /* ]] || [ ! -x "$OMP_VIDEO_TOOL_BIN/ffmpeg" ] || [ ! -x "$OMP_VIDEO_TOOL_BIN/ffprobe" ]; then
+    log 'VIDEO_TOOL_PREFLIGHT_INVALID'; finish; exit 1
+  fi
+  export OMP_VIDEO_TOOL_BIN
 fi
 echo 'OMP_PROGRESS 10 Đang cài đặt ứng dụng'
 log '===== INSTALL UPDATED OMP ====='
@@ -4203,13 +4226,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
     exit 75
   fi
   log '===== VIDEO COLDSTART MATRIX V2 ====='
-  echo 'OMP_PROGRESS 41 Đang tải bài kiểm thử phát video và đóng mở app'
-  VIDEO_RUNNER="$DIR/video-coldstart.sh"
-  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/benchmarks/video-coldstart.sh" -o "$VIDEO_RUNNER" ||
-     ! /bin/bash -n "$VIDEO_RUNNER" || ! grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=2' "$VIDEO_RUNNER"; then
-    exec 9>&-
-    log 'VIDEO_RUNNER_DOWNLOAD_FAILED'; finish; exit 1
-  fi
+  echo 'OMP_PROGRESS 41 Đang chuẩn bị bài kiểm thử phát video và đóng mở app'
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
   /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
@@ -4949,8 +4966,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.56 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.56 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.57 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.57 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
