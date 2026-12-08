@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.89: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.90: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -44,7 +44,7 @@ resolve_installed_identity(){
   )
 }
 if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
-  case "${1:-}" in --resend|--resend-latest|--check|--status|--delivery-test) ;; *)
+  case "${1:-}" in --resend|--resend-latest|--check|--status|--delivery-test|--delivery-reconcile) ;; *)
     OMP_SIGN_IDENTITY=$(resolve_installed_identity) || { echo 'SIGNING_CERTIFICATE_UNAVAILABLE: không đọc được chứng chỉ app; không thay đổi chữ ký.' >&2; exit 1; };;
   esac
 fi
@@ -53,7 +53,7 @@ export OMP_SIGN_IDENTITY="${OMP_SIGN_IDENTITY:-}"
 export OMP_CHROME_SINGLE_TAB=1
 
 case "${1:-}" in
-  ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop|--delivery-test) ;;
+  ''|--check|--once|--status|--installed-only|--force-build|--resend|--resend-latest|--loop|--delivery-test|--delivery-reconcile) ;;
   *) echo 'Dùng: --check | --once | --loop [--reuse-first|--force-build] | --status | --installed-only | --resend-latest | --resend FILE' >&2; exit 2;;
 esac
 mkdir -p "$STATE_DIR/console" || exit 1
@@ -417,6 +417,11 @@ pbcopy(){ LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 /usr/bin/pbcopy "$@"; }
 umask 077
 # Finder double-click and bare Terminal invocation must continue watching HEAD.
 if [ "$#" -eq 0 ]; then set -- --loop --reuse-first; fi
+if [ "${1:-}" = "--delivery-reconcile" ]; then
+  [ "$#" -eq 1 ] || exit 2
+  export OMP_TX_RECONCILE_ONLY=1
+  set -- --delivery-test short
+fi
 if [ "${1:-}" = "--delivery-test" ]; then
   [ "$#" -eq 2 ] || { echo 'Usage: --delivery-test short|long'; exit 2; }
   case "$2" in short|long) ;; *) exit 2;; esac
@@ -431,7 +436,7 @@ PY
   [ "$?" = 0 ] || exit 1
   export OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1
   export OMP_AUTO_REPORT_SHA="${OMP_RUNNER_SHA:-}"
-  unset OMP_RESUME_INLINE_MARKER OMP_RECOVERY_EXISTING_CARD OMP_RECOVERY_THREAD_FULL_MARKER OMP_CACHE_RESEND_STATUS
+  unset OMP_RESUME_INLINE_MARKER OMP_RECOVERY_EXISTING_CARD OMP_RECOVERY_THREAD_FULL_MARKER OMP_CACHE_RESEND_STATUS OMP_RECOVERY_MEASURED_SHA
   set -- --resend "$test_report"
 fi
 if [ "${1:-}" = "--once" ]; then shift; [ "$#" -eq 0 ] || exit 2; fi
@@ -1389,7 +1394,7 @@ if [ "${1:-}" = "--loop" ]; then
     tx_pending=0
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
       [ -d "$tx_candidate" ] || continue
-      [ "$(cat "$tx_candidate/state" 2>/dev/null)" = ACK ] || { tx_pending=1; break; }
+      case "$(cat "$tx_candidate/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION) ;; *) tx_pending=1; break;; esac
     done
     if [ "$tx_pending" = 1 ]; then
       echo 'OMP_PROGRESS 95 Giao dịch gửi chưa xác nhận; giữ nguyên log, không benchmark'
@@ -3244,7 +3249,9 @@ return_and_send(){
     check_superseded
   done
   echo 'OMP_DELIVERY_LOCK: acquired'
-  if [ -n "${OMP_RECOVERY_EXISTING_CARD:-}${OMP_RECOVERY_THREAD_FULL_MARKER:-}${OMP_RESUME_INLINE_MARKER:-}" ]; then
+  if [ "${OMP_TX_RECONCILE_ONLY:-0}" = 1 ]; then
+    tx_reconcile; rc=$?
+  elif [ -n "${OMP_RECOVERY_EXISTING_CARD:-}${OMP_RECOVERY_THREAD_FULL_MARKER:-}${OMP_RESUME_INLINE_MARKER:-}" ]; then
     echo 'OMP_TX_LEGACY_RECOVERY_BLOCK: old draft/submit lacks transaction proof; retained' | tee -a "$DIR/chrome-error.txt"
     DELIVERY_PHASE=submit; rc=1
   else
@@ -3926,7 +3933,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   const e=editors[0];
   if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e))||e.disabled||e.readOnly||e.getAttribute('aria-disabled')==='true')return done('NO_UNIQUE_EDITOR');
   const read=()=>e.value??e.innerText??'';
-  const canon=s=>s.replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  const canon=s=>s.replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,'');
   const label=b=>[b.getAttribute('aria-label'),b.getAttribute('title'),b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
   const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
   const isRemove=b=>/^(remove|delete|xoa|go|bo) (?:an? )?(file|attachment|image|tep|van ban|anh)(\s|$)/.test(label(b));
@@ -4010,19 +4017,20 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   const started=performance.now();
   const clean=s=>(s||'').replace(/[\u200b-\u200f\uFEFF]/g,'').replace(/\s+/g,' ').trim();
   const all=[...document.querySelectorAll('[data-message-author-role="user"],[data-message-author-role="assistant"],[data-turn="user"],[data-turn="assistant"]')].filter(e=>!e.closest('form,[contenteditable=true],nav,aside,[role=dialog]'));
-  const turns=all.filter(e=>!all.some(x=>x!==e&&x.contains(e))).slice(-24);
+  const recent=all.slice(-48);
+  const turns=recent.filter(e=>!recent.some(x=>x!==e&&x.contains(e))).slice(-24);
   let user=null,ack=null;
   for(const e of turns){
     const role=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
     const raw=clean(e.textContent);
     if(role==='user'&&raw.includes(marker+' - ')&&raw.includes('OMP_ACK: '+marker)){user=e;ack=null;}
-    if(user&&role==='assistant'&&(raw==='OMP_ACK: '+marker||raw.startsWith('OMP_ACK: '+marker+' ')||[...e.querySelectorAll('p')].some(p=>clean(p.textContent)==='OMP_ACK: '+marker)))ack=e;
+    if(user&&role==='assistant'&&((e.textContent||'').split(/\r?\n/).some(line=>clean(line)==='OMP_ACK: '+marker)||[...e.querySelectorAll('p')].some(p=>clean(p.textContent)==='OMP_ACK: '+marker)))ack=e;
   }
   const id=e=>{const s=e?.getAttribute('data-message-id')||e?.closest('[data-message-id]')?.getAttribute('data-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-'};
   return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
 })
 OMP_TX_RECEIPT_JS
-# V13.89: one transaction directory per immutable compact report.
+# V13.90: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4070,9 +4078,9 @@ tx_prepare(){
   for d in "$root"/*; do
     [ -d "$d" ] || continue
     state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
-    case "$state" in ACK) continue;; esac
+    case "$state" in ACK|ABORTED_PREMUTATION) continue;; esac
     TX_DIR="$d"; DELIVERY_PHASE=submit
-    if [ "$state" = SUBMIT_INTENT ] && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
+    if { [ "$state" = SUBMIT_INTENT ] || [ -e "$d/submit-intent" ]; } && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
       local oldmarker
       oldmarker=$(cat "$d/marker" 2>/dev/null) || return 1
       [[ "$oldmarker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
@@ -4088,7 +4096,7 @@ tx_prepare(){
   TX_DIR="$root/$TX_DIGEST"
   if [ -d "$TX_DIR" ]; then
     [ "$(cat "$TX_DIR/state" 2>/dev/null)" = ACK ] || return 1
-    DELIVERY_PHASE=confirmed; echo 'OMP_TX_ALREADY_ACK: no duplicate'; return 2
+    DELIVERY_PHASE=confirmed; echo 'OMP_TX_ALREADY_ACK: no duplicate; not a new send'; return 2
   fi
   # Reserve before the first browser mutation, including the file picker.
   mkdir "$TX_DIR" || return 1
@@ -4111,7 +4119,9 @@ tx_bridge(){
   printf '%s\n' "${result%%~*}"
 }
 tx_stage(){
-  local marker="$1" chunk result
+  local marker="$1" chunk result actual
+  actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+  [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   python3 - "$TX_DIR/payload.txt" > "$DIR/tx-chunks" <<'PY'
 import base64,sys
 data=open(sys.argv[1],"rb").read(1048577)
@@ -4130,9 +4140,72 @@ PY
   rm -f "$DIR/tx-chunks"
   verify_delivery_head || return 1
   tx_state STAGE_INTENT || return 1
+  BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
   result=$(tx_bridge stage "$marker") || return 1
   case "$result" in INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;; *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;; esac
+}
+tx_verify_submit(){
+  local marker="$1" ui result
+  local start=$SECONDS
+  while [ $((SECONDS-start)) -lt 60 ]; do
+    check_superseded
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
+    case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) return 1;; esac
+    result=$(tx_bridge verify "$marker") || return 1
+    case "$result" in
+      DRAFT_VERIFIED)
+        tx_state DRAFT_VERIFIED || return 1
+        verify_delivery_head || return 18
+        # Exclusive marker intent, shared by all future versions/restarts.
+        (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
+        tx_state SUBMIT_INTENT || return 1
+        DELIVERY_PHASE=submit
+        result=$(tx_bridge submit "$marker") || result=BRIDGE_UNCERTAIN
+        echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
+        tx_receipt "$marker"; return $?;;
+      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN) sleep 1;;
+      *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
+    esac
+  done
+  echo 'OMP_TX_VERIFY_TIMEOUT: retained; no repeat'
+  return 1
+}
+# Explicit operator recovery. Never re-stage, navigate, or repeat a click.
+tx_reconcile(){
+  local d state marker route count=0 chosen="" token actual
+  for d in "$STATE_DIR"/delivery-tx-v1/*; do
+    [ -d "$d" ] || continue
+    state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
+    case "$state" in ACK|ABORTED_PREMUTATION) continue;; esac
+    count=$((count+1)); chosen="$d"
+  done
+  [ "$count" = 1 ] || { echo "OMP_TX_RECONCILE pending_count=$count; no mutation"; return 1; }
+  TX_DIR="$chosen"
+  state=$(cat "$TX_DIR/state" 2>/dev/null) || state=UNKNOWN
+  marker=$(cat "$TX_DIR/marker" 2>/dev/null) || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+  if [ "$state" = PREPARED ] && [ ! -e "$TX_DIR/submit-intent" ]; then
+    # STAGE_INTENT must precede every composer mutation.
+    tx_state ABORTED_PREMUTATION || return 1
+    echo 'OMP_TX_RECONCILE pre-mutation reservation retired; original payload retained; no send'
+    return 1
+  fi
+  route=$(cat "$TX_DIR/route") || return 1
+  chrome_bind && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_RECONCILE select original conversation'; return 1; }
+  if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
+    DELIVERY_PHASE=submit
+    tx_receipt "$marker"; return $?
+  fi
+  case "$state" in STAGE_INTENT|STAGED_OR_UNCERTAIN|DRAFT_VERIFIED) ;; *) return 1;; esac
+  [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || { echo 'OMP_TX_RECONCILE original tab required'; return 1; }
+  token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$token" = "$(cat "$TX_DIR/document")" ] || { echo 'OMP_TX_RECONCILE document changed; manual review required'; return 1; }
+  [ "$(cat "$TX_DIR/source")" = "$REV" ] || { echo 'OMP_TX_RECONCILE source HEAD changed; do not submit stale draft'; return 1; }
+  actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+  [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
+  CHROME_DOC_TOKEN="$token"; DELIVERY_PHASE=draft; BROWSER_MUTATION=1
+  tx_verify_submit "$marker"
 }
 send_report_once(){
   local result="" i=0 marker next_url verify_js ready_js ui baseline ready_start=$SECONDS
@@ -4191,6 +4264,7 @@ send_report_once(){
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
   # Require an existing conversation ID, never infer a new route after submit.
+  if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then same_chat_route "$CHROME_URL" "$OMP_EXPECT_CHAT_URL" || { echo 'OMP_TX_BLOCK wrong expected chat'; return 1; }; fi
   chat_route_key "$CHROME_URL" >/dev/null || { echo 'OMP_TX_BLOCK select an existing conversation'; return 1; }
   marker="OMP-SELFOPT3-$(date +%s)-$$"
   printf '%s\n' "$marker" > "$DIR/send-marker.txt" || return 1
@@ -4211,29 +4285,7 @@ send_report_once(){
   fi
   echo 'OMP_PROGRESS 95 Đang xác minh báo cáo theo giao dịch'
   tx_stage "$marker" || return 1
-  local start=$SECONDS
-  while [ $((SECONDS-start)) -lt 60 ]; do
-    check_superseded
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
-    case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) return 1;; esac
-    result=$(tx_bridge verify "$marker") || return 1
-    case "$result" in
-      DRAFT_VERIFIED)
-        tx_state DRAFT_VERIFIED || return 1
-        verify_delivery_head || return 18
-        # Exclusive marker intent, shared by all future versions/restarts.
-        (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
-        tx_state SUBMIT_INTENT || return 1
-        DELIVERY_PHASE=submit
-        result=$(tx_bridge submit "$marker") || result=BRIDGE_UNCERTAIN
-        echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
-        tx_receipt "$marker"; return $?;;
-      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN) sleep 1;;
-      *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
-    esac
-  done
-  echo 'OMP_TX_VERIFY_TIMEOUT: retained; no repeat'
-  return 1
+  tx_verify_submit "$marker"
 }
 
 confirm_report_delivery(){
@@ -4545,7 +4597,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.89 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.90 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6366,8 +6418,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.89 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.89 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.90 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.90 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
@@ -6433,7 +6485,7 @@ while :; do
   RC=$?
   rm -f "$LAUNCHER" "$WORK/oneclick-auto-$SHA.sh" "$WORK/embedded-runner-$SHA.sh"
   LAST_SHA="$SHA"; FIRST=0
-  [ "${1:-}" != --delivery-test ] || exit "$RC"
+  case "${1:-}" in --delivery-test|--delivery-reconcile) exit "$RC";; esac
   case "$RC" in
     130|143) exit 130;;
     44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
