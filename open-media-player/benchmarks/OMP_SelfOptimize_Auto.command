@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.112: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.113: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -9,6 +9,103 @@ export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 set -u
 umask 077
+if [ "${1:-}" = --mouse-agent ]; then
+  exec python3 -u - <<'OMP_MOUSE_AGENT_PY'
+import os, sys, pathlib, time, json, uuid, fcntl, subprocess, ctypes, re, signal, stat
+os.umask(0o077)
+root=pathlib.Path.home()/"Applications/OMP-Mouse/remote-v1"
+helper=root.parent/"OMPClick"
+root.mkdir(mode=0o700,parents=True,exist_ok=True)
+if root.is_symlink() or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077:
+    sys.exit("OMP_MOUSE_AGENT_UNSAFE_DIRECTORY")
+if not helper.is_file() or not os.access(helper,os.X_OK):
+    sys.exit("OMP_CLICK_HELPER_MISSING")
+lock=open(root/"agent.lock","a")
+try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+except BlockingIOError: sys.exit("OMP_MOUSE_AGENT_ALREADY_RUNNING")
+session=uuid.uuid4().hex
+ready=root/"ready"
+def write(p,s):
+    t=p.with_name(p.name+".tmp."+session)
+    t.write_text(s,encoding="utf-8"); os.replace(t,p)
+def heartbeat(): write(ready,f"{os.getpid()} {session}\n")
+def stop(*_): raise SystemExit(0)
+signal.signal(signal.SIGTERM,stop)
+signal.signal(signal.SIGINT,stop)
+class CGPoint(ctypes.Structure):
+    _fields_=[("x",ctypes.c_double),("y",ctypes.c_double)]
+cg=ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cg.CGWarpMouseCursorPosition.argtypes=[CGPoint]
+cg.CGWarpMouseCursorPosition.restype=ctypes.c_int
+apple='''on run argv
+tell application "Google Chrome"
+  if (count of windows) is 0 then return "NO_WINDOW"
+  set t to active tab of front window
+  if ((id of t) as text) is not item 1 of argv then return "WRONG_TAB"
+  if ((URL of t) as text) is not item 2 of argv then return "WRONG_URL"
+  return "OK"
+end tell
+end run'''
+jxa="ObjC.import('AppKit'); ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier)"
+def execute(q):
+    if q.get("session")!=session or not 0<=time.time()-float(q["created"])<=12:
+        return 10,"EXPIRED_OR_WRONG_SESSION"
+    route=q["route"]; tab=q["tab"]; marker=q["marker"]
+    if not re.fullmatch(r"https://(?:chatgpt\.com|chat\.openai\.com)/(?:g/g-p-[A-Za-z0-9_-]+/(?:project|c/[A-Za-z0-9_-]+)|c/[A-Za-z0-9_-]+)(?:[?#][^\\s]*)?",route):
+        return 10,"INVALID_ROUTE"
+    if not re.fullmatch(r"[0-9]+",tab) or not re.fullmatch(r"OMP-SELFOPT3-[0-9]+-[0-9]+",marker):
+        return 10,"INVALID_REQUEST"
+    x,y=int(q["x"]),int(q["y"])
+    if not 0<=x<=720 or not 32<=y<=900: return 10,"INVALID_POINT"
+    try:
+        front=subprocess.check_output(["/usr/bin/osascript","-l","JavaScript","-e",jxa],text=True,timeout=4).strip()
+        if front!="com.google.Chrome": return 10,"CHROME_NOT_FRONTMOST"
+        checked=subprocess.run(["/usr/bin/osascript","-",tab,route],input=apple,text=True,capture_output=True,timeout=5)
+        if checked.returncode or checked.stdout.strip()!="OK": return 10,"CHROME_ROUTE_CHANGED"
+    except (OSError,subprocess.SubprocessError): return 10,"CHROME_CHECK_FAILED"
+    if time.time()-float(q["created"])>12: return 10,"EXPIRED"
+    if cg.CGWarpMouseCursorPosition(CGPoint(x,y))!=0: return 10,"MOUSE_MOVE_FAILED"
+    print(f"MOUSE_MOVED: {x}, {y}",flush=True)
+    # Same executable as the successful Terminal experiment, no recompile,
+    # no TCC reset, no event-posting from the runner's process hierarchy.
+    try:
+        p=subprocess.run([str(helper)],text=True,capture_output=True,timeout=15)
+    except (OSError,subprocess.SubprocessError): return 1,"CLICK_UNCERTAIN"
+    output=p.stdout.strip()+" "+p.stderr.strip()
+    print(output,flush=True)
+    if p.returncode==77: return 10,"PERMISSION_REQUIRED"
+    if p.returncode==0 and "CLICK_DISPATCHED" in output: return 0,output.strip()
+    return 1,"CLICK_UNCERTAIN "+output
+print("OMP_MOUSE_AGENT_READY — Terminal riêng, Ctrl+C để dừng; không chạm chuột trong lúc gửi.",flush=True)
+try:
+    while True:
+        heartbeat()
+        for req in sorted(root.glob("*.request")):
+            if not re.fullmatch(r"[a-f0-9]{32}\.request",req.name): continue
+            claimed=req.with_suffix(".claimed"); result=req.with_suffix(".result")
+            try:
+                if req.is_symlink() or not req.is_file() or req.stat().st_uid!=os.getuid() or req.stat().st_size>4096: continue
+                os.replace(req,claimed)
+            except FileNotFoundError: continue
+            try:
+                q=json.loads(claimed.read_text(encoding="utf-8"))
+                rc,msg=execute(q)
+            except Exception as ex:
+                rc,msg=1,"AGENT_ERROR "+str(ex)
+            write(result,json.dumps({"rc":rc,"message":msg}))
+            print(f"OMP_MOUSE_AGENT_RESULT rc={rc} {msg}",flush=True)
+            claimed.unlink(missing_ok=True)
+            heartbeat()
+        # Expired files are not replayed. Result/claim cleanup never clicks.
+        for p in root.iterdir():
+            if p.suffix in (".result",".claimed") and time.time()-p.stat().st_mtime>3600: p.unlink(missing_ok=True)
+        time.sleep(.25)
+finally:
+    try:
+        if ready.read_text().strip()==f"{os.getpid()} {session}": ready.unlink()
+    except OSError: pass
+OMP_MOUSE_AGENT_PY
+fi
 # Unified payloads: extracted into the private session, never sourced into supervisor.
 omp_emit_controller(){ cat <<'OMP_UNIFIED_CONTROLLER_PAYLOAD_20261207'
 #!/bin/bash
@@ -1431,8 +1528,10 @@ if [ "${1:-}" = "--loop" ]; then
     done
     if [ "$tx_pending" = 1 ]; then
       echo 'OMP_PROGRESS 95 Khôi phục báo cáo đã dán; không chạy lại benchmark'
-      if [ "$tx_pending_count" = 1 ] && [ "${TX_RECOVERY_ATTEMPTED_SHA:-}" != "$CURRENT" ] && [[ "$tx_pending_route" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
-        TX_RECOVERY_ATTEMPTED_SHA="$CURRENT"
+      tx_agent_session=$(cat "$HOME/Applications/OMP-Mouse/remote-v1/ready" 2>/dev/null) || tx_agent_session=offline
+      tx_recovery_key="$CURRENT:$tx_agent_session"
+      if [ "$tx_pending_count" = 1 ] && [ "${TX_RECOVERY_ATTEMPTED_SHA:-}" != "$tx_recovery_key" ] && [[ "$tx_pending_route" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
+        TX_RECOVERY_ATTEMPTED_SHA="$tx_recovery_key"
         OMP_EXPECT_CHAT_URL="$tx_pending_route" OMP_NATIVE_CLICK=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --delivery-reconcile
         tx_recovery_rc=$?
         [ "$tx_recovery_rc" != 130 ] && [ "$tx_recovery_rc" != 143 ] || exit 130
@@ -4336,7 +4435,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.112: one transaction directory per immutable compact report.
+# V13.113: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4798,34 +4897,51 @@ omp_send_mouse_point(){
 JS
   chrome_js "$point" 2>>"$DIR/chrome-error.txt"
 }
+omp_mouse_agent_ready(){
+  local root="$HOME/Applications/OMP-Mouse/remote-v1" pid token
+  [ -s "$root/ready" ] || return 1
+  read -r pid token < "$root/ready" || return 1
+  [[ "$pid" =~ ^[0-9]+$ && "$token" =~ ^[a-f0-9]{32}$ ]] && kill -0 "$pid" 2>/dev/null
+}
 tx_native_click(){
-  local point="$1" x y output rc helper="$HOME/Applications/OMP-Mouse/OMPClick"
-  [ -x "$helper" ] || { echo 'OMP_CLICK_HELPER_MISSING'; return 10; }
-  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
-  # No DOM content inspection, browser paste, or ACK lookup in mouse driver.
-  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point"; return 10; }
+  local point="$1" x y marker rc
+  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || return 10
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
+  marker=$(cat "$TX_DIR/marker") || return 10
+  omp_mouse_agent_ready || { echo 'OMP_MOUSE_AGENT_NOT_RUNNING: start Terminal mouse agent'; return 10; }
   bounded 8 /usr/bin/osascript -e 'tell application "System Events" to set frontmost of process "Google Chrome" to true' >>"$DIR/chrome-error.txt" 2>&1 || return 10
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
-  echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=OMPClick"
-  python3 - "$x" "$y" <<'PY'
-import ctypes,sys
-class CGPoint(ctypes.Structure):
-    _fields_=[("x",ctypes.c_double),("y",ctypes.c_double)]
-cg=ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-cg.CGWarpMouseCursorPosition.argtypes=[CGPoint]
-cg.CGWarpMouseCursorPosition.restype=ctypes.c_int
-x,y=map(float,sys.argv[1:3])
-if cg.CGWarpMouseCursorPosition(CGPoint(x,y))!=0:
-    raise SystemExit("MOUSE_MOVE_FAILED")
-print(f"MOUSE_MOVED: {x}, {y}")
-PY
-  [ "$?" = 0 ] || return 10
-  output=$(bounded 15 "$helper" 2>>"$DIR/chrome-error.txt"); rc=$?
-  echo "OMP_NATIVE_MOUSE_RESULT rc=$rc result=$output" | tee -a "$DIR/chrome-error.txt"
-  [ "$rc" != 77 ] || return 10
-  [ "$rc" = 0 ] && [[ "$output" = *CLICK_DISPATCHED* ]] || return 1
-  return 0
+  echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=TERMINAL_MOUSE_AGENT"
+  python3 - "$x" "$y" "$CHROME_TAB" "$CHROME_URL" "$marker" <<'OMP_MOUSE_CLIENT_PY'
+import sys,os,pathlib,time,uuid,json
+os.umask(0o077)
+root=pathlib.Path.home()/"Applications/OMP-Mouse/remote-v1"
+try:
+    pid,session=(root/"ready").read_text().split()
+    os.kill(int(pid),0)
+    if time.time()-(root/"ready").stat().st_mtime>5: raise ValueError("stale agent")
+except (OSError,ValueError):
+    print("OMP_MOUSE_AGENT_NOT_RUNNING");sys.exit(10)
+ident=uuid.uuid4().hex
+req=root/(ident+".request"); tmp=root/(ident+".tmp"); result=root/(ident+".result")
+x,y,tab,route,marker=sys.argv[1:]
+tmp.write_text(json.dumps(dict(x=x,y=y,tab=tab,route=route,marker=marker,session=session,created=time.time())))
+os.replace(tmp,req)
+for _ in range(100):
+    if result.exists():
+        try: data=json.loads(result.read_text());result.unlink()
+        except (OSError,ValueError): sys.exit(1)
+        print("OMP_MOUSE_AGENT_RESULT rc="+str(data["rc"])+" "+data["message"])
+        sys.exit(data["rc"] if data["rc"] in (0,10) else 1)
+    time.sleep(.25)
+# If already claimed, outcome is ambiguous: never dispatch again.
+try: req.unlink()
+except FileNotFoundError: pass
+print("OMP_MOUSE_AGENT_TIMEOUT: no replay")
+sys.exit(1)
+OMP_MOUSE_CLIENT_PY
+  rc=$?
+  return "$rc"
 }
 tx_rotate_rejected(){
   local marker="$1" previous="$2" result
@@ -4865,6 +4981,7 @@ tx_verify_submit(){
         point=$(omp_send_mouse_point) || return 1
         [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
         echo "OMP_MOUSE_INDEPENDENT_READY $point"
+        omp_mouse_agent_ready || { echo "OMP_MOUSE_AGENT_NOT_RUNNING"; return 1; }
         # Exclusive marker intent, shared by all future versions/restarts.
         if [ "$intent" = 0 ]; then
           (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
@@ -4877,7 +4994,14 @@ tx_verify_submit(){
         tx_native_click "$point"; click_rc=$?
         case "$click_rc" in
           0) result=NATIVE_CLICK_DISPATCHED;;
-          10) next=$((SECONDS+20)); echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
+          10)
+            # Agent explicitly confirmed no mouse-down. Archive intent so
+            # restart can retry without treating this as an ambiguous submit.
+            mv "$TX_DIR/submit-intent" "$TX_DIR/no-dispatch-intent.$(date +%s).$$" || return 1
+            tx_state DRAFT_VERIFIED || return 1
+            DELIVERY_PHASE=draft; intent=0; next=$((SECONDS+20))
+            echo 'OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down' | tee -a "$DIR/chrome-error.txt"
+            sleep 1; continue;;
           *) result=NATIVE_CLICK_UNCERTAIN;;
         esac
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
@@ -4966,8 +5090,30 @@ tx_reconcile(){
   fi
   chrome_bind && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_RECONCILE select original conversation'; return 1; }
   if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
-    DELIVERY_PHASE=submit
-    tx_receipt "$marker"; return $?
+    local legacy_no_click=0
+    if [ "$marker" = OMP-SELFOPT3-1796747555-67793 ] &&
+       [ ! -e "$TX_DIR/user-receipt" ] &&
+       [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] &&
+       [ "$(chrome_tab_id)" = "$(cat "$TX_DIR/tab")" ]; then
+      local legacy_log="/tmp/OMP-Benchmark-nMVkNG/chrome-error.txt" legacy_probe
+      legacy_probe=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || legacy_probe=UNKNOWN
+      if [[ "$legacy_probe" = NOT_YET~* ]] && [ -O "$legacy_log" ] && [ ! -L "$legacy_log" ] &&
+         grep -Fq "OMP_TX_RECONCILE_OBSERVED marker=$marker result=NOT_YET" "$legacy_log" &&
+         grep -Fq 'OMP_NATIVE_MOUSE_RESULT rc=77 result=PERMISSION_REQUIRED' "$legacy_log" &&
+         ! grep -Eq 'CLICK_DISPATCHED|NATIVE_CLICK_UNCERTAIN|SEND_CONFIRMED_UI|OMP_TX_SUBMIT result=' "$legacy_log"; then
+        legacy_no_click=1
+      fi
+    fi
+    if [ "$legacy_no_click" = 1 ]; then
+      omp_mouse_agent_ready || { echo 'OMP_MOUSE_AGENT_NOT_RUNNING'; return 1; }
+      mv "$TX_DIR/submit-intent" "$TX_DIR/no-dispatch-intent-v13112" || return 1
+      tx_state DRAFT_VERIFIED || return 1
+      state=DRAFT_VERIFIED
+      echo 'OMP_PREVIOUS_CLICK_PERMISSION_DENIED: proven no dispatch, recovering same report'
+    else
+      DELIVERY_PHASE=submit
+      tx_receipt "$marker"; return $?
+    fi
   fi
   case "$state" in STAGE_INTENT|STAGED_OR_UNCERTAIN|DRAFT_VERIFIED) ;; *) return 1;; esac
   # A human may have sent the retained draft while the runner was stopped.
@@ -4985,7 +5131,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5394,7 +5540,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.112 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.113 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7218,8 +7364,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.112 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.112 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.113 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.113 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
