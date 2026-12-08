@@ -1,10 +1,10 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.124: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.125: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-active-repaste
-# OMP_LISTEN_ACTION=reconcile
+# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-02
+# OMP_LISTEN_ACTION=long
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 set -u
@@ -4647,7 +4647,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.124: one transaction directory per immutable compact report.
+# V13.125: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4998,6 +4998,22 @@ tx_prepare(){
     case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
     if tx_accept_uploaded_report "$d" || tx_accept_manual_short09 "$d" || tx_accept_manual_short10 "$d" || tx_accept_manual_short11 "$d"; then continue; fi
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && tx_retire_failed_test "$d"; then continue; fi
+    # Owner requests a fresh delivery test after the previous listener stopped.
+    # Archive only that known synthetic attempt, retain all evidence, and
+    # never label the retired attempt an ACK or a clean automatic send.
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
+       [ "$(cat "$d/marker" 2>/dev/null)" = OMP-SELFOPT3-1796749660-86071 ] &&
+       [ -O "$d" ] && [ ! -L "$d" ] && [ -f "$d/payload.txt" ] && [ ! -L "$d/payload.txt" ] &&
+       [ "$(head -1 "$d/payload.txt")" = OMP-SELFOPT3-1796749660-86071 ] &&
+       grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$d/payload.txt" &&
+       grep -Fq 'Synthetic transport only; no app data; no code changes. ID=' "$d/payload.txt" &&
+       grep -Fq 'OMP-SELFOPT3-1796749660-86071 - ONE-TIME DELIVERY TEST ONLY.' "$d/payload.txt" &&
+       [ "$(shasum -a 256 "$d/payload.txt" | awk '{print $1}')" = "$(cat "$d/payload-sha256" 2>/dev/null)" ]; then
+      printf '%s\n' "prior_state=$state" 'superseded_by_fresh_synthetic_test' 'receipt_unverified=true' > "$d/retired-v13125" || return 1
+      TX_DIR="$d"; tx_state RETIRED_TEST_UNVERIFIED || return 1
+      echo 'OMP_OLD_TEST_RETAINED: fresh test requested; no old ACK credit'
+      continue
+    fi
     TX_DIR="$d"; DELIVERY_PHASE=submit
     if { [ "$state" = SUBMIT_INTENT ] || [ -e "$d/submit-intent" ]; } && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
       local oldmarker
@@ -5932,7 +5948,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.124 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.125 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7771,8 +7787,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.124 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.124 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.125 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.125 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
