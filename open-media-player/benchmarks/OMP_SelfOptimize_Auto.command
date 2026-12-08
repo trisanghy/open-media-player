@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.55: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.56: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -472,7 +472,7 @@ run_remote_iteration(){
   OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@" 2>&1 | tee "$console"
   rc=${PIPESTATUS[0]}
   rm -f "$temp"
-  case "$rc" in 0|42|44|47|130|143) return "$rc";; esac
+  case "$rc" in 0|42|44|47|75|130|143) return "$rc";; esac
   # Most errors are reported by finish(). If the child crashed before it
   # could do so, create a diagnostic report rather than silently stopping.
   if [ -n "${OMP_PENDING_REPORT_FILE:-}" ] && [ ! -s "$OMP_PENDING_REPORT_FILE" ] &&
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.55: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.56: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.55: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.56: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.55: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.56: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1420,6 +1420,7 @@ if [ "${1:-}" = "--loop" ]; then
         fi;;
       44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi ngay.';;
       47) echo 'Chrome dang ban, cho 30s hoac HEAD moi.'; wait_for_head_or_timeout "$CURRENT" 30;;
+      75) echo 'OMP_PROGRESS 10 Đang chờ khóa cài đặt; tự thử lại, không gửi báo cáo lỗi giả'; wait_for_head_or_timeout "$CURRENT" 15;;
       *)
         FAILURES=$((FAILURES+1))
         DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
@@ -3901,7 +3902,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.55 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.56 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3930,7 +3931,7 @@ if [ "${1:-}" = "--resend" ]; then
 fi
 # Catch early nonzero exits that bypass explicit finish(), including
 # Chrome preflight failure. Do not send on intentional stop/HEAD change.
-trap 'rc=$?; trap - EXIT; stop_revision_watch; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
+trap 'rc=$?; trap - EXIT; stop_revision_watch; if [ "$ITERATION_MODE" = 1 ] && [ "$FINISHED" = 0 ]; then case "$rc" in 0|42|44|47|75|130|143) ;; *) log "RUNNER_EXIT_ERROR rc=$rc"; finish;; esac; fi; exit "$rc"' EXIT
 log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
 log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
@@ -3964,16 +3965,25 @@ OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-0}"
 if [ "${OMP_FORCE_RETEST:-0}" = 1 ]; then OMP_UI_RETEST_ALL=1; fi
 export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS OMP_UI_RETEST_ALL
 AUDIT_SCOPE=ui_only
-if [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
-log "AUDIT_SCOPE=$AUDIT_SCOPE reason=user_requested_UI_only_default"
+if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
+  AUDIT_SCOPE=video_coldstart
+  OMP_CPU_REGRESSION=0; OMP_FULL_DIAGNOSTICS=0
+elif [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
+log "AUDIT_SCOPE=$AUDIT_SCOPE reason=selected_runner_scope"
 SYSTEM_RESULTS="$DIR/system-audit-v21.tsv"
 printf 'phase\tstatus\tgoal_cpu_pct\tcpu_avg\tcpu_p95\tcpu_peak\tn\trss_start_kib\trss_end_kib\tclock_delta_s\treason\n' > "$SYSTEM_RESULTS"
-log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$OMP_FULL_DIAGNOSTICS old_cpu_goals=unchanged idle_new_goals_visible1.5_hidden0.6_minimized0.6_soak0.6 soak_seconds=60"
+if [ "$AUDIT_SCOPE" != video_coldstart ]; then
+  log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$OMP_FULL_DIAGNOSTICS old_cpu_goals=unchanged idle_new_goals_visible1.5_hidden0.6_minimized0.6_soak0.6 soak_seconds=60"
+fi
 # Build and benchmark never depend on Chrome, chat route, or composer state.
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
-log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+if [ "$AUDIT_SCOPE" = video_coldstart ]; then
+  log "VIDEO MODE: 22 codec/container profiles; 132 planned cold launches; portrait PiP first; no UI audit"
+else
+  log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
+fi
 echo 'OMP_PROGRESS 10 Đang cài đặt ứng dụng'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
@@ -4020,24 +4030,33 @@ fi
 # GitHub comparison, including ancestry and the allowlisted launcher/runner paths, before reuse.
 # Keep REV as the runner/target HEAD and report the real installed SHA separately.
 EXPECTED_APP_SHA="$REV"
+runner_only_git_diff(){
+  local gd="$1" old="$2" target="$3" delta="$DIR/source-changes.txt"
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" cat-file -e "$old^{commit}" 2>/dev/null || return 1
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" cat-file -e "$target^{commit}" 2>/dev/null || return 1
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" merge-base --is-ancestor "$old" "$target" || return 1
+  # Compare complete trees; ignore only known non-runtime files. No API pagination,
+  # no reliance on version strings, no mutable working-tree inspection.
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
+  [ ! -s "$delta" ]
+}
 runner_only_ancestor(){
-  local old="$1" comparison="$DIR/runner-only-compare.json"
-  [[ "$old" =~ ^[0-9a-f]{40}$ ]] || return 1
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 \
-    "https://api.github.com/repos/trisanghy/open-media-player/compare/$old...$REV" -o "$comparison" || { log "RUNNER_ONLY_COMPARE_UNAVAILABLE: rebuild pinned HEAD; never reuse unverified app"; return 1; }
-  [ "$(/usr/bin/plutil -extract status raw -o - "$comparison" 2>/dev/null)" = ahead ] || return 1
-  [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$comparison" 2>/dev/null)" = "$old" ] || return 1
-  local i=0 name status
-  while name=$(/usr/bin/plutil -extract "files.$i.filename" raw -o - "$comparison" 2>/dev/null); do
-    status=$(/usr/bin/plutil -extract "files.$i.status" raw -o - "$comparison" 2>/dev/null) || return 1
-    case "$name:$status" in
-      open-media-player/benchmarks/self-optimize-runner.sh:modified|open-media-player/benchmarks/auto.sh:added|open-media-player/benchmarks/auto.sh:modified|open-media-player/benchmarks/OMP_SelfOptimize_Auto.command:modified|AGENTS.md:modified|archive/README.md:added) ;;
-      *) return 1;;
-    esac
-    i=$((i+1))
-    [ "$i" -le 2 ] || return 1
-  done
-  [ "$i" -gt 0 ]
+  local old="$1" cached="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-self-optimize-v1/source/.git" gd="$DIR/source-verify.git"
+  [[ "$old" =~ ^[0-9a-f]{40}$ ]] && [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$old" != "$REV" ] || return 0
+  # Use existing immutable Git objects when present; never change the installer cache.
+  if [ -d "$cached" ] && runner_only_git_diff "$cached" "$old" "$REV"; then
+    log 'RUNNER_ONLY_COMPARE: verified local Git ancestry and complete tree'; return 0
+  fi
+  check_superseded
+  # Independent private Git object store; avoid GitHub REST rate limits entirely.
+  /usr/bin/git init --bare -q "$gd" || return 1
+  if bounded 90 /usr/bin/git --git-dir="$gd" -c protocol.version=2 fetch --quiet --no-tags --depth=128 --filter=blob:none "$REPO" "$REV" >> "$DIR/source-verify.log" 2>&1 &&
+     runner_only_git_diff "$gd" "$old" "$REV"; then
+    log 'RUNNER_ONLY_COMPARE: verified remote Git ancestry and complete tree'; return 0
+  fi
+  log 'RUNNER_ONLY_COMPARE: app changed or Git verification unavailable; build pinned HEAD'
+  return 1
 }
 if [ "$FORCE_BUILD" = 0 ] && [ "$SIGNED_BEFORE" = 1 ] && [ "$PREINSTALLED_SHA" != "$REV" ]; then
   if runner_only_ancestor "$PREINSTALLED_SHA"; then
@@ -4065,6 +4084,10 @@ else
   fi
   if [ "$(latest_head)" != "$REV" ]; then log 'HEAD changed before build; selecting latest in loop'; if [ "${1:-}" = "--iteration" ]; then exit 44; else exit 1; fi; fi
   check_superseded
+  install_attempt=0
+  while :; do
+  install_attempt=$((install_attempt+1))
+  check_superseded
   printf 'Build: 10%%\r'
   OMP_GUI_UPDATE=1 OMP_FAST_BUILD=1 OMP_BUILD_ARCH="$(uname -m)" /bin/bash "$LAUNCHER" install "$REV" "$APP" 2>&1 | tee "$DIR/install.txt" | awk '
     BEGIN{p=10}
@@ -4083,7 +4106,25 @@ else
   BUILD_RC=${PIPESTATUS[0]}
   # The installer has returned; it is safe to switch revisions now.
   check_superseded
-  if [ "$BUILD_RC" -ne 0 ]; then
+  if [ "$BUILD_RC" = 75 ] && grep -q 'OMP_UPDATE_BUSY' "$DIR/install.txt"; then
+    log "INSTALL_WAIT_LOCK attempt=$install_attempt: installer busy; no benchmark/error delivery"
+    cat "$DIR/install.txt" >> "$DIR/install-waits.log"
+    # Never unlink a flock or kill its owner. Wait with current HEAD watcher alive.
+    echo 'OMP_PROGRESS 10 Đang chờ trình cài đặt khác hoàn tất; tự thử lại'
+    for _wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; check_superseded; done
+    # The other installer may already have installed our exact pinned revision.
+    now_installed=$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$APP/Contents/Info.plist" 2>/dev/null) || now_installed=""
+    if [ "$now_installed" = "$REV" ] && verify_signed "$APP"; then
+      EXPECTED_APP_SHA="$REV"
+      mv "$DIR/install.txt" "$DIR/install-busy-final.txt"
+      log 'INSTALL_WAIT_LOCK: matching signed app now installed; skip redundant build'
+      break
+    fi
+    continue
+  fi
+  break
+  done
+  if [ "$BUILD_RC" -ne 0 ] && [ -f "$DIR/install.txt" ]; then
     log "BUILD FAILED rc=$BUILD_RC"
     log "BUILD_LOG: $DIR/install.txt"
     # Preserve the actual installer failure even when no Swift compiler was reached.
@@ -4147,18 +4188,33 @@ if [ ! -f "$DIR/install.txt" ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; el
 { date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
 BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)
 if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
-  log 'AUDIT_SCOPE=video_coldstart'
+  # Hold the same installer lock for the entire test to prevent a concurrent
+  # app replacement. Close it before browser delivery, including failure paths.
+  cache_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview"
+  mkdir -p "$cache_root" || exit 1
+  exec 9>>"$cache_root/update.flock"
+  until /usr/bin/perl -e 'exit(flock(STDIN, 6) ? 0 : 75)' <&9; do
+    echo 'OMP_PROGRESS 40 Đang chờ khóa ứng dụng trước bài test video'
+    for _wait in 1 2 3 4 5; do sleep 1; check_superseded; done
+  done
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$APP/Contents/Info.plist" 2>/dev/null)" != "$INSTALLED_SHA" ] || ! verify_signed "$APP"; then
+    exec 9>&-
+    log 'VIDEO_RETRY: installed binary changed while waiting; retry safely'
+    exit 75
+  fi
   log '===== VIDEO COLDSTART MATRIX V2 ====='
   echo 'OMP_PROGRESS 41 Đang tải bài kiểm thử phát video và đóng mở app'
   VIDEO_RUNNER="$DIR/video-coldstart.sh"
   if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/benchmarks/video-coldstart.sh" -o "$VIDEO_RUNNER" ||
      ! /bin/bash -n "$VIDEO_RUNNER" || ! grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=2' "$VIDEO_RUNNER"; then
+    exec 9>&-
     log 'VIDEO_RUNNER_DOWNLOAD_FAILED'; finish; exit 1
   fi
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
   /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
   video_rc=${PIPESTATUS[0]}
+  exec 9>&-
   cat "$REPORT.video" >> "$REPORT"
   grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
@@ -4893,8 +4949,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.55 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.55 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.56 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.56 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
