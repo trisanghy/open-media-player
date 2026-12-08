@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.30: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.31: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2307,7 +2307,7 @@ JS
 # Passive receipt observer, reinstalled after a natural page reload.
 IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
 ((marker,stop)=>{
-  const key='__ompDeliveryReceiptV1328',old=window[key];
+  const key='__ompDeliveryReceiptV1331',old=window[key];
   if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
   if(!/^OMP-SELFOPT3-[0-9]+-[0-9]+$/.test(marker))return 'NOT_YET';
   const nodes=role=>{
@@ -2365,7 +2365,10 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     }
     for(const a of acks){
       const author=a.closest('[data-message-author-role]');
-      if(!author||author.getAttribute('data-message-author-role')!=='assistant'||a.closest('pre,code,blockquote'))continue;
+      // A role-less transcript must still contain a separate exact ACK
+      // after the exact submitted prompt. Reject an explicitly user-owned
+      // ACK or code/quote. Do not require an attribute absent in this UI.
+      if((author&&author.getAttribute('data-message-author-role')!=='assistant')||a.closest('pre,code,blockquote'))continue;
       for(const p of prompts){
         const promptAuthor=p.closest('[data-message-author-role],[data-turn]');
         if(promptAuthor&&(promptAuthor.getAttribute('data-message-author-role')==='assistant'||promptAuthor.getAttribute('data-turn')==='assistant'))continue;
@@ -2376,6 +2379,12 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
         const pTurn=p.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
         const aTurn=a.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
         if(pTurn&&aTurn&&pTurn===aTurn)continue;
+        if(!author){
+          // Role-less fallback: independent visible leaf-like blocks in the
+          // transcript, not an ancestor encompassing navigation or composer.
+          if(!p.closest('main,[role="main"],article,[data-testid^="conversation-turn-"]')||!a.closest('main,[role="main"],article,[data-testid^="conversation-turn-"]'))continue;
+          if(!ackLine(content(a))&&!ackStart(content(a)))continue;
+        }
         return a;
       }
     }
@@ -2422,8 +2431,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   if(fresh!=='NOT_YET'){state.result=fresh;state.route=location.href;state.observer?.disconnect();return fresh}
   if(state.route===location.href&&state.result!=='NOT_YET')return state.result;
   // Only counts/status flags, no chat contents in diagnostics.
-  const root=document.querySelector('main,[role="main"]')||document.body;
-  const text=content(root||document.documentElement);
+  const text=[...document.querySelectorAll('main,[role="main"]')].map(content).join('\n')||content(document.body||document.documentElement);
   return 'NOT_YET~user='+nodes('user').length+',assistant='+nodes('assistant').length+',marker='+(exact.test(text)?1:0)+',ack='+(ackLine(text)?1:0);
 })
 JS
@@ -2905,7 +2913,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.30 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.31 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3473,7 +3481,10 @@ ui_audit_rows(){
       push @why,"JANK" if num($g) && $g>1;
       push @why,"NO_SAMPLES" unless num($n) && $n>0;
       push @why,"MISSING_METRICS" if $kind eq "full" && grep { !num($_) || $_<0 } ($h,$p,$m,$g);
-      push @why,"SHEET_NOT_ATTACHED" if $kind eq "baseline" && $name eq "settings_open" && exists $s->{nativeSheetAttached} && !$s->{nativeSheetAttached};
+      if ($kind eq "baseline" && $name eq "settings_open") {
+        if (exists $s->{nativeSettingsVisible}) { push @why,"SETTINGS_NOT_VISIBLE" unless $s->{nativeSettingsVisible}; }
+        elsif (exists $s->{nativeSheetAttached}) { push @why,"SHEET_NOT_ATTACHED" unless $s->{nativeSheetAttached}; }
+      }
       my $over=num($g)&&num($n)?sprintf("%.0f",$g*$n/100):"-";
       my $resolution=num($n)&&$n>0?sprintf("%.3f",100/$n):"-";
       my $first=$s->{firstMainGapMs};
@@ -3830,8 +3841,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.30 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.30 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.31 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.31 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi

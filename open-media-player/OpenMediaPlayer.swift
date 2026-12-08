@@ -1583,6 +1583,16 @@ private struct OMPNotchViewportProbe:NSViewRepresentable{
         view.report=report
     }
 }
+// A child panel is a real visible modal surface, not a synthetic sheet flag.
+// Keep the original sheet path available for comparison and rollback.
+private final class OMPSettingsPanelWindow:NSPanel{}
+private extension NSWindow{
+    var ompSettingsPanel:NSWindow?{
+        childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible }
+    }
+    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel}
+    var ompModalParent:NSWindow?{sheetParent ?? (self is OMPSettingsPanelWindow ? parent:nil)}
+}
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
 // the sheet's controls, a separate picker or a nested modal window.
@@ -1604,9 +1614,9 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
         deinit{stop()}
         func handle(_ event:NSEvent)->NSEvent?{
             guard isPresented(),!dismissalBlocked,NSApp.isActive,
-                  let sheet=anchor?.window,let parent=sheet.sheetParent,
-                  parent.attachedSheet === sheet,sheet.isVisible,
-                  sheet.attachedSheet==nil,
+                  let sheet=anchor?.window,let parent=sheet.ompModalParent,
+                  parent.ompModalChild === sheet,sheet.isVisible,
+                  sheet.ompModalChild==nil,
                   NSApp.modalWindow==nil || NSApp.modalWindow === sheet else{return event}
             if event.type == .keyDown{
                 guard !shortcutRecording,event.keyCode==53,
@@ -1687,7 +1697,7 @@ private final class OMPMainWindowReopen{
         if window.canBecomeKey{window.makeKeyAndOrderFront(nil)}
         DispatchQueue.main.asyncAfter(deadline:.now()+0.30){[weak self,weak window] in
             guard let self,let window,self.generation==request,self.window === window,NSApp.isActive,
-                  NSApp.modalWindow==nil,window.attachedSheet==nil else{return}
+                  NSApp.modalWindow==nil,window.ompModalChild==nil else{return}
             if !window.isVisible || !window.canBecomeKey || (!window.isKeyWindow && NSApp.keyWindow==nil){
                 NotificationCenter.default.post(name:Self.recover,object:window)
                 window.makeKeyAndOrderFront(nil)
@@ -6985,7 +6995,7 @@ private struct OMPMediaMouseProbe:NSViewRepresentable{
             guard let view,let window=view.window else{pressedID=nil;return event}
             let p=view.convert(event.locationInWindow,from:nil)
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            let active=NSApp.isActive && event.window === window && window.attachedSheet==nil && NSApp.modalWindow==nil &&
+            let active=NSApp.isActive && event.window === window && window.ompModalChild==nil && NSApp.modalWindow==nil &&
                 !view.isHiddenOrHasHiddenAncestor && (window.isKeyWindow || (NSApp.keyWindow==nil && NSApp.mainWindow===window))
             if event.type == .leftMouseUp,let id=pressedID{
                 pressedID=nil
@@ -7064,7 +7074,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         private var suppressVerticalMomentum=false
         func regionAllows(_ p:NSPoint)->Bool{
             guard enabled,let view,let window=view.window,
-                  window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.contains(p) else{return false}
             // Match the local event monitor's fullscreen fallback while the
             // borderless host is temporarily between key-window notifications.
@@ -7160,7 +7170,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         view.windowChanged={[weak c] in c?.attachDirect()}
         c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
             guard let c,c.enabled,let view=c.view,let window=view.window,
-                  window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.width>0,view.bounds.height>0 else{return event}
             let normal=event.window === window && window.isKeyWindow
             let fallback=c.fullscreenFallback && NSApp.isActive && (event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))))
@@ -7387,7 +7397,7 @@ private struct OMPPhotoContextMenuProbe:NSViewRepresentable{
             guard !tracking,
                   event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
                   let anchor,let window=anchor.window,event.window === window,
-                  NSApp.isActive,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  NSApp.isActive,window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !anchor.isHiddenOrHasHiddenAncestor,
                   anchor.bounds.contains(anchor.convert(event.locationInWindow,from:nil)),
                   let menu=provider?() else{return event}
@@ -7434,7 +7444,7 @@ struct NativeVideo: NSViewRepresentable {
         coordinator.monitor=NSEvent.addLocalMonitorForEvents(matching:[.rightMouseDown,.leftMouseDown]){[weak coordinator] event in
             guard event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
                   let coordinator,let container=coordinator.container,let window=container.window,
-                  event.window === window,window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  event.window === window,window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !container.isHiddenOrHasHiddenAncestor,container.host.superview === container else{return event}
             let point=container.convert(event.locationInWindow,from:nil)
             guard container.bounds.contains(point),let menu=coordinator.provider?() else{return event}
@@ -7756,7 +7766,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         }
         c.monitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak c] event in
             guard let c, let window = c.view?.window, NSApp.isActive,
-                  window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+                  window.ompModalChild == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
             // or temporarily leave the main player without key-window status.
             if event.type == .keyDown,window.firstResponder is NSTextView || window.firstResponder is NSTextField{return event}
@@ -11072,6 +11082,9 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
     let onOpen:()->Void
     let sheet:(Binding<Bool>)->AnyView
     final class Coordinator{
+        // Native child-panel candidate; env override keeps exact sheet path.
+        private let usePanel=ProcessInfo.processInfo.environment["OMP_SETTINGS_ENGINE"] != "sheet" &&
+            !UserDefaults.standard.bool(forKey:"media.settings.useNativeSheet")
         weak var anchor:OMPSettingsNativeAnchorView?
         weak var parent:NSWindow?
         var presentation:OMPSettingsPresentation?
@@ -11083,6 +11096,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         var ending=false
         var active=true
         var sheetObserver:AnyCancellable?
+        var panelMonitor:Any?
+        var dimView:NSView?
+        var ownerCloseObserver:AnyCancellable?
+        var panelAnimationGeneration=0
         func schedule(){
             guard active,!queued else{return}
             queued=true
@@ -11095,6 +11112,17 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             guard active,let model=presentation else{return}
             if ending{return}
             if !model.presented{
+                if usePanel,let window,let parent,window.parent === parent{
+                    closePanel(window,owner:parent,animated:true)
+                    return
+                }
+                if usePanel,window==nil,anchor?.window != nil{
+                    let host=NSHostingController(rootView:AnyView(EmptyView()))
+                    if #available(macOS 13.0,*){host.sizingOptions=[]}
+                    let panel=makePanel()
+                    panel.contentViewController=host
+                    controller=host;window=panel
+                }
                 if let window,let parent,parent.attachedSheet === window{
                     ending=true
                     let phase=OMPSettingsNativePhases.clock()
@@ -11104,7 +11132,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 return
             }
             guard let owner=anchor?.window,let content else{return}
-            if let window,let parent,parent.attachedSheet === window{
+            if let window,let parent,(parent.attachedSheet === window || (usePanel && window.parent === parent && window.isVisible)){
                 let phase=OMPSettingsNativePhases.clock()
                 controller?.rootView=content(binding(model))
                 OMPSettingsNativePhases.mark("refreshAttachedRoot",phase)
@@ -11134,7 +11162,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 let phase=OMPSettingsNativePhases.clock()
                 host=NSHostingController(rootView:root)
                 if #available(macOS 13.0,*){host.sizingOptions=[]}
-                modal=NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
+                modal=usePanel ? makePanel():NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
                                styleMask:[.titled],backing:.buffered,defer:false)
                 modal.titleVisibility = .hidden
                 modal.titlebarAppearsTransparent=true
@@ -11152,6 +11180,11 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 OMPSettingsNativePhases.mark("contentSize",phase)
             }
             parent=owner
+            if usePanel{
+                openPanel(modal,owner:owner,model:model)
+                onOpen?()
+                return
+            }
             let attachPhase=OMPSettingsNativePhases.clock()
             owner.beginSheet(modal){[weak self,weak modal] _ in
                 guard let self else{return}
@@ -11168,11 +11201,98 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             OMPSettingsNativePhases.mark("beginSheet",attachPhase)
             onOpen?()
         }
+        private func makePanel()->NSPanel{
+            let panel=OMPSettingsPanelWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
+                styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent=true
+            panel.isReleasedWhenClosed=false
+            panel.isFloatingPanel=false
+            panel.hidesOnDeactivate=false
+            panel.becomesKeyOnlyIfNeeded=false
+            panel.animationBehavior = .none // explicit async fade below
+            return panel
+        }
+        private func openPanel(_ panel:NSWindow,owner:NSWindow,model:OMPSettingsPresentation){
+            let phase=OMPSettingsNativePhases.clock()
+            panelAnimationGeneration += 1
+            let frame=owner.frame
+            let target=NSPoint(x:frame.midX-panel.frame.width/2,y:frame.midY-panel.frame.height/2)
+            panel.setFrameOrigin(target)
+            panel.alphaValue=0
+            if let content=owner.contentView{
+                let dim=NSView(frame:content.bounds)
+                dim.autoresizingMask=[.width,.height]
+                dim.wantsLayer=true
+                dim.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.15).cgColor
+                dim.setAccessibilityElement(false)
+                content.addSubview(dim,positioned:.above,relativeTo:nil)
+                dimView=dim
+            }
+            // Block interaction with the owner while its settings are visible.
+            // Nested native dialogs and other app windows keep normal behavior.
+            panelMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseUp,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel,.magnify,.rotate,.swipe,.keyDown,.keyUp]){[weak self,weak owner,weak panel] event in
+                guard let self,let owner,let panel,panel.isVisible,event.window === owner else{return event}
+                if panel.attachedSheet != nil || NSApp.modalWindow != nil{return nil}
+                if [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type),!self.ending{
+                    // Let the existing settings dismissal monitor decide
+                    // whether a shortcut/nested dialog blocks dismissal.
+                    return event
+                }
+                if event.type == .keyDown && event.keyCode==53{return event}
+                return nil
+            }
+            ownerCloseObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner)
+                .sink{[weak self,weak model] _ in
+                    model?.presented=false
+                    self?.schedule()
+                }
+            owner.addChildWindow(panel,ordered:.above)
+            panel.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup{context in
+                context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18
+                panel.animator().alphaValue=1
+            }
+            OMPSettingsNativePhases.mark("attachChildPanel",phase)
+        }
+        private func removePanelGuards(){
+            if let panelMonitor{NSEvent.removeMonitor(panelMonitor);self.panelMonitor=nil}
+            ownerCloseObserver=nil
+            dimView?.removeFromSuperview();dimView=nil
+        }
+        private func closePanel(_ panel:NSWindow,owner:NSWindow,animated:Bool){
+            guard !ending else{return}
+            ending=true
+            panelAnimationGeneration += 1
+            let generation=panelAnimationGeneration,phase=OMPSettingsNativePhases.clock()
+            let finish:()->Void={[weak self,weak panel,weak owner] in
+                guard let self,let panel,let owner,self.panelAnimationGeneration==generation else{return}
+                owner.removeChildWindow(panel)
+                panel.orderOut(nil)
+                self.removePanelGuards()
+                self.parent=nil;self.ending=false
+                let unmount=OMPSettingsNativePhases.clock()
+                self.controller?.rootView=AnyView(EmptyView())
+                OMPSettingsNativePhases.mark("unmountRoot",unmount)
+                if owner.isVisible && NSApp.isActive{owner.makeKey()}
+                self.schedule()
+            }
+            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion{
+                NSAnimationContext.runAnimationGroup({context in
+                    context.duration=0.18
+                    panel.animator().alphaValue=0
+                },completionHandler:finish)
+            }else{finish()}
+            OMPSettingsNativePhases.mark("detachChildPanelRequest",phase)
+        }
         private func binding(_ model:OMPSettingsPresentation)->Binding<Bool>{
             Binding(get:{model.presented},set:{if model.presented != $0{model.presented=$0}})
         }
         func stop(){
             active=false;sheetObserver=nil
+            panelAnimationGeneration += 1
+            removePanelGuards()
+            if let parent,let window,usePanel,window.parent === parent{parent.removeChildWindow(window)}
             if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
             window?.orderOut(nil)
             controller?.rootView=AnyView(EmptyView())
@@ -11192,7 +11312,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         let coordinator=context.coordinator
         coordinator.presentation=presentation;coordinator.onOpen=onOpen;coordinator.content=sheet
         // No hidden page reconstruction, even during frequent playback updates.
-        if presentation.presented || coordinator.parent != nil{coordinator.schedule()}
+        if presentation.presented || coordinator.parent != nil || coordinator.window==nil{coordinator.schedule()}
     }
     static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
 }
@@ -12154,12 +12274,12 @@ struct PlayerView: View {
     private func maybeAutoPiP(){
         guard !OMPBenchmark.active else{return}
         guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
-              let window=playerHostWindow,window.attachedSheet==nil,NSApp.modalWindow==nil,
+              let window=playerHostWindow,window.ompModalChild==nil,NSApp.modalWindow==nil,
               !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor else{return}
         // A menu or sheet can temporarily resign key without switching apps.
         DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
             guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
-                  window.attachedSheet==nil,NSApp.modalWindow==nil,
+                  window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor,
                   !NSApp.isActive || window.isMiniaturized else{return}
             enterPiP(automatic:true)
@@ -12175,7 +12295,7 @@ struct PlayerView: View {
         if videoFullscreen{leaveVideoFullscreen();return}
         if pipActive{pipController.close()}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle()
         if showVideoSizing{showVideoSizing=false}
@@ -13511,7 +13631,7 @@ struct PlayerView: View {
     private func toggleFullscreen(){
         guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         fullscreenToggleTime=Date()
         if musicFullscreen{leaveMusicFullscreen();return}
         if videoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsVideoFullscreen;leaveVideoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
@@ -13537,7 +13657,7 @@ struct PlayerView: View {
     }
     private func hideMusicCursorIfNeeded(){
         guard musicFullscreen,!musicControlsVisible,NSApp.isActive,
-              let window=musicFullscreenWindow,window.isKeyWindow,window.attachedSheet==nil,
+              let window=musicFullscreenWindow,window.isKeyWindow,window.ompModalChild==nil,
               window.frame.contains(NSEvent.mouseLocation),NSApp.modalWindow==nil else{return}
         NSCursor.setHiddenUntilMouseMoves(true)
     }
@@ -13545,7 +13665,7 @@ struct PlayerView: View {
         guard state.current?.kind == .music else{return}
         if musicFullscreen{leaveMusicFullscreen();return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.sheetParent ?? candidate,window.attachedSheet==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle()
         if showSleepTimer{showSleepTimer=false}
@@ -13665,7 +13785,7 @@ struct PlayerView: View {
     }
     private func slideshowAction(){
         if state.slideshowRunning{state.stopSlideshow()}else{
-            slideshowHostWindow=playerHostWindow ?? NSApp.keyWindow?.sheetParent ?? NSApp.mainWindow ?? NSApp.keyWindow
+            slideshowHostWindow=playerHostWindow ?? NSApp.keyWindow?.ompModalParent ?? NSApp.mainWindow ?? NSApp.keyWindow
             startSlideshowAfterDismiss=false;showSlideshow=true
         }
     }
@@ -13682,7 +13802,7 @@ struct PlayerView: View {
     private func enterPhotoFullscreen(_ preferredWindow:NSWindow?=nil){
         guard state.current?.kind == .photos,!photoFullscreen else{return}
         let candidate=playerHostWindow ?? preferredWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.sheetParent ?? candidate else{return}
+        guard let window=candidate?.ompModalParent ?? candidate else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle()
         if !expandedPlayer{expandedPlayer=true}
@@ -14271,7 +14391,7 @@ struct PlayerView: View {
             // Fast photo browsing is independent of the system key-repeat delay.
             let timer=Timer(timeInterval:0.085,repeats:true){[weak session] timer in
                 guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
-                guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
+                guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompModalChild==nil,
                       !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos else{_ = session.release(code);state.setPhotoKeyHeld(false);return}
                 state.setPhotoKeyHeld(true);stepHeldPhoto(code,session:session)
             }
@@ -14285,7 +14405,7 @@ struct PlayerView: View {
         // Use our own hold timer, independent of macOS keyboard repeat settings.
         let timer=Timer(timeInterval:0.20,repeats:true){[weak session] timer in
             guard let session,var press=session.presses[code] else{timer.invalidate();return}
-            guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.attachedSheet==nil,
+            guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompModalChild==nil,
                   !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{
                 _=session.release(code);return
             }
@@ -16849,7 +16969,7 @@ struct PlayerView: View {
                     for _ in 0..<20{
                         guard !Task.isCancelled,state.slideshowRunning else{return}
                         let candidate:NSWindow? = playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-                        if let window=candidate,window.isVisible,window.sheetParent == nil,window.attachedSheet == nil{
+                        if let window=candidate,window.isVisible,window.ompModalParent == nil,window.ompModalChild == nil{
                             ownsSlideshowFullscreen=true;enterPhotoFullscreen(window);break
                         }
                         try? await Task.sleep(nanoseconds:100_000_000)
@@ -16879,7 +16999,7 @@ struct PlayerView: View {
             }
     }
     private func configureBlendedTitleBar(_ window:NSWindow){
-        guard !contentFullscreen,!window.styleMask.contains(.fullScreen),window.styleMask.contains(.titled),window.sheetParent==nil else{return}
+        guard !contentFullscreen,!window.styleMask.contains(.fullScreen),window.styleMask.contains(.titled),window.ompModalParent==nil else{return}
         if !window.styleMask.contains(.fullSizeContentView){window.styleMask.insert(.fullSizeContentView)}
         if !window.titlebarAppearsTransparent{window.titlebarAppearsTransparent=true}
         if window.titlebarSeparatorStyle != .none{window.titlebarSeparatorStyle = .none}
@@ -17164,7 +17284,7 @@ struct PlayerView: View {
         .toolbarBackground(.hidden,for:.windowToolbar)
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
-            if playerHostWindow?.attachedSheet == nil && NSApp.modalWindow == nil{
+            if playerHostWindow?.ompModalChild == nil && NSApp.modalWindow == nil{
                 _ = navigateEscape()
             }
         })
@@ -17314,8 +17434,8 @@ struct PlayerView: View {
             for _ in 0..<50{
                 if let main=playerHostWindow ?? NSApp.mainWindow,main.isVisible{
                     if sheet{
-                        if let attached=main.attachedSheet,attached.isVisible{target=attached;break}
-                    }else if main.attachedSheet==nil{target=main;break}
+                        if let attached=main.ompModalChild,attached.isVisible{target=attached;break}
+                    }else if main.ompModalChild==nil{target=main;break}
                 }
                 try? await Task.sleep(nanoseconds:100_000_000)
             }
@@ -17500,13 +17620,15 @@ struct PlayerView: View {
                 gaps.append((now-last)*1000);last=now
             }
             samples.append(contentsOf:gaps)
-            let matched=step=="settings_open" ? (showMetadata && window.attachedSheet != nil) : (step=="settings_close" ? (!showMetadata && window.attachedSheet == nil) : section==step)
+            let matched=step=="settings_open" ? (showMetadata && window.ompModalChild != nil) : (step=="settings_close" ? (!showMetadata && window.ompModalChild == nil) : section==step)
             var row:[String:Any]=["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched]
             // Keep the original scoring window, but distinguish a requested
             // sheet state from an actually attached native sheet.
             if step=="settings_open" || step=="settings_close"{
                 row["nativeSheetAttached"]=window.attachedSheet != nil
+                row["nativeSettingsVisible"]=window.ompModalChild != nil
+                row["settingsEngine"]=window.ompSettingsPanel != nil ? "child_panel":(window.attachedSheet != nil ? "sheet":"closed")
                 row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()
             }
             row["firstMainGapMs"]=gaps.first ?? 0
@@ -17952,11 +18074,11 @@ struct PlayerView: View {
             await measure("search",action:{query=search},check:{query==search && !visible.isEmpty})
             await measure("search_clear",action:{query=""},check:{query.isEmpty})
         }else{skip("search","no_media")}
-        await measure("settings_open",seconds:0.8,action:{showMetadata=true},check:{showMetadata && window.attachedSheet != nil})
+        await measure("settings_open",seconds:0.8,action:{showMetadata=true},check:{showMetadata && window.ompModalChild != nil})
         for page in ["appearance","playback","shortcuts","slideshow","metadata","subtitles","general"]{
             await measure("settings_"+page,action:{settingsPage=page},check:{settingsPage==page && showMetadata})
         }
-        await measure("settings_close",seconds:0.8,action:{showMetadata=false},check:{!showMetadata && window.attachedSheet==nil})
+        await measure("settings_close",seconds:0.8,action:{showMetadata=false},check:{!showMetadata && window.ompModalChild==nil})
         for kind in [MediaKind.music,.photos,.video]{
             guard focused() else{interrupted=true;break}
             let items=candidates(kind)
