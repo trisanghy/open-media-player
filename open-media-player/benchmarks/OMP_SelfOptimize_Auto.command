@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.68: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.69: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.68: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.69: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.68: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.69: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.68: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.69: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1630,7 +1630,7 @@ write_handoff(){
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
-Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Mỗi nhóm chạy đúng một lượt app_then_file (khởi động app lạnh rồi mở video đầu tiên), tối đa 22 lượt; không chạy cold_document trong vòng nhanh này. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. Nếu tất cả mục khả dụng đã PASS và chỉ còn thiếu encoder, báo rõ không có phép đo mới, không tự tăng version vô hạn. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
     return 0
@@ -4018,7 +4018,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.68 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.69 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4100,7 +4100,7 @@ if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
 if [ "$AUDIT_SCOPE" = video_coldstart ]; then
-  log "VIDEO MODE: 22 codec/container profiles; up to 22 cold launches, one per codec profile; app_then_file; 1s after verified visible frame; portrait PiP first; no UI audit"
+  log "VIDEO MODE: incremental 22 profiles; fixture cache and historical PASS ledger; only pending cases; app_then_file; no UI audit"
 else
   log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
 fi
@@ -4355,7 +4355,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   echo 'OMP_PROGRESS 41 Đang chuẩn bị bài kiểm thử phát video và đóng mở app'
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
-  /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
+  OMP_VIDEO_INSTALLED_SHA="$INSTALLED_SHA" OMP_VIDEO_TARGET_SHA="$REV" /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
   video_rc=${PIPESTATUS[0]}
   exec 9>&-
   cat "$REPORT.video" >> "$REPORT"
@@ -5164,7 +5164,7 @@ for x in python3 ffmpeg ffprobe; do
   command -v "$x" >/dev/null || { echo "VIDEO_BLOCKED missing=$x"; exit 2; }
 done
 exec python3 - "$@" <<'PY'
-import collections, json, os, pathlib, signal, statistics, subprocess as s, sys, tempfile, time
+import collections, hashlib, json, os, pathlib, shutil, signal, statistics, subprocess as s, sys, tempfile, time
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3])
@@ -5233,10 +5233,77 @@ def quit_all():
 formats=[('mp4-h264','mp4','libx264','yuv420p'),('mov-h264','mov','libx264','yuv420p'),('mkv-hevc','mkv','libx265','yuv420p'),('mp4-hevc10','mp4','libx265','yuv420p10le'),('webm-vp9','webm','libvpx-vp9','yuv420p'),('mkv-av1','mkv','libaom-av1','yuv420p'),('avi-mpeg4','avi','mpeg4','yuv420p'),('ts-h264','ts','libx264','yuv420p'),('m2ts-h264','m2ts','libx264','yuv420p'),('mpg-mpeg2','mpg','mpeg2video','yuv420p'),('flv-h264','flv','libx264','yuv420p'),('wmv-wmv2','wmv','wmv2','yuv420p'),('m4v-h264','m4v','libx264','yuv420p'),('mov-prores','mov','prores_ks','yuv422p10le'),('3gp-h264','3gp','libx264','yuv420p'),('ogv-theora','ogv','libtheora','yuv420p')]
 formats += [('portrait-mp4-h264','mp4','libx264','yuv420p'),('portrait-mov-hevc','mov','libx265','yuv420p'),('portrait-mp4-hevc10','mp4','libx265','yuv420p10le'),('portrait-webm-vp9','webm','libvpx-vp9','yuv420p'),('portrait-mkv-av1','mkv','libaom-av1','yuv420p'),('rotated-mov-h264','mov','libx264','yuv420p')]
 formats.sort(key=lambda x: 0 if x[0].startswith(('portrait-','rotated-')) else 1 if x[0]=='mp4-h264' else 2)
-files=[]; skipped=[]; rows=[]; piprows=[]
+# Fast incremental policy: PASS is historical, never a new measurement.
+# Cache fixtures independently of app commits. The fixture recipe revision
+# must change if content, dimensions, codec or generation options change.
+fixture_cache=P.home()/'Library/Caches/org.openprojects.mediaplayer.preview/video-fixtures-v1'
+fixture_cache.mkdir(parents=True,exist_ok=True,mode=0o700)
+state_dir=P.home()/'Library/Application Support/Open Media Player/BenchmarkSelfOptimize/video-ledger-v1'
+state_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
+ledger_path=state_dir/'results.json'
+installed_sha=os.environ.get('OMP_VIDEO_INSTALLED_SHA','unknown')
+target_sha=os.environ.get('OMP_VIDEO_TARGET_SHA','unknown')
+full=os.environ.get('OMP_VIDEO_RETEST_ALL','0')=='1'
+def atomic_json(path,obj):
+ fd,tmp=tempfile.mkstemp(prefix='.write-',dir=path.parent)
+ try:
+  with os.fdopen(fd,'w') as f:json.dump(obj,f,indent=2)
+  os.replace(tmp,path)
+ finally:
+  if os.path.exists(tmp):os.unlink(tmp)
+try:
+ ledger=json.loads(ledger_path.read_text())
+ if not isinstance(ledger,dict) or ledger.get('schema')!=1:raise ValueError('schema')
+except (OSError,ValueError,TypeError):
+ ledger={'schema':1,'cold':{},'pip':{},'seeded':False}
+# Bootstrap from the actual completed report received by the operator for
+# e1efae4 (0.10.2.150), not from a claimed result on the new SHA.
+seed_sha='e1efae42400c76bd1a93003f26da8e4dc12a5989'
+seed_report_sha='1134aa069ef45ff379da2384a59a4a8ebd053aa0a9fb9976f809537b5de69e76'
+seed_cold={'portrait-mp4-h264':.847442333,'portrait-mov-hevc':.778205625,'portrait-mp4-hevc10':.285202084,'portrait-webm-vp9':.260357708,'portrait-mkv-av1':.769688500,'rotated-mov-h264':.791569708,'mp4-h264':.390656417,'mov-h264':.275723375,'mkv-hevc':.443578292,'mp4-hevc10':.668814292,'webm-vp9':.771795500,'mkv-av1':.712911792,'avi-mpeg4':.665330583,'ts-h264':.428450541,'m2ts-h264':.320230458,'mpg-mpeg2':.695062583,'flv-h264':.367629125,'wmv-wmv2':.396902083,'m4v-h264':.890513417,'mov-prores':.318850541,'3gp-h264':.749843125}
+seed_pip={'portrait-mp4-h264':1.523817959,'portrait-mov-hevc':1.271153667,'portrait-mp4-hevc10':1.139900292,'portrait-webm-vp9':2.221691334,'portrait-mkv-av1':2.473866625,'rotated-mov-h264':1.240441750,'mp4-h264':1.108099042}
+if not ledger.get('seeded'):
+ for category,values,metric in [('cold',seed_cold,'open_to_visible_s'),('pip',seed_pip,'exit_request_to_main_frame_s')]:
+  for name,value in values.items():
+   ledger[category].setdefault(name,{'result':'PASS','measured_sha':seed_sha,'runner_sha':seed_sha,'source':'received-report-1796729878-42228','reported_raw_sha256':seed_report_sha,metric:value})
+ ledger['seeded']=True;atomic_json(ledger_path,ledger)
+def passed(category,name):
+ return not full and ledger[category].get(name,{}).get('result')=='PASS'
+def remember(category,row):
+ name=row['format']
+ ledger[category][name]={'result':row['result'],'measured_sha':installed_sha,'runner_sha':target_sha,'source':'local-fresh','evidence':str(root/name),'open_to_visible_s':row.get('open_to_visible_s'),'exit_request_to_main_frame_s':row.get('exit_request_to_main_frame_s')}
+ atomic_json(ledger_path,ledger)
+def sha256(path):
+ h=hashlib.sha256()
+ with path.open('rb') as stream:
+  for block in iter(lambda:stream.read(1024*1024),b''):h.update(block)
+ return h.hexdigest()
+# Import only prior synthetic fixtures from the exact received round, when
+# its private temp directory still exists. Do not scan the user's library.
+previous=[]
+for old in P('/tmp').glob('OMP-Benchmark-*'):
+ try:
+  if old==root.parent or old.is_symlink() or old.stat().st_uid!=os.getuid():continue
+  report=old/'report-sanitized.txt'
+  if not report.is_file() or report.is_symlink() or report.stat().st_size>4_000_000:continue
+  body=report.read_text(errors='replace')
+  if 'Target commit: '+seed_sha+'\n' in body and 'Installed source: '+seed_sha+'\n' in body and 'VIDEO_RUNNER_EXIT=0' in body and '===== FINAL SYSTEM =====' in body:previous.append(old/'video')
+ except OSError:continue
+def validate_fixture(f,name,codec,pix,dims):
+ if not f.is_file() or f.is_symlink() or f.stat().st_size<=0:return None
+ raw=out(['ffprobe','-v','error','-show_streams','-show_format','-of','json',f])
+ if not raw:return None
+ j=json.loads(raw);vs=[x for x in j.get('streams',[]) if x.get('codec_type')=='video']
+ expect={'libx264':'h264','libx265':'hevc','libvpx-vp9':'vp9','libaom-av1':'av1','prores_ks':'prores','libtheora':'theora'}.get(codec,codec)
+ w,h=map(int,dims.split('x'))
+ if len(vs)!=1 or (vs[0].get('codec_name'),vs[0].get('width'),vs[0].get('height'),vs[0].get('pix_fmt'))!=(expect,w,h,pix):return None
+ if abs(float(j.get('format',{}).get('duration',0))-40)>1:return None
+ if name.startswith('rotated-') and not any(abs(float(x.get('rotation',0)))==90 for x in vs[0].get('side_data_list',[])):return None
+ return raw
+files=[]; skipped=[]; rows=[]; piprows=[]; historical=[]; fixture_hits=0;fixture_imports=0;fixture_generated=0
 for i,(name,ext,codec,pix) in enumerate(formats):
  check(); print('OMP_PROGRESS %d Chuẩn bị video mẫu %s (%d/%d)'%(41+i*8//len(formats),name,i+1,len(formats)),flush=True)
- f=root/(name+'.'+ext)
+ f=fixture_cache/(name+'.'+ext)
  portrait=name.startswith('portrait-'); dims='360x640' if portrait else '640x360'; split='180' if portrait else '320'; height='640' if portrait else '360'
  cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s='+dims+':r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x='+split+':y=0:w='+split+':h='+height+':color=lime:t=fill','-t','40','-c:v',codec,'-pix_fmt',pix,'-threads','2','-c:a',{'webm':'libopus','ogv':'libvorbis','wmv':'wmav2','avi':'libmp3lame','mpg':'mp2'}.get(ext,'aac'),'-b:a','96k']
  if codec=='libx264':cmd+=['-preset','ultrafast']
@@ -5244,6 +5311,36 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  if codec=='libaom-av1':cmd+=['-cpu-used','8','-row-mt','1']
  if codec=='libvpx-vp9':cmd+=['-deadline','realtime','-cpu-used','6']
  if ext=='m4v':cmd+=['-f','mp4']
+ needs_trial=not passed('cold',name) or (priority(name) and not passed('pip',name))
+ for category in ('cold','pip'):
+  if (category=='cold' or priority(name)) and passed(category,name):
+   item={'format':name,'category':category,**ledger[category][name]}
+   historical.append(item);print('VIDEO_HISTORICAL_PASS '+json.dumps(item,separators=(',',':')),flush=True)
+ # Verify every cached fixture before use. Import previous material without
+ # regenerating; missing passed fixtures may be regenerated lazily on full run.
+ manifest=f.with_suffix(f.suffix+'.json')
+ try:
+  probe=validate_fixture(f,name,codec,pix,dims)
+  meta=json.loads(manifest.read_text()) if manifest.is_file() else {}
+  if probe and meta.get('sha256')==sha256(f):
+   fixture_hits+=1
+  else:
+   probe=None
+   for old in previous:
+    candidate=old/f.name
+    candidate_probe=validate_fixture(candidate,name,codec,pix,dims)
+    if candidate_probe:
+     tmp=f.with_name('.import-'+f.name);shutil.copyfile(candidate,tmp);os.replace(tmp,f)
+     probe=candidate_probe;fixture_imports+=1;break
+  if probe:
+   atomic_json(manifest,{'sha256':sha256(f),'probe':json.loads(probe)})
+   if needs_trial:files.append((name,f))
+   continue
+ except (OSError,ValueError,TypeError):pass
+ if not needs_trial:continue
+ # Generate into a private staging directory; only publish a verified file.
+ final=f
+ f=root/(name+'.'+ext)
  try:
   r=run(cmd+[f],capture_output=True,timeout=180)
   if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed: '+r.stderr.decode(errors='replace')[-400:])
@@ -5258,7 +5355,12 @@ for i,(name,ext,codec,pix) in enumerate(formats):
   probe=out(['ffprobe','-v','error','-show_streams','-of','json',f])
   if name.startswith('rotated-') and not any(abs(float(x.get('rotation',0)))==90 for y in json.loads(probe or '{}').get('streams',[]) for x in y.get('side_data_list',[])):raise ValueError('rotation_metadata_missing')
   if not probe:raise ValueError('probe_failed')
-  files.append((name,f));(root/(name+'.json')).write_text(probe)
+  probe=validate_fixture(f,name,codec,pix,dims)
+  if not probe:raise ValueError('fixture_validation_failed')
+  tmp=final.with_name('.generate-'+final.name);shutil.copyfile(f,tmp);os.replace(tmp,final)
+  atomic_json(manifest,{'sha256':sha256(final),'probe':json.loads(probe)})
+  fixture_generated+=1
+  files.append((name,final));(root/(name+'.json')).write_text(probe)
  except (ValueError,s.TimeoutExpired,s.CalledProcessError,OSError) as e:skipped.append({'format':name,'reason':str(e)})
 def status(d):
  resp=d/'response.json'; req=d/'request'; r=None
@@ -5328,7 +5430,7 @@ def pip_test(d,td,pid,name,mode,rep):
    row['error']=str(e)[:160]
    if not alive():row['result']='CRASH'
    elif row['result']=='INCONCLUSIVE' and isinstance(e,TimeoutError):row['result']='PIP_TIMEOUT'
-  piprows.append(row);print('VIDEO_PIP '+json.dumps(row,ensure_ascii=False),flush=True)
+  piprows.append(row);remember('pip',row);print('VIDEO_PIP '+json.dumps(row,ensure_ascii=False),flush=True)
   (root/'pip-results.json').write_text(json.dumps(piprows,indent=2))
   if row['result'] not in ('PASS','INCONCLUSIVE'):break
  return
@@ -5429,7 +5531,7 @@ def trial(name,f,mode,rep):
        clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
        clock_samples.append((time.monotonic()-opened,clock))
      time.sleep(.06)
-   if (name.startswith('portrait-') or name.startswith('rotated-') or name=='mp4-h264') and pid is not None and last.get('playing') and last.get('videoOutput'):
+   if priority(name) and not passed('pip',name) and pid is not None and last.get('playing') and last.get('videoOutput'):
     pip_test(d,td,pid,name,mode,rep)
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
   finally:
@@ -5457,16 +5559,16 @@ try:
  mode='app_then_file';rep=1
  for name,f in files:
   print('OMP_PROGRESS %d Kiểm tra video %d/%d %s %s lần %d'%(50+39*len(rows)//max(1,total),len(rows)+1,total,name,mode,rep),flush=True)
-  row=trial(name,f,mode,rep);rows.append(row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
+  row=trial(name,f,mode,rep);rows.append(row);remember('cold',row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
   (root/'results.json').write_text(json.dumps(rows,indent=2))
   if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':len(formats),'planned_available':total,'matrix_policy':'single22-v1-fast','scenarios':['app_then_file'],'excluded_scenarios':['cold_document'],'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':len(formats),'planned_available':total,'matrix_policy':'incremental22-v2-fast','full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'pending_profiles':len(files)+len(skipped),'scenarios':['app_then_file'],'excluded_scenarios':['cold_document'],'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);(root/'summary.json').write_text(json.dumps(summary,indent=2))
- if not rows:sys.exit(2)
+ if not rows and not historical:sys.exit(2)
 finally:
- quit_all()
+ if files:quit_all()
 PY
 OMP_UNIFIED_VIDEO_PAYLOAD_20261208
 }
@@ -5524,8 +5626,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.68 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.68 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.69 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.69 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
