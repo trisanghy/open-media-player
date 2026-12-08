@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.78: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.79: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -811,7 +811,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.78: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.79: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -877,7 +877,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.78: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.79: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -943,7 +943,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.78: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.79: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1358,47 +1358,61 @@ if [ "${1:-}" = "--loop" ]; then
         continue
       fi
     fi
-    # Sang identified this exact submitted-but-rejected report in the screenshot.
-    # Reuse it once, with live browser verification; never rerun its benchmark.
-    FULL_MARKER=OMP-SELFOPT3-1796732671-77353
-    FULL_SHA=78eb4f433c237985a67b1b58bdc9d2665ecbc048
-    FULL_STATE="$STATE_DIR/thread-full-recovery-$FULL_MARKER.state"
-    if [ ! -e "$FULL_STATE" ]; then
-      FULL_REPORT=""; FULL_ROUTE=""
-      for candidate in "$STATE_DIR"/outbox/*/report-sanitized.txt /tmp/OMP-Benchmark-*/report-sanitized.txt; do
-        [ -s "$candidate" ] && [ -O "$candidate" ] && [ ! -L "$candidate" ] || continue
-        parent="$(dirname "$candidate")"
-        [ -O "$parent" ] && [ ! -L "$parent" ] || continue
-        [ "$(cat "$parent/send-marker.txt" 2>/dev/null)" = "$FULL_MARKER" ] || continue
-        grep -Fxq "Target commit: $FULL_SHA" "$candidate" && grep -q '^VIDEO_SUMMARY ' "$candidate" || continue
-        route=$(cat "$parent/chat-url.txt" 2>/dev/null || true)
-        if ! chat_route_key "$route" >/dev/null 2>&1; then route="$ORIGINAL_CHAT"; fi
-        if ! chat_route_key "$route" >/dev/null 2>&1; then route=$(cat "$STATE_DIR/omp-last-chat-url" 2>/dev/null || true); fi
-        chat_route_key "$route" >/dev/null 2>&1 || continue
-        FULL_REPORT="$candidate"; FULL_ROUTE="$route"; break
-      done
-      if [ -n "$FULL_REPORT" ]; then
-        printf '%s\n' attempting > "$FULL_STATE.tmp.$$" && mv "$FULL_STATE.tmp.$$" "$FULL_STATE" || exit 1
-        echo 'OMP_PROGRESS 95 Khôi phục báo cáo bị từ chối vì chat quá dài; không chạy lại test'
-        OMP_RECOVERY_THREAD_FULL_MARKER="$FULL_MARKER" OMP_RECOVERY_THREAD_FULL_ROUTE="$FULL_ROUTE" OMP_RECOVERY_MEASURED_SHA="$FULL_SHA" OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$FULL_REPORT"
-        FULL_RC=$?
-        printf '%s\n' "result=$FULL_RC" > "$FULL_STATE"
-        [ "$FULL_RC" != 130 ] && [ "$FULL_RC" != 143 ] || exit 130
-        printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
-        if [ "$FULL_RC" = 0 ]; then
-          printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
-          if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
-            NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
-            if chat_route_key "$NEW_CHAT" >/dev/null 2>&1; then ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$NEW_CHAT"; printf '%s\n' "$NEW_CHAT" > "$ROUTE_DIR/pinned-chat"; fi
-          fi
-        else
-          echo 'OMP_PROGRESS 95 Chưa xác minh được lỗi trên đúng chat cũ; giữ log, không gửi trùng'
-        fi
-        continue
-      fi
-    fi
+    # Delivery-only migration: preserve the completed V13.79 round instead of
+    # starting a benchmark on the transport-only update. Subsequent app SHAs
+    # still run normally. Generic recovery selects the latest actual submit.
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
+    FULL_REPORT=""; FULL_ROUTE=""; FULL_MARKER=""; FULL_SHA=""
+    for candidate in "$STATE_DIR"/outbox/*/report-sanitized.txt; do
+      [ -s "$candidate" ] && [ -O "$candidate" ] && [ ! -L "$candidate" ] || continue
+      parent="$(dirname "$candidate")"
+      [ -O "$parent" ] && [ ! -L "$parent" ] || continue
+      marker=$(cat "$parent/send-marker.txt" 2>/dev/null || true)
+      [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || continue
+      sha=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$candidate" | head -1)
+      [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+      # Only the active held round/current round or the explicitly authorized
+      # V13.79 failed delivery. Never pick unrelated historic reports.
+      if [ "$sha" != "$CURRENT" ] && [ "$sha" != "$HOLD" ] && [ "$sha" != 7b0cdbf707dd73b512991e7844438d8c6fe0a583 ]; then continue; fi
+      if [ "$sha" = 7b0cdbf707dd73b512991e7844438d8c6fe0a583 ] && [ "$marker" != OMP-SELFOPT3-1796733593-90345 ] && [ "$sha" != "$CURRENT" ] && [ "$sha" != "$HOLD" ]; then continue; fi
+      grep -q '^VIDEO_SUMMARY ' "$candidate" || continue
+      grep -Eq 'OMP_DELIVERY_ATTEMPT .*phase=submit|Report submitted; checking chat delivery|Delivery not confirmed; report retained' "$parent/chrome-error.txt" 2>/dev/null || continue
+      [ ! -e "$STATE_DIR/delivery-receipts/$marker.receipt" ] || continue
+      [ ! -e "$STATE_DIR/thread-full-recovery-v2-$marker.state" ] || continue
+      route=$(cat "$parent/chat-url.txt" 2>/dev/null || true)
+      chat_route_key "$route" >/dev/null 2>&1 || continue
+      if [ -z "$FULL_REPORT" ] || [ "$candidate" -nt "$FULL_REPORT" ]; then
+        FULL_REPORT="$candidate"; FULL_ROUTE="$route"; FULL_MARKER="$marker"; FULL_SHA="$sha"
+      fi
+    done
+    if [ -n "$FULL_REPORT" ]; then
+      FULL_STATE="$STATE_DIR/thread-full-recovery-v2-$FULL_MARKER.state"
+      printf '%s\n' attempting > "$FULL_STATE.tmp.$$" && mv "$FULL_STATE.tmp.$$" "$FULL_STATE" || exit 1
+      echo "OMP_PROGRESS 95 Kiểm tra gửi lại báo cáo $FULL_MARKER; không build, không benchmark"
+      OMP_RECOVERY_THREAD_FULL_MARKER="$FULL_MARKER" OMP_RECOVERY_THREAD_FULL_ROUTE="$FULL_ROUTE" OMP_RECOVERY_MEASURED_SHA="$FULL_SHA" OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$FULL_REPORT"
+      FULL_RC=$?
+      printf '%s\n' "result=$FULL_RC" > "$FULL_STATE"
+      [ "$FULL_RC" != 130 ] && [ "$FULL_RC" != 143 ] || exit 130
+      printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+      if [ "$FULL_RC" = 0 ]; then
+        printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
+        if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
+          NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
+          if chat_route_key "$NEW_CHAT" >/dev/null 2>&1; then ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$NEW_CHAT"; printf '%s\n' "$NEW_CHAT" > "$ROUTE_DIR/pinned-chat"; fi
+        fi
+      else
+        echo 'OMP_PROGRESS 95 Đã giữ báo cáo; kiểm tra gửi chưa xác nhận, không chạy lại test'
+      fi
+      continue
+    fi
+    # For the reported V13.79 round, do not start a new measurement just
+    # because the delivery fix changed HEAD or an outbox entry is missing.
+    if [ "$HOLD" = 7b0cdbf707dd73b512991e7844438d8c6fe0a583 ] && [ "$HOLD" != "$CURRENT" ] && [ ! -s "$OMP_CONFIRMED_SHA_FILE" ]; then
+      printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+      HOLD="$CURRENT"
+      echo 'OMP_PROGRESS 95 Chỉ kiểm tra gửi báo cáo; không chạy lại benchmark'
+    fi
     if [ "$HOLD" = "$CURRENT" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
@@ -2592,6 +2606,18 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
       if(realFull.test(t)&&!activeQuota(t)){threadNotice=true;break;}
     }
   }
+  // The real macOS Chrome log has user=0,assistant=0,marker=1 and READY:
+  // platform notice is rendered outside the assumed main/turn selectors.
+  // Read visible rendered text (not HTML or hidden attachment text) as a
+  // secondary proof. Match the COMPLETE localized platform sentence plus
+  // its adjacent action, at the tail after the last report marker.
+  const rendered=norm((document.body?.innerText||'').slice(-16000));
+  const markerMatches=[...rendered.matchAll(/omp-selfopt3-\d+-\d+/g)];
+  const lastMarker=markerMatches.at(-1);
+  const tail=lastMarker?rendered.slice(lastMarker.index+lastMarker[0].length):rendered.slice(-3000);
+  const exactVi=/ban da dat den (?:thoi luong|do dai) toi da cho cuoc tro chuyen nay nhung ban co the tiep tuc tro chuyen bang cach bat dau mot doan chat moi[.!]?\s+bat dau (?:cuoc )?tro chuyen moi/;
+  const exactEn=/(?:you(?:'ve| have) reached|you reached) the maximum length for this conversation[,.; ]+(?:but )?you can (?:keep talking|continue (?:the )?conversation|continue chatting) (?:by starting a new (?:chat|conversation)|in a new (?:chat|conversation))[.!]?\s+start (?:a )?new (?:chat|conversation)/;
+  if(tail.length<=3500&&(exactVi.test(tail)||exactEn.test(tail)))threadNotice=true;
   const visibleNotices=[...leafNotices,...notices.map(noticeText).filter(t=>t.length<=1000)];
   if(visibleNotices.some(activeQuota)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(visibleNotices.some(t=>conversationLoadError.test(t)))return 'CONVERSATION_LOAD_TEMPORARY';
@@ -3119,6 +3145,7 @@ recover_rejected_thread_report(){
   for n in 1 2; do
     probe=$(OMP_CHROME_JS_TIMEOUT=8 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt") || return 1
     route="${probe%%|*}"; result="${probe##*|}"; ui="${probe%|*}"; ui="${ui##*|}"
+    echo "OMP_REJECTED_REPORT_PROBE $n UI=$ui evidence=$result" | tee -a "$DIR/chrome-error.txt"
     same_chat_route "$route" "$CHROME_URL" || return 1
     case "$result" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*) DELIVERY_PHASE=submit; confirm_report_delivery "$marker"; return $?;; esac
     [ "$ui" = THREAD_FULL ] || return 1
@@ -4130,7 +4157,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.78 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.79 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5919,8 +5946,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.78 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.78 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.79 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.79 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
