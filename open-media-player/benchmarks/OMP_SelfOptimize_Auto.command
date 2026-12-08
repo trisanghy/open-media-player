@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.20.2: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.21: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2642,7 +2642,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.20 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.21 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -2820,7 +2820,10 @@ else
   check_superseded
   if [ "$BUILD_RC" -ne 0 ]; then
     log "BUILD FAILED rc=$BUILD_RC"
-    { echo '===== COMPILER ERROR EXCERPTS ====='; grep -n -m 12 -A 3 -E '(^|[[:space:]])(fatal )?error:' "$DIR/install.txt" || true; tail -90 "$DIR/install.txt"; } >> "$REPORT"
+    log "BUILD_LOG: $DIR/install.txt"
+    # Preserve the actual installer failure even when no Swift compiler was reached.
+    # Show the same evidence locally before attempting the ChatGPT delivery.
+    { echo '===== INSTALLER / COMPILER ERROR EXCERPTS ====='; grep -n -m 12 -A 3 -E '(^|[[:space:]])(fatal )?error:|Another update is running|developer tools (are missing|unavailable)|Permission denied|No space left|Unsupported application destination|Invalid source revision|Use a native Terminal' "$DIR/install.txt" || true; tail -90 "$DIR/install.txt"; } | tee -a "$REPORT"
     finish
     if [ "$ITERATION_MODE" = 1 ] && { [ "$SEND_OK" = 1 ] || [ "$SEND_OK" = 2 ]; } && grep -Eq 'Incremental compile failed|SwiftUI property wrapper compatibility check failed|ERROR: Swift enum comparisons' "$DIR/install.txt"; then
       exit 45
@@ -3563,8 +3566,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.20 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.20 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.21 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.21 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
