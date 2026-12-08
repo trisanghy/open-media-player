@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.21: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.22: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -317,7 +317,7 @@ chat_route_key(){
   u="${u%/}"
   case "$u" in
     https://chatgpt.com/*|https://chat.openai.com/*)
-      if [[ "$u" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)$ ]]; then
+      if [[ "$u" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)$ ]]; then
         printf '%s\n' "${BASH_REMATCH[3]}"
       else return 1; fi;;
     *) return 1;;
@@ -1124,6 +1124,7 @@ APPLESCRIPT
 # OMP project routing: keep private URLs on this Mac, not in Git or reports.
 PROJECT_URL_FILE="$STATE_DIR/omp-project-url"
 PROJECT_CHAT_FILE="$STATE_DIR/omp-project-chat-url"
+LAST_CHAT_FILE="$STATE_DIR/omp-last-chat-url"
 # Persist the rotation across controller reloads, retries and app restarts.
 # This journal is private local state, not a report or a submit confirmation.
 ROTATION_FILE="$STATE_DIR/omp-rotation-v1312-pending"
@@ -1291,7 +1292,7 @@ save_private_route(){
 # instead of allocating one on every retry. Route checks still gate sending.
 chrome_open_exact(){
   local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome
-  [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
+  [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
   if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
     /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
     return 0
@@ -1668,22 +1669,69 @@ APPLE
   printf '%s\n' "$result" >> "$DIR/chrome-error.txt"
   echo "$result"
 }
+ # A ready composer on the active ChatGPT page wins over any saved route.
+ # Never disturb a draft or an uncertain earlier submission.
+try_chat_composer(){
+  local i state project='' token
+  for i in $(seq 1 8); do
+    check_superseded
+    if chrome_bind; then
+      state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+      case "$state" in
+        READY)
+          token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=''
+          if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
+            ROTATED_CHAT=0; ROTATED_FROM=''; ROTATED_PROJECT=''
+            if ! chat_route_key "$CHROME_URL" >/dev/null; then
+              ROTATED_CHAT=1
+              [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
+              if project_composer_url_ok "$CHROME_URL" "$project"; then ROTATED_PROJECT="$project"; fi
+            fi
+            CHROME_DOC_TOKEN="$token"
+            echo 'OMP_ACTIVE_COMPOSER_READY: current ChatGPT page accepted' | tee -a "$DIR/chrome-error.txt"
+            return 0
+          fi;;
+        QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY)
+          echo "OMP_CHAT_STATE $state: report retained; no navigation" | tee -a "$DIR/chrome-error.txt"
+          return 2;;
+        THREAD_FULL|CHAT_ARCHIVED|CONVERSATION_LOAD_TEMPORARY) return 1;;
+      esac
+    fi
+    sleep 1
+  done
+  return 1
+}
 prepare_chrome(){
-  # Other runners may have left the single tab on a different project.
-  # Only use the verified OMP project binding, never another repo's chat.
-  local project=""
-  [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
-  if project_url_valid "$project" && chrome_bind && project_chat_scope_ok "$CHROME_URL" "$project"; then
-    :
+  local rc saved='' journal
+  for journal in "$ROTATION_FILE" "${OMP_SUPERVISOR_DIR:-$DIR}/rotation-pending"; do
+    if grep -Fxq 'paste-started' "$journal" 2>/dev/null; then
+      echo 'OMP_ROTATION_PENDING: previous paste uncertain; report retained, no duplicate send' | tee -a "$DIR/chrome-error.txt"
+      return 1
+    fi
+  done
+  if [ "${OMP_DELIVERY_TEST_PROJECT_HOME:-0}" = 1 ]; then
+    ensure_project_home_test || return 1
+    try_chat_composer || return 1
   else
-    ensure_project_chat || return 1
+    if chrome_bind || chrome_focus_any_chatgpt; then
+      try_chat_composer; rc=$?
+      [ "$rc" != 2 ] || return 1
+      if [ "$rc" = 0 ]; then AUTO_SEND=1; return 0; fi
+    else
+      # If no ChatGPT tab exists, try the last confirmed chat once.
+      [ ! -s "$LAST_CHAT_FILE" ] || saved=$(cat "$LAST_CHAT_FILE")
+      if [ -z "$saved" ] && [ -s "$PROJECT_CHAT_FILE" ]; then saved=$(cat "$PROJECT_CHAT_FILE"); fi
+      if chat_route_key "$saved" >/dev/null && chrome_open_exact "$saved"; then
+        try_chat_composer; rc=$?
+        [ "$rc" != 2 ] || return 1
+        if [ "$rc" = 0 ]; then AUTO_SEND=1; return 0; fi
+      fi
+    fi
+    new_chat || return 1
   fi
-  [ -n "$CHROME_TAB" ] && [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
-  ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""
-  if ! chat_route_key "$CHROME_URL" >/dev/null; then ROTATED_CHAT=1; fi
-  echo 'OMP_ACTIVE_CHAT: using open ChatGPT tab; no project route lookup' | tee -a "$DIR/chrome-error.txt"
   AUTO_SEND=1
 }
+
 # Inspect only visible UI controls / notices, not conversation prose.
 # A thread-length limit is distinct from account/model quota. Never rotate for quota.
 # Avoid heredocs inside command substitutions for macOS Bash 3.2.
@@ -1843,29 +1891,28 @@ JS
   return 0
 }
 new_chat(){
-  # Called only for an explicitly full or archived chat before any paste.
-  local before="$CHROME_URL" destination='https://chatgpt.com/' clean project="" i
+  # A missing/expired chat is not a blocker: start from a real new composer.
+  local before="$CHROME_URL" project='' destination rc
+  [ "$DELIVERY_PHASE" = prepaste ] || return 1
   verify_delivery_head || return 1
-  clean="${before%%\?*}"; clean="${clean%%\#*}"
-  if [[ "$clean" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then
-    destination="${BASH_REMATCH[1]}/project"
-  elif [ -s "$PROJECT_URL_FILE" ] && [ -s "$PROJECT_CHAT_FILE" ] && same_chat_route "$before" "$(cat "$PROJECT_CHAT_FILE")"; then
-    project=$(cat "$PROJECT_URL_FILE")
-    if project_url_valid "$project"; then destination="$project"; fi
+  [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
+  if ! project_url_valid "$project" && [[ "$before" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/project|/c/|$) ]]; then
+    project="${BASH_REMATCH[1]}/project"
+    save_private_route "$PROJECT_URL_FILE" "$project" || true
   fi
+  destination='https://chatgpt.com/'
+  if project_url_valid "$project" && ! project_composer_url_ok "$before" "$project"; then destination="$project"; fi
+  echo 'OMP_CHAT_NEW_FALLBACK: old chat unavailable; opening new composer' | tee -a "$DIR/chrome-error.txt"
   chrome_open_exact "$destination" || return 1
-  for i in $(seq 1 30); do
-    if chrome_bind && { [ "${CHROME_URL%%\?*}" = "$destination" ] || [ "${CHROME_URL%%\?*}" = "${destination%/project}" ]; }; then
-      ROTATED_CHAT=1; ROTATED_FROM="$before"; ROTATED_PROJECT=""
-      CHROME_DOC_TOKEN=""
-      chrome_close_other_tabs 2>>"$DIR/chrome-error.txt" || return 1
-      echo 'OMP_ROTATION: full or archived chat; opened new composer' | tee -a "$DIR/chrome-error.txt"
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
+  try_chat_composer; rc=$?
+  [ "$rc" != 2 ] || return 1
+  if [ "$rc" != 0 ] && [ "$destination" != 'https://chatgpt.com/' ]; then
+    chrome_open_exact 'https://chatgpt.com/' || return 1
+    try_chat_composer || return 1
+  elif [ "$rc" != 0 ]; then return 1; fi
+  return 0
 }
+
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
   local focus="" attempt token
@@ -2453,6 +2500,19 @@ confirm_report_delivery(){
         [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
         DELIVERY_PHASE=confirmed
         CHROME_URL="$next_url"
+        # New conversations can receive an ID shortly after the visible user turn.
+        # Read only on the pinned tab; do not send again while waiting for the URL.
+        if ! chat_route_key "$CHROME_URL" >/dev/null; then
+          local route_i route_probe route_candidate route_evidence
+          for route_i in $(seq 1 10); do
+            sleep 1
+            route_probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt") || continue
+            route_candidate="${route_probe%|*}"; route_evidence="${route_probe##*|}"
+            case "$route_evidence" in USER_MESSAGE_VISIBLE~*|ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*)
+              if chat_route_key "$route_candidate" >/dev/null; then CHROME_URL="$route_candidate"; break; fi;;
+            esac
+          done
+        fi
         receipt_dir="$STATE_DIR/delivery-receipts"; receipt_file="$receipt_dir/$marker.receipt"
         if (umask 077; mkdir -p "$receipt_dir" &&
           printf 'marker=%s\nmethod=%s\nmessage_id=%s\nsource_sha=%s\nconfirmed_at=%s\nchat_url=%s\n' "$marker" "$method" "$message_id" "$REV" "$(date -u +%FT%TZ)" "${CHROME_URL%%\?*}" > "$receipt_file.tmp.$$" &&
@@ -2464,6 +2524,7 @@ confirm_report_delivery(){
         cache_status_write "${CACHE_STATUS_FILE:-}" confirmed || true
         # The receipt is final. Route persistence and cleanup are best effort.
         if chat_route_key "$CHROME_URL" >/dev/null; then
+          if save_private_route "$LAST_CHAT_FILE" "${CHROME_URL%%\?*}"; then echo 'OMP_CHAT_URL_SAVED: confirmed chat URL retained locally' | tee -a "$DIR/chrome-error.txt"; else echo 'OMP_CHAT_URL_SAVE_FAILED' | tee -a "$DIR/chrome-error.txt"; fi
           if [ -n "${OMP_CHAT_ROUTE_FILE:-}" ]; then save_private_route "$OMP_CHAT_ROUTE_FILE" "$CHROME_URL" || true; fi
           if [[ "$CHROME_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/c/ ]]; then
             save_private_route "$PROJECT_CHAT_FILE" "$CHROME_URL" || true
@@ -2642,7 +2703,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.21 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.22 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3566,8 +3627,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.21 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.21 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.22 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.22 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
