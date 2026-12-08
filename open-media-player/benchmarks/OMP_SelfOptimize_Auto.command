@@ -2744,7 +2744,7 @@ send_report_once(){
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
-  marker="OMP-SELFOPT3-$(date +%s)-$$"
+  marker="${POST_FULL_RECOVERY_MARKER:-OMP-SELFOPT3-$(date +%s)-$$}"
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   DELIVERY_BASELINE="$baseline"
@@ -2898,19 +2898,43 @@ confirm_report_delivery(){
   # Accept exact marker or validated new attachment evidence on the pinned tab.
   # Temporary route changes do not abort read-only verification.
   local delivery_budget=120 delivery_start=$SECONDS
-  local probe probe_js
+  local probe probe_js ui full_rejection_samples=0 route_and_ui
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
   # Restore the original exact marker selector if the observer fails.
-  probe_js="(()=>{let evidence='NOT_YET';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}return location.href+'|'+evidence})()"
+  probe_js="(()=>{let evidence='NOT_YET',ui='UNKNOWN';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}try{ui=($CHROME_UI_JS)}catch(e){}return location.href+'|'+ui+'|'+evidence})()"
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
     if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'OMP_PROGRESS 95 Đang xác nhận báo cáo đã gửi'; fi
     echo "Đang xác nhận gửi báo cáo: $((SECONDS-delivery_start))/${delivery_budget} giây (kiểm tra tin đã gửi hoặc ACK; không gửi trùng)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
-      next_url="${probe%|*}"; result="${probe##*|}"
-      printf 'Kiểm tra xác nhận báo cáo lần %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
+      next_url="${probe%%|*}"; result="${probe##*|}"
+      route_and_ui="${probe%|*}"; ui="${route_and_ui##*|}"
+      printf 'Kiểm tra xác nhận báo cáo lần %s: %s; UI=%s\n' "$i" "$result" "$ui" | tee -a "$DIR/chrome-error.txt"
+      # ACK or a verified user receipt is authoritative. An explicit full
+      # banner with the current marker but no receipt is the observed failure.
+      # Require two observations on the same pinned route before recovery.
+      if [ "$ui" = THREAD_FULL ] && [[ "$result" == NOT_YET~*marker=1,ack=0 ]] &&
+         same_chat_route "$next_url" "$CHROME_URL"; then
+        full_rejection_samples=$((full_rejection_samples+1))
+        if [ "$full_rejection_samples" -ge 2 ] && [ "${POST_FULL_RECOVERY_USED:-0}" = 0 ]; then
+          check_superseded
+          POST_FULL_RECOVERY_USED=1
+          POST_FULL_RECOVERY_MARKER="$marker"
+          echo "OMP_POST_SUBMIT_THREAD_FULL: marker=$marker; no verified receipt; recovering once" | tee -a "$DIR/chrome-error.txt"
+          chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
+          DELIVERY_PHASE=prepaste
+          ROTATED_CHAT=0
+          return 17
+        fi
+      else
+        full_rejection_samples=0
+      fi
+      if [ "$ui" = QUOTA_OR_RATE_LIMIT ] && [[ "$result" != ASSISTANT_ACK~* && "$result" != ASSISTANT_ACK_PAIR~* && "$result" != USER_MESSAGE_RECEIPT~* ]]; then
+        echo 'QUOTA_OR_RATE_LIMIT: report retained; no chat rotation' | tee -a "$DIR/chrome-error.txt"
+        return 1
+      fi
       if [[ "$result" == ASSISTANT_ACK~* || "$result" == ASSISTANT_ACK_PAIR~* || "$result" == USER_MESSAGE_RECEIPT~* ]]; then
         method="${result%%~*}"; message_id="${result#*~}"
         [[ "$message_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || message_id=-
@@ -2923,7 +2947,7 @@ confirm_report_delivery(){
           for route_i in $(seq 1 10); do
             sleep 1
             route_probe=$(OMP_CHROME_JS_TIMEOUT=3 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt") || continue
-            route_candidate="${route_probe%|*}"; route_evidence="${route_probe##*|}"
+            route_candidate="${route_probe%%|*}"; route_evidence="${route_probe##*|}"
             case "$route_evidence" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*|USER_MESSAGE_RECEIPT~*)
               if chat_route_key "$route_candidate" >/dev/null; then CHROME_URL="$route_candidate"; break; fi;;
             esac

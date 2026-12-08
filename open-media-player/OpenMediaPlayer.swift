@@ -7712,23 +7712,86 @@ private final class OMPPiPRoot:NSView{
     weak var video:OMPVideoHost?
     private var resizeStart:(frame:NSRect,mouse:NSPoint,x:Int,y:Int)?
     var isResizingVideo:Bool{resizeStart != nil}
+    private static let edgeHit:CGFloat=16
+    private static let cornerHit:CGFloat=30
+    var onManualResize:((NSSize)->Void)?
+    private var resizeTracking:NSTrackingArea?
+    private static func diagonalCursor(rising:Bool)->NSCursor{
+        let image=NSImage(size:NSSize(width:24,height:24),flipped:false){_ in
+            let p=NSBezierPath()
+            p.move(to:NSPoint(x:4,y:rising ? 4:20))
+            p.line(to:NSPoint(x:20,y:rising ? 20:4))
+            for (x,y,sx,sy) in [(CGFloat(4),CGFloat(rising ? 4:20),CGFloat(1),CGFloat(rising ? 1:-1)),
+                                (CGFloat(20),CGFloat(rising ? 20:4),CGFloat(-1),CGFloat(rising ? -1:1))]{
+                p.move(to:NSPoint(x:x+sx*7,y:y));p.line(to:NSPoint(x:x,y:y));p.line(to:NSPoint(x:x,y:y+sy*7))
+            }
+            p.lineCapStyle = .round;p.lineJoinStyle = .round
+            NSColor.white.setStroke();p.lineWidth=4;p.stroke()
+            NSColor.black.setStroke();p.lineWidth=2;p.stroke()
+            return true
+        }
+        return NSCursor(image:image,hotSpot:NSPoint(x:12,y:12))
+    }
+    private static let risingCursor=diagonalCursor(rising:true)
+    private static let fallingCursor=diagonalCursor(rising:false)
     private func edges(_ point:NSPoint)->(Int,Int){
-        let margin:CGFloat=8
-        return (point.x<bounds.minX+margin ? -1:point.x>bounds.maxX-margin ? 1:0,
-                point.y<bounds.minY+margin ? -1:point.y>bounds.maxY-margin ? 1:0)
+        guard bounds.contains(point) else{return (0,0)}
+        let corner=min(Self.cornerHit,bounds.width/3,bounds.height/3)
+        let margin=min(Self.edgeHit,corner)
+        func axis(_ value:CGFloat,_ low:CGFloat,_ high:CGFloat,_ depth:CGFloat)->Int{
+            value-low<depth ? -1:high-value<depth ? 1:0
+        }
+        let x=axis(point.x,bounds.minX,bounds.maxX,corner)
+        let y=axis(point.y,bounds.minY,bounds.maxY,corner)
+        if x != 0 && y != 0{return (x,y)}
+        return (axis(point.x,bounds.minX,bounds.maxX,margin),axis(point.y,bounds.minY,bounds.maxY,margin))
+    }
+    private func resizeCursor(_ edge:(Int,Int))->NSCursor?{
+        if edge.0 != 0 && edge.1 != 0{return edge.0==edge.1 ? Self.risingCursor:Self.fallingCursor}
+        if edge.0 != 0{return .resizeLeftRight}
+        if edge.1 != 0{return .resizeUpDown}
+        return nil
+    }
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    override func updateTrackingAreas(){
+        if let resizeTracking{removeTrackingArea(resizeTracking)}
+        super.updateTrackingAreas()
+        let area=NSTrackingArea(rect:.zero,options:[.activeAlways,.inVisibleRect,.cursorUpdate,.mouseMoved,.mouseEnteredAndExited],owner:self,userInfo:nil)
+        addTrackingArea(area);resizeTracking=area
+    }
+    override func cursorUpdate(with event:NSEvent){
+        let edge=edges(convert(event.locationInWindow,from:nil))
+        if let cursor=resizeCursor(edge){cursor.set()}else{super.cursorUpdate(with:event)}
+    }
+    override func mouseMoved(with event:NSEvent){
+        if let cursor=resizeCursor(edges(convert(event.locationInWindow,from:nil))){cursor.set()}
+        else if let controls,!controls.isHidden,controls.frame.contains(convert(event.locationInWindow,from:nil)){super.mouseMoved(with:event)}
+        else{NSCursor.arrow.set()}
+    }
+    func resizeZonesSmoke()->Bool{
+        guard bounds.width>=90,bounds.height>=90 else{return false}
+        let b=bounds
+        for (x,y,dx,dy) in [(b.minX+22,b.minY+22,-1,-1),(b.maxX-22,b.minY+22,1,-1),(b.minX+22,b.maxY-22,-1,1),(b.maxX-22,b.maxY-22,1,1),
+                            (b.minX+12,b.midY,-1,0),(b.maxX-12,b.midY,1,0),(b.midX,b.minY+12,0,-1),(b.midX,b.maxY-12,0,1),(b.midX,b.midY,0,0)]{
+            let edge=edges(NSPoint(x:x,y:y))
+            if edge.0 != dx || edge.1 != dy{return false}
+        }
+        return true
     }
     func syncGeometry(){
         guard let video,video.superview === self else{return}
         if video.frame != bounds{video.frame=bounds}
         if let controls,controls.superview === self{
-            let bar=NSRect(x:bounds.minX,y:bounds.minY,width:bounds.width,height:38)
+            let bar=NSRect(x:bounds.minX,y:bounds.minY+Self.edgeHit,width:bounds.width,height:38)
             if controls.frame != bar{controls.frame=bar}
         }
         video.syncVideoSurface()
         video.applySizingIfNeeded()
     }
     override func layout(){super.layout();syncGeometry()}
-    override func setFrameSize(_ newSize:NSSize){super.setFrameSize(newSize);syncGeometry()}
+    override func setFrameSize(_ newSize:NSSize){
+        super.setFrameSize(newSize);syncGeometry();window?.invalidateCursorRects(for:self)
+    }
     override func hitTest(_ point:NSPoint)->NSView?{
         guard let hit=super.hitTest(point) else{return nil}
         let edge=edges(convert(point,from:superview))
@@ -7739,18 +7802,24 @@ private final class OMPPiPRoot:NSView{
     }
     override func resetCursorRects(){
         super.resetCursorRects()
-        let m:CGFloat=8,w=bounds.width,h=bounds.height
-        guard w>2*m,h>2*m else{return}
-        addCursorRect(NSRect(x:0,y:m,width:m,height:h-2*m),cursor:.resizeLeftRight)
-        addCursorRect(NSRect(x:w-m,y:m,width:m,height:h-2*m),cursor:.resizeLeftRight)
-        addCursorRect(NSRect(x:0,y:0,width:w,height:m),cursor:.resizeUpDown)
-        addCursorRect(NSRect(x:0,y:h-m,width:w,height:m),cursor:.resizeUpDown)
+        let b=bounds,w=b.width,h=b.height
+        let c=min(Self.cornerHit,w/3,h/3),m=min(Self.edgeHit,c)
+        guard c>0 else{return}
+        addCursorRect(NSRect(x:b.minX,y:b.minY+c,width:m,height:h-2*c),cursor:.resizeLeftRight)
+        addCursorRect(NSRect(x:b.maxX-m,y:b.minY+c,width:m,height:h-2*c),cursor:.resizeLeftRight)
+        addCursorRect(NSRect(x:b.minX+c,y:b.minY,width:w-2*c,height:m),cursor:.resizeUpDown)
+        addCursorRect(NSRect(x:b.minX+c,y:b.maxY-m,width:w-2*c,height:m),cursor:.resizeUpDown)
+        addCursorRect(NSRect(x:b.minX,y:b.minY,width:c,height:c),cursor:Self.risingCursor)
+        addCursorRect(NSRect(x:b.maxX-c,y:b.maxY-c,width:c,height:c),cursor:Self.risingCursor)
+        addCursorRect(NSRect(x:b.maxX-c,y:b.minY,width:c,height:c),cursor:Self.fallingCursor)
+        addCursorRect(NSRect(x:b.minX,y:b.maxY-c,width:c,height:c),cursor:Self.fallingCursor)
     }
     override func mouseDown(with event:NSEvent){
         guard let window else{return}
         let edge=edges(convert(event.locationInWindow,from:nil))
         if edge.0 != 0 || edge.1 != 0{
             resizeStart=(window.frame,NSEvent.mouseLocation,edge.0,edge.1)
+            resizeCursor(edge)?.set()
             return
         }
         if event.clickCount==2{
@@ -7769,10 +7838,16 @@ private final class OMPPiPRoot:NSView{
         let x=start.x<0 ? start.frame.maxX-width:start.x>0 ? start.frame.minX:start.frame.midX-width/2
         let y=start.y<0 ? start.frame.maxY-height:start.y>0 ? start.frame.minY:start.frame.midY-height/2
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,origin:NSPoint(x:x,y:y),screen:available)
-        window.setFrame(frame,display:true)
-        syncGeometry()
+        if window.frame != frame{window.setFrame(frame,display:true)}
+        resizeCursor((start.x,start.y))?.set()
     }
-    override func mouseUp(with event:NSEvent){resizeStart=nil;syncGeometry()}
+    override func mouseUp(with event:NSEvent){
+        let resized=resizeStart != nil
+        resizeStart=nil;syncGeometry()
+        if resized,let window{onManualResize?(window.frame.size)}
+        window?.invalidateCursorRects(for:self)
+        cursorUpdate(with:event)
+    }
 }
 private struct OMPPiPControls:View{
     @ObservedObject var state:PlayerState
@@ -7809,7 +7884,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var aspect:CGFloat=16.0/9.0
     private var lastAspectSample:TimeInterval=0
     private var previousSizing="fit"
+    private let sizeKey="media.pipPreferredLongEdge"
     var active:Bool{panel != nil}
+    private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
+        if state.useFrameOutput,state.frameOutput.frameCount>0,let frame=state.frameOutput.snapshotImage(),
+           let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
+        return OMPPiPGeometry.aspect(host.currentGestureVideoSize()) ?? OMPPiPGeometry.aspect(state.player.videoSize)
+    }
     private func configureLimits(_ window:NSPanel,screen:NSRect){
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:screen)
         window.contentMinSize=NSSize(width:limits.min,height:limits.min/aspect)
@@ -7823,16 +7904,25 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let now=ProcessInfo.processInfo.systemUptime
         guard now-lastAspectSample>=0.4 else{return};lastAspectSample=now
         guard state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0),
-              let host,let next=OMPPiPGeometry.aspect(host.currentGestureVideoSize()),
-              abs(next-aspect)>max(0.001,aspect*0.002) else{return}
-        aspect=next
+              let host,let next=activeAspect(state,host) else{return}
         let old=panel.frame,available=screen.visibleFrame
-        configureLimits(panel,screen:available)
+        let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
+        let mismatch=abs(old.width-old.height*next)>1
+        guard aspectChanged || mismatch else{return}
+        aspect=next
+        // Clear the old aspect/min-max before applying the new orientation.
+        panel.contentAspectRatio=NSSize(width:0,height:0)
+        panel.contentMinSize=NSSize(width:1,height:1)
+        panel.contentMaxSize=NSSize(width:available.width,height:available.height)
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
-        let width=min(limits.max,max(limits.min,old.width))
-        panel.setFrame(OMPPiPGeometry.frame(width:width,aspect:aspect,
-            origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available),display:true)
+        let longEdge=max(old.width,old.height)
+        let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
+        let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
+            origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
+        panel.setFrame(target,display:true)
+        configureLimits(panel,screen:available)
         root.syncGeometry()
+        host.invalidateSizing()
     }
     func windowDidResize(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
@@ -7844,7 +7934,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard let panel,let root=panel.contentView as? OMPPiPRoot,let host,
               let screen=panel.screen ?? NSScreen.main else{return false}
         let initial=panel.frame
-        var ok=true
+        var ok=root.resizeZonesSmoke()
         for factor:CGFloat in [0.8,1.2,1]{
             let frame=OMPPiPGeometry.frame(width:initial.width*factor,aspect:aspect,origin:initial.origin,screen:screen.visibleFrame)
             panel.setFrame(frame,display:true);root.layoutSubtreeIfNeeded();root.syncGeometry()
@@ -7863,11 +7953,14 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         state.videoHostInPiP=true
         previousSizing=host.sizingMode;host.sizingMode="fit"
         host.setViewportTransform(OMPViewportTransform())
-        aspect=OMPPiPGeometry.aspect(state.player.videoSize) ?? 16.0/9.0
+        aspect=activeAspect(state,host) ?? 16.0/9.0
         lastAspectSample=0
         let available=screen.visibleFrame
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
-        let width=min(limits.max,max(limits.min,min(420,available.width*0.42,available.height*0.55*aspect)))
+        let preferred=CGFloat(UserDefaults.standard.double(forKey:sizeKey))
+        let defaultWidth=min(420,available.width*0.42,available.height*0.55*aspect)
+        let requested=preferred.isFinite && preferred>0 ? preferred*min(1,aspect):defaultWidth
+        let width=min(limits.max,max(limits.min,requested))
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
         let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.resizable,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
@@ -7882,6 +7975,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let root=OMPPiPRoot(frame:NSRect(origin:.zero,size:frame.size))
         root.wantsLayer=true;root.layer?.backgroundColor=NSColor.black.cgColor
         root.layer?.cornerRadius=12;root.layer?.masksToBounds=true
+        root.onManualResize={[weak self] size in
+            guard let self else{return}
+            UserDefaults.standard.set(Double(max(size.width,size.height)),forKey:self.sizeKey)
+        }
+        floating.acceptsMouseMovedEvents=true
         floating.contentView=root
         host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
         host.frame=root.bounds;host.autoresizingMask=[.width,.height]
@@ -7889,7 +7987,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let controls=NSHostingView(rootView:OMPPiPControls(state:state,dismiss:{[weak self] in self?.close(returnToMain:false)},restore:{[weak self] in self?.close(returnToMain:true)}))
         if #available(macOS 13.0,*){controls.sizingOptions=[]}
         controls.translatesAutoresizingMaskIntoConstraints=true
-        controls.frame=NSRect(x:0,y:0,width:root.bounds.width,height:38)
+        controls.frame=NSRect(x:0,y:16,width:root.bounds.width,height:38)
         controls.autoresizingMask=[.width,.maxYMargin];root.addSubview(controls)
         root.controls=controls;self.controls=controls;controls.isHidden=true
         root.syncGeometry()
