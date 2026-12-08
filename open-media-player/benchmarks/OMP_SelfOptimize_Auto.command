@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.33: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.34: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -208,7 +208,80 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
     printf $screen "\e[%d;1H\e[0m",5 if $screen;
   ' "$CONSOLE" "$DISPLAY_VERSION" "$DISPLAY_APP_SHA" "$DISPLAY_HEAD" "$DISPLAY_ROUND") 2>&1
 else
-  exec > >(/usr/bin/tee -a "$CONSOLE") 2>&1
+  # GUI consumes OMP_PROGRESS; keep its existing UI unchanged. The verbose
+  # stream retains every original line and publishes a lightweight monotonic
+  # task clock even when the compiler is silent. Synthetic status is not a
+  # benchmark sample and is not written into the raw console log.
+  exec > >(/usr/bin/perl -e '
+    use strict; use warnings;
+    use IO::Select; use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+    my ($path)=@ARGV;
+    open my $log, ">>:raw", $path or die "Cannot write console log: $!\n";
+    binmode STDIN, ":raw"; binmode STDOUT, ":raw";
+    select((select($log),$|=1)[0]); $|=1;
+    my ($pct,$stage,$key,$build,$round,$buf)=(0,"Đang chuẩn bị","",undef,0,"");
+    my $since=clock_gettime(CLOCK_MONOTONIC);
+    my $last="";
+    my $set=sub{
+      my($p,$m,$b)=@_;
+      return if $p<0 || $p>100;
+      my $k=$m; $k=~s/\s*\(\d+\s*s\)$//;
+      if($k ne $key || defined($b)!=defined($build)){
+        $since=clock_gettime(CLOCK_MONOTONIC); $key=$k;
+      }
+      ($pct,$stage,$build)=($p,$m,$b);
+    };
+    my $emit=sub{
+      return unless length($key);
+      my $sec=int(clock_gettime(CLOCK_MONOTONIC)-$since);
+      my $clock=sprintf("%02d:%02d",int($sec/60),$sec%60);
+      my $label=defined($build)?"Build $build% · $stage":$stage;
+      my $line="OMP_PROGRESS $pct $label · $clock";
+      return if $line eq $last;
+      $last=$line; print "$line\n";
+    };
+    my $handle=sub{
+      my($line)=@_; $line=~s/\r$//;
+      if($line=~/^OMP_ROUND\s+(\d+)\s*$/){
+        if($round!=$1){$round=$1;$key="";$last="";$set->(0,"Đang bắt đầu vòng mới",undef);}
+      }elsif($line=~/^OMP_PROGRESS\s+(\d{1,3})\s+(.+)$/){
+        my($p,$m)=($1,$2);
+        # Preserve the current build clock until the next non-build stage.
+        if(!(defined($build) && $p==10 && $m eq "Đang cài đặt ứng dụng")){
+          $set->($p,$m,undef);
+        }
+      }elsif($line=~/^OMP_BUILD_STAGE\s+(\d{1,3})\s+(.+)$/){
+        my($p,$m)=($1,$2);
+        if($p<=100 && (!defined($build)||$p>=$build)){$set->(10+int($p*0.30),$m,$p);}
+      }elsif($line=~/^Build:\s*(\d{1,3})%\s*$/){
+        my $p=$1;
+        if($p<=100 && (!defined($build)||$p>=$build)){
+          $set->(10+int($p*0.30),$p==100?"Đã build xong":"Đang chuẩn bị build",$p);
+        }
+      }elsif($line=~/^BUILD FAILED\b/){
+        $set->($pct,"Build thất bại",undef);
+      }elsif($line eq "OMP_RELOAD"){
+        $set->(0,"Đang nạp launcher mới",undef);
+      }
+    };
+    my $io=IO::Select->new(\*STDIN);
+    while(1){
+      if(!$io->can_read(1)){$emit->();next;}
+      my $n=sysread(STDIN,my $chunk,8192);
+      last unless defined($n)&&$n>0;
+      print $log $chunk;
+      $buf.=$chunk;
+      # Forward complete LF/CR records first so heartbeat never splices
+      # a partial protocol line or a JSON report.
+      while($buf=~s/^(.*?)([\r\n])//s){
+        my($line,$end)=($1,$2);
+        print $line,$end; $handle->($line);
+      }
+      $emit->();
+    }
+    if(length($buf)){print $buf,"\n";$handle->($buf);}
+    $emit->();
+  ' "$CONSOLE") 2>&1
 fi
 bounded(){ local seconds="$1"; shift; /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$seconds" "$@"; }
 head_sha(){
@@ -2938,7 +3011,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.33 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.34 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3896,8 +3969,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.33 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.33 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.34 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.34 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
