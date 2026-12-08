@@ -1,10 +1,10 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.116: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.117: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-benchmark-resume
-# OMP_LISTEN_ACTION=idle
+# OMP_LISTEN_JOB=20261209-file-delivery-01
+# OMP_LISTEN_ACTION=long
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 set -u
@@ -4375,7 +4375,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     }else if(cards.length||tile.length||original.trim())return done('EXISTING_DRAFT');
     const proof={marker,token,digest,original:'',expected:value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
     window[key]=proof;
-    if(!restoring&&action!=='stage-test'){
+    if(!restoring){
       // Short unique filename avoids the truncated long-marker card problem.
       const name='omp'+digest.slice(0,8)+'.txt';
       const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
@@ -4556,7 +4556,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.116: one transaction directory per immutable compact report.
+# V13.117: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5266,7 +5266,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|f1c1178cf005bd421b9598e55500c59ab89ca7b2|2baacd75c5e759833b19b22b859999badf05675e|5d31f945bb18c86f8717a1fe91c6830a76410f99|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|47b21cdcc497727d56055492fe06e5b0bceb2d46|f1c1178cf005bd421b9598e55500c59ab89ca7b2|2baacd75c5e759833b19b22b859999badf05675e|5d31f945bb18c86f8717a1fe91c6830a76410f99|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5675,7 +5675,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.116 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.117 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7514,8 +7514,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.116 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.116 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.117 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.117 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
@@ -7584,25 +7584,49 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
           if [[ "$OMP_EXPECT_CHAT_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
             export OMP_EXPECT_CHAT_URL OMP_NATIVE_CLICK=1 OMP_VERBOSE=1
             echo "OMP_LISTENER_JOB job=$job action=$action sha=$SHA source=ALL_SELF_LOOP"
-            if [ "$action" = reconcile ]; then /bin/bash "$AUTO" --delivery-reconcile; rc=$?
-            else /bin/bash "$AUTO" --delivery-test "$action"; rc=$?; fi
+            if [ "$action" = reconcile ]; then
+              /bin/bash "$AUTO" --delivery-reconcile; rc=$?
+            else
+              echo 'OMP_PROGRESS 0 Tạm dừng benchmark video/PiP; kiểm tra gửi file'
+              pending_count=0
+              for d in "$STATE_DIR"/delivery-tx-v1/*; do
+                [ -d "$d" ] || continue
+                case "$(cat "$d/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
+                pending_count=$((pending_count+1))
+              done
+              rc=0
+              if [ "$pending_count" = 1 ]; then
+                echo 'OMP_DELIVERY_TEST_PRECHECK: reconcile previous transaction only'
+                /bin/bash "$AUTO" --delivery-reconcile; rc=$?
+              elif [ "$pending_count" != 0 ]; then
+                echo "OMP_DELIVERY_TEST_BLOCK pending_count=$pending_count"; rc=1
+              fi
+              if [ "$rc" = 0 ]; then
+                echo 'OMP_DELIVERY_TEST_FILE_ONLY: synthetic report, no app data, no benchmark'
+                /bin/bash "$AUTO" --delivery-test "$action"; rc=$?
+              fi
+            fi
           else
             echo 'OMP_LISTENER_BLOCK: no verified OMP conversation; no send'
           fi
           printf '%s\n' "$rc" > "$J/rc.tmp.$$" && mv "$J/rc.tmp.$$" "$J/rc" && printf '%s\n' FINISHED > "$J/state.tmp.$$" && mv "$J/state.tmp.$$" "$J/state" || exit 45
           echo "OMP_LISTENER_RESULT job=$job rc=$rc; waiting for new job"
+          if [ "$rc" = 0 ]; then echo "OMP_PROGRESS 100 Test gửi file hoàn tất; benchmark vẫn tạm dừng"; else echo "OMP_PROGRESS 0 Test gửi file chưa xác nhận; benchmark vẫn tạm dừng"; fi
           [ "$rc" != 130 ] && [ "$rc" != 143 ] || exit 130
         else
           echo "OMP_LISTENER_ALREADY_SEEN job=$job state=$(cat "$J/state" 2>/dev/null || echo UNKNOWN) rc=$(cat "$J/rc" 2>/dev/null || echo UNKNOWN)"
         fi
         while :; do
-          echo 'OMP_PROGRESS 0 Đang chờ chỉ thị OMP mới; không chạy benchmark'
+          echo 'OMP_PROGRESS 0 Đang chờ bài test gửi tiếp theo; không chạy benchmark'
           sleep 5
           NOW=$(head_sha) || continue
           [ "$NOW" = "$SHA" ] || exit 46
         done;;
     esac
   fi
+  case "${1:-}" in --once|--installed-only|--force-build)
+    echo 'OMP_BENCHMARK_PAUSED: delivery-only validation requested'; exit 0;;
+  esac
   exec /bin/bash "$AUTO" "$@"
 fi
 mkdir -p "$STATE_DIR" || exit 1
