@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.122: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.123: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-simple
+# OMP_LISTEN_JOB=20261209-file-delivery-chrome-first
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4518,6 +4518,20 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   }
   if(action==='verify'&&emptyDraft()==='EMPTY'&&!p?.fileAssigned&&!fileHits('omp'+digest.slice(0,8)+'.txt').length&&(!p||(p.marker===marker&&p.token===token&&p.digest===digest&&!p.clicked)))return done('RESTAGE_EMPTY_REQUIRED');
   if(!p||p.marker!==marker||p.token!==token||p.digest!==digest||p.clicked)return done('NO_TRANSACTION_PROOF');
+  if((action==='chrome-send-first'||action==='mouse-fallback-ready')&&p.mode==='file'&&p.fileAssigned&&p.instruction.includes('ONE-TIME DELIVERY TEST ONLY.')){
+    // The browser already assigned this file. Its thumbnail may change DOM
+    // representation after the instruction expands the composer.
+    if(!p.fileObserved&&!fileHits(p.name).length)return done('WAIT_FILE_TILE');
+    p.fileObserved=true;
+    if(!read().trim()&&action==='chrome-send-first'&&!p.chromeFirst){
+      insert(p.instruction);return done('FILE_AND_INSTRUCTION_STAGED');
+    }
+    if(!equal(p.instruction))return done('DRAFT_NOT_PRESENT');
+    if(!button||button.disabled||button.matches(':disabled')||button.getAttribute('aria-disabled')==='true')return done('SEND_DISABLED');
+    if(action==='mouse-fallback-ready')return done('DRAFT_VERIFIED');
+    if(p.chromeFirst)return done('CHROME_ALREADY_ATTEMPTED');
+    p.chromeFirst=true;button.click();return done('CHROME_CLICK_DISPATCHED');
+  }
   if(p.mode==='file'&&p.fileAssigned){
     // Once the short-name tile is visible, insert the instruction into
     // the same composer. If upload resets the editor, repeat only the text.
@@ -4633,7 +4647,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.122: one transaction directory per immutable compact report.
+# V13.123: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4718,10 +4732,10 @@ tx_receipt(){
   local marker="$1" origin="${2:-automatic}" result kind mid ms ui i=0 start="${3:-$SECONDS}" route method=ASSISTANT_ACK_PAIR
   [ "$origin" != external ] || method=ASSISTANT_ACK_PAIR_EXTERNAL
   route=$(cat "$TX_DIR/route") || return 1
-  local full_samples=0
+  local full_samples=0 mouse_fallback_done=0
   while [ $((SECONDS-start)) -lt 120 ]; do
     i=$((i+1))
-    if ! refresh_bound_route || ! same_chat_route "$CHROME_URL" "$route"; then
+    if ! refresh_bound_route || { [ "$CHROME_URL" != "$route" ] && ! same_chat_route "$CHROME_URL" "$route"; }; then
       if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$route" "$ROTATED_PROJECT"; then
         local next_route
         next_route=$(chrome_delivery_probe 'location.href' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
@@ -4787,7 +4801,23 @@ tx_receipt(){
       CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;;
       *) full_samples=0;;
     esac
-    # Read-only ACK observation independently of click retry cadence.
+    # Chrome first, then physical mouse only if the same unsent test draft
+    # is still in the composer after 30 seconds. No click on a sent message.
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$mouse_fallback_done" = 0 ] &&
+       [ $((SECONDS-start)) -ge 30 ] && [ -e "$TX_DIR/chrome-first-attempt" ] &&
+       [ ! -e "$TX_DIR/user-receipt" ]; then
+      local fallback_ready point
+      fallback_ready=$(tx_bridge mouse-fallback-ready "$marker") || fallback_ready=UNKNOWN
+      if [ "$fallback_ready" = DRAFT_VERIFIED ]; then
+        tx_native_fullscreen || return 1
+        point=$(omp_send_mouse_point) || point=""
+        if [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]]; then
+          mouse_fallback_done=1
+          echo "OMP_MOUSE_FALLBACK_30S $point"
+          tx_native_click "$point" || true
+        fi
+      fi
+    fi
     sleep 1
   done
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
@@ -5101,10 +5131,7 @@ omp_send_mouse_point(){
   const ox=window.screenX+dx/2,oy=window.screenY+dy;
   const r=b.getBoundingClientRect();
   const hit=(x,y)=>b.contains(document.elementFromPoint(x,y));
-  // Exact tested positions first; live button center when composer expands.
-  for(const [x,y] of [[654,850],[644,366]]){
-    if(hit(x-ox,y-oy))return 'NATIVE_POINT_'+x+'_'+y;
-  }
+  // Always use the current button center, not the old empty-composer position.
   const x=r.left+r.width/2,y=r.top+r.height/2;
   if(!hit(x,y))return 'SEND_OBSCURED';
   return 'NATIVE_POINT_'+Math.round(ox+x)+'_'+Math.round(oy+y);
@@ -5202,6 +5229,36 @@ tx_rotate_rejected(){
 }
 tx_verify_submit(){
   local marker="$1" ui result point
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
+     grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
+     grep -Fq 'Synthetic transport only; no app data; no code changes. ID=' "$TX_DIR/payload.txt"; then
+    local stage_start=$SECONDS
+    while [ $((SECONDS-stage_start)) -lt 120 ]; do
+      check_superseded
+      # Record intent before the browser click, retaining the same payload.
+      if [ ! -e "$TX_DIR/submit-intent" ]; then
+        (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
+      fi
+      tx_state SUBMIT_INTENT || return 1
+      result=$(tx_bridge chrome-send-first "$marker") || result=BRIDGE_UNCERTAIN
+      echo "OMP_CHROME_SEND_FIRST $result"
+      case "$result" in
+        CHROME_CLICK_DISPATCHED|CHROME_ALREADY_ATTEMPTED|BRIDGE_UNCERTAIN)
+          printf '%s\n' "$marker" > "$TX_DIR/chrome-first-attempt" || return 1
+          DELIVERY_PHASE=submit
+          tx_receipt "$marker" automatic; return $?;;
+        WAIT_FILE_TILE|FILE_AND_INSTRUCTION_STAGED|SEND_DISABLED)
+          # These results precede dispatch; no click has been made.
+          rm -f "$TX_DIR/submit-intent"
+          tx_state STAGED_OR_UNCERTAIN || return 1
+          sleep 1;;
+        *)
+          echo "OMP_CHROME_SEND_BLOCK $result"
+          return 1;;
+      esac
+    done
+    return 1
+  fi
   tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
   sleep 1
   local start=$SECONDS next=0 evidence intent=0 click_rc restored=0 restaged=0
@@ -5324,6 +5381,20 @@ tx_reconcile(){
     return 1
   fi
   route=$(cat "$TX_DIR/route") || return 1
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
+     [ "$state" = STAGED_OR_UNCERTAIN ] && [ ! -e "$TX_DIR/submit-intent" ] &&
+     grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
+     grep -Fq 'Synthetic transport only; no app data; no code changes. ID=' "$TX_DIR/payload.txt"; then
+    chrome_prepare_single_tab || return 1
+    [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || return 1
+    [ "$CHROME_URL" = "$route" ] || return 1
+    CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$CHROME_DOC_TOKEN" = "$(cat "$TX_DIR/document")" ] || return 1
+    actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+    [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
+    DELIVERY_PHASE=draft
+    tx_verify_submit "$marker"; return $?
+  fi
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
      [ "$state" = ROTATION_INTENT ] &&
      [ -e "$TX_DIR/rotation-intent" ] && [ ! -e "$TX_DIR/rejected-submit-intent" ] &&
@@ -5852,7 +5923,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.122 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.123 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7691,8 +7762,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.122 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.122 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.123 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.123 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
