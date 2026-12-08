@@ -9708,7 +9708,140 @@ private struct OMPFixedLibraryGridRowLayout:Layout{
 // A/B candidate: use one lazy grid with known fixed column sizes rather
 // than a lazy stack of custom row layouts. Keep the row implementation
 // for explicit rollback and RTL, including its original scroll targets.
+// Fixed document geometry, with a bounded window of actual SwiftUI tiles.
+// Native scrolling remains owned by the original NSScrollView. Only crossing
+// an overscan boundary changes the materialized rows, not every pixel of scroll.
+// The old LazyVGrid remains an A/B fallback for accessibility and regressions.
+private struct OMPGridViewportProbe:NSViewRepresentable{
+    let contextKey:String
+    let count:Int
+    let pitch:CGFloat
+    let keyboardRow:Int?
+    let changed:(Range<Int>)->Void
+    final class Probe:NSView{
+        override var isFlipped:Bool{true}
+        private weak var clip:NSClipView?
+        private var contextKey=""
+        private var count=0
+        private var pitch:CGFloat=1
+        private var previousKeyboardRow:Int?
+        private var pendingKeyboardRow:Int?
+        private var delivered:Range<Int>?
+        private var queued=false
+        private var changed:((Range<Int>)->Void)?
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        func configure(_ value:OMPGridViewportProbe){
+            if contextKey != value.contextKey{
+                contextKey=value.contextKey;delivered=nil
+                previousKeyboardRow=value.keyboardRow;pendingKeyboardRow=nil
+            }else if previousKeyboardRow != value.keyboardRow{
+                previousKeyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
+            }
+            if count != value.count || pitch != value.pitch{delivered=nil}
+            count=value.count;pitch=value.pitch;changed=value.changed
+            schedule()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window==nil{detach()}else{schedule()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+        override func layout(){super.layout();schedule()}
+        func detach(){
+            NotificationCenter.default.removeObserver(self)
+            clip=nil;delivered=nil
+        }
+        deinit{NotificationCenter.default.removeObserver(self)}
+        @objc private func boundsChanged(_ note:Notification){schedule()}
+        private func schedule(){
+            guard window != nil,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false;self.refresh()
+            }
+        }
+        private func refresh(){
+            guard window != nil,let scroll=enclosingScrollView,pitch.isFinite,pitch>0,count>0,bounds.height>0 else{return}
+            let native=scroll.contentView
+            if clip !== native{
+                detach();clip=native
+                native.postsBoundsChangedNotifications=true
+                NotificationCenter.default.addObserver(self,selector:#selector(boundsChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
+            }
+            // A keyboard jump may target a row that has no SwiftUI view yet.
+            // Compute its center in native clip coordinates rather than
+            // asking ScrollViewReader to find an unmaterialized child.
+            if let row=pendingKeyboardRow,row>=0,row<count{
+                pendingKeyboardRow=nil
+                let center=convert(NSPoint(x:0,y:(CGFloat(row)+0.5)*pitch),to:native)
+                var requested=native.bounds
+                requested.origin.y=center.y-requested.height/2
+                let clamped=native.constrainBoundsRect(requested)
+                if clamped.origin != native.bounds.origin{
+                    native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)
+                }
+            }
+            let visible=convert(native.bounds,from:native)
+            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
+            let first=Int(max(0,min(CGFloat(count-1),floor(visible.minY/pitch))))
+            let end=Int(max(CGFloat(first+1),min(CGFloat(count),ceil(visible.maxY/pitch))))
+            // Hysteresis: refresh only when within one row of the window edge.
+            if let old=delivered,old.lowerBound<=first,old.upperBound>=end,
+               (old.lowerBound==0 || first-old.lowerBound>=1),
+               (old.upperBound==count || old.upperBound-end>=1){return}
+            let next=max(0,first-3)..<min(count,end+3)
+            guard next != delivered else{return}
+            delivered=next;changed?(next)
+        }
+    }
+    func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.configure(self);return p}
+    func updateNSView(_ view:Probe,context:Context){view.configure(self)}
+    static func dismantleNSView(_ view:Probe,coordinator:()){view.detach()}
+}
+@available(macOS 13.0,*)
+private struct OMPViewportGrid<Tile:View>:View{
+    let rows:[OMPLibraryGridRow]
+    let contextKey:String
+    let keyboardRow:Int?
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let gap:CGFloat
+    let viewportHeight:CGFloat
+    let tile:(MediaEntry)->Tile
+    @OMPState private var window:Range<Int>?
+    var body:some View{
+        let pitch=tileHeight+gap
+        let count=rows.count
+        let initial=0..<min(count,max(1,Int(ceil(max(0,viewportHeight)/max(1,pitch)))+3))
+        let proposed=window ?? initial
+        let active=proposed.lowerBound<count ? proposed.lowerBound..<min(count,proposed.upperBound):initial
+        let total=count>0 ? CGFloat(count)*pitch-gap:0
+        VStack(spacing:0){
+            Color.clear.frame(height:CGFloat(active.lowerBound)*pitch).accessibilityHidden(true).allowsHitTesting(false)
+            ForEach(rows[active]){row in
+                OMPFixedLibraryGridRowLayout(tileWidth:tileWidth,tileHeight:tileHeight,rowWidth:rowWidth,spacing:gap){
+                    ForEach(row.entries){item in tile(item)}
+                }.frame(width:rowWidth,height:tileHeight,alignment:.leading)
+                    .padding(.bottom,gap)
+            }
+            Color.clear.frame(height:max(0,CGFloat(count-active.upperBound)*pitch)).accessibilityHidden(true).allowsHitTesting(false)
+        }.frame(width:rowWidth,height:total,alignment:.topLeading)
+            .clipped()
+            .background(OMPGridViewportProbe(contextKey:contextKey,count:count,pitch:pitch,keyboardRow:keyboardRow){next in
+                if window != next{window=next}
+            }.allowsHitTesting(false).accessibilityHidden(true))
+            .frame(maxWidth:.infinity)
+            .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+    }
+}
 private enum OMPLibraryGridEngine{
+    static var viewportEnabled:Bool{
+        nativeFixed && ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "columns" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyViewportGrid") &&
+        !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+    }
     static let nativeFixed=ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "rows"
         && !UserDefaults.standard.bool(forKey:"media.library.useLegacyGridRows")
 }
@@ -16801,6 +16934,7 @@ struct PlayerView: View {
         let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
         let grid=gridView
         let nativeFixedGrid=OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight
+        let virtualGrid=grid && nativeFixedGrid && OMPLibraryGridEngine.viewportEnabled && rows.count>=64
         let scrollKey=libraryScrollKey
         // One language and theme snapshot per roster update. In particular,
         // constructing the two card fills must not reread AppStorage for
@@ -16824,13 +16958,19 @@ struct PlayerView: View {
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
-            let gridRows=grid && !nativeFixedGrid ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
+            let gridRows=grid && (!nativeFixedGrid || virtualGrid) ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if grid && nativeFixedGrid{
+                    if virtualGrid{
+                        OMPViewportGrid(rows:gridRows,contextKey:scrollKey,
+                            keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
+                            mediaTile(item,geometry:cellGeometry,style:style)
+                        }.padding(.horizontal,12).padding(.vertical,8)
+                    }else if grid && nativeFixedGrid{
                         // A single lazy collection retains per-item identity,
                         // fixed tile dimensions, spacing and native scrolling.
                         LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns),
@@ -16857,7 +16997,7 @@ struct PlayerView: View {
                         .background(OMPLibraryScrollMemory(key:scrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
                 .onChange(of:keyboardItemID){id in
-                    guard let id else{return}
+                    guard let id,!virtualGrid else{return}
                     let target:String
                     if grid && !nativeFixedGrid,let index=rows.firstIndex(where:{$0.id==id}){
                         target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
@@ -19131,7 +19271,7 @@ struct PlayerView: View {
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
-                    "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? "lazy_fixed_columns":"lazy_rows",
+                    "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? (OMPLibraryGridEngine.viewportEnabled ? "fixed_viewport_rows":"lazy_fixed_columns"):"lazy_rows",
                     "thumbnailLayoutEngine":OMPMediaThumbnail.flatLayers ? "fixed_flat_layers":"legacy_overlays",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
