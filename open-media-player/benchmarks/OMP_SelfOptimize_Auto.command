@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.104: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.105: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-11
+# OMP_LISTEN_JOB=20261208-short-12
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4167,7 +4167,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.104: one transaction directory per immutable compact report.
+# V13.105: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4406,6 +4406,43 @@ OMP_KNOWN_SHORT10
     mv "$d/external-receipt.tmp.$$" "$d/external-receipt" && tx_state RECEIVED_EXTERNAL || return 1
   echo "OMP_SHORT10_EXTERNAL_ACK_ACCEPTED marker=$marker; no automatic send credit" | tee -a "$DIR/chrome-error.txt"
 }
+tx_accept_manual_short11(){
+  local d="$1" marker digest actual expected observed ready
+  [ "$(cat "$d/state" 2>/dev/null)" = SUBMIT_INTENT ] || return 1
+  [ "$(cat "$d/submit-intent" 2>/dev/null)" = OMP-SELFOPT3-1796744012-60904 ] || return 1
+  [ "$(cat "$d/source" 2>/dev/null)" = a45854e9ebea87912e4867d179580e0f1c045aff ] || return 1
+  marker=$(cat "$d/marker" 2>/dev/null) || return 1
+  [ "$marker" = OMP-SELFOPT3-1796744012-60904 ] || return 1
+  digest=$(cat "$d/payload-sha256" 2>/dev/null) || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  actual=$(/usr/bin/shasum -a 256 "$d/payload.txt" | awk '{print $1}')
+  [ "$actual" = "$digest" ] || return 1
+  expected=$(LC_ALL=C tr -d '[:space:]' <<'OMP_KNOWN_SHORT11'
+OMP-SELFOPT3-1796744012-60904
+===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====
+Target commit: a45854e9ebea87912e4867d179580e0f1c045aff
+OMP_DELIVERY_TEST_ONLY: typing-race delivery test; historical report; ACK only; do not optimize or modify code.
+Synthetic transport only; no app data; no code changes. ID=19e68336-3c2f-42ac-9685-ec7e88c5726e
+Synthetic test row 0000: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0001: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0002: alpha beta gamma delta epsilon zeta eta theta.
+Synthetic test row 0003: alpha beta gamma delta epsilon zeta eta theta.
+
+===== OMP REPORT DELIVERY END ===== OMP-SELFOPT3-1796744012-60904
+
+OMP-SELFOPT3-1796744012-60904 - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: OMP-SELFOPT3-1796744012-60904 on its own line. Do not optimize or modify code.
+OMP_KNOWN_SHORT11
+  )
+  observed=$(LC_ALL=C tr -d '[:space:]' < "$d/payload.txt") || return 1
+  [ "$observed" = "$expected" ] || { echo 'OMP_SHORT11_EXTERNAL_PAYLOAD_MISMATCH'; return 1; }
+  same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)" || return 1
+  ready=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','retire-proof','$digest')" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "${ready%%~*}" = EMPTY ] || return 1
+  TX_DIR="$d"
+  printf '%s\n' 'method=USER_SUPPLIED_SYNTHETIC_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$digest" 'automatic_send=false' > "$d/external-receipt.tmp.$$" &&
+    mv "$d/external-receipt.tmp.$$" "$d/external-receipt" && tx_state RECEIVED_EXTERNAL || return 1
+  echo "OMP_SHORT11_EXTERNAL_ACK_ACCEPTED marker=$marker; no automatic send credit" | tee -a "$DIR/chrome-error.txt"
+}
 tx_prepare(){
   local marker="$1" root="$STATE_DIR/delivery-tx-v1" d state
   mkdir -p "$root" || return 1
@@ -4417,7 +4454,7 @@ tx_prepare(){
     [ -d "$d" ] || continue
     state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
     case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
-    if tx_accept_uploaded_report "$d" || tx_accept_manual_short09 "$d" || tx_accept_manual_short10 "$d"; then continue; fi
+    if tx_accept_uploaded_report "$d" || tx_accept_manual_short09 "$d" || tx_accept_manual_short10 "$d" || tx_accept_manual_short11 "$d"; then continue; fi
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && tx_retire_failed_test "$d"; then continue; fi
     TX_DIR="$d"; DELIVERY_PHASE=submit
     if { [ "$state" = SUBMIT_INTENT ] || [ -e "$d/submit-intent" ]; } && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
@@ -4511,32 +4548,46 @@ tx_native_fullscreen(){
   echo 'OMP_NATIVE_FIXED_WINDOW: preserving calibrated Chrome layout'
 }
 tx_native_click(){
-  local marker="$1" action="${2:-native-point}" point x y
-  case "$action" in native-editor|native-point) ;; *) return 1;; esac
-  # Only the verified pinned tab and fullscreen point are eligible.
-  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
-  refresh_bound_route || return 1
-  point=$(tx_bridge "$action" "$marker") || return 1
-  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point" | tee -a "$DIR/chrome-error.txt"; return 1; }
+  local marker="$1" action="${2:-native-point}" point x y output rc
+  case "$action" in native-editor|native-point) ;; *) return 10;; esac
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
+  refresh_bound_route || return 10
+  point=$(tx_bridge "$action" "$marker") || return 10
+  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point" | tee -a "$DIR/chrome-error.txt"; return 10; }
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
-  # Submit clicks are attempted only once after durable SUBMIT_INTENT; editor
-  # clicks only focus the already pinned composer and never submit.
-  bounded 8 /usr/bin/osascript - "$x" "$y" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
-on run argv
-  set px to (item 1 of argv) as integer
-  set py to (item 2 of argv) as integer
-  tell application "System Events"
-    if (name of first application process whose frontmost is true) is not "Google Chrome" then error "Chrome not frontmost"
-    tell application process "Google Chrome"
-      set {wx, wy} to position of front window
-      set {ww, wh} to size of front window
-      if px < wx or py < wy or px >= wx + ww or py >= wy + wh then error "Target outside Chrome window"
-      click at {px, py}
-    end tell
-  end tell
-  return "OMP_NATIVE_CLICK_DISPATCHED"
-end run
-APPLE
+  echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=CoreGraphics" | tee -a "$DIR/chrome-error.txt"
+  # Same authorized osascript executable; no permission bypass or helper install.
+  # Construct all events before posting any of them; explicit BLOCK results
+  # certify that no mouse-down was posted. Other failures are ambiguous.
+  output=$(bounded 10 /usr/bin/osascript -l JavaScript - "$x" "$y" 2>>"$DIR/chrome-error.txt" <<'OMP_NATIVE_CG'
+ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
+function run(argv) {
+  var x=Number(argv[0]),y=Number(argv[1]);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return 'BLOCK_BAD_POINT';
+  try {
+    var app=$.NSWorkspace.sharedWorkspace.frontmostApplication;
+    if(ObjC.unwrap(app.bundleIdentifier)!=='com.google.Chrome')return 'BLOCK_NOT_FRONTMOST';
+    if(!$.CGPreflightPostEventAccess())return 'BLOCK_ACCESSIBILITY';
+    var pt=$.CGPointMake(x,y);
+    var move=$.CGEventCreateMouseEvent(null,$.kCGEventMouseMoved,pt,$.kCGMouseButtonLeft);
+    var down=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseDown,pt,$.kCGMouseButtonLeft);
+    var up=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseUp,pt,$.kCGMouseButtonLeft);
+    if(!move||!down||!up)return 'BLOCK_EVENT_CREATION';
+  }catch(e){return 'BLOCK_PREFLIGHT_'+String(e).replace(/[\r\n]/g,' ').slice(0,160);}
+  // Once posting starts, errors are not safe-to-retry evidence.
+  $.CGEventPost($.kCGHIDEventTap,move);
+  $.NSThread.sleepForTimeInterval(0.04);
+  $.CGEventPost($.kCGHIDEventTap,down);
+  $.NSThread.sleepForTimeInterval(0.07);
+  $.CGEventPost($.kCGHIDEventTap,up);
+  return 'POSTED';
+}
+OMP_NATIVE_CG
+  ); rc=$?
+  echo "OMP_NATIVE_MOUSE_RESULT rc=$rc result=$output" | tee -a "$DIR/chrome-error.txt"
+  [ "$rc" = 0 ] || return 1
+  case "$output" in POSTED) return 0;; BLOCK_*) return 10;; *) return 1;; esac
 }
 tx_verify_submit(){
   local marker="$1" ui result point
@@ -4544,7 +4595,7 @@ tx_verify_submit(){
     tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
     sleep 1
   fi
-  local start=$SECONDS next=0 evidence
+  local start=$SECONDS next=0 evidence intent=0 click_rc
   while [ $((SECONDS-start)) -lt 120 ]; do
     check_superseded
     evidence=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || evidence=UNKNOWN
@@ -4563,16 +4614,27 @@ tx_verify_submit(){
           [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
         fi
         # Exclusive marker intent, shared by all future versions/restarts.
-        (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
+        if [ "$intent" = 0 ]; then
+          (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
+          intent=1
+        else
+          [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] || return 1
+        fi
         tx_state SUBMIT_INTENT || return 1
         DELIVERY_PHASE=submit
         if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
-          tx_native_click "$marker" && result=NATIVE_CLICK_DISPATCHED || result=NATIVE_CLICK_UNCERTAIN
+          tx_native_click "$marker"; click_rc=$?
+          case "$click_rc" in
+            0) result=NATIVE_CLICK_DISPATCHED;;
+            10) echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
+            *) result=NATIVE_CLICK_UNCERTAIN;;
+          esac
         else
           result=$(tx_bridge submit "$marker") || result=BRIDGE_UNCERTAIN
         fi
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
-        tx_receipt "$marker" automatic "$start"; return $?;;
+        if [ "$result" = NATIVE_CLICK_UNCERTAIN ]; then tx_receipt "$marker" external "$start"; else tx_receipt "$marker" automatic "$start"; fi
+        return $?;;
       WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
@@ -5057,7 +5119,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.104 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.105 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6881,8 +6943,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.104 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.104 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.105 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.105 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
