@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.99: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.100: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-06
+# OMP_LISTEN_JOB=20261208-short-07
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4148,7 +4148,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.99: one transaction directory per immutable compact report.
+# V13.100: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4974,7 +4974,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.99 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.100 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6798,8 +6798,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.99 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.99 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.100 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.100 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
@@ -6850,7 +6850,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
           echo "OMP_LISTENER_RESULT job=$job rc=$rc; waiting for new job"
           [ "$rc" != 130 ] && [ "$rc" != 143 ] || exit 130
         else
-          echo "OMP_LISTENER_ALREADY_SEEN job=$job"
+          echo "OMP_LISTENER_ALREADY_SEEN job=$job state=$(cat "$J/state" 2>/dev/null || echo UNKNOWN) rc=$(cat "$J/rc" 2>/dev/null || echo UNKNOWN)"
         fi
         while :; do
           echo 'OMP_PROGRESS 95 Đang chờ chỉ thị OMP mới; không chạy benchmark'
@@ -6927,7 +6927,7 @@ if [ "${1:-}" = --listen ]; then
       *) echo 'OMP_LISTENER_BLOCK invalid action'; sleep 5; continue;;
     esac
     J="$LISTEN/jobs/$job"
-    if ! mkdir "$J" 2>/dev/null; then echo "OMP_LISTENER_ALREADY_SEEN job=$job"; sleep 5; continue; fi
+    if ! mkdir "$J" 2>/dev/null; then echo "OMP_LISTENER_ALREADY_SEEN job=$job state=$(cat "$J/state" 2>/dev/null || echo UNKNOWN) rc=$(cat "$J/rc" 2>/dev/null || echo UNKNOWN)"; sleep 5; continue; fi
     printf '%s\n' "$SHA" > "$J/sha" && printf '%s\n' "$action" > "$J/action" && printf '%s\n' STARTED > "$J/state" || { echo 'OMP_LISTENER journal error; no action'; sleep 5; continue; }
     echo "OMP_LISTENER_JOB job=$job action=$action sha=$SHA"
     OMP_ONECLICK_WORKER=1 OMP_ONECLICK_GENERATION_SHA="$SHA" /bin/bash "$LAUNCHER" "${args[@]}"
