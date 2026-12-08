@@ -1775,11 +1775,49 @@ private final class OMPPhotoWindowSnapshot{
     // .109 measurements showed that changing style after publishing the
     // fullscreen state forced a more expensive synchronous hosting layout.
     // Restore the .108 ordering while retaining guarded state writes.
-    func prepareBorderlessStyle(){
-        guard let window,window.styleMask != [.resizable] else{return}
+    static let isolatedMusicStyle=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"] != "legacy" &&
+        !UserDefaults.standard.bool(forKey:"media.fullscreen.useLegacyStyle")
+    // AppKit can rebuild the view hierarchy when styleMask changes. For
+    // music only, try performing that operation with a lightweight temporary
+    // root. Retain the *same* live controller/view, window and responder.
+    // Never move a video drawable to another window or recreate PlayerState.
+    private func changeStyle(_ target:NSWindow.StyleMask,in window:NSWindow,isolate:Bool){
+        guard window.styleMask != target else{return}
         var phaseStart=ProcessInfo.processInfo.systemUptime
-        window.styleMask=[.resizable]
-        markPhase("style", &phaseStart)
+        guard isolate,Self.isolatedMusicStyle,window.attachedSheet==nil,
+              (window.childWindows?.isEmpty ?? true),NSApp.modalWindow==nil,
+              let content=window.contentView,content.bounds.width>1,content.bounds.height>1 else{
+            window.styleMask=target
+            markPhase("style",&phaseStart)
+            return
+        }
+        let controller=window.contentViewController
+        // If AppKit's controller doesn't own the actual root, keep the
+        // reference implementation rather than guessing its ownership.
+        if let controller,controller.view !== content{
+            window.styleMask=target
+            markPhase("style",&phaseStart)
+            return
+        }
+        let responder=window.firstResponder as? NSView
+        let placeholder=NSView(frame:content.bounds)
+        placeholder.wantsLayer=true
+        placeholder.layer?.backgroundColor=NSColor.black.cgColor
+        if controller != nil{window.contentViewController=nil}
+        window.contentView=placeholder
+        markPhase("isolateHost",&phaseStart)
+        window.styleMask=target
+        markPhase("style",&phaseStart)
+        if let controller{window.contentViewController=controller}
+        else{window.contentView=content}
+        if let responder,responder.window === window{window.makeFirstResponder(responder)}
+        markPhase("restoreHost",&phaseStart)
+        // The outer transition sets its final screen/original frame. Do
+        // not force layout, redraw or a second style change here.
+    }
+    func prepareBorderlessStyle(isolateContent:Bool=false){
+        guard let window else{return}
+        changeStyle([.resizable],in:window,isolate:isolateContent)
     }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
@@ -1825,7 +1863,7 @@ private final class OMPPhotoWindowSnapshot{
         window.contentView?.needsLayout=true
         markPhase("layoutAndFocus", &phaseStart)
     }
-    func restore(animated:Bool=false){
+    func restore(animated:Bool=false,isolateContent:Bool=false){
         var phaseStart=ProcessInfo.processInfo.systemUptime
         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
@@ -1833,8 +1871,8 @@ private final class OMPPhotoWindowSnapshot{
         if window.level != level{window.level=level}
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
         markPhase("windowLevel", &phaseStart)
-        if window.styleMask != style{window.styleMask=style}
-        markPhase("style", &phaseStart)
+        changeStyle(style,in:window,isolate:isolateContent)
+        phaseStart=ProcessInfo.processInfo.systemUptime
         if window.titleVisibility != titleVisibility{window.titleVisibility=titleVisibility}
         if window.titlebarAppearsTransparent != titlebarTransparent{window.titlebarAppearsTransparent=titlebarTransparent}
         restoreTitlebarSeparator(window)
@@ -7913,7 +7951,9 @@ private struct OMPScrollView<Content:View>:View{
 // each outer layout transaction. Keep the existing SwiftUI content, scroll
 // identity, menus and action bindings. No duplicated media cache.
 private struct OMPFixedLibraryHost:NSViewRepresentable{
-    static let enabled=ProcessInfo.processInfo.environment["OMP_LIBRARY_ENGINE"] != "swiftui" &&
+    // .123 regressed scroll/overall P95 in the measured run; retain as an
+    // explicitly selected comparison candidate, not the default.
+    static let enabled=ProcessInfo.processInfo.environment["OMP_LIBRARY_ENGINE"] == "appkit" &&
         !UserDefaults.standard.bool(forKey:"media.library.useLegacyHosting")
     let content:AnyView
     final class Container:NSView{
@@ -13738,7 +13778,7 @@ struct PlayerView: View {
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
-        snapshot?.prepareBorderlessStyle()
+        snapshot?.prepareBorderlessStyle(isolateContent:true)
         if showSleepTimer{showSleepTimer=false}
         if showCastPicker{showCastPicker=false}
         if showTransportOptions{showTransportOptions=false}
@@ -13779,7 +13819,7 @@ struct PlayerView: View {
         // Invalidate delayed enter work before restoring the native window.
         // Keep the fullscreen layout until the synchronous style mutation ends.
         musicFullscreenRequest=UUID()
-        if fallback{snapshot?.restore(animated:!reduceMotion)}
+        if fallback{snapshot?.restore(animated:!reduceMotion,isolateContent:true)}
         else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         resetMusicFullscreenState()
         applyAlwaysOnTop()
@@ -17770,9 +17810,16 @@ struct PlayerView: View {
         // The new hosting boundary changes native scroll identity. Re-measure
         // all twelve edge traversals for this candidate even if historically
         // passed; retain other historical rows and unchanged scoring.
-        let libraryHostCandidate=OMPFixedLibraryHost.enabled &&
-            (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.123"
-        let cached=retestAll ? [:]:ledger.filter{!libraryHostCandidate || !$0.key.contains("_scroll_")}
+        let recheckLibrary=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.124"
+        // Changing the default library path invalidates cached traversal
+        // evidence. Also rerun previously cached music fullscreen rejects
+        // and lyrics-block cases when testing the new native transaction.
+        let cached=retestAll ? [:]:ledger.filter{
+            if recheckLibrary && $0.key.contains("_scroll_"){return false}
+            if recheckLibrary && $0.key.hasPrefix("music_") &&
+                ($0.key.contains("fullscreen") || $0.key.contains("lyrics_block") || $0.key.contains("touch_reject")){return false}
+            return true
+        }
         func cachedRow(_ name:String)->Bool{
             guard let sha=cached[name] else{return false}
             rows.append(["action":name,"status":"PASS_CACHED","sourceSHA":sha,"measuredThisRound":false])
@@ -17827,6 +17874,8 @@ struct PlayerView: View {
             }
             let fullscreenAction=name.hasSuffix("_fullscreen_enter") || name.hasSuffix("_fullscreen_exit")
             if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases()}
+            let originalHost=fullscreenAction ? window.contentView:nil
+            let originalController=fullscreenAction ? window.contentViewController:nil
             let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
             if videoSwipe{OMPVideoSwipePhases.begin()}
             let settingsAction=name.hasPrefix("settings_")
@@ -17850,7 +17899,9 @@ struct PlayerView: View {
             }
             let valid=focused()
             if !valid{interrupted=true}
-            let matched=valid && check()
+            let isolatedHostUsed=nativePhases["isolateHost"] != nil
+            let hostPreserved = !isolatedHostUsed || (window.contentView === originalHost && window.contentViewController === originalController)
+            let matched=valid && check() && hostPreserved
             let maxGap=gaps.max() ?? 0
             let over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
             let pass=matched && !gaps.isEmpty && handler<=8.33 && p95(gaps)<=16.67 && maxGap<=50 && over<=1
@@ -17859,6 +17910,11 @@ struct PlayerView: View {
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
             row["firstMainGapMs"]=gaps.first ?? 0
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
+            if fullscreenAction{
+                row["fullscreenIsolatedHostUsed"]=isolatedHostUsed
+                row["fullscreenHostPreserved"]=hostPreserved
+                row["fullscreenWindowTitled"]=window.styleMask.contains(.titled)
+            }
             if videoSwipe{row["videoSwipePhasesMs"]=OMPVideoSwipePhases.finish()}
             if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}
             if !tickHandlers.isEmpty{
@@ -18411,6 +18467,7 @@ struct PlayerView: View {
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
+                    "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
