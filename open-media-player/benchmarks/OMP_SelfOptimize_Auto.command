@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.64: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.65: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.64: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.65: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.64: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.65: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.64: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.65: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1317,6 +1317,46 @@ if [ "${1:-}" = "--loop" ]; then
     # Never reserve a fresh HEAD for a historical test or loop at 95%
     # when GitHub compare is unavailable or the installed source differs.
     acknowledge_received_v1342 || true
+    # One-time recovery of the completed V13.63 report that the operator
+    # explicitly requested to resend. Its invalid marker prevented all UI
+    # mutation. Keep measured SHA unchanged; use HEAD only for delivery guard.
+    RECOVERY_REPORT=""
+    RECOVERY_SHA=7ba4fdaf7a645fab18e91791e3530bbc8fe61474
+    RECOVERY_STATE="$STATE_DIR/video-v1363-delivery-recovery"
+    if [ ! -e "$RECOVERY_STATE" ]; then
+      for candidate in "$STATE_DIR"/outbox/*/report-sanitized.txt; do
+        [ -s "$candidate" ] || continue
+        parent="$(dirname "$candidate")"
+        grep -Fxq "Target commit: $RECOVERY_SHA" "$candidate" || continue
+        grep -q '^VIDEO_SUMMARY ' "$candidate" || continue
+        [ -s "$parent/chrome-error.txt" ] || continue
+        [ ! -e "$parent/send-marker.txt" ] || continue
+        grep -q '^OMP_DELIVERY_ATTEMPT .*phase=prepaste rc=1' "$parent/chrome-error.txt" || continue
+        if grep -Eq 'OMP_BROWSER_PASTE|OMP_NATIVE_PASTE_BEGIN|phase=(paste|draft|submit|confirmed)|SEND_CONFIRMED_UI' "$parent/chrome-error.txt"; then continue; fi
+        if [ -z "$RECOVERY_REPORT" ] || [ "$candidate" -nt "$RECOVERY_REPORT" ]; then RECOVERY_REPORT="$candidate"; fi
+      done
+      if [ -n "$RECOVERY_REPORT" ]; then
+        echo 'OMP_PROGRESS 95 Đang gửi lại log video mới nhất đã lưu; không kiểm thử lại'
+        # Persist intent BEFORE starting the worker; never re-upload after
+        # interruption or unknown submit. Old reports remain untouched.
+        printf '%s\n' attempting > "$RECOVERY_STATE.tmp.$$" && mv "$RECOVERY_STATE.tmp.$$" "$RECOVERY_STATE" || exit 1
+        OMP_RECOVERY_MEASURED_SHA="$RECOVERY_SHA" OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$RECOVERY_REPORT"
+        RECOVERY_RC=$?
+        if [ "$RECOVERY_RC" = 0 ]; then
+          printf '%s\n' confirmed > "$RECOVERY_STATE"
+          printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+          printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
+          if [ -s "$OMP_PENDING_REPORT_FILE" ] && [ "$(cat "$OMP_PENDING_REPORT_FILE")" = "$RECOVERY_REPORT" ]; then rm -f "$OMP_PENDING_REPORT_FILE"; fi
+          echo 'OMP_PROGRESS 100 Đã gửi log mới nhất; chờ commit sửa video'
+        else
+          printf '%s\n' "retained_rc=$RECOVERY_RC" > "$RECOVERY_STATE"
+          printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+          echo 'OMP_PROGRESS 95 Gửi log khôi phục chưa xác nhận; giữ nguyên bằng chứng, không gửi trùng'
+          [ "$RECOVERY_RC" != 130 ] && [ "$RECOVERY_RC" != 143 ] || exit 130
+        fi
+        continue
+      fi
+    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -2980,11 +3020,16 @@ return_and_send(){
   command -v python3 >/dev/null || { echo "OMP_SHARED_LOCK: Python 3 required"; return 1; }
   mkdir -p "$shared" || return 1
   exec 9>>"$shared/chrome-delivery.lock" || return 1
+  local lock_wait=0
+  echo 'OMP_DELIVERY_LOCK: đang lấy khóa gửi Chrome'
   while ! python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' 2>/dev/null; do
     if [ "$INTERRUPTED" -ne 0 ]; then exec 9>&-; return 1; fi
+    if [ "$((lock_wait%5))" = 0 ]; then echo "OMP_PROGRESS 95 Đang chờ khóa gửi Chrome (${lock_wait}s)"; fi
     sleep 1
+    lock_wait=$((lock_wait+1))
     check_superseded
   done
+  echo 'OMP_DELIVERY_LOCK: acquired'
   if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
     resume_existing_inline_report "$OMP_RESUME_INLINE_MARKER"; rc=$?
     echo "OMP_RECOVERY_TRANSITION rc=$rc phase=$DELIVERY_PHASE append=${OMP_USER_REQUESTED_APPEND_RETRY:-0}" | tee -a "$DIR/chrome-error.txt"
@@ -3940,7 +3985,17 @@ if [ "${1:-}" = "--resend" ]; then
   if [ -n "${OMP_AUTO_REPORT_SHA:-}" ]; then
     [[ "$OMP_AUTO_REPORT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
     [ "$(latest_head)" = "$OMP_AUTO_REPORT_SHA" ] || exit 44
-    grep -Fxq "Target commit: $OMP_AUTO_REPORT_SHA" "$SOURCE" || exit 1
+    if [ -n "${OMP_RECOVERY_MEASURED_SHA:-}" ]; then
+      [[ "$OMP_RECOVERY_MEASURED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+      case "$SOURCE" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) exit 1;; esac
+      grep -Fxq "Target commit: $OMP_RECOVERY_MEASURED_SHA" "$SOURCE" || exit 1
+      grep -q '^VIDEO_SUMMARY ' "$SOURCE" || exit 1
+      recovery_parent="$(dirname "$SOURCE")"
+      [ ! -e "$recovery_parent/send-marker.txt" ] && grep -q '^OMP_DELIVERY_ATTEMPT .*phase=prepaste rc=1' "$recovery_parent/chrome-error.txt" || exit 1
+      ! grep -Eq 'OMP_BROWSER_PASTE|OMP_NATIVE_PASTE_BEGIN|phase=(paste|draft|submit|confirmed)|SEND_CONFIRMED_UI' "$recovery_parent/chrome-error.txt" || exit 1
+    else
+      grep -Fxq "Target commit: $OMP_AUTO_REPORT_SHA" "$SOURCE" || exit 1
+    fi
     REV="$OMP_AUTO_REPORT_SHA"; ITERATION_MODE=1
     trap 'stop_revision_watch' EXIT
     watch_revision
@@ -3955,11 +4010,15 @@ if [ "${1:-}" = "--resend" ]; then
     # distinguish the target launcher from the installed/measured source.
     { head -n 2 "$SOURCE"; write_handoff; tail -n +3 "$SOURCE" | awk '/^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$/{skip=1;next} /^===== END OMP (SELF-OPTIMIZE|PROJECT) HANDOFF.* =====$/{skip=0;next} !skip && !/^OMP_DELIVERY_TEST_ONLY:/{print}'; } > "$REPORT" || exit 1
   fi
+  if [ -n "${OMP_RECOVERY_MEASURED_SHA:-}" ]; then
+    printf '\nDELIVERY_RECOVERY_ONLY measured_runner_sha=%s current_delivery_guard_sha=%s\n' "$OMP_RECOVERY_MEASURED_SHA" "$REV" >> "$REPORT"
+    echo 'Historical completed measurements retained unchanged; analyze video results against their installed source. Do not treat delivery-only commit as measured app change.' >> "$REPORT"
+  fi
   awk '/^===== COMPARISON =====/{on=1;next}/^===== FINAL SYSTEM =====/{on=0}on' "$REPORT" > "$SUMMARY"
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.64 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.65 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5438,8 +5497,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.64 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.64 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.65 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.65 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
