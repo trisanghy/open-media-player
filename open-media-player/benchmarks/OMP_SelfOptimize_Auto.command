@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.108: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.109: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -4168,10 +4168,15 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(cards.length||read().includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(read()))return done('EXISTING_DRAFT');
     return nativePoint(e);
   }
-  if(action==='stage'||action==='stage-test'){
+  if(action==='stage'||action==='stage-test'||action==='restore-inline'){
     if(action==='stage-test'){const empty=emptyDraft();if(empty!=='EMPTY')return done('TEST_PREMUTATION_'+empty);}
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
-    if(!stage||stage.marker!==marker||stage.kind!=='report'||window[key])return done('STAGE_CONFLICT');
+    const restoring=action==='restore-inline';
+    const previous=window[key];
+    if(!stage||stage.marker!==marker||stage.kind!=='report')return done('STAGE_CONFLICT');
+    if(restoring){
+      if(!previous||previous.marker!==marker||previous.token!==token||previous.digest!==digest||previous.clicked||previous.mode!=='file')return done('RESTORE_BLOCK_PROOF');
+    }else if(previous)return done('STAGE_CONFLICT');
     const bytes=[];for(const part of stage.parts)for(const ch of atob(part))bytes.push(ch.charCodeAt(0));
     const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
     const end='===== OMP REPORT DELIVERY END ===== '+marker;
@@ -4179,25 +4184,34 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!value.startsWith(marker+'\n')||idx<0)return done('INVALID_PAYLOAD');
     const instruction=value.slice(idx+end.length).trim();
     if(!instruction.startsWith(marker+' - ')||!instruction.includes('OMP_ACK: '+marker))return done('INVALID_INSTRUCTION');
+    // One immutable payload contains BOTH report and analysis/ACK instruction.
+    // Never submit a file-only or instruction-only message. The file-picker
+    // path is deliberately retired: Chrome's attachment UI was unreliable.
+    if(value.length>1048576)return done('NO_SUPPORTED_TRANSPORT');
     const original=read();
-    if(cards.length||original.trim())return done('EXISTING_DRAFT');
-    const sep=original?'\n\n':'';
-    const proof={marker,token,digest,original,expected:original+sep+value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
+    const root=roots[roots.length-1];
+    const tile=[...root.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-thumbnail"],[data-testid*="file-card"],[data-testid*="file-preview"]')].filter(x=>visible(x)&&!x.contains(e)&&!e.contains(x)&&!x.closest('[role=menu],[role=dialog]')&&x.tagName!=='INPUT');
+    if(restoring){
+      // Only replace the exact runner-owned instruction in the original
+      // document. A different draft or unexplained attachment is untouched.
+      if(previous.original.trim()||previous.instruction!==instruction)return done('RESTORE_BLOCK_ORIGINAL');
+      if(original.trim()&&!equal(instruction))return done('RESTORE_BLOCK_DRAFT');
+      if(cards.length||tile.length)return done('RESTORE_BLOCK_ATTACHMENT');
+    }else if(cards.length||tile.length||original.trim())return done('EXISTING_DRAFT');
+    const proof={marker,token,digest,original:'',expected:value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
     window[key]=proof;
-    // Prefer inline for short reports. For long reports use a unique named card.
-    if(value.length>12000){
-      const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
-      if(pickers.length===1){
-        proof.mode='file';proof.name=marker+'-'+digest.slice(0,16)+'-report.txt';
-        const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(bytes)],proof.name,{type:'text/plain'}));
-        try{pickers[0].files=dt.files;}catch(err){return done('FILE_ASSIGN_UNCERTAIN')}
-        if(pickers[0].files?.length!==1||pickers[0].files[0].name!==proof.name||pickers[0].files[0].size!==bytes.length)return done('FILE_ASSIGN_UNCERTAIN');
-        proof.expected=original+sep+instruction;
-        pickers[0].dispatchEvent(new Event('change',{bubbles:true}));return done('FILE_STAGED');
+    if(restoring&&original.trim()){
+      if(e.tagName==='TEXTAREA'){
+        const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
+        if(!setter)return done('INLINE_UNCERTAIN');
+        setter.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));
+      }else{
+        e.focus();const range=document.createRange();range.selectNodeContents(e);
+        const selection=getSelection();if(!selection)return done('INLINE_UNCERTAIN');
+        selection.removeAllRanges();selection.addRange(range);
+        document.execCommand('insertText',false,value);
       }
-    }
-    if(value.length>65536)return done('NO_SUPPORTED_TRANSPORT');
-    insert(sep+value);
+    }else insert(value);
     if(action==='stage-test'&&value.includes('===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====')&&value.includes('Synthetic transport only; no app data; no code changes. ID=')){
       // Use the actual editor result of our insertion, not its serialization
       // versus the source file. The synthetic test has no meaningful data.
@@ -4219,7 +4233,10 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(action==='verify'&&!p.instructionAttempted&&read()===p.original){
       p.instructionAttempted=true;insert((p.original?'\n\n':'')+p.instruction);
     }
-    if(!cardMatches(p.name))return done('WAIT_EXACT_CARD_'+cards.length);
+    if(!cardMatches(p.name)){
+      if(cards.length===0&&(read().trim()===''||equal(p.instruction)))return done('RESTORE_INLINE_REQUIRED');
+      return done('WAIT_EXACT_CARD_'+cards.length);
+    }
     if(!equal(p.expected))return done(mismatch(p.expected));
   }else{
     if(cards.length)return done('UNRELATED_CARD');
@@ -4297,7 +4314,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.108: one transaction directory per immutable compact report.
+# V13.109: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4658,7 +4675,7 @@ tx_bridge(){
   printf '%s\n' "${result%%~*}"
 }
 tx_stage(){
-  local marker="$1" chunk result actual
+  local marker="$1" mode="${2:-stage}" chunk result actual
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
   [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   python3 - "$TX_DIR/payload.txt" > "$DIR/tx-chunks" <<'PY'
@@ -4687,7 +4704,12 @@ PY
   DELIVERY_PHASE=paste
   local stage_action=stage
   [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || stage_action=stage-test
+  [ "$mode" != restore ] || stage_action=restore-inline
   result=$(tx_bridge "$stage_action" "$marker") || return 1
+  echo "OMP_TX_COMBINED_PASTE action=$stage_action result=$result" | tee -a "$DIR/chrome-error.txt"
+  if [ "$mode" = restore ]; then
+    case "$result" in INLINE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN; return $?;; *) echo "OMP_RESTORE_BLOCK $result; preserve report and draft"; return 1;; esac
+  fi
   case "$result" in
     INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
     TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT)
@@ -4729,17 +4751,22 @@ tx_native_click(){
   point=$(tx_bridge "$action" "$marker") || return 10
   [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point"; return 10; }
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
-  bounded 8 /usr/bin/osascript -l JavaScript - "$x" "$y" <<'OMP_NATIVE_CG' >>"$DIR/chrome-error.txt" 2>&1
-ObjC.import('AppKit');
-ObjC.import('CoreGraphics');
-function run(argv){
-  if(ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier)!=='com.google.Chrome')throw Error('Chrome not frontmost');
-  if($.CGWarpMouseCursorPosition($.CGPointMake(Number(argv[0]),Number(argv[1])))!==0)throw Error('Mouse move failed');
-  return 'MOUSE_MOVED';
-}
-OMP_NATIVE_CG
-  [ "$?" = 0 ] || return 10
+  bounded 8 /usr/bin/osascript -e 'tell application "System Events" to set frontmost of process "Google Chrome" to true' >>"$DIR/chrome-error.txt" 2>&1 || return 10
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
   echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=OMPClick"
+  python3 - "$x" "$y" <<'PY'
+import ctypes,sys
+class CGPoint(ctypes.Structure):
+    _fields_=[("x",ctypes.c_double),("y",ctypes.c_double)]
+cg=ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+cg.CGWarpMouseCursorPosition.argtypes=[CGPoint]
+cg.CGWarpMouseCursorPosition.restype=ctypes.c_int
+x,y=map(float,sys.argv[1:3])
+if cg.CGWarpMouseCursorPosition(CGPoint(x,y))!=0:
+    raise SystemExit("MOUSE_MOVE_FAILED")
+print(f"MOUSE_MOVED: {x}, {y}")
+PY
+  [ "$?" = 0 ] || return 10
   output=$(bounded 15 "$helper" 2>>"$DIR/chrome-error.txt"); rc=$?
   echo "OMP_NATIVE_MOUSE_RESULT rc=$rc result=$output" | tee -a "$DIR/chrome-error.txt"
   [ "$rc" != 77 ] || return 10
@@ -4769,7 +4796,7 @@ tx_verify_submit(){
     tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
     sleep 1
   fi
-  local start=$SECONDS next=0 evidence intent=0 click_rc
+  local start=$SECONDS next=0 evidence intent=0 click_rc restored=0
   while [ $((SECONDS-start)) -lt 120 ]; do
     check_superseded
     evidence=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || evidence=UNKNOWN
@@ -4809,6 +4836,13 @@ tx_verify_submit(){
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
         if [ "$result" = NATIVE_CLICK_UNCERTAIN ]; then tx_receipt "$marker" external "$start"; else tx_receipt "$marker" automatic "$start"; fi
         return $?;;
+      RESTORE_INLINE_REQUIRED)
+        [ "$restored" = 0 ] && [ ! -e "$TX_DIR/submit-intent" ] || return 1
+        restored=1
+        echo 'OMP_RESTORE_COMBINED_REPORT: file not verified; restore exact full report and instruction'
+        tx_stage "$marker" restore || return 1
+        DELIVERY_PHASE=draft; next=$SECONDS
+        ;;
       WAIT_EXACT_CARD*|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
@@ -4893,7 +4927,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5302,7 +5336,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.108 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.109 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7126,8 +7160,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.108 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.108 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.109 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.109 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
