@@ -9168,6 +9168,40 @@ private struct OMPVisibleLibraryKey:Hashable{
 // Keep immutable cell content separate from hover/selection/actions. The
 // parent retains live button closures, while the expensive image and text
 // subtree only updates when its actual presentation inputs change.
+private enum OMPLibraryCellLayoutEngine{
+    static let fixed=ProcessInfo.processInfo.environment["OMP_CELL_LAYOUT"] != "stack" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyCellLayout")
+}
+// Grid thumbnail width/height are already known. Only text needs a
+// natural-height measurement. Never probe the image subtree for ideal size.
+@available(macOS 13.0,*)
+private struct OMPFixedGridCellLabelLayout:Layout{
+    let width:CGFloat
+    let thumbHeight:CGFloat
+    let gap:CGFloat
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        let w=max(1,width)
+        var h=thumbHeight
+        for child in subviews.dropFirst(){
+            h += gap+child.sizeThatFits(ProposedViewSize(width:w,height:nil)).height
+        }
+        return CGSize(width:w,height:h)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        guard let image=subviews.first else{return}
+        let w=max(1,width)
+        image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
+            proposal:ProposedViewSize(width:w,height:thumbHeight))
+        var y=bounds.minY+thumbHeight
+        for child in subviews.dropFirst(){
+            y += gap
+            let h=child.sizeThatFits(ProposedViewSize(width:w,height:nil)).height
+            child.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                proposal:ProposedViewSize(width:w,height:h))
+            y += h
+        }
+    }
+}
 private struct OMPLibraryCellLabel:View,Equatable{
     let item:MediaEntry
     let title:String
@@ -9179,15 +9213,24 @@ private struct OMPLibraryCellLabel:View,Equatable{
     let thumbHeight:CGFloat
     let grid:Bool
     let dense:Bool
+    @Environment(\.layoutDirection) private var layoutDirection
     private var thumbnail:some View{
         OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight,cornerRadius:grid ? (dense ? 4:9):6).equatable()
     }
     var body:some View{
         if grid{
-            VStack(alignment:.leading,spacing:dense ? 2:6){
-                thumbnail
-                Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
-                if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+            if #available(macOS 13.0,*),OMPLibraryCellLayoutEngine.fixed,layoutDirection == .leftToRight{
+                OMPFixedGridCellLabelLayout(width:thumbWidth,thumbHeight:thumbHeight,gap:dense ? 2:6){
+                    thumbnail
+                    Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                }
+            }else{
+                VStack(alignment:.leading,spacing:dense ? 2:6){
+                    thumbnail
+                    Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                }
             }
         }else{
             HStack(spacing:10){
@@ -18001,7 +18044,7 @@ struct PlayerView: View {
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
-        let recheckGrid=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.127"
+        let recheckGrid=["0.10.2.127","0.10.2.132"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let cached=retestAll ? [:]:ledger.filter{
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
