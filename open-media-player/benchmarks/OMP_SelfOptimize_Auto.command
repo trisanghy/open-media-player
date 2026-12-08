@@ -1131,7 +1131,8 @@ on run argv
             set t to tab ti of window wi
             if ((id of t) as text) is wantedID then
               if ((URL of t) as text) is not wantedURL then error "Conversation URL changed"
-              tell t to return execute javascript jsCode
+              tell t to set jsResult to execute javascript jsCode
+              return jsResult
             end if
           end repeat
         end repeat
@@ -1770,7 +1771,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
 (()=>{
   if(location.hostname!=='chatgpt.com'&&location.hostname!=='chat.openai.com')return 'WRONG_SITE';
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
@@ -1850,7 +1851,7 @@ IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
   // The composer itself is the readiness authority. Streaming, skeletons,
   // late resources and transcript virtualization are not composer blockers.
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const editor=[...document.querySelectorAll(selectors)].find(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!e.readOnly);
   if(!editor)return 'NO_EDITABLE_COMPOSER';
   const token=String(Math.floor(performance.timeOrigin));
@@ -1968,7 +1969,7 @@ chrome_paste(){
     [ "$token" = "$CHROME_DOC_TOKEN" ] || { echo 'PASTE_BLOCKED: document/composer changed' >> "$DIR/chrome-error.txt"; return 1; }
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
-    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     [ "$focus" != FOCUSED ] || break
     sleep .5
   done
@@ -2175,7 +2176,7 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   const snap=turns.length+':'+signature(last);
   if(!marker)return snap;
   if(turns.some(e=>text(e).includes(marker)))return 'USER_MESSAGE_VISIBLE';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   if(!editor||text(editor).trim()||(editor.value||'').trim())return 'NOT_YET';
   const composer=editor.closest('form')||editor.closest('[data-type="unified-composer"]')||editor.parentElement?.parentElement;
   if(composer&&[...composer.querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)/.test(norm((e.getAttribute('aria-label')||'')+' '+(e.title||'')))))return 'NOT_YET';
@@ -2388,7 +2389,7 @@ send_report_once(){
   baseline=$(chrome_js "$DELIVERY_JS('', '')" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$baseline" =~ ^[0-9]+:[0-9a-f]+$ ]] || return 1
   DELIVERY_BASELINE="$baseline"
-  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea");if(!e)return "NO_EDITOR";e.focus();return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   printf '%s\n' "$marker" > "$DIR/send-marker.txt"
   # Install observer before paste, but do not block the existing send path.
@@ -2413,7 +2414,7 @@ send_report_once(){
     token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
     if [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$CHROME_DOC_TOKEN" ]; then return 1; fi
     if [ "$token" = "$CHROME_DOC_TOKEN" ]; then
-      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "WAIT";if(/===== OMP MULTIMEDIA BENCHMARK/.test(e.innerText||e.value||""))return "PASTED";let root=e.parentElement;for(let n=0;root&&n<12&&root.tagName!=="MAIN"&&root!==document.body;n++,root=root.parentElement){if(root.querySelector("[data-message-author-role]"))break;const t=(root.innerText||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\u0111/g,"d").toLowerCase();if(/van ban da dan|pasted text|report-sanitized\.txt|===== omp mul/.test(t)||[...root.querySelectorAll("button[aria-label],button[title],[data-testid]")].some(b=>b.getClientRects().length&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)|file-attachment|pasted-text/.test(((b.getAttribute("aria-label")||"")+" "+(b.title||"")+" "+(b.getAttribute("data-testid")||"")).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase())))return "PASTED";}return "WAIT"})()' 2>>"$DIR/chrome-error.txt") || return 1
       if [ "$result" = PASTED ]; then pasted=1; break; fi
     fi
     sleep 1
@@ -2421,7 +2422,7 @@ send_report_once(){
   [ "$pasted" = 1 ] || { echo 'PASTE_UNCONFIRMED: retained, no repeat' | tee -a "$DIR/chrome-error.txt"; return 1; }
   DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
-  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
+  result=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();const r=document.createRange();if(e.isContentEditable){r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length)}return "FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$result" = FOCUSED ] || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     printf '\n%s - ONE-TIME DELIVERY TEST ONLY. This is an existing report, not a fresh benchmark. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize, edit the repository, build, or start another round.\n' "$marker" "$marker" | pbcopy || return 1
@@ -2439,7 +2440,7 @@ send_report_once(){
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
   const sent=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')].some(e=>((e.innerText||'')+"\n"+(e.textContent||'')).includes(marker)&&!e.closest('form,[contenteditable=true]'));
   if(sent)return 'USER_MESSAGE_VISIBLE';
-  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid="composer"] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
+  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   if(!e)return 'NO_EDITOR';
   const t=e.innerText||e.value||'';
   if(!t.includes(marker))return 'MARKER_MISSING';
