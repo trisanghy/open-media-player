@@ -10946,22 +10946,146 @@ private struct OMPSidebarNavButton:View{
 private final class OMPSettingsPresentation:ObservableObject{
     @Published var presented=OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
 }
-// A tiny sibling owns presentation observation instead of wrapping the
-// complete player content in the observing modifier. Keep the native sheet,
-// dismissal semantics and environment unchanged.
-private struct OMPSettingsSheetAnchor:View{
+// Keep the existing SwiftUI attachment path as a local diagnostic fallback.
+private struct OMPLegacySettingsSheetAnchor:View{
     @ObservedObject var presentation:OMPSettingsPresentation
     let onOpen:()->Void
     let sheet:(Binding<Bool>)->AnyView
     var body:some View{
         Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-            .sheet(isPresented:$presentation.presented){
-                sheet($presentation.presented)
+            .sheet(isPresented:$presentation.presented){sheet($presentation.presented)}
+            .onChange(of:presentation.presented){shown in if shown{onOpen()}}
+    }
+}
+// Native modal ownership is independent of the PlayerView layout. Reuse the
+// hosting controller and sheet window, but unmount controls after dismissal
+// so shortcut recording, page tasks and other onDisappear cleanup still run.
+private final class OMPSettingsNativeAnchorView:NSView{
+    var moved:(()->Void)?
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();moved?()}
+}
+private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
+    @ObservedObject var presentation:OMPSettingsPresentation
+    let onOpen:()->Void
+    let sheet:(Binding<Bool>)->AnyView
+    final class Coordinator{
+        weak var anchor:OMPSettingsNativeAnchorView?
+        weak var parent:NSWindow?
+        var presentation:OMPSettingsPresentation?
+        var onOpen:(()->Void)?
+        var content:((Binding<Bool>)->AnyView)?
+        var controller:NSHostingController<AnyView>?
+        var window:NSWindow?
+        var queued=false
+        var ending=false
+        var active=true
+        var sheetObserver:AnyCancellable?
+        func schedule(){
+            guard active,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false;self.reconcile()
             }
-            .onChange(of:presentation.presented){shown in
-                if shown{onOpen()}
+        }
+        func reconcile(){
+            guard active,let model=presentation else{return}
+            if ending{return}
+            if !model.presented{
+                if let window,let parent,parent.attachedSheet === window{
+                    ending=true
+                    parent.endSheet(window)
+                }
+                return
             }
+            guard let owner=anchor?.window,let content else{return}
+            if let window,let parent,parent.attachedSheet === window{
+                controller?.rootView=content(binding(model))
+                return
+            }
+            // Another native sheet is still closing. Wait for its actual end
+            // rather than replacing it or attaching a second modal.
+            if owner.attachedSheet != nil{
+                if sheetObserver==nil{
+                    sheetObserver=NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification,object:owner)
+                        .sink{[weak self] _ in self?.schedule()}
+                }
+                return
+            }
+            sheetObserver=nil
+            let root=content(binding(model))
+            let host:NSHostingController<AnyView>
+            let modal:NSWindow
+            if let controller,let window{
+                host=controller;modal=window
+                host.rootView=root
+            }else{
+                host=NSHostingController(rootView:root)
+                if #available(macOS 13.0,*){host.sizingOptions=[]}
+                modal=NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
+                               styleMask:[.titled],backing:.buffered,defer:false)
+                modal.titleVisibility = .hidden
+                modal.titlebarAppearsTransparent=true
+                modal.isReleasedWhenClosed=false
+                modal.contentViewController=host
+                controller=host;window=modal
+            }
+            modal.setContentSize(NSSize(width:760,height:500))
+            parent=owner
+            owner.beginSheet(modal){[weak self,weak modal] _ in
+                guard let self else{return}
+                modal?.orderOut(nil)
+                let requestedClose=self.ending
+                self.ending=false;self.parent=nil
+                // Preserve a new open request arriving during dismissal.
+                if !requestedClose,self.presentation?.presented==true{self.presentation?.presented=false}
+                self.controller?.rootView=AnyView(EmptyView())
+                self.schedule()
+            }
+            onOpen?()
+        }
+        private func binding(_ model:OMPSettingsPresentation)->Binding<Bool>{
+            Binding(get:{model.presented},set:{if model.presented != $0{model.presented=$0}})
+        }
+        func stop(){
+            active=false;sheetObserver=nil
+            if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
+            window?.orderOut(nil)
+            controller?.rootView=AnyView(EmptyView())
+            anchor?.moved=nil;anchor=nil;parent=nil;content=nil;onOpen=nil;presentation=nil
+            window=nil;controller=nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPSettingsNativeAnchorView{
+        let view=OMPSettingsNativeAnchorView(frame:.zero),coordinator=context.coordinator
+        coordinator.anchor=view
+        view.moved={[weak coordinator] in coordinator?.schedule()}
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
+        let coordinator=context.coordinator
+        coordinator.presentation=presentation;coordinator.onOpen=onOpen;coordinator.content=sheet
+        // No hidden page reconstruction, even during frequent playback updates.
+        if presentation.presented || coordinator.parent != nil{coordinator.schedule()}
+    }
+    static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
+}
+private struct OMPSettingsSheetAnchor:View{
+    let presentation:OMPSettingsPresentation
+    let onOpen:()->Void
+    let sheet:(Binding<Bool>)->AnyView
+    private static let legacy=UserDefaults.standard.bool(forKey:"media.settings.legacySwiftUISheet")
+    var body:some View{
+        Group{
+            if Self.legacy{
+                OMPLegacySettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
+            }else{
+                OMPNativeSettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
+            }
+        }.frame(width:0,height:0).accessibilityHidden(true)
     }
 }
 private struct OMPSettingsSheetHost:ViewModifier{
