@@ -18204,6 +18204,7 @@ struct PlayerView: View {
                 let size=video ? state.player.videoSize:.zero
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
+                    "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
                     "streamSourceCount":state.streamSources.count,"scanning":state.scanning,

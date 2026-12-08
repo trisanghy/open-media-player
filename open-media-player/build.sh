@@ -29,7 +29,7 @@ if [[ "${CI:-false}" == true || "$BUILD_ARCH" == universal || "${OMP_FAST_BUILD:
 if [[ -n "$fast" ]]; then
   mkdir -p "$fast"
   # Exactly one compiler generation; SDK/compiler/arch/build flags invalidate it.
-  key="$({ xcrun swiftc --version; xcrun clang --version; printf '%s\n' "$SDK" "$BUILD_ARCH" "${DEVELOPER_DIR:-}"; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh prepare-vlckit.sh FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
+  key="$({ xcrun swiftc --version; xcrun clang --version; printf '%s\n' "$SDK" "$BUILD_ARCH" "${DEVELOPER_DIR:-}"; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh prepare-vlckit.sh FrameOutput.h FrameOutput.m RustSearchCore.rs RustSearchBenchmark.swift; } | shasum -a 256 | awk '{print $1}')"
   compiler="$fast/compiler"
   if [[ ! -f "$compiler/key" || "$(cat "$compiler/key")" != "$key" ]]; then
     rm -rf "$compiler"
@@ -113,13 +113,69 @@ ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
 rm -rf "$WORK"
 du -sh "$APP"
 df -h .
-# Keep separate objects and Swift executables for each architecture. The
-# same source, deployment target and pinned VLC framework are used for both.
+# ARM64 Rust/Swift hybrid experiment. Never download or mutate a toolchain
+# implicitly. The original Swift engine remains the safe fallback.
+rust_flags=()
+rust_engine=swift
+prepare_rust_search(){
+  local arch="$1" candidate rustc_path="" archive native_log native_libs report target
+  rust_flags=(); rust_engine=swift
+  report="$PWD/$APP/Contents/Resources/omp-rust-search-$arch.json"
+  # APP is normally a relative dist path; also accept an absolute path.
+  case "$APP" in /*) report="$APP/Contents/Resources/omp-rust-search-$arch.json";; esac
+  mkdir -p "$(dirname "$report")"
+  printf '%s\n' '{"status":"SWIFT_FALLBACK"}' > "$report"
+  if [[ "$arch" != arm64 || "$HOST_ARCH" != arm64 || "${OMP_RUST_SEARCH_BUILD:-1}" != 1 ]]; then
+    echo "OMP_RUST_SEARCH: SWIFT_FALLBACK (non-native ARM64 build or explicitly disabled)"
+    return 0
+  fi
+  for candidate in "$(command -v rustc || true)" "$HOME/.cargo/bin/rustc" "$HOME"/.rustup/toolchains/*aarch64-apple-darwin/bin/rustc "$HOME"/Library/Application\ Support/AllSelfOptimize/profiles/iptv/toolchains/rust/rustup/toolchains/*aarch64-apple-darwin/bin/rustc; do
+    if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" --version >/dev/null 2>&1; then rustc_path="$candidate"; break; fi
+  done
+  if [[ -z "$rustc_path" ]]; then
+    printf '%s\n' '{"status":"RUST_TOOLCHAIN_MISSING"}' > "$report"
+    echo "OMP_RUST_SEARCH: RUST_TOOLCHAIN_MISSING; using Swift"
+    return 0
+  fi
+  target=aarch64-apple-darwin
+  archive="$PWD/dist/libomp_rust_search.a"
+  native_log="$PWD/dist/rust-search-build.log"
+  if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --crate-type staticlib --target "$target" -C opt-level=3 -C panic=abort --print native-static-libs RustSearchCore.rs -o "$archive" > "$native_log" 2>&1 || [[ ! -s "$archive" ]]; then
+    printf '%s\n' '{"status":"RUST_COMPILE_FAILED"}' > "$report"
+    echo "OMP_RUST_SEARCH: RUST_COMPILE_FAILED; using Swift"
+    tail -20 "$native_log" || true
+    return 0
+  fi
+  native_libs="$(sed -n 's/^.*native-static-libs: //p' "$native_log" | tail -1)"
+  local -a link_flags
+  link_flags=("$archive")
+  local flag
+  # rustc's documented native-static-libs output contains linker arguments.
+  for flag in $native_libs; do link_flags+=(-Xlinker "$flag"); done
+  if ! xcrun swiftc -target arm64-apple-macos13.0 -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
+    printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
+    echo "OMP_RUST_SEARCH: RUST_SWIFT_LINK_FAILED; using Swift"
+    tail -20 "$native_log.swift" || true
+    return 0
+  fi
+  if ! dist/omp-rust-search-check "$report"; then
+    printf '%s\n' '{"status":"PARITY_FAILED"}' > "$report"
+    echo "OMP_RUST_SEARCH: PARITY_FAILED; using Swift"
+    return 0
+  fi
+  rust_flags=(-D OMP_RUST_SEARCH "${link_flags[@]}")
+  rust_engine=rust
+  echo "OMP_RUST_SEARCH: ARM64 native Rust kernel enabled after parity check"
+}
+# Keep separate objects and Swift executables for each architecture.
 if [[ -n "$fast" ]]; then
   # Stable source paths and mtimes are required by Swift's incremental driver.
   # Keep only one generation of five Swift files and the Objective-C bridge.
+  prepare_rust_search "$BUILD_ARCH"
   compile_dir="$compiler/inputs"
+  if [[ -d "$compile_dir" && "$(cat "$compile_dir/rust-engine" 2>/dev/null || true)" != "$rust_engine" ]]; then rm -rf "$compile_dir"; fi
   mkdir -p "$compile_dir"
+  printf '%s\n' "$rust_engine" > "$compile_dir/rust-engine"
   for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
     if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
   done
@@ -143,7 +199,7 @@ if [[ -n "$fast" ]]; then
 OMP_MAP
   echo "FAST BUILD: Swift -O incremental, 2 jobs, $target"
   swift_started=$SECONDS
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j 2 -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
     echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
     grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
@@ -157,8 +213,9 @@ SDK="$(xcrun --sdk macosx --show-sdk-path)"
 for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
   echo "LOCAL COMPILE: $target"
+  prepare_rust_search "$arch"
   xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
-  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
+  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
 if [[ "$BUILD_ARCH" == universal ]]; then

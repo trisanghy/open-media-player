@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
 NS_ASSUME_NONNULL_BEGIN
+// Rust search core, linked only in the opt-in ARM64 build candidate.
+extern int32_t omp_rust_search_rank(const uint8_t * _Nullable hay, size_t hlen, const uint8_t * _Nullable needle, size_t nlen);
 @interface OMPCastDiscovery : NSObject
 - (BOOL)start;
 - (void)stop;

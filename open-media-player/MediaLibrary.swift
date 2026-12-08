@@ -509,9 +509,46 @@ enum LibraryTools {
     static func matchRank(_ text:String,_ query:String)->Int? {
         matchRank(text,prepareSearch(query))
     }
+    // Swift retains Unicode normalization and the complete reference path.
+    // The native Rust kernel is used only for printable ASCII after folding.
+    static let rustSearchEnabled:Bool = {
+        #if OMP_RUST_SEARCH
+        return ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift"
+        #else
+        return false
+        #endif
+    }()
+    static var searchEngine:String{rustSearchEnabled ? "rust_ascii_swift_unicode":"swift"}
+    static let searchBuildReport:[String:Any] = {
+        #if arch(arm64)
+        let arch="arm64"
+        #else
+        let arch="x86_64"
+        #endif
+        guard let url=Bundle.main.url(forResource:"omp-rust-search-"+arch,withExtension:"json"),
+              let data=try? Data(contentsOf:url),
+              let report=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else{return ["status":"NOT_AVAILABLE"]}
+        return report
+    }()
     static func matchRank(_ text:String,_ query:PreparedSearch)->Int? {
+        matchRankCandidate(text,query,useRust:rustSearchEnabled)
+    }
+    static func matchRankCandidate(_ text:String,_ query:PreparedSearch,useRust:Bool)->Int? {
         if query.needle.isEmpty{return 0}
-        let haystack=normalized(text)
+        var haystack=normalized(text)
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var needle=query.needle
+            let rank=haystack.withUTF8{h in
+                needle.withUTF8{n in omp_rust_search_rank(h.baseAddress,h.count,n.baseAddress,n.count)}
+            }
+            if rank==0 || rank==1{return Int(rank)}
+            if rank == -1{return nil}
+        }
+        #endif
+        return matchRankReference(haystack,query)
+    }
+    private static func matchRankReference(_ haystack:String,_ query:PreparedSearch)->Int? {
         if haystack.contains(query.needle){return 0}
         let parts=query.parts
         guard !parts.isEmpty else{return nil}
