@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.25: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.26: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -220,11 +220,11 @@ FAILURES=0
 fetch_runner(){
   local now attempt
   for attempt in 1 2 3; do
-    echo 'OMP_PROGRESS 0 Dang tim commit hoac runner moi'
+    echo 'OMP_PROGRESS 0 Đang kiểm tra phiên bản mới'
     SHA=$(head_sha) || { record_boot_error 'HEAD_LOOKUP_FAILED'; return 1; }
     if [ -n "$GENERATION" ] && [ "$SHA" != "$GENERATION" ]; then return 46; fi
     echo "OMP_TARGET_SHA $SHA"
-    echo "Dang tai bai test GitHub: $SHA"
+    echo "Đang tải bộ kiểm thử từ GitHub: $SHA"
     rm -f "$RUNNER.tmp"
     if [ "$SHA" != "${OMP_ONECLICK_GENERATION_SHA:-}" ] || [ ! -f "${OMP_EMBEDDED_RUNNER:-}" ] || ! cp "$OMP_EMBEDDED_RUNNER" "$RUNNER.tmp"; then
       record_boot_error "RUNNER_DOWNLOAD_FAILED sha=$SHA"; return 1
@@ -236,7 +236,7 @@ fetch_runner(){
     if [ "$now" = "$SHA" ]; then
       mv "$RUNNER.tmp" "$RUNNER" || return 1
       export OMP_RUNNER_SHA="$SHA"
-      echo "Da xac minh cu phap runner; commit: $SHA"
+      echo "Đã kiểm tra cú pháp bộ kiểm thử; mã phiên bản: $SHA"
       return 0
     fi
     if [ -n "$GENERATION" ]; then return 46; fi
@@ -246,7 +246,7 @@ fetch_runner(){
 }
 while :; do
   if fetch_runner; then
-    if [ "${1:-}" = --check ]; then echo 'OMP_PROGRESS 100 Da kiem tra runner'; exit 0; fi
+    if [ "${1:-}" = --check ]; then echo 'OMP_PROGRESS 100 Đã kiểm tra bộ kiểm thử'; exit 0; fi
     if [ "$CONTINUOUS" = 1 ]; then
       if [ "$FIRST" = 1 ] && [ "${2:-}" = --force-build ]; then
         /bin/bash "$RUNNER" --loop --force-build
@@ -255,8 +255,8 @@ while :; do
       fi
     else
       case "${1:-}" in
-        --status) echo 'OMP_PROGRESS 0 Dang kiem tra trang thai';;
-        --resend|--resend-latest) echo 'OMP_PROGRESS 95 Dang gui bao cao';;
+        --status) echo 'OMP_PROGRESS 0 Đang kiểm tra trạng thái';;
+        --resend|--resend-latest) echo 'OMP_PROGRESS 95 Đang gửi báo cáo';;
         *) echo 'OMP_ROUND 1';;
       esac
       /bin/bash "$RUNNER" "$@"
@@ -349,7 +349,7 @@ run_remote_iteration(){
     rm -f "$temp"; return 1
   fi
   if [ "$(latest_head)" != "$sha" ]; then rm -f "$temp"; return 44; fi
-  echo "OMP_PROGRESS 5 Dang tai runner ${sha:0:8}"
+  echo "OMP_PROGRESS 5 Đang tải bộ kiểm thử ${sha:0:8}"
   echo "Test runner SHA: $sha"
   local console="$ROUTE_DIR/iteration-console.txt" retained
   OMP_RUNNER_SHA="$sha" /bin/bash "$temp" --iteration "$sha" "$@" 2>&1 | tee "$console"
@@ -564,7 +564,7 @@ reuse_completed_log(){
   if [ "$status" = confirmed ]; then
     printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
     printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
-    echo 'OMP_PROGRESS 100 Da co ket qua va da gui; dang theo doi HEAD'
+    echo 'OMP_PROGRESS 100 Đã gửi báo cáo; đang chờ phiên bản mới'
     wait_for_head_or_timeout "$current" 10
     return 0
   fi
@@ -614,7 +614,7 @@ reuse_completed_log(){
   awk -v current="$current" -v prior="$prior" -v app="$appsha" '
     !done && /^Target commit: / {print "Target commit: "current;print "OMP_REUSED_BENCHMARK: measured_target="prior" installed_source="app" delivery_target="current;print "Reuse existing completed measurement; launcher-only change verified. Original PENDING/SKIP/FAIL_STATE retained. Not a new benchmark or a new PASS.";done=1;next}{print}
   ' "$report" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 1
-  echo 'OMP_PROGRESS 95 Da kiem tra; dang gui lai log moi nhat'
+  echo 'OMP_PROGRESS 95 Đã kiểm tra; đang gửi lại báo cáo mới nhất'
   rm -f "$OMP_CHAT_ROUTE_FILE"
   if [ -n "$replay" ]; then
     printf '%s\n' uncertain > "$replay.tmp.$" && mv "$replay.tmp.$" "$replay" || return 0
@@ -682,7 +682,7 @@ oneoff_delivery_test(){
   printf '%s %s\n' "$1" reserved > "$flag.tmp.$" && mv "$flag.tmp.$" "$flag" || return 2
   if [ -z "$report" ]; then
     printf '%s %s\n' "$1" no_report > "$flag.tmp.$$" && mv "$flag.tmp.$$" "$flag" || return 2
-    echo 'OMP_PROGRESS 95 Khong tim thay log hoan chinh; khong benchmark'; return 0
+    echo 'OMP_PROGRESS 95 Không tìm thấy báo cáo hoàn chỉnh; không đo lại'; return 0
   fi
   echo 'OMP_PROGRESS 95 Test gui lai log gan nhat mot lan; khong benchmark'
   echo "OMP_DELIVERY_TEST_ONCE source=$report"
@@ -731,7 +731,7 @@ if [ "${1:-}" = "--loop" ] && [ -z "${OMP_ONECLICK_GENERATION_SHA:-}" ] && [ -n 
            grep -Fq "$REF" "$bridge.tmp.$$" &&
            [ "$(latest_head)" = "$OMP_RUNNER_SHA" ]; then
           mv "$bridge.tmp.$$" "$bridge" || exit 46
-          echo 'OMP_PROGRESS 0 Dang chuyen launcher sang V11 (giu nguyen khoa va phien)'
+          echo 'OMP_PROGRESS 0 Đang chuyển bộ khởi chạy (giữ nguyên phiên và khóa)'
           export OMP_ONECLICK_ADOPT_EXISTING=1
           export OMP_ONECLICK_WORKER=0
           exec /bin/bash "$bridge" "$@"
@@ -780,7 +780,7 @@ if [ "${1:-}" = "--loop" ]; then
   while :; do
     # Polling HEAD is not a new benchmark. Preserve 95/100% while a cached
     # result is pending; emit 0% only when an actual new round begins.
-    CURRENT=$(latest_head) || { echo 'Khong lay duoc HEAD; thu lai sau 10 giay.'; sleep 10; continue; }
+    CURRENT=$(latest_head) || { echo 'Không lấy được phiên bản mới nhất; thử lại sau 10 giây.'; sleep 10; continue; }
     # Refresh the controller itself, not just the test child, on new HEAD.
     # The local supervisor keeps the route, queue and lock across this exit.
     if [ -n "${OMP_SUPERVISOR_DIR:-}" ] && [ -n "${OMP_RUNNER_SHA:-}" ] && [ "$CURRENT" != "$OMP_RUNNER_SHA" ]; then
@@ -796,7 +796,7 @@ if [ "${1:-}" = "--loop" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
       if [ -s "$OMP_CONFIRMED_SHA_FILE" ] && [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" = "$CURRENT" ]; then
-        echo "OMP_PROGRESS 100 Dang cho commit hoac runner moi (${CURRENT:0:8})"
+        echo "OMP_PROGRESS 100 Đang chờ phiên bản mới (${CURRENT:0:8})"
       else
         echo 'OMP_PROGRESS 95 Bao cao chua xac nhan gui; bao toan trang thai'
       fi
@@ -814,7 +814,7 @@ if [ "${1:-}" = "--loop" ]; then
       if [ -n "$PENDING" ] && [ -s "$PENDING" ]; then
         PENDING_SHA=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$PENDING" | head -1)
         if [ "$PENDING_SHA" = "$CURRENT" ] && [ "$HOLD" != "$CURRENT" ]; then
-          echo 'OMP_PROGRESS 95 Dang gui lai bao cao chua gui'
+          echo 'OMP_PROGRESS 95 Đang gửi lại báo cáo chưa gửi'
           echo 'Retrying retained unsent error/benchmark report; no rebuild.'
           rm -f "$OMP_CHAT_ROUTE_FILE"
           OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$PENDING"
@@ -850,7 +850,7 @@ if [ "${1:-}" = "--loop" ]; then
     printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$$" &&
       mv "$ROUTE_DIR/round-count.tmp.$$" "$ROUTE_DIR/round-count"
     printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
-    echo 'OMP_PROGRESS 0 Dang bat dau vong benchmark moi'
+    echo 'OMP_PROGRESS 0 Đang bắt đầu vòng đo hiệu năng mới'
     rm -f "$OMP_CHAT_ROUTE_FILE"
     echo "===== OMP SelfOptimize-Full-3 LOOP $ROUND: $CURRENT ====="
     if [ "$ROUND" = 1 ] && [ "$FORCE_FIRST" = 1 ]; then
@@ -872,12 +872,12 @@ if [ "${1:-}" = "--loop" ]; then
         printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
         printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
         FAILURES=0
-        echo "Vong $ROUND ket thuc (rc=$RC); tiep tuc theo doi HEAD, khong thoat.";;
+        echo "Vòng $ROUND kết thúc (mã $RC); tiếp tục chờ phiên bản mới.";;
       43|45)
         if [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
-          echo 'Da thu gui; cho commit moi, khong gui trung.'
+          echo 'Đã thử gửi báo cáo; chờ phiên bản mới, không gửi trùng.'
         else
-          echo 'OMP_PROGRESS 95 Chua gui xong; giu vong hien tai va thu lai bao cao'
+          echo 'OMP_PROGRESS 95 Chưa gửi xong; giữ vòng hiện tại và thử gửi lại'
           if [ ! -s "$OMP_PENDING_REPORT_FILE" ]; then
             # Do not start another benchmark when no recoverable report exists.
             printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
@@ -962,7 +962,7 @@ check_superseded(){
   local next retained
   next=$(cat "$DIR/superseded")
   [[ "$next" =~ ^[0-9a-f]{40}$ ]] && [ "$next" != "$REV" ] || return 0
-  echo 'OMP_PROGRESS 0 Dang chuyen commit hoac runner moi'
+  echo 'OMP_PROGRESS 0 Đang chuyển sang phiên bản mới'
   log "ROUND_SUPERSEDED old=$REV observed_new=$next; partial results INVALID"
   if [ -n "$ACTIVE_PROFILE_PID" ]; then
     kill -TERM "$ACTIVE_PROFILE_PID" 2>/dev/null || true
@@ -974,7 +974,7 @@ check_superseded(){
   if [ -n "$PID" ]; then
     while kill -0 "$PID" 2>/dev/null; do
       log 'Waiting for benchmark application to quit safely before reload'
-      echo 'OMP_PROGRESS 0 Dang dung vong cu an toan'
+      echo 'OMP_PROGRESS 0 Đang dừng vòng cũ an toàn'
       bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
       for _ in 1 2 3 4 5 6 7 8 9 10; do
         kill -0 "$PID" 2>/dev/null || break
@@ -1221,7 +1221,7 @@ rotation_retry_once(){
     if [ "$(chrome_url)" != "$actual" ]; then return 0; fi
     now=$(date +%s); remaining=$((until-now))
     [ "$remaining" -gt 0 ] || break
-    echo "OMP_PROGRESS 95 Dang cho tai lai chat moi ($remaining s)"
+    echo "OMP_PROGRESS 95 Đang chờ tải lại cuộc trò chuyện mới ($remaining s)"
     if [ "$remaining" -gt 5 ]; then sleep 5; else sleep "$remaining"; fi
   done
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
@@ -1232,7 +1232,7 @@ rotation_retry_once(){
   verify_delivery_head || return 1
   { sed '/^recovery-v133-after=/d' "$ROTATION_FILE"; printf '%s\n' recovery-v133-attempt; } > "$ROTATION_FILE.tmp.$$" &&
     mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
-  echo 'OMP_PROGRESS 95 Dang tai lai trang chat moi OMP'
+  echo 'OMP_PROGRESS 95 Đang tải lại cuộc trò chuyện Open Media Player'
   echo "OMP_ROTATION_RECOVERY attempt=$((attempts+1))/3" | tee -a "$DIR/chrome-error.txt"
   if ! project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
     rotation_open_fresh_tab "$actual"
@@ -1261,7 +1261,7 @@ rotation_wait(){
     return 1
   fi
   for pass in 1 2 3 4; do
-    echo 'OMP_PROGRESS 95 Dang cho chat moi OMP san sang'
+    echo 'OMP_PROGRESS 95 Đang chờ cuộc trò chuyện mới sẵn sàng'
     for i in $(seq 1 45); do
       check_superseded
       [ "$INTERRUPTED" = 0 ] && [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
@@ -1508,7 +1508,7 @@ ensure_project_chat(){
     # when the live URL is the exact old chat or the verified project composer.
     if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || ! chrome_bind ||
        { ! project_composer_url_ok "$CHROME_URL" "$project" && ! same_chat_route "$CHROME_URL" "$pendingFrom"; }; then
-      echo 'OMP_PROGRESS 95 Dang mo chat OMP tu project da xac minh'
+      echo 'OMP_PROGRESS 95 Đang mở cuộc trò chuyện từ dự án đã xác minh'
       chrome_open_exact "$project" || return 1
       for _ in $(seq 1 12); do
         check_superseded
@@ -2024,7 +2024,7 @@ return_and_send_once(){
   [ "$INTERRUPTED" -eq 0 ] || return 1
   [ -s "$DIR/report-sanitized.txt" ] || return 1
   # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
-  echo 'OMP_PROGRESS 95 Dang kiem tra trang chat va phien khoi phuc'
+  echo 'OMP_PROGRESS 95 Đang kiểm tra cuộc trò chuyện và phiên khôi phục'
   if ! prepare_chrome; then
     echo 'OMP_DELIVERY_BLOCKED: Chrome preparation failed; report retained'
     tail -12 "$DIR/chrome-error.txt" 2>/dev/null || true
@@ -2150,7 +2150,7 @@ return_and_send_locked(){
     [ "$INTERRUPTED" = 0 ] || return 1
     if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
     [ "$attempt" -lt 3 ] || break
-    echo "OMP_PROGRESS 95 Dang mo lai chat va dan bao cao (lan $((attempt+1))/3)"
+    echo "OMP_PROGRESS 95 Đang mở lại cuộc trò chuyện và dán báo cáo (lần $((attempt+1))/3)"
     # On next attempt prefer a verified current project composer; otherwise
     # recover the pinned route, never open an unrelated conversation.
     ROTATED_CHAT=0; ROTATED_FROM=""; ROTATED_PROJECT=""; CHROME_DOC_TOKEN=""; DELIVERY_BASELINE=""
@@ -2344,7 +2344,7 @@ new_head_during_delivery(){
   local head
   head=$(latest_head 2>/dev/null) || return 1
   [ "$head" != "$REV" ] || return 1
-  echo "NEW COMMIT while verifying delivery: $REV -> $head; retain report and continue." >&2
+  echo "Có phiên bản mới khi đang xác nhận báo cáo: $REV -> $head; lưu báo cáo và tiếp tục." >&2
   printf 'NEW_HEAD_DURING_DELIVERY %s\n' "$head" >> "$DIR/chrome-error.txt"
   return 0
 }
@@ -2390,7 +2390,7 @@ send_report_once(){
   [ "$result" = READY ] || { echo "Editor unavailable: $result" >> "$DIR/chrome-error.txt"; return 1; }
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" | tee -a "$DIR/chrome-error.txt"
-  echo 'OMP_PROGRESS 95 Dang dan bao cao vao chat'
+  echo 'OMP_PROGRESS 95 Đang dán báo cáo vào cuộc trò chuyện'
   # Put a short explicit request + unique marker in the composer separately so
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
@@ -2525,7 +2525,7 @@ JS
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
       fi
-      echo 'OMP_PROGRESS 95 Dang bam nut Gui bao cao'
+      echo 'OMP_PROGRESS 95 Đang bấm nút gửi báo cáo'
       if ! result=$(chrome_js "$ready_js('$marker',true)" 2>>"$DIR/chrome-error.txt"); then
         echo 'OMP_SUBMIT_UNCERTAIN: read-only confirmation; never click again' >> "$DIR/chrome-error.txt"
         confirm_report_delivery "$marker"; return $?
@@ -2551,8 +2551,8 @@ confirm_report_delivery(){
   i=0
   while [ $((SECONDS-delivery_start)) -lt "$delivery_budget" ]; do
     i=$((i+1))
-    if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'OMP_PROGRESS 95 Dang xac minh gui bao cao'; fi
-    echo "Checking delivery: $((SECONDS-delivery_start))/${delivery_budget}s (UI marker or ACK; no resend)"
+    if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo 'OMP_PROGRESS 95 Đang xác nhận báo cáo đã gửi'; fi
+    echo "Đang xác nhận gửi báo cáo: $((SECONDS-delivery_start))/${delivery_budget} giây (chờ mã xác nhận; không gửi trùng)"
     if probe=$(OMP_CHROME_JS_TIMEOUT=5 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt"); then
       next_url="${probe%|*}"; result="${probe##*|}"
       printf 'Delivery check %s: %s\n' "$i" "$result" | tee -a "$DIR/chrome-error.txt"
@@ -2598,7 +2598,7 @@ confirm_report_delivery(){
         fi
         echo "SEND_CONFIRMED_UI: marker=$marker method=$method message_id=$message_id; no duplicate" | tee -a "$DIR/chrome-error.txt"
         chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
-        echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao'
+        echo 'OMP_PROGRESS 100 Đã gửi và xác nhận báo cáo'
         return 0
       fi
     else
@@ -2622,7 +2622,7 @@ finish(){
   if [ "$STARTED" -eq 1 ] && [ "$IPC_FAILED" -eq 0 ]; then
     # Stop media after every round, including recoverable errors and interrupts.
     # Verify playback before the terminal IPC command closes the service.
-    echo 'OMP_PROGRESS 90 Dang dung phat va an OMP'
+    echo 'OMP_PROGRESS 90 Đang dừng phát và ẩn ứng dụng'
     log '===== AFTER TEST: STOP PLAYBACK ====='
     if request stop; then
       if [ "$(json result)" = ok ] && [ "$(json playing)" = false ]; then
@@ -2650,7 +2650,7 @@ finish(){
   CACHE_STATUS_FILE=""
   cache_record_completed || true
   check_superseded
-  echo 'OMP_PROGRESS 95 Dang gui va xac minh bao cao'
+  echo 'OMP_PROGRESS 95 Đang gửi và xác nhận báo cáo'
   cache_status_write "$CACHE_STATUS_FILE" uncertain || true
   if return_and_send; then
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
@@ -2664,7 +2664,7 @@ finish(){
     if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ]; then
       : > "$OMP_BOOTSTRAP_ERROR_LOG"
     fi
-    echo "SelfOptimize-Full-3: Da thay tin nhan bao cao trong chat (xac nhan giao dien)."
+    echo "SelfOptimize-Full-3: Đã thấy báo cáo trong cuộc trò chuyện (xác nhận trên giao diện)."
   else
     case "$DELIVERY_PHASE" in
       prepaste)
@@ -2678,7 +2678,7 @@ finish(){
     esac
     if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
     echo 'SelfOptimize-Full-3: Bao cao da luu; gui chua xac nhan.'
-    echo "Chi tiet gui Chrome: $DIR/chrome-error.txt"
+    echo "Chi tiết gửi báo cáo qua Chrome: $DIR/chrome-error.txt"
     tail -8 "$DIR/chrome-error.txt" 2>/dev/null || true
     # Preserve uncertain delivery permanently; do not ask for keyboard input.
     # Never mark an ambiguous submission as confirmed or retry it automatically.
@@ -2713,7 +2713,7 @@ finish(){
   fi
   if [ "$DELIVERY_PHASE" = prepaste ]; then pbcopy < "$DIR/report-sanitized.txt"; fi
   echo "Full report saved: $DIR/report-sanitized.txt"
-  if [ "$SEND_OK" = 1 ]; then echo 'OMP_PROGRESS 100 Da gui va xac nhan bao cao; dang theo doi HEAD'; else echo 'OMP_PROGRESS 95 Bao cao chua gui xong; giu nguyen vong'; fi
+  if [ "$SEND_OK" = 1 ]; then echo 'OMP_PROGRESS 100 Đã gửi và xác nhận báo cáo; đang chờ phiên bản mới'; else echo 'OMP_PROGRESS 95 Chưa gửi xong báo cáo; giữ nguyên vòng hiện tại'; fi
 }
 # Intentional cancellation is independent of normal finish/delivery. Never
 # enter Chrome, clipboard, network diagnostics or the long IPC polling loop.
@@ -2772,7 +2772,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.25 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.26 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -2795,7 +2795,7 @@ if [ "${1:-}" = "--resend" ]; then
     *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
   esac
   # Do not overwrite the user's clipboard while a draft may be present.
-  echo "Not confirmed. Full report retained. Diagnostics: $DIR/chrome-error.txt"
+  echo "Chưa xác nhận gửi thành công. Đã lưu báo cáo đầy đủ. Chi tiết lỗi: $DIR/chrome-error.txt"
   cat "$DIR/chrome-error.txt" 2>/dev/null || true; exit 1
 fi
 # Catch early nonzero exits that bypass explicit finish(), including
@@ -2809,7 +2809,7 @@ watch_revision
 # Startup discovery is best effort and never a prerequisite to build/test.
 # On each supervisor session open the project once; delivery reopens if closed.
 if [ -z "${OMP_SUPERVISOR_DIR:-}" ] || [ ! -e "$OMP_SUPERVISOR_DIR/project-open-attempted" ]; then
-  echo 'OMP_PROGRESS 5 Dang mo chat OMP'
+  echo 'OMP_PROGRESS 5 Đang mở cuộc trò chuyện Open Media Player'
   log 'OMP_CHAT_STARTUP: Chrome preparation deferred until shared delivery lock'
   if [ -n "${OMP_SUPERVISOR_DIR:-}" ]; then touch "$OMP_SUPERVISOR_DIR/project-open-attempted"; fi
 fi
@@ -2842,7 +2842,7 @@ if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
   if sudo -n true 2>/dev/null; then POWER=1; else log "POWER_DIAGNOSTICS_SKIPPED: sudo unavailable without interaction"; fi
 fi
 log "Audit V2.4 MODE: $AUDIT_SCOPE; fresh baseline + 118 roster (pending measured, PASS historical when retest_all=0); optional system/media diagnostics=${OMP_FULL_DIAGNOSTICS:-0}"
-echo 'OMP_PROGRESS 10 Dang cai dat'
+echo 'OMP_PROGRESS 10 Đang cài đặt ứng dụng'
 log '===== INSTALL UPDATED OMP ====='
 # No ad-hoc fallback: exact local certificate, stable bundle ID and valid signature.
 if ! [[ "$OMP_SIGN_IDENTITY" =~ ^[A-Fa-f0-9]{40}$ ]]; then
@@ -2975,7 +2975,7 @@ else
   log 'Apple Development migration completed; macOS may ask for permissions once'
 fi
 if [ -f "$DIR/install.txt" ]; then printf 'Build: 100%%\n'; fi
-echo 'OMP_PROGRESS 40 Dang kiem tra chu ky va ban cai'
+echo 'OMP_PROGRESS 40 Đang kiểm tra chữ ký và bản cài đặt'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
 # Real installed binary identity; target may differ for runner-only changes.
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null) || ACTUAL_VERSION=-
@@ -2987,7 +2987,7 @@ BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/I
 if [ "$POWER" -eq 1 ]; then sudo -n true 2>/dev/null || POWER=0; fi
 # A new launch is necessary to enable opt-in benchmark mode. Quit normally.
 if pgrep -x OpenMediaPlayer >/dev/null; then
-  echo 'Dang dong OMP binh thuong de khoi dong che do benchmark...'
+  echo 'Đang đóng ứng dụng để khởi động chế độ đo hiệu năng...'
   bounded 8 /usr/bin/osascript -e "tell application id \"$BUNDLE\" to quit" >> "$REPORT" 2>&1 || true
   for j in $(seq 1 20); do pgrep -x OpenMediaPlayer >/dev/null || break; sleep .5; done
   if pgrep -x OpenMediaPlayer >/dev/null; then log 'Khong the dong OMP an toan. Thoat OMP bang Command+Q roi chay lai.'; finish; exit 1; fi
@@ -3028,7 +3028,7 @@ if background_hot "$DIR/baseline.txt"; then
   log 'ENV_WARNING: background process used >=100% CPU; waiting for quieter baseline; no app killed.'
   for attempt in $(seq 1 12); do
     check_superseded
-    echo 'OMP_PROGRESS 35 Dang cho tai CPU nen giam'
+    echo 'OMP_PROGRESS 35 Đang chờ tải CPU nền giảm'
     sleep 5
     check_superseded
     watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline-recheck.txt" 2>&1
@@ -3113,7 +3113,7 @@ measure(){
     echo "$name PASS_CACHED" >> "$SUMMARY"
     return 0
   fi
-  mkdir -p "$P"; echo "Dang do $name (10 samples)..."; sleep 3
+  mkdir -p "$P"; echo "Đang đo $name (10 mẫu)..."; sleep 3
   log "===== $name ====="
   for j in $(seq 1 8); do
     if request status && expected "$mode" "$play" "$view"; then break; fi
@@ -3251,13 +3251,13 @@ retry_ui_focus(){
     log "UI_RETRY action=$action attempt=$attempt reason=${reason:-invalid}"
     cp "$DIR/response.json" "$DIR/$action-retry-$attempt.json"
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
-    echo "OMP_PROGRESS $stage Dang thu lai UI sau mat tieu diem"
+    echo "OMP_PROGRESS $stage Đang kiểm thử lại giao diện sau khi mất tiêu điểm"
     sleep 4
     [ "$(latest_head)" = "$REV" ] || return 1
   done
 }
 memory_guard_snapshot BEFORE_UI_BASELINE
-echo 'OMP_PROGRESS 50 Dang test UI baseline'
+echo 'OMP_PROGRESS 50 Đang đo giao diện làm mốc so sánh'
 # Audit policy v2: fresh measurement is the default, legacy milestones remain historical.
 OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-0}"
 export OMP_UI_RETEST_ALL
@@ -3288,7 +3288,7 @@ memory_guard_snapshot AFTER_UI_BASELINE
 memory_guard_snapshot BEFORE_FULL_UI
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
-echo 'OMP_PROGRESS 60 Dang do Full UI hien tai'
+echo 'OMP_PROGRESS 60 Đang đo toàn bộ giao diện hiện tại'
 printf '%s\n' "$INSTALLED_SHA" > "$DIR/ui-source-sha"
 if [ "${OMP_UI_RETEST_ALL:-0}" = 1 ]; then touch "$DIR/ui-retest-all"; fi
 if [ "$IPC_FAILED" = 0 ]; then
@@ -3418,7 +3418,7 @@ if [ -n "$PID" ]; then
   { echo 'UI_APP_PROCESS_AFTER rss_kib vsz_kib cpu_pct'; /bin/ps -p "$PID" -o rss=,vsz=,%cpu=; } >> "$REPORT" 2>&1
 fi
 # Collect competing process load outside the timed measurement windows.
-echo 'OMP_PROGRESS 85 Dang kiem tra ket qua'
+echo 'OMP_PROGRESS 85 Đang kiểm tra kết quả'
 memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
 watchable bounded 8 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
@@ -3582,7 +3582,7 @@ audit_transition(){
   printf '%s\t%s\t%s\n' "$cycle" "$status" "$latency" >> "$DIR/system-recovery-v21.tsv"
 }
 if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
-  echo 'OMP_PROGRESS 86 Dang kiem tra he thong va media'
+  echo 'OMP_PROGRESS 86 Đang kiểm tra hệ thống và khả năng phát đa phương tiện'
   log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
   for mode in music video iptv; do
     if ! select_media "$mode"; then
@@ -3696,8 +3696,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.25 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.25 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.26 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.26 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
