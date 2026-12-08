@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.70: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.71: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.70: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.71: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.70: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.71: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.70: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.71: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1630,7 +1630,7 @@ write_handoff(){
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
-Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định, manifest SHA256 và metadata, công cụ probe theo toolchain, Git objects, log gốc theo SHA; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. Nếu tất cả mục khả dụng đã PASS và chỉ còn thiếu encoder, báo rõ không có phép đo mới, không tự tăng version vô hạn. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định, manifest SHA256 và metadata, công cụ probe theo toolchain, Git objects, log gốc theo SHA; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. OGV/Theora dùng mẫu tổng hợp nhúng đã xác minh SHA256, ghép Vorbis bằng stream-copy nếu thiếu libtheora; không bỏ qua OGV chỉ vì thiếu encoder. Nếu tất cả mục đã PASS, báo rõ không có phép đo mới, không tự tăng version vô hạn. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
     return 0
@@ -4018,7 +4018,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.70 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.71 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5071,7 +5071,7 @@ tool_pair(){
 missing_encoders(){
   local bin="$1" enc name
   enc=$("$bin/ffmpeg" -hide_banner -encoders 2>/dev/null) || return 1
-  for name in libx264 libx265 libvpx-vp9 libaom-av1 mpeg4 mpeg2video wmv2 prores_ks libtheora libopus libvorbis wmav2 libmp3lame mp2 aac; do
+  for name in libx264 libx265 libvpx-vp9 libaom-av1 mpeg4 mpeg2video wmv2 prores_ks libopus libvorbis wmav2 libmp3lame mp2 aac; do
     if ! printf '%s\n' "$enc" | awk -v x="$name" '$2==x{ok=1} END{exit !ok}'; then printf '%s\n' "$name"; fi
   done
 }
@@ -5187,7 +5187,7 @@ for x in python3 ffmpeg ffprobe; do
   command -v "$x" >/dev/null || { echo "VIDEO_BLOCKED missing=$x"; exit 2; }
 done
 exec python3 - "$@" <<'PY'
-import collections, hashlib, json, os, pathlib, shutil, signal, statistics, subprocess as s, sys, tempfile, time
+import base64, collections, gzip, hashlib, json, os, pathlib, shutil, signal, statistics, subprocess as s, sys, tempfile, time
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3])
@@ -5322,6 +5322,17 @@ def validate_fixture(f,name,codec,pix,dims):
  if abs(float(j.get('format',{}).get('duration',0))-40)>1:return None
  if name.startswith('rotated-') and not any(abs(float(x.get('rotation',0)))==90 for x in vs[0].get('side_data_list',[])):return None
  return raw
+# Synthetic 40s Theora/24fps/640x360/yuv420p, generated offline with
+# FFmpeg/libtheora. Only the video stream is embedded; mux silent Vorbis
+# locally without encoding video. This fixture contains no user data.
+THEORA_SEED_B64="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"
+THEORA_SEED_SHA="783dfbfa12c01ab643b5430d97b7d6ab225909fd17a73213a03d7bc44558ddd8"
+def create_theora_fixture(f):
+ raw=gzip.decompress(base64.b64decode(THEORA_SEED_B64,validate=True))
+ if hashlib.sha256(raw).hexdigest()!=THEORA_SEED_SHA:raise ValueError('bundled_theora_checksum_mismatch')
+ seed_file=root/'theora-seed-video.ogv'
+ seed_file.write_bytes(raw)
+ return run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',seed_file,'-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','40','-c:v','copy','-c:a','libvorbis','-b:a','96k',f],capture_output=True,timeout=60)
 files=[]; skipped=[]; rows=[]; piprows=[]; historical=[]; fixture_hits=0;fixture_imports=0;fixture_generated=0
 for i,(name,ext,codec,pix) in enumerate(formats):
  check(); print('OMP_PROGRESS %d Chuẩn bị video mẫu %s (%d/%d)'%(41+i*8//len(formats),name,i+1,len(formats)),flush=True)
@@ -5367,14 +5378,17 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  # A missing encoder is a known infrastructure SKIP, not an app failure.
  # Avoid repeatedly launching a doomed encoding job until FFmpeg changes.
  encoder_listing=out(['ffmpeg','-hide_banner','-encoders'])
- if encoder_listing and not any(len(x.split())>=2 and x.split()[1]==codec for x in encoder_listing.splitlines()):
+ if name!='ogv-theora' and encoder_listing and not any(len(x.split())>=2 and x.split()[1]==codec for x in encoder_listing.splitlines()):
   skipped.append({'format':name,'reason':'encoder_unavailable: '+codec})
   continue
  # Generate into a private staging directory; only publish a verified file.
  final=f
  f=root/(name+'.'+ext)
  try:
-  r=run(cmd+[f],capture_output=True,timeout=180)
+  if name=='ogv-theora':
+   print('VIDEO_CACHE bundled_theora_fixture=1 video_copy=1',flush=True)
+   r=create_theora_fixture(f)
+  else:r=run(cmd+[f],capture_output=True,timeout=180)
   if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed: '+r.stderr.decode(errors='replace')[-400:])
   if name.startswith('rotated-'):
    rotated=root/'rotate-temp.mov'
@@ -5680,8 +5694,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.70 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.70 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.71 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.71 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
