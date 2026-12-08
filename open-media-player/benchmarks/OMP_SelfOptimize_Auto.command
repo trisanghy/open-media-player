@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.38: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.39: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1921,7 +1921,9 @@ try_chat_composer(){
     check_superseded
     if chrome_bind; then
       state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
-      if [ "$state" = DRAFT_EXISTS ] && clear_composer_before_report; then state=READY; fi
+      if [ "$state" = DRAFT_EXISTS ]; then
+        if clear_composer_before_report || [ "$BROWSER_PASTE" = 1 ]; then state=READY; fi
+      fi
       if [ "$i" = 1 ] || [ "$i" = 8 ]; then echo "OMP_COMPOSER_PROBE state=$state tab=$CHROME_TAB" | tee -a "$DIR/chrome-error.txt"; fi
       case "$state" in
         READY)
@@ -2198,7 +2200,7 @@ new_chat(){
 # Browser-native composer input is an alternative to System Events keyboard
 # automation. It uses only the already authorized Chrome JavaScript bridge,
 # no private endpoint, no Accessibility/TCC changes and no network request.
-BROWSER_PASTE=0
+BROWSER_PASTE=1
 BROWSER_MUTATION=0
 chrome_browser_paste(){
   BROWSER_MUTATION=0
@@ -2243,7 +2245,40 @@ PY
   if(!e)return 'NO_EDITOR';
   const current=e.value??e.innerText??'';
   if(kind==='report'){
-    if(current.trim())return 'EXISTING_DRAFT';
+    // Report priority: resolve the late-typing race in the SAME browser
+    // task as the report insertion. Never clear a possibly delivered report.
+    if(current.includes(marker)||current.includes('===== OMP MULTIMEDIA BENCHMARK'))return 'EXISTING_REPORT';
+    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return 'BUSY';
+    // Existing file cards are handled in preflight, not mistaken for our file.
+    let box=e.parentElement;
+    for(let n=0;box&&n<10&&box!==document.body&&box.tagName!=='MAIN';n++,box=box.parentElement){
+      if(box.querySelector('[data-message-author-role]'))break;
+      if([...box.querySelectorAll('button[aria-label],button[title]')].some(b=>visible(b)&&/remove (file|attachment|image)|delete attachment|xóa (tệp|văn bản|ảnh)|gỡ (tệp|văn bản|ảnh)/i.test((b.getAttribute('aria-label')||'')+' '+(b.title||''))))return 'EXISTING_ATTACHMENT';
+    }
+    // Guard only this document's composer during the short transaction;
+    // no system keyboard interception, no permissions change, auto-expiry.
+    window.__ompReportPriority?.release?.();
+    const guard={marker,release:null,timer:null};
+    const isEditorTarget=t=>t instanceof Element&&!!t.closest(selector)&&!t.closest('[data-message-author-role]');
+    const blockInput=ev=>{if(ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
+    const blockEnter=ev=>{if(ev.key==='Enter'&&ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
+    guard.release=()=>{document.removeEventListener('beforeinput',blockInput,true);document.removeEventListener('keydown',blockEnter,true);clearTimeout(guard.timer);if(window.__ompReportPriority===guard)delete window.__ompReportPriority;};
+    document.addEventListener('beforeinput',blockInput,true);
+    document.addEventListener('keydown',blockEnter,true);
+    guard.timer=setTimeout(guard.release,90000);
+    window.__ompReportPriority=guard;
+    if(current.trim()){
+      e.focus();
+      if(e.isContentEditable){
+        const range=document.createRange();range.selectNodeContents(e);
+        const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+        document.execCommand('delete',false,null);
+      }else if(e.tagName==='TEXTAREA'){
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'');
+        e.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      if((e.value??e.innerText??'').trim()){guard.release();return 'PRIORITY_CLEAR_FAILED';}
+    }
     // Avoid rendering a huge paste in ProseMirror. Use the actual composer
     // file picker when uniquely identifiable; the full report stays intact.
     // No private endpoint and no submit here. A change event is not a receipt.
@@ -2305,13 +2340,43 @@ JS
   echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
   case "$result" in
     BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
-    NO_STAGE|INVALID_PAYLOAD|NO_EDITOR|EXISTING_DRAFT|FILE_PICKER_UNAVAILABLE) BROWSER_MUTATION=0; return 1;;
+    NO_STAGE|INVALID_PAYLOAD|NO_EDITOR|EXISTING_DRAFT|EXISTING_ATTACHMENT|BUSY|PRIORITY_CLEAR_FAILED|FILE_PICKER_UNAVAILABLE) BROWSER_MUTATION=0; return 1;;
     *) return 1;;
   esac
 }
 chrome_paste(){
   # Reacquire native focus for EACH paste, not just the first upload.
   local file="$1" kind="$2" focus="" attempt token
+  # Chrome input is preferred on this Mac: native keystrokes are denied (-1002).
+  # It targets the pinned document regardless of foreground keyboard focus.
+  if [ "$BROWSER_PASTE" = 1 ]; then
+    local prior="$DELIVERY_PHASE" state browser_rc
+    check_superseded
+    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$token" = "$CHROME_DOC_TOKEN" ] || return 1
+    if [ "$kind" = report ] && [ "$prior" = prepaste ]; then
+      state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+      case "$state" in READY|DRAFT_EXISTS) ;; *) echo "OMP_CHAT_STATE $state" >> "$DIR/chrome-error.txt"; return 1;; esac
+    fi
+    cache_status_write "${CACHE_STATUS_FILE:-}" uncertain || return 1
+    if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ] && ! grep -Fxq 'paste-started' "$ROTATION_FILE"; then
+      { cat "$ROTATION_FILE"; printf '%s\n' paste-started; } > "$ROTATION_FILE.tmp.$$" && mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+    fi
+    [ "$prior" != prepaste ] || DELIVERY_PHASE=paste
+    echo 'OMP_PROGRESS 95 Đang nhập báo cáo ưu tiên trực tiếp vào Chrome'
+    chrome_browser_paste "$file" "$kind"; browser_rc=$?
+    if [ "$browser_rc" != 0 ] && [ "$prior" = prepaste ] && [ "$BROWSER_MUTATION" = 0 ]; then
+      # Explicit pre-mutation rejection is retryable even if the user typed.
+      # No report upload or submit was invoked in this attempt.
+      if [ "$ROTATED_CHAT" = 1 ] && [ -s "$ROTATION_FILE" ]; then
+        sed '/^paste-started$/d' "$ROTATION_FILE" > "$ROTATION_FILE.tmp.$$" && mv "$ROTATION_FILE.tmp.$$" "$ROTATION_FILE" || return 1
+      fi
+      cache_status_write "${CACHE_STATUS_FILE:-}" unsent || return 1
+      DELIVERY_PHASE=prepaste
+      echo 'OMP_PRIORITY_RETRY: browser rejected before report mutation; retry same report' | tee -a "$DIR/chrome-error.txt"
+    fi
+    return "$browser_rc"
+  fi
   for attempt in 1 2 3 4 5; do
     check_superseded
     token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
@@ -2506,6 +2571,11 @@ return_and_send(){
     check_superseded
   done
   return_and_send_locked; rc=$?
+  # Release composer-only input priority on every normal exit. The document
+  # timer also releases it if the runner is stopped or Chrome loses its route.
+  if [ -n "${CHROME_TAB:-}" ]; then
+    chrome_js '(()=>{window.__ompReportPriority?.release?.();return "RELEASED"})()' >/dev/null 2>&1 || true
+  fi
   python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_UN)' || true
   exec 9>&-
   return "$rc"
@@ -2534,7 +2604,7 @@ return_and_send_locked(){
     fi
     [ "$DELIVERY_PHASE" = prepaste ] || return "$rc"
     [ "$INTERRUPTED" = 0 ] || return 1
-    if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
+    if tail -12 "$DIR/chrome-error.txt" 2>/dev/null | grep -Eq 'QUOTA_OR_RATE_LIMIT|previous paste uncertain|earlier paste may have occurred'; then return 1; fi
     [ "$attempt" -lt 3 ] || break
     echo "OMP_PROGRESS 95 Đang mở lại cuộc trò chuyện và dán báo cáo (lần $((attempt+1))/3)"
     # On next attempt prefer a verified current project composer; otherwise
@@ -2784,6 +2854,13 @@ send_report_once(){
       CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
       CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY' | tee -a "$DIR/chrome-error.txt"; return 20;;
       DRAFT_EXISTS)
+        if [ "$BROWSER_PASTE" = 1 ]; then
+          CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+          [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
+          result=READY
+          echo 'OMP_PRIORITY_DRAFT: clear late text atomically with report insertion'
+          break
+        fi
         if clear_composer_before_report; then continue; fi
         echo 'OMP_CHAT_STATE DRAFT_EXISTS: clear unconfirmed; report retained' | tee -a "$DIR/chrome-error.txt"
         return 1;;
@@ -3215,7 +3292,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.38 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.39 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4182,8 +4259,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.38 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.38 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.39 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.39 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
