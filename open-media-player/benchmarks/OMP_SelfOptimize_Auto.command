@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.115: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.116: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -4268,33 +4268,34 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const p=window[key];if(p&&(p.marker!==marker||p.digest!==digest||p.clicked))return done('OTHER_PROOF');
     if(p)delete window[key];return done('EMPTY');
   }
-  const cardMatches=name=>{
-    if(cards.length>1)return false;
-    // The file tile can truncate its displayed name and expose a generic
-    // close button without aria-label. Search the verified composer, not
-    // just descendants of an English-labelled removal button.
+  // A verified browser File assignment can render as ompxxxxxxx... . Match
+  // the unique visible short-name prefix, including CSS-truncated text.
+  const fileHits=name=>{
     const root=roots[roots.length-1];
     const eligible=x=>visible(x)&&!e.contains(x)&&!x.contains(e)&&!x.closest('[data-message-author-role],[data-testid^="conversation-turn-"],[role=menu],[role=dialog]');
     const values=x=>[x.getAttribute('title'),x.getAttribute('aria-label'),x.getAttribute('data-filename'),x.getAttribute('data-file-name'),x.getAttribute('download'),x.getAttribute('alt'),x.textContent].filter(Boolean);
-    const exact=x=>values(x).some(t=>typeof t==='string'&&(t.trim()===name||t.trim()==='Remove '+name||t.trim()==='Remove file '+name||t.trim()==='Xóa '+name||t.trim()==='Xóa tệp '+name));
-    // Only match an exact short filename or exact filename metadata, not a
-    // long ancestor text that happens to contain the name.
-    const hits=[...root.querySelectorAll('*')].filter(x=>eligible(x)&&exact(x));
-    const leaf=hits.filter(x=>!hits.some(y=>y!==x&&x.contains(y)));
-    if(leaf.length){
-      // Multiple representations of the same filename are fine; a second
-      // distinct attachment is not. Compare against a real removal control
-      // if one exists, but do not require that control to have a label.
-      if(cards.length===1){
-        let linked=false;
-        for(let a=cards[0].parentElement,n=0;a&&n<10&&!a.contains(e);a=a.parentElement,n++){
-          if(leaf.some(x=>a.contains(x))){linked=true;break;}
-        }
-        if(!linked)return false;
-      }
-      return true;
+    const match=v=>{
+      const s=v.trim().replace(/^(?:Remove file |Remove |Xóa tệp |Xóa )/i,'');
+      if(s===name)return true;
+      const m=s.match(/^(omp[0-9a-f]{6,8})(?:\.{2,3}|…)$/i);
+      return !!m&&name.startsWith(m[1]);
+    };
+    const hits=[...root.querySelectorAll('*')].filter(x=>eligible(x)&&values(x).some(match));
+    return hits.filter(x=>!hits.some(y=>y!==x&&x.contains(y)));
+  };
+  const cardMatches=name=>{
+    if(cards.length>1)return false;
+    const hits=fileHits(name);
+    if(!hits.length)return false;
+    const root=roots[roots.length-1];
+    const other=[...root.querySelectorAll('[title],[aria-label],[data-filename],[data-file-name]')].filter(x=>visible(x)&&!e.contains(x)&&!x.contains(e)).some(x=>[x.title,x.getAttribute('aria-label'),x.getAttribute('data-filename'),x.getAttribute('data-file-name')].filter(Boolean).some(v=>[...v.matchAll(/\bomp[0-9a-f]{8}\.txt\b/gi)].some(m=>m[0]!==name)));
+    if(other)return false;
+    if(cards.length===1){
+      let linked=false;
+      for(let a=cards[0].parentElement,n=0;a&&n<10&&!a.contains(e);a=a.parentElement,n++)if(hits.some(x=>a.contains(x))){linked=true;break;}
+      if(!linked)return false;
     }
-    return false;
+    return true;
   };
   const insert=text=>{
     if(e.tagName==='TEXTAREA'){
@@ -4418,10 +4419,31 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     return done('INLINE_UNCERTAIN');
   }
   const p=window[key];
-  if(action==='verify'&&emptyDraft()==='EMPTY'&&(!p||(p.marker===marker&&p.token===token&&p.digest===digest&&!p.clicked)))return done('RESTAGE_EMPTY_REQUIRED');
+  if(action==='retire-received-file'){
+    // Retire only the locally proven, already received transaction's own
+    // redundant attachment. Never erase an unrelated user draft or file.
+    if(p&&p.marker===marker&&p.token===token&&p.digest===digest&&p.mode==='file'&&p.fileAssigned){
+      if(read().trim())return done('KEEP_NONEMPTY_DRAFT');
+      if(!cardMatches(p.name))return done('KEEP_UNVERIFIED_FILE');
+      const hits=fileHits(p.name);
+      let remove=null;
+      for(const h of hits){
+        for(let a=h.parentElement,n=0;a&&n<7&&!a.contains(e);a=a.parentElement,n++){
+          const bs=[...a.querySelectorAll('button')].filter(b=>visible(b)&&!isSend(b)&&(isRemove(b)||/remove|delete|close|xoa|dong/.test(label(b))||b.querySelector('svg.lucide-x,svg[class*="close"],[data-testid*="remove"]')));
+          if(bs.length===1){if(remove&&remove!==bs[0])return done('KEEP_AMBIGUOUS_FILE');remove=bs[0];break;}
+        }
+      }
+      if(!remove)return done('KEEP_FILE_NEEDS_REMOVE');
+      remove.click();delete window[key];return done('REDUNDANT_FILE_REMOVED');
+    }
+    if(emptyDraft()==='EMPTY'&&!fileHits('omp'+digest.slice(0,8)+'.txt').length){if(p?.marker===marker)delete window[key];return done('EMPTY');}
+    return done('KEEP_UNVERIFIED_DRAFT');
+  }
+  if(action==='verify'&&emptyDraft()==='EMPTY'&&!p?.fileAssigned&&!fileHits('omp'+digest.slice(0,8)+'.txt').length&&(!p||(p.marker===marker&&p.token===token&&p.digest===digest&&!p.clicked)))return done('RESTAGE_EMPTY_REQUIRED');
   if(!p||p.marker!==marker||p.token!==token||p.digest!==digest||p.clicked)return done('NO_TRANSACTION_PROOF');
   if(p.mode==='file'&&p.fileAssigned){
-    // Wait for actual file tile before typing instruction: upload may replace the editor.
+    // Once the short-name tile is visible, insert the instruction into
+    // the same composer. If upload resets the editor, repeat only the text.
     if(!cardMatches(p.name))return done(p.fileObserved?'FILE_TILE_LOST':'WAIT_FILE_TILE');
     p.fileObserved=true;
     if(!read().trim()&&action==='verify'){
@@ -4510,23 +4532,31 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
     }
   }
   const id=e=>{const s=e?.getAttribute('data-message-id')||e?.closest('[data-message-id]')?.getAttribute('data-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-'};
-  let fallback=false;
-  if(!ack&&matches<=1){
-    const lines=(document.body?.innerText||'').split(String.fromCharCode(10)).map(flat);
-    const indices=lines.map((l,i)=>l.includes(marker+' - ')&&/(ONE-TIME DELIVERY TEST ONLY|Analyze this OMP Self Optimize)/.test(l)?i:-1).filter(i=>i>=0);
+  let fallback=false,bodyDuplicate=false;
+  if(!ack){
+    const lines=(document.body?.innerText||'').split(String.fromCharCode(10)).map(flat).filter(Boolean);
     const draft=document.querySelector('#prompt-textarea,.ProseMirror');
-    // A draft must never supply the prompt/ACK. Require exact line after
-    // unique prompt, plus a second exact line if the instruction was wrapped.
-    if(indices.length===1&&!flat(draft?.value??draft?.innerText).includes(marker)){
-      const i=indices[0], count=lines.slice(i+1).filter(l=>l===ackLine).length;
-      fallback=count>=(lines[i].includes(ackLine)?1:2);
+    if(!flat(draft?.value??draft?.innerText).includes(marker)){
+      const headers=lines.map((l,i)=>l===marker&&/^===== OMP MULTIMEDIA BENCHMARK /.test(lines[i+1]||'')?i:-1).filter(i=>i>=0);
+      const prompts=lines.map((l,i)=>l.startsWith(marker+' - ')&&/(ONE-TIME DELIVERY TEST ONLY|Analyze this OMP Self Optimize)/.test(l)?i:-1).filter(i=>i>=0);
+      const starts=headers.length?headers:prompts;
+      if(starts.length){
+        const i=starts.at(-1),tail=lines.slice(i+1);
+        // Exclude the ACK embedded in the instruction, including a wrapped
+        // standalone ACK line. Require a separate answer after the request.
+        const lastPrompt=prompts.filter(n=>n>=i).at(-1);
+        const from=lastPrompt===undefined?i:lastPrompt;
+        const count=lines.slice(from+1).filter(l=>l===ackLine).length;
+        fallback=count>=(lastPrompt===undefined||lines[lastPrompt].includes(ackLine)?1:2);
+        bodyDuplicate=starts.length>1||matches>1;
+      }
     }
   }
-  const state=matches>1?(ack?'DUPLICATE_ACK~'+id(ack):'DUPLICATE~-'):ack?'ACK~'+id(ack):fallback?'ACK~-':user?'USER~'+id(user):'NOT_YET~-';
+  const state=matches>1?(ack?'DUPLICATE_ACK~'+id(ack):fallback?'DUPLICATE_ACK~-':'DUPLICATE~-'):ack?'ACK~'+id(ack):fallback?(bodyDuplicate?'DUPLICATE_ACK~-':'BODY_ACK~-'):user?'USER~'+id(user):'NOT_YET~-';
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.115: one transaction directory per immutable compact report.
+# V13.116: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4632,7 +4662,8 @@ tx_receipt(){
     [ "$kind" != DUPLICATE ] || { echo 'OMP_TX_DUPLICATE_DETECTED: retain and stop'; return 1; }
     case "$kind" in
       USER) [ -e "$TX_DIR/user-receipt" ] || { printf '%s\n' "$mid" > "$TX_DIR/user-receipt.tmp.$$" && mv "$TX_DIR/user-receipt.tmp.$$" "$TX_DIR/user-receipt" || return 1; };;
-      ACK|DUPLICATE_ACK)
+      ACK|DUPLICATE_ACK|BODY_ACK)
+        if [ "$kind" = BODY_ACK ]; then method=ASSISTANT_ACK_BODY_EXTERNAL; origin=external; fi
         if [ "$kind" = DUPLICATE_ACK ]; then
           method=ASSISTANT_ACK_DUPLICATE
           printf '%s\n' "$marker" "$diag" > "$TX_DIR/duplicate-observed" || return 1
@@ -5066,7 +5097,7 @@ tx_verify_submit(){
   while [ $((SECONDS-start)) -lt 120 ]; do
     check_superseded
     evidence=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || evidence=UNKNOWN
-    case "$evidence" in ACK~*|DUPLICATE_ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external "$start"; return $?;; DUPLICATE~*) return 1;; esac
+    case "$evidence" in ACK~*|BODY_ACK~*|DUPLICATE_ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external "$start"; return $?;; DUPLICATE~*) return 1;; esac
     if [ "$SECONDS" -lt "$next" ]; then sleep 1; continue; fi
     next=$((SECONDS+1))
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
@@ -5123,7 +5154,7 @@ tx_verify_submit(){
         tx_stage "$marker" restore || return 1
         DELIVERY_PHASE=draft; next=$SECONDS
         ;;
-      WAIT_FILE_TILE|WAIT_FILE_UPLOAD|FILE_AND_INSTRUCTION_STAGED|WAIT_EXACT_CARD*|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
+      WAIT_FILE_TILE|FILE_TILE_LOST|WAIT_FILE_UPLOAD|FILE_AND_INSTRUCTION_STAGED|WAIT_EXACT_CARD*|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
   done
@@ -5187,31 +5218,37 @@ tx_reconcile(){
     chrome_open_exact "${route%%\?*}" || return 1
   fi
   chrome_bind && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_RECONCILE select original conversation'; return 1; }
-  if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
-    local legacy_no_click=0
-    if [ "$marker" = OMP-SELFOPT3-1796747555-67793 ] &&
-       [ ! -e "$TX_DIR/user-receipt" ] &&
-       [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] &&
-       [ "$(chrome_tab_id)" = "$(cat "$TX_DIR/tab")" ]; then
-      local legacy_log="/tmp/OMP-Benchmark-nMVkNG/chrome-error.txt" legacy_probe
-      legacy_probe=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || legacy_probe=UNKNOWN
-      if [[ "$legacy_probe" = NOT_YET~* ]] && [ -O "$legacy_log" ] && [ ! -L "$legacy_log" ] &&
-         grep -Fq "OMP_TX_RECONCILE_OBSERVED marker=$marker result=NOT_YET" "$legacy_log" &&
-         grep -Fq 'OMP_NATIVE_MOUSE_RESULT rc=77 result=PERMISSION_REQUIRED' "$legacy_log" &&
-         ! grep -Eq 'CLICK_DISPATCHED|NATIVE_CLICK_UNCERTAIN|SEND_CONFIRMED_UI|OMP_TX_SUBMIT result=' "$legacy_log"; then
-        legacy_no_click=1
+  # This exact historical report arrived twice in the conversation and
+  # both replies began with its ACK. The device log independently records
+  # CLICK_DISPATCHED twice, but its DOM receipt scanner returned zero turns.
+  # Preserve this as externally observed receipt, never as an automatic ACK.
+  if [ "$marker" = OMP-SELFOPT3-1796747555-67793 ] &&
+     [ -O "$TX_DIR" ] && [ ! -L "$TX_DIR" ] &&
+     [ -f "$TX_DIR/payload.txt" ] && [ ! -L "$TX_DIR/payload.txt" ] &&
+     [ "$(head -1 "$TX_DIR/payload.txt")" = "$marker" ] &&
+     grep -Fxq 'Target commit: e81bd28bb025116240da962724c4fd114a2b4943' "$TX_DIR/payload.txt" &&
+     grep -Fxq 'Installed source: 78eb4f433c237985a67b1b58bdc9d2665ecbc048' "$TX_DIR/payload.txt" &&
+     grep -Fq 'OMP_DELIVERY_COMPACT raw_sha256=6bec5d53c01e41fab2b126439a1faa665b2009aa70bfa9da4e294a67f529db7e ' "$TX_DIR/payload.txt" &&
+     grep -Fxq "===== OMP REPORT DELIVERY END ===== $marker" "$TX_DIR/payload.txt"; then
+    actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
+    if [[ "$actual" =~ ^[0-9a-f]{64}$ ]] && [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ]; then
+      CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN=""
+      if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
+        local cleanup_result
+        cleanup_result=$(tx_bridge retire-received-file "$marker") || cleanup_result=UNKNOWN
+        echo "OMP_REDUNDANT_DRAFT_CLEANUP $cleanup_result"
       fi
+      printf '%s\n' 'method=CHAT_OBSERVED_DUPLICATE_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$actual" 'automatic_send=false' 'duplicate_observed=true' > "$TX_DIR/external-receipt.tmp.$$" &&
+        mv "$TX_DIR/external-receipt.tmp.$$" "$TX_DIR/external-receipt" &&
+        tx_state RECEIVED_EXTERNAL || return 1
+      echo 'OMP_PROGRESS 100 Báo cáo đã nhận hai lần; không gửi lại; tiếp tục kiểm thử video/PiP'
+      DELIVERY_PHASE=confirmed
+      return 0
     fi
-    if [ "$legacy_no_click" = 1 ]; then
-      omp_mouse_agent_ready || { echo 'OMP_MOUSE_AGENT_NOT_RUNNING'; return 1; }
-      mv "$TX_DIR/submit-intent" "$TX_DIR/no-dispatch-intent-v13112" || return 1
-      tx_state DRAFT_VERIFIED || return 1
-      state=DRAFT_VERIFIED
-      echo 'OMP_PREVIOUS_CLICK_PERMISSION_DENIED: proven no dispatch, recovering same report'
-    else
-      DELIVERY_PHASE=submit
-      tx_receipt "$marker"; return $?
-    fi
+  fi
+  if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
+    DELIVERY_PHASE=submit
+    tx_receipt "$marker"; return $?
   fi
   case "$state" in STAGE_INTENT|STAGED_OR_UNCERTAIN|DRAFT_VERIFIED) ;; *) return 1;; esac
   # A human may have sent the retained draft while the runner was stopped.
@@ -5220,7 +5257,7 @@ tx_reconcile(){
   observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || observed=UNKNOWN
   echo "OMP_TX_RECONCILE_OBSERVED marker=$marker result=$observed" | tee -a "$DIR/chrome-error.txt"
   case "$observed" in
-    ACK~*|DUPLICATE_ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external; return $?;;
+    ACK~*|BODY_ACK~*|DUPLICATE_ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external; return $?;;
     DUPLICATE~*) echo 'OMP_TX_DUPLICATE_DETECTED: no further action'; return 1;;
   esac
   [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || { echo 'OMP_TX_RECONCILE original tab required'; return 1; }
@@ -5229,7 +5266,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|2baacd75c5e759833b19b22b859999badf05675e|5d31f945bb18c86f8717a1fe91c6830a76410f99|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|f1c1178cf005bd421b9598e55500c59ab89ca7b2|2baacd75c5e759833b19b22b859999badf05675e|5d31f945bb18c86f8717a1fe91c6830a76410f99|3b3ee3d2f43429a96e8e1c2fe9c1bd90662a0c96|30c2b97335f49a49b5cc01efac13b52b127fa3cc|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5638,7 +5675,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.115 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.116 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7477,8 +7514,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.115 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.115 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.116 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.116 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
