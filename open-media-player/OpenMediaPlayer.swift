@@ -19639,6 +19639,20 @@ struct PlayerView: View {
                         NSApp.activate(ignoringOtherApps:true)
                         state.select(item,context:[item]);revealExternalMedia()
                     }else{selected=nil;selectedKind="";result="no_media"}
+                case "video_pip_enter":
+                    if state.current?.kind != .video || !state.player.isPlaying {
+                        result="video_not_playing"
+                    }else{
+                        enterPiP()
+                        if !pipActive || !state.videoHostInPiP{result="pip_enter_not_verified"}
+                    }
+                case "video_pip_exit":
+                    if pipActive{pipController.close(returnToMain:true)}
+                    let deadline=ProcessInfo.processInfo.systemUptime+2
+                    while (pipActive || state.videoHostInPiP) && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
+                        try? await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    if pipActive || state.videoHostInPiP{result="pip_exit_not_verified"}
                 case "show":
                     NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                     NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
