@@ -9367,6 +9367,13 @@ private struct OMPFixedLibraryGridRowLayout:Layout{
 // heights, and the fixed 218pt sidebar width. Supply those proposals
 // directly instead of repeatedly probing the media tree for ideal sizes.
 // Use AnyLayout at the call site to retain existing child identities.
+// A/B candidate: use one lazy grid with known fixed column sizes rather
+// than a lazy stack of custom row layouts. Keep the row implementation
+// for explicit rollback and RTL, including its original scroll targets.
+private enum OMPLibraryGridEngine{
+    static let nativeFixed=ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "rows"
+        && !UserDefaults.standard.bool(forKey:"media.library.useLegacyGridRows")
+}
 private enum OMPPlayerShellEngine{
     static let fixed=ProcessInfo.processInfo.environment["OMP_SHELL_ENGINE"] != "stack"
         && !UserDefaults.standard.bool(forKey:"media.layout.useLegacyShell")
@@ -16361,6 +16368,7 @@ struct PlayerView: View {
         // key here, not later when GeometryReader executes its closure.
         let capturedGridKey=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
         let grid=gridView
+        let nativeFixedGrid=OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight
         let scrollKey=libraryScrollKey
         // One language and theme snapshot per roster update. In particular,
         // constructing the two card fills must not reread AppStorage for
@@ -16384,13 +16392,20 @@ struct PlayerView: View {
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
-            let gridRows=grid ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
+            let gridRows=grid && !nativeFixedGrid ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if grid{
+                    if grid && nativeFixedGrid{
+                        // A single lazy collection retains per-item identity,
+                        // fixed tile dimensions, spacing and native scrolling.
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns),
+                                  alignment:.leading,spacing:gap){
+                            ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                        }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else if grid{
                         LazyVStack(spacing:gap){
                             ForEach(gridRows){row in
                                 if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
@@ -16412,7 +16427,7 @@ struct PlayerView: View {
                 .onChange(of:keyboardItemID){id in
                     guard let id else{return}
                     let target:String
-                    if grid,let index=rows.firstIndex(where:{$0.id==id}){
+                    if grid && !nativeFixedGrid,let index=rows.firstIndex(where:{$0.id==id}){
                         target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
                     }else{target=id}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true
@@ -17903,7 +17918,9 @@ struct PlayerView: View {
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
+        let recheckGrid=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.127"
         let cached=retestAll ? [:]:ledger.filter{
+            if recheckGrid && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key=="grid_mode" || $0.key=="list_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key.hasPrefix("sidebar_") || $0.key.hasSuffix("_open") || $0.key.contains("fullscreen") || $0.key=="list_mode" || $0.key=="grid_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && $0.key.hasPrefix("music_") &&
                 ($0.key.contains("fullscreen") || $0.key.contains("lyrics_block") || $0.key.contains("touch_reject")){return false}
@@ -18556,6 +18573,7 @@ struct PlayerView: View {
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
+                    "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? "lazy_fixed_columns":"lazy_rows",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
