@@ -1,10 +1,10 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.105: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.106: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-12
-# OMP_LISTEN_ACTION=short
+# OMP_LISTEN_JOB=20261208-benchmark-resume
+# OMP_LISTEN_ACTION=idle
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 set -u
@@ -2093,11 +2093,19 @@ save_private_route(){
 }
 # Select an existing exact tab; in dedicated single-tab mode reuse a tab
 # instead of allocating one on every retry. Route checks still gate sending.
+omp_profile_open(){
+  local url="$1" profile="Profile 6" binary="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  [ -x "$binary" ] && [ -d "$HOME/Library/Application Support/Google/Chrome/$profile" ] || {
+    echo 'OMP_CHROME_PROFILE6_MISSING' >&2; return 1;
+  }
+  nohup "$binary" --profile-directory="$profile" "$url" >>"$DIR/chrome-error.txt" 2>&1 </dev/null &
+  echo 'OMP_CHROME_PROFILE6_OPEN' >> "$DIR/chrome-error.txt"
+}
 chrome_open_exact(){
   local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome rc
   [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
   if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
-    /usr/bin/open -a 'Google Chrome' "$url" >/dev/null 2>&1 || return 1
+    omp_profile_open "$url" || return 1
     return 0
   fi
   if project_url_valid "$project" && project_chat_scope_ok "$url" "$project"; then
@@ -2127,21 +2135,13 @@ on run argv
         end if
       end repeat
     end repeat
-    if (count of windows) is 0 then
-      make new window
-      set URL of active tab of front window to wanted
-    else
-      tell front window
-        make new tab at end of tabs with properties {URL:wanted}
-        set active tab index to (count of tabs)
-      end tell
-    end if
     return "CHROME_OPEN_MISSING_DESTINATION"
   end tell
 end run
 APPLE
   ) || { rc=$?; echo "OMP_CHROME_OPEN_FAILED rc=$rc" | tee -a "$DIR/chrome-error.txt"; return 1; }
   echo "$outcome" >> "$DIR/chrome-error.txt"
+  if [ "$outcome" = CHROME_OPEN_MISSING_DESTINATION ]; then omp_profile_open "$url" || return 1; fi
 }
 chrome_focus_any_chatgpt(){
   /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || return 1
@@ -2179,6 +2179,18 @@ chrome_prepare_single_tab(){
     wanted="$CHROME_URL"; strict=1
   elif [ -s "$LAST_CHAT_FILE" ]; then wanted=$(cat "$LAST_CHAT_FILE")
   elif [ -s "$PROJECT_CHAT_FILE" ]; then wanted=$(cat "$PROJECT_CHAT_FILE"); fi
+  if [ "$strict" = 0 ] && [ -s "$HOME/Applications/OMP-Mouse/chat-url.txt" ]; then
+    local candidate pending=0 d known_project
+    for d in "$STATE_DIR"/delivery-tx-v1/*; do
+      [ -d "$d" ] || continue
+      case "$(cat "$d/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) ;; *) pending=1;; esac
+    done
+    candidate=$(cat "$HOME/Applications/OMP-Mouse/chat-url.txt")
+    known_project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || known_project=""
+    if [ "$pending" = 0 ] && project_url_valid "$known_project" && [[ "$candidate" = "${known_project%/project}"/c/* ]] && chat_route_key "$candidate" >/dev/null; then
+      wanted="$candidate"; strict=1
+    fi
+  fi
   if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then strict=1; fi
   if [ "$strict" = 1 ] && ! chat_route_key "$wanted" >/dev/null; then
     echo 'OMP_SINGLE_TAB_BLOCK: pending report has no verified chat route' | tee -a "$DIR/chrome-error.txt"; return 1
@@ -2195,7 +2207,7 @@ chrome_prepare_single_tab(){
     fi
     if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
       echo 'OMP_SINGLE_TAB_START_CHROME' | tee -a "$DIR/chrome-error.txt"
-      /usr/bin/open -g -a 'Google Chrome' "$wanted" || return 1
+      omp_profile_open "$wanted" || return 1
     else
       echo 'OMP_SINGLE_TAB_SELECT_OR_REOPEN' | tee -a "$DIR/chrome-error.txt"
       chrome_open_exact "$wanted" || return 1
@@ -2845,35 +2857,80 @@ APPLE
 # New conversation only after explicit thread-full or pre-paste archived UI.
 # Select high reasoning only on a newly rotated, positively pinned project composer.
 ensure_high_reasoning(){
-  local state i effort_js actual
-  # Prefer High, but a renamed or unavailable setting must not block delivery.
-  IFS= read -r -d '' effort_js <<'JS' || true
-(()=>{
-  const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').toLowerCase().trim().replace(/\s+/g,' ');
-  const vis=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
-  const labels=e=>[e.getAttribute('aria-label'),e.getAttribute('title'),e.innerText].map(n).filter(Boolean);
-  const high=x=>/^(high|cao)(?:\s|$)/.test(x);
-  const options=[...document.querySelectorAll('[role=menuitemradio],[role=option],[role=radio],[role=menuitem]')].filter(e=>vis(e)&&labels(e).some(high));
-  if(options.length===1){const e=options[0];if(e.matches('[aria-checked=true],[aria-selected=true],[data-state=checked]'))return 'HIGH_VERIFIED';e.click();return 'HIGH_CLICKED';}
-  const buttons=[...document.querySelectorAll('button,[role=button]')].filter(vis);
-  const effort=buttons.filter(e=>labels(e).some(x=>/^(thinking effort|reasoning effort|muc suy luan|muc do suy luan)([: ]|$)/.test(x)||/^(vua|medium|cao|high|extra high|rat cao)$/.test(x)));
-  if(effort.length===1){const e=effort[0];if(labels(e).some(x=>/^(cao|high)$/.test(x)||/[: ](cao|high)$/.test(x)))return 'HIGH_VERIFIED';if(e.getAttribute('aria-expanded')!=='true'){e.click();return 'EFFORT_OPENED';}}
-  return 'HIGH_UNVERIFIED';
-})()
+  local state step code i
+  for step in open select verify; do
+    IFS= read -r -d '' code <<'JS' || true
+((step)=>{
+  const v=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+  const n=s=>(s||'').trim().split('\n')[0].trim();
+  const labels=e=>[e.innerText,e.getAttribute('aria-label'),e.title].map(n);
+  const high=e=>labels(e).some(x=>/^(Cao|High)$/i.test(x));
+  const menu=e=>e.closest('[role=menu],[role=listbox],[data-state=open]');
+  const bs=[...document.querySelectorAll('button,[role=button]')].filter(v);
+  const effort=bs.filter(e=>!menu(e)&&labels(e).some(x=>/^(Cao|High|Trung bình|Medium|Thấp|Low|Tức thì|Instant|Rất cao|Extra High|Vừa)$/i.test(x)));
+  if(step==='open'&&effort.length===1){effort[0].click();return 'OK';}
+  if(step==='select'){
+    const opts=[...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],button')].filter(e=>v(e)&&high(e)&&menu(e));
+    const leaf=opts.filter(e=>!opts.some(x=>x!==e&&e.contains(x)));
+    if(leaf.length===1){leaf[0].click();return 'OK';}
+  }
+  if(step==='verify'&&effort.some(high))return 'OK';
+  return 'WAIT';
+})
 JS
-  for i in $(seq 1 6); do
-    check_superseded
-    [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
-    actual=$(chrome_url) || return 1
-    project_composer_url_ok "$actual" "$ROTATED_PROJECT" || return 1
-    CHROME_URL="$actual"
-    state=$(chrome_js "$effort_js" 2>>"$DIR/chrome-error.txt") || state=HIGH_UNVERIFIED
-    echo "OMP_REASONING_STATE: $state" | tee -a "$DIR/chrome-error.txt"
-    case "$state" in HIGH_VERIFIED|HIGH_CLICKED) return 0;; esac
+    state=WAIT
+    for i in 1 2 3 4 5; do
+      state=$(chrome_js "$code('$step')" 2>>"$DIR/chrome-error.txt") || state=WAIT
+      [ "$state" != OK ] || break
+      sleep 1
+    done
+    [ "$state" = OK ] || { echo "OMP_HIGH_BLOCK step=$step"; return 1; }
+    echo "OMP_HIGH_$step: OK" | tee -a "$DIR/chrome-error.txt"
     sleep 1
   done
-  echo 'OMP_REASONING_FALLBACK: High unavailable/unverified; retain current effort and continue report' | tee -a "$DIR/chrome-error.txt"
-  return 0
+}
+omp_open_project_composer(){
+  local previous="$1" project i
+  project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
+  if ! project_url_valid "$project" && [[ "$previous" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then
+    project="${BASH_REMATCH[1]}/project"
+  fi
+  project_url_valid "$project" && project_chat_scope_ok "$previous" "$project" || return 1
+  save_private_route "$PROJECT_URL_FILE" "$project" || return 1
+  # A fresh tab in the current verified profile; preserve rejected chat/drafts.
+  local fresh
+  fresh=$(bounded 15 /usr/bin/osascript - "$CHROME_TAB" "$project" <<'APPLE'
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then error "No Chrome window"
+    if ((id of active tab of front window) as text) is not (item 1 of argv) then error "Wrong tab"
+    tell front window
+      set t to make new tab at end of tabs with properties {URL:(item 2 of argv)}
+      set active tab index to count of tabs
+      return (id of t) as text
+    end tell
+  end tell
+end run
+APPLE
+  ) || return 1
+  [[ "$fresh" =~ ^[0-9]+$ ]] || return 1
+  ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$previous"
+  CHROME_TAB="$fresh"; CHROME_URL="$project"; CHROME_DOC_TOKEN=""
+  for i in $(seq 1 30); do
+    refresh_bound_route || { sleep 1; continue; }
+    local ui
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=WAIT
+    [ "$ui" != QUOTA_OR_RATE_LIMIT ] || return 1
+    if [ "$ui" = READY ]; then
+      tx_native_fullscreen && ensure_high_reasoning || return 1
+      CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+      [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
+      echo 'OMP_NEW_CHAT_HIGH_READY'
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 new_chat(){
   # A new chat is permitted only for a positively identified full/archived
@@ -3197,8 +3254,10 @@ return_and_send_once(){
     rotate_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$rotate_state" in THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
     echo "OMP_CHAT_ROTATION reason=$rotate_state" | tee -a "$DIR/chrome-error.txt"
-    echo "OMP_TX_BLOCK select a new chat manually after confirmed $rotate_state; no automatic mutation"
-    return 1
+    [ "$rotate_state" = THREAD_FULL ] || return 1
+    activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
+    omp_open_project_composer "$CHROME_URL" || return 1
+    send_report_once; rc=$?
   fi
   if [ "$rc" = 0 ]; then
     # The receipt already succeeded; remaining local bookkeeping is optional.
@@ -4065,7 +4124,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const instruction=value.slice(idx+end.length).trim();
     if(!instruction.startsWith(marker+' - ')||!instruction.includes('OMP_ACK: '+marker))return done('INVALID_INSTRUCTION');
     const original=read();
-    if(cards.length||original.includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(original))return done('EXISTING_DRAFT');
+    if(cards.length||original.trim())return done('EXISTING_DRAFT');
     const sep=original?'\n\n':'';
     const proof={marker,token,digest,original,expected:original+sep+value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
     window[key]=proof;
@@ -4163,11 +4222,23 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
     }
   }
   const id=e=>{const s=e?.getAttribute('data-message-id')||e?.closest('[data-message-id]')?.getAttribute('data-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-'};
-  const state=matches>1?'DUPLICATE~-':ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-';
+  let fallback=false;
+  if(!ack&&matches<=1){
+    const lines=(document.body?.innerText||'').split(String.fromCharCode(10)).map(flat);
+    const indices=lines.map((l,i)=>l.includes(marker+' - ')&&/(ONE-TIME DELIVERY TEST ONLY|Analyze this OMP Self Optimize)/.test(l)?i:-1).filter(i=>i>=0);
+    const draft=document.querySelector('#prompt-textarea,.ProseMirror');
+    // A draft must never supply the prompt/ACK. Require exact line after
+    // unique prompt, plus a second exact line if the instruction was wrapped.
+    if(indices.length===1&&!flat(draft?.value??draft?.innerText).includes(marker)){
+      const i=indices[0], count=lines.slice(i+1).filter(l=>l===ackLine).length;
+      fallback=count>=(lines[i].includes(ackLine)?1:2);
+    }
+  }
+  const state=matches>1?'DUPLICATE~-':ack?'ACK~'+id(ack):fallback?'ACK~-':user?'USER~'+id(user):'NOT_YET~-';
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.105: one transaction directory per immutable compact report.
+# V13.106: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4252,9 +4323,19 @@ tx_receipt(){
   local marker="$1" origin="${2:-automatic}" result kind mid ms ui i=0 start="${3:-$SECONDS}" route method=ASSISTANT_ACK_PAIR
   [ "$origin" != external ] || method=ASSISTANT_ACK_PAIR_EXTERNAL
   route=$(cat "$TX_DIR/route") || return 1
+  local full_samples=0
   while [ $((SECONDS-start)) -lt 120 ]; do
     i=$((i+1))
-    refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_BLOCK route_changed'; return 1; }
+    if ! refresh_bound_route || ! same_chat_route "$CHROME_URL" "$route"; then
+      if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$route" "$ROTATED_PROJECT"; then
+        local next_route
+        next_route=$(chrome_delivery_probe 'location.href' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+        if [[ "$next_route" = "${ROTATED_PROJECT%/project}"/c/* ]] && chat_route_key "$next_route" >/dev/null; then
+          CHROME_URL="$next_route"; route="$next_route"
+          save_private_route "$TX_DIR/route" "$route" || return 1
+        elif ! project_composer_url_ok "$next_route" "$ROTATED_PROJECT"; then return 1; fi
+      else echo 'OMP_TX_BLOCK route_changed'; return 1; fi
+    fi
     local history=false diag
     [ "$origin" != external ] || history=true
     result=$(chrome_js "$TX_RECEIPT_JS('$marker',$history)" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
@@ -4268,7 +4349,15 @@ tx_receipt(){
         mkdir -p "$STATE_DIR/delivery-receipts" || return 1
         local dest="$STATE_DIR/delivery-receipts/$marker.receipt"
         printf 'marker=%s\nmethod=%s\nmessage_id=%s\nsource_sha=%s\nconfirmed_at=%s\nchat_url=%s\npayload_sha256=%s\n' "$marker" "$method" "$mid" "$(cat "$TX_DIR/source")" "$(date -u +%FT%TZ)" "$route" "$(cat "$TX_DIR/payload-sha256")" > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest" || return 1
+        chat_route_key "$route" >/dev/null || { sleep 1; continue; }
         tx_state ACK || return 1
+        save_private_route "$LAST_CHAT_FILE" "$route" || true
+        local saved_project
+        saved_project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || saved_project=""
+        if project_url_valid "$saved_project" && project_chat_scope_ok "$route" "$saved_project"; then
+          save_private_route "$PROJECT_CHAT_FILE" "$route" || true
+          mkdir -p "$HOME/Applications/OMP-Mouse" && save_private_route "$HOME/Applications/OMP-Mouse/chat-url.txt" "$route" || true
+        fi
         chrome_js "(()=>{const p=window.__ompDeliveryTxV1389;if(p&&p.marker==='$marker')delete window.__ompDeliveryTxV1389;return 'OK'})()" >/dev/null 2>&1 || true
         DELIVERY_PHASE=confirmed
         if [ "$origin" = external ]; then
@@ -4280,7 +4369,18 @@ tx_receipt(){
         return 0;;
     esac
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
-    case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;; esac
+    case "$ui" in
+      THREAD_FULL)
+        full_samples=$((full_samples+1))
+        if [ "$full_samples" -ge 2 ]; then
+          if [ -e "$TX_DIR/rotation-intent" ]; then return 1; fi
+          [ "$origin" = automatic ] || return 1
+          echo 'OMP_THREAD_FULL_CONFIRMED: same report, one recovery'
+          tx_rotate_rejected "$marker" "$route"; return $?
+        fi;;
+      CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;;
+      *) full_samples=0;;
+    esac
     # Read-only ACK observation independently of click retry cadence.
     sleep 1
   done
@@ -4543,55 +4643,70 @@ PY
 # Native foreground mode is explicit, and never falls back to a second click.
 # The system permission dialog must be approved by the Mac owner.
 tx_native_fullscreen(){
-  # Keep the user's fixed left-side Chrome layout.
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
-  echo 'OMP_NATIVE_FIXED_WINDOW: preserving calibrated Chrome layout'
+  bounded 10 /usr/bin/osascript <<'APPLE' >>"$DIR/chrome-error.txt" 2>&1
+tell application "System Events"
+  tell process "Google Chrome"
+    set visible to true
+    set frontmost to true
+  end tell
+end tell
+tell application "Google Chrome"
+  set minimized of front window to false
+  set bounds of front window to {0,32,720,900}
+  activate
+end tell
+APPLE
+  [ "$?" = 0 ] || return 1
+  [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
+  echo 'OMP_NATIVE_FIXED_WINDOW: calibrated left half'
 }
 tx_native_click(){
-  local marker="$1" action="${2:-native-point}" point x y output rc
+  local marker="$1" action="${2:-native-point}" point x y output rc helper="$HOME/Applications/OMP-Mouse/OMPClick"
+  [ -x "$helper" ] || { echo 'OMP_CLICK_HELPER_MISSING'; return 10; }
   case "$action" in native-editor|native-point) ;; *) return 10;; esac
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 10
   refresh_bound_route || return 10
   point=$(tx_bridge "$action" "$marker") || return 10
-  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point" | tee -a "$DIR/chrome-error.txt"; return 10; }
+  [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point"; return 10; }
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
-  echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=CoreGraphics" | tee -a "$DIR/chrome-error.txt"
-  # Same authorized osascript executable; no permission bypass or helper install.
-  # Construct all events before posting any of them; explicit BLOCK results
-  # certify that no mouse-down was posted. Other failures are ambiguous.
-  output=$(bounded 10 /usr/bin/osascript -l JavaScript - "$x" "$y" 2>>"$DIR/chrome-error.txt" <<'OMP_NATIVE_CG'
+  bounded 8 /usr/bin/osascript -l JavaScript - "$x" "$y" <<'OMP_NATIVE_CG' >>"$DIR/chrome-error.txt" 2>&1
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
-function run(argv) {
-  var x=Number(argv[0]),y=Number(argv[1]);
-  if(!Number.isFinite(x)||!Number.isFinite(y))return 'BLOCK_BAD_POINT';
-  try {
-    var app=$.NSWorkspace.sharedWorkspace.frontmostApplication;
-    if(ObjC.unwrap(app.bundleIdentifier)!=='com.google.Chrome')return 'BLOCK_NOT_FRONTMOST';
-    if(!$.CGPreflightPostEventAccess())return 'BLOCK_ACCESSIBILITY';
-    var pt=$.CGPointMake(x,y);
-    var move=$.CGEventCreateMouseEvent(null,$.kCGEventMouseMoved,pt,$.kCGMouseButtonLeft);
-    var down=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseDown,pt,$.kCGMouseButtonLeft);
-    var up=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseUp,pt,$.kCGMouseButtonLeft);
-    if(!move||!down||!up)return 'BLOCK_EVENT_CREATION';
-  }catch(e){return 'BLOCK_PREFLIGHT_'+String(e).replace(/[\r\n]/g,' ').slice(0,160);}
-  // Once posting starts, errors are not safe-to-retry evidence.
-  $.CGEventPost($.kCGHIDEventTap,move);
-  $.NSThread.sleepForTimeInterval(0.04);
-  $.CGEventPost($.kCGHIDEventTap,down);
-  $.NSThread.sleepForTimeInterval(0.07);
-  $.CGEventPost($.kCGHIDEventTap,up);
-  return 'POSTED';
+function run(argv){
+  if(ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier)!=='com.google.Chrome')throw Error('Chrome not frontmost');
+  if($.CGWarpMouseCursorPosition($.CGPointMake(Number(argv[0]),Number(argv[1])))!==0)throw Error('Mouse move failed');
+  return 'MOUSE_MOVED';
 }
 OMP_NATIVE_CG
-  ); rc=$?
+  [ "$?" = 0 ] || return 10
+  echo "OMP_NATIVE_MOUSE_POINT x=$x y=$y backend=OMPClick"
+  output=$(bounded 15 "$helper" 2>>"$DIR/chrome-error.txt"); rc=$?
   echo "OMP_NATIVE_MOUSE_RESULT rc=$rc result=$output" | tee -a "$DIR/chrome-error.txt"
-  [ "$rc" = 0 ] || return 1
-  case "$output" in POSTED) return 0;; BLOCK_*) return 10;; *) return 1;; esac
+  [ "$rc" != 77 ] || return 10
+  [ "$rc" = 0 ] && [[ "$output" = *CLICK_DISPATCHED* ]] || return 1
+  return 0
+}
+tx_rotate_rejected(){
+  local marker="$1" previous="$2" result
+  [ ! -e "$TX_DIR/rotation-intent" ] || return 1
+  # Durable rejection evidence: explicit live thread-length UI twice, no ACK.
+  (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-intent") || return 1
+  tx_state ROTATION_INTENT || return 1
+  activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
+  omp_open_project_composer "$previous" || return 1
+  mv "$TX_DIR/submit-intent" "$TX_DIR/rejected-submit-intent" || return 1
+  if [ -e "$TX_DIR/user-receipt" ]; then mv "$TX_DIR/user-receipt" "$TX_DIR/rejected-user-receipt" || return 1; fi
+  save_private_route "$TX_DIR/route" "$CHROME_URL" &&
+    save_private_route "$TX_DIR/tab" "$CHROME_TAB" &&
+    save_private_route "$TX_DIR/document" "$CHROME_DOC_TOKEN" || return 1
+  tx_state PREPARED || return 1
+  tx_stage "$marker" || return 1
+  tx_verify_submit "$marker"
 }
 tx_verify_submit(){
   local marker="$1" ui result point
-  if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
+  if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
     tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
     sleep 1
   fi
@@ -4609,7 +4724,7 @@ tx_verify_submit(){
       DRAFT_VERIFIED)
         tx_state DRAFT_VERIFIED || return 1
         verify_delivery_head || return 18
-        if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
+        if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
           point=$(tx_bridge native-point "$marker") || return 1
           [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
         fi
@@ -4622,7 +4737,7 @@ tx_verify_submit(){
         fi
         tx_state SUBMIT_INTENT || return 1
         DELIVERY_PHASE=submit
-        if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
+        if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
           tx_native_click "$marker"; click_rc=$?
           case "$click_rc" in
             0) result=NATIVE_CLICK_DISPATCHED;;
@@ -4786,8 +4901,12 @@ send_report_once(){
   # a large paste converted into a file can still be confirmed in the user bubble.
   verify_delivery_head || return 18
   # Require an existing conversation ID, never infer a new route after submit.
-  if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then same_chat_route "$CHROME_URL" "$OMP_EXPECT_CHAT_URL" || { echo 'OMP_TX_BLOCK wrong expected chat'; return 1; }; fi
-  chat_route_key "$CHROME_URL" >/dev/null || { echo 'OMP_TX_BLOCK select an existing conversation'; return 1; }
+  if [ "$ROTATED_CHAT" = 1 ]; then
+    project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" || return 1
+  else
+    if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then same_chat_route "$CHROME_URL" "$OMP_EXPECT_CHAT_URL" || { echo 'OMP_TX_BLOCK wrong expected chat'; return 1; }; fi
+    chat_route_key "$CHROME_URL" >/dev/null || return 1
+  fi
   marker="OMP-SELFOPT3-$(date +%s)-$$"
   printf '%s\n' "$marker" > "$DIR/send-marker.txt" || return 1
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
@@ -5119,7 +5238,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.105 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.106 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6943,8 +7062,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.105 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.105 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.106 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.106 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
