@@ -667,7 +667,9 @@
       "Share imported lyrics": "Share imported lyrics",
       "Save and use lyrics": "Save and use lyrics",
       "Clear results": "Clear results",
-      "Export AI Free TXT": "Export AI Free TXT"
+      "Export AI Free TXT": "Export AI Free TXT",
+      "Combine quick controls into one button": "Combine quick controls into one button",
+      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -837,7 +839,7 @@
       "Artist": "Ca sĩ",
       "Find lyrics": "Tìm lời bài hát",
       "Search online using the entered information": "Tìm trực tuyến bằng thông tin đã nhập",
-      "Show quick playback controls": "Hiện ba nút điều khiển nhanh",
+      "Show quick playback controls": "Hiện nút điều khiển nhanh",
       "Tap lyrics to seek": "Chạm dòng lời để tua",
       "Seek to lyric": "Tua đến dòng lời",
       "Expand lyrics": "Mở rộng lời nhạc",
@@ -1311,7 +1313,9 @@
       "Share imported lyrics": "Chia sẻ lời vừa nhập",
       "Save and use lyrics": "Lưu và sử dụng lời",
       "Clear results": "Xóa kết quả",
-      "Export AI Free TXT": "Xuất TXT AI Free"
+      "Export AI Free TXT": "Xuất TXT AI Free",
+      "Combine quick controls into one button": "Gộp thành một nút điều khiển",
+      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó."
     },
     "es": {
       "Ready": "Listo",
@@ -1472,7 +1476,9 @@
       "Share imported lyrics": "Compartir letras importadas",
       "Save and use lyrics": "Guardar y usar letras",
       "Clear results": "Borrar resultados",
-      "Export AI Free TXT": "Exportar TXT para IA gratuita"
+      "Export AI Free TXT": "Exportar TXT para IA gratuita",
+      "Combine quick controls into one button": "Combinar los controles rápidos en un botón",
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic: reproducir o pausar; dos: siguiente; tres: anterior."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1681,7 +1687,9 @@
       "Share imported lyrics": "分享导入的歌词",
       "Save and use lyrics": "保存并使用歌词",
       "Clear results": "清除结果",
-      "Export AI Free TXT": "导出 AI Free TXT"
+      "Export AI Free TXT": "导出 AI Free TXT",
+      "Combine quick controls into one button": "将快捷控制合并为一个按钮",
+      "Click once to play or pause, twice for next, or three times for previous.": "单击播放或暂停，双击下一项，三击上一项。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -1973,7 +1981,9 @@
       "Share imported lyrics": "読み込んだ歌詞を共有",
       "Save and use lyrics": "歌詞を保存して使用",
       "Clear results": "結果をクリア",
-      "Export AI Free TXT": "AI Free TXTを書き出す"
+      "Export AI Free TXT": "AI Free TXTを書き出す",
+      "Combine quick controls into one button": "クイック操作を1つのボタンにまとめる",
+      "Click once to play or pause, twice for next, or three times for previous.": "1回で再生・一時停止、2回で次へ、3回で前へ。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2121,7 +2131,9 @@
       "Share imported lyrics": "가져온 가사 공유",
       "Save and use lyrics": "가사 저장 및 사용",
       "Clear results": "결과 지우기",
-      "Export AI Free TXT": "AI Free TXT 내보내기"
+      "Export AI Free TXT": "AI Free TXT 내보내기",
+      "Combine quick controls into one button": "빠른 제어 버튼을 하나로 합치기",
+      "Click once to play or pause, twice for next, or three times for previous.": "한 번: 재생/일시 정지, 두 번: 다음, 세 번: 이전."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2269,7 +2281,9 @@
       "Share imported lyrics": "Поделиться импортированным текстом",
       "Save and use lyrics": "Сохранить и использовать текст",
       "Clear results": "Очистить результаты",
-      "Export AI Free TXT": "Экспорт AI Free TXT"
+      "Export AI Free TXT": "Экспорт AI Free TXT",
+      "Combine quick controls into one button": "Объединить быстрые кнопки в одну",
+      "Click once to play or pause, twice for next, or three times for previous.": "Одно нажатие: воспроизведение/пауза, два: далее, три: назад."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -2417,7 +2431,9 @@
       "Share imported lyrics": "Partager les paroles importées",
       "Save and use lyrics": "Enregistrer et utiliser les paroles",
       "Clear results": "Effacer les résultats",
-      "Export AI Free TXT": "Exporter le TXT AI Free"
+      "Export AI Free TXT": "Exporter le TXT AI Free",
+      "Combine quick controls into one button": "Regrouper les commandes rapides en un bouton",
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic : lecture/pause ; deux : suivant ; trois : précédent."
     }
   },
   "preview": [

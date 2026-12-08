@@ -3092,6 +3092,9 @@ final class PlayerState: ObservableObject {
     @Published var quickControls = UserDefaults.standard.bool(forKey:"media.quickControls") {
         didSet { UserDefaults.standard.set(quickControls,forKey:"media.quickControls");syncSystemControls() }
     }
+    @Published var combinedQuickControls = UserDefaults.standard.bool(forKey:"media.combinedQuickControls") {
+        didSet { UserDefaults.standard.set(combinedQuickControls,forKey:"media.combinedQuickControls");syncSystemControls() }
+    }
     private var artRevisions:[String:Int]=[:]
     // Keep the original broad notification for explicit edits and file
     // invalidation. Automatic artwork for unrelated songs is targeted.
@@ -5252,6 +5255,9 @@ final class PlayerState: ObservableObject {
 final class PlayerSystemControls: NSObject {
     weak var state:PlayerState?
     private var items:[NSStatusItem]=[]
+    private var combinedClickCount=0
+    private var combinedClickToken=UUID()
+    private var combinedClickWork:DispatchWorkItem?
     private var lastTrackID:String?
     private var lastIcons:[String]=[]
     private var lastControlLanguage=""
@@ -5620,9 +5626,42 @@ final class PlayerSystemControls: NSObject {
         pulse(sender)
         if state?.current?.kind == .photos{state?.nextPhotoMusic()}else{state?.next()}
     }
-    private func createItems(){
+    private func cancelCombinedClicks(){
+        combinedClickWork?.cancel();combinedClickWork=nil
+        combinedClickCount=0;combinedClickToken=UUID()
+    }
+    @objc private func combinedClick(_ sender:NSStatusBarButton){
+        guard items.count==1,items.first?.button === sender,sender.isEnabled,
+              let state,state.quickControls,state.combinedQuickControls else{return}
+        combinedClickWork?.cancel()
+        combinedClickCount+=1
+        let token=UUID();combinedClickToken=token
+        if combinedClickCount>=3{performCombinedClick(token);return}
+        // Wait for the next click before executing a single/double action.
+        // The macOS double-click interval honors the user's system setting.
+        let work=DispatchWorkItem{[weak self] in self?.performCombinedClick(token)}
+        combinedClickWork=work
+        DispatchQueue.main.asyncAfter(deadline:.now()+NSEvent.doubleClickInterval,execute:work)
+    }
+    private func performCombinedClick(_ token:UUID){
+        guard token==combinedClickToken else{return}
+        let count=combinedClickCount
+        cancelCombinedClicks()
+        guard items.count==1,let button=items.first?.button,button.isEnabled,
+              let state,state.quickControls,state.combinedQuickControls,state.current != nil else{return}
+        pulse(button)
+        let photoMode=state.current?.kind == .photos
+        switch count{
+        case 1: if photoMode{state.togglePhotoMusic()}else{state.toggle()}
+        case 2: if photoMode{state.nextPhotoMusic()}else{state.next()}
+        case 3: if photoMode{state.previousPhotoMusic()}else{state.previous()}
+        default:break
+        }
+    }
+    private func createItems(combined:Bool){
         // NSStatusBar inserts new items to the left; insert right-to-left.
-        for action in [#selector(next(_:)),#selector(toggle(_:)),#selector(prev(_:))]{
+        let actions:[Selector] = combined ? [#selector(combinedClick(_:))] : [#selector(next(_:)),#selector(toggle(_:)),#selector(prev(_:))]
+        for action in actions{
             let item=NSStatusBar.system.statusItem(withLength:normalWidth)
             item.button?.target=self
             item.button?.action=action
@@ -5633,7 +5672,8 @@ final class PlayerSystemControls: NSObject {
         lastIcons=[]
     }
     private func removeItems(){
-        transitionID=UUID();titleVisible=false;lastTrackID=nil;lastIcons=[]
+        cancelCombinedClicks()
+        transitionID=UUID();titleVisible=false;lastTrackID=nil;lastIcons=[];lastControlActive=nil
         items.forEach{NSStatusBar.system.removeStatusItem($0)};items=[]
     }
     private func fade(_ buttons:[NSStatusBarButton],to alpha:CGFloat,duration:Double,completion:@escaping()->Void={}){
@@ -5689,7 +5729,25 @@ final class PlayerSystemControls: NSObject {
         let active=state.current != nil && (!photoMode || state.photoMusic != nil)
         let audioPlaying=photoMode ? state.photoMusicPlaying:state.playing
         guard state.quickControls else{if !items.isEmpty{removeItems()};return}
-        if items.isEmpty{createItems()}
+        let combined=state.combinedQuickControls
+        if items.count != (combined ? 1:3){
+            if !items.isEmpty{removeItems()}
+            createItems(combined:combined)
+        }
+        if combined{
+            guard let button=items.first?.button else{return}
+            let language=I18n.language
+            let icon=audioPlaying ? "pause.fill":"play.fill"
+            if lastIcons != [icon] || lastControlLanguage != language || lastControlActive != active{
+                let label=I18n.text("Click once to play or pause, twice for next, or three times for previous.")
+                let image=NSImage(systemSymbolName:icon,accessibilityDescription:label);image?.isTemplate=true
+                button.image=image;button.toolTip=label;button.setAccessibilityLabel(label)
+                button.isEnabled=active
+                lastIcons=[icon];lastControlLanguage=language;lastControlActive=active
+            }
+            if !active{cancelCombinedClicks()}
+            return
+        }
         guard items.count==3 else{return}
         if !titleVisible{
             let language=I18n.language
@@ -5729,6 +5787,7 @@ final class PlayerSystemControls: NSObject {
         }
         removeTransportRouteListener()
         for (command,target) in remoteTargets{command.removeTarget(target)}
+        combinedClickWork?.cancel()
         items.forEach{NSStatusBar.system.removeStatusItem($0)}
     }
 }
@@ -13530,6 +13589,8 @@ struct PlayerView: View {
                 settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos)
                 Divider()
                 settingsToggle("Show quick playback controls",value:$state.quickControls)
+            Divider()
+            settingsToggle("Combine quick controls into one button","Click once to play or pause, twice for next, or three times for previous.",value:$state.combinedQuickControls).disabled(!state.quickControls)
                 Divider()
                 settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP)
                 if let pinned=state.startupVideo{
