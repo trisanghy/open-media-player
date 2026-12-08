@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.123: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.124: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-chrome-first
+# OMP_LISTEN_JOB=20261209-file-delivery-active-repaste
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4647,7 +4647,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.123: one transaction directory per immutable compact report.
+# V13.124: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5386,12 +5386,21 @@ tx_reconcile(){
      grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
      grep -Fq 'Synthetic transport only; no app data; no code changes. ID=' "$TX_DIR/payload.txt"; then
     chrome_prepare_single_tab || return 1
-    [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || return 1
-    [ "$CHROME_URL" = "$route" ] || return 1
     CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$CHROME_DOC_TOKEN" = "$(cat "$TX_DIR/document")" ] || return 1
     actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
     [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
+    if [ "$CHROME_TAB" != "$(cat "$TX_DIR/tab")" ] ||
+       [ "$CHROME_URL" != "$route" ] ||
+       [ "$CHROME_DOC_TOKEN" != "$(cat "$TX_DIR/document")" ]; then
+      # The current attempt has no submit intent. The old unsent draft's
+      # tab may have been closed. Reuse its synthetic payload in the current
+      # composer, with the existing stage-test empty-draft protection.
+      echo 'OMP_CHROME_REPASTE_ACTIVE: previous draft tab changed; use current composer'
+      save_private_route "$TX_DIR/route" "$CHROME_URL" &&
+        save_private_route "$TX_DIR/tab" "$CHROME_TAB" &&
+        save_private_route "$TX_DIR/document" "$CHROME_DOC_TOKEN" || return 1
+      tx_stage "$marker" || return 1
+    fi
     DELIVERY_PHASE=draft
     tx_verify_submit "$marker"; return $?
   fi
@@ -5923,7 +5932,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.123 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.124 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7762,8 +7771,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.123 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.123 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.124 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.124 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
