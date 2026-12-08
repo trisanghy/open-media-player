@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.96: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.97: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-03
+# OMP_LISTEN_JOB=20261208-short-04
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -3471,7 +3471,7 @@ return_and_send_locked(){
     rc=$?
     check_superseded
     echo "OMP_DELIVERY_ATTEMPT attempt=$attempt phase=$DELIVERY_PHASE rc=$rc" | tee -a "$DIR/chrome-error.txt"
-    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && [ "$DELIVERY_PHASE" != prepaste ]; then return "$rc"; fi
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then return "$rc"; fi
     if [ "$DELIVERY_PHASE" = paste ]; then
       # A file upload may arrive late even while the editor looks empty.
       # Do not re-dispatch an uncertain browser event.
@@ -3935,7 +3935,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   const done=s=>s+'~'+Math.round(performance.now()-started);
   if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,form textarea';
+  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][aria-multiline=true],form textarea';
   // The broad selector can match auxiliary edit fields in long conversations.
   // Prefer the unique canonical prompt ID, not the first document-wide match.
   const eligible=x=>visible(x)&&(x.isContentEditable||x.tagName==='TEXTAREA')&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true'&&!x.closest('[data-message-author-role],[data-testid^="conversation-turn-"],nav,aside,[role=dialog]');
@@ -3991,6 +3991,19 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   }
   if(!roots.length)return done('NO_COMPOSER');
   const cards=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('button[aria-label],button[title]')].filter(b=>visible(b)&&isRemove(b))))];
+  const emptyDraft=()=>{
+    if(cards.length)return 'ATTACHMENT_PRESENT';
+    const raw=read(),s=structured();
+    if(canon(raw).trim()||(s!==null&&canon(s).trim()))return 'DRAFT_PRESENT_'+raw.length+'_'+(s===null?'NA':s.length);
+    return 'EMPTY';
+  };
+  if(action==='inspect-empty')return done(emptyDraft());
+  if(action==='inspect-focus')return done(document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'FOCUSED':'NOT_FOCUSED');
+  if(action==='retire-proof'){
+    const state=emptyDraft();if(state!=='EMPTY')return done(state);
+    const p=window[key];if(p&&(p.marker!==marker||p.digest!==digest||p.clicked))return done('OTHER_PROOF');
+    if(p)delete window[key];return done('EMPTY');
+  }
   const cardMatches=name=>{
     if(cards.length!==1)return false;
     for(let r=cards[0].parentElement,n=0;r&&n<8&&roots.some(x=>x.contains(r));r=r.parentElement,n++){
@@ -4009,10 +4022,23 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);return document.execCommand('insertText',false,text);
   };
   const nativePoint=target=>{
-    if(!document.hasFocus()||window.devicePixelRatio<=0||Math.abs(window.outerWidth-window.innerWidth)>2||Math.abs(window.outerHeight-window.innerHeight)>2)return done('NATIVE_VIEWPORT_UNSAFE');
-    const r=target.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-    if(r.width<8||r.height<8||x<0||y<0||x>=window.innerWidth||y>=window.innerHeight||!target.contains(document.elementFromPoint(x,y)))return done('NATIVE_TARGET_OBSCURED');
-    const sx=Math.round(window.screenX+x),sy=Math.round(window.screenY+y);
+    if(!document.hasFocus()||window.devicePixelRatio<=0)return done('NATIVE_VIEWPORT_UNSAFE');
+    // Chrome screenshot calibration: window x=0,y=32,w=768,h=928;
+    // compose x=0.30*w,y=0.943*h; send x=0.909*w,y=0.943*h.
+    // Validate a browser hit at that screen-relative coordinate before clicking.
+    const full=Math.abs(window.outerHeight-window.innerHeight)<=2&&Math.abs(window.outerWidth-window.innerWidth)<=2;
+    const dx=window.outerWidth-window.innerWidth,dy=window.outerHeight-window.innerHeight;
+    if(dx<0||dx>4||dy<0||dy>220)return done('NATIVE_VIEWPORT_UNSAFE');
+    const ox=window.screenX+dx/2,oy=window.screenY+dy;
+    const r=target.getBoundingClientRect();
+    const cx=window.screenX+window.outerWidth*(target===e?0.30:0.909),cy=window.screenY+window.outerHeight*0.943;
+    const hit=(x,y)=>x>=0&&y>=0&&x<window.innerWidth&&y<window.innerHeight&&target.contains(document.elementFromPoint(x,y));
+    if(!full&&hit(cx-ox,cy-oy))return done('NATIVE_POINT_'+Math.round(cx)+'_'+Math.round(cy));
+    // Layout can grow with text; use the live button center in the same
+    // verified viewport if the calibrated point is no longer on target.
+    const x=r.left+r.width/2,y=r.top+r.height/2;
+    if(r.width<8||r.height<8||!hit(x,y))return done('NATIVE_TARGET_OBSCURED');
+    const sx=Math.round(ox+x),sy=Math.round(oy+y);
     if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
     return done('NATIVE_POINT_'+sx+'_'+sy);
   };
@@ -4020,7 +4046,8 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(cards.length||read().includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(read()))return done('EXISTING_DRAFT');
     return nativePoint(e);
   }
-  if(action==='stage'){
+  if(action==='stage'||action==='stage-test'){
+    if(action==='stage-test'){const empty=emptyDraft();if(empty!=='EMPTY')return done('TEST_PREMUTATION_'+empty);}
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     if(!stage||stage.marker!==marker||stage.kind!=='report'||window[key])return done('STAGE_CONFLICT');
     const bytes=[];for(const part of stage.parts)for(const ch of atob(part))bytes.push(ch.charCodeAt(0));
@@ -4121,7 +4148,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.96: one transaction directory per immutable compact report.
+# V13.97: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4201,7 +4228,8 @@ tx_retire_failed_test(){
   [ "$ready" = READY ] || { echo "OMP_TEST_RETIRE_BLOCK composer=$ready"; return 1; }
   # Do not clear any DOM draft or card. Only remove our in-memory proof if
   # the canonical composer is empty and contains no attachment controls.
-  ready=$(chrome_js "(()=>{const e=document.getElementById('prompt-textarea');if(!e||((e.value??e.innerText??'').trim()))return 'NOT_EMPTY';const f=e.closest('form,[data-type=unified-composer]')||e.parentElement?.parentElement;if(!f)return 'UNKNOWN';if(f.querySelector('[data-testid*=attachment],[data-testid*=pasted-text],button[aria-label*=Remove],button[aria-label*=Xóa]'))return 'CARD';const p=window.__ompDeliveryTxV1389;if(p&&p.marker!=='$marker')return 'OTHER_PROOF';if(p&&p.clicked)return 'CLICKED';if(p)delete window.__ompDeliveryTxV1389;return 'EMPTY'})()" 2>>"$DIR/chrome-error.txt") || return 1
+  ready=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','retire-proof','$digest')" 2>>"$DIR/chrome-error.txt") || return 1
+  ready="${ready%%~*}"
   [ "$ready" = EMPTY ] || { echo "OMP_TEST_RETIRE_BLOCK draft=$ready"; return 1; }
   TX_DIR="$d"
   printf '%s\n' 'Synthetic test retired without automated receipt; no submit intent; local stage/verify failure and payload SHA256 matched; no draft cleared' > "$d/retirement-reason" || return 1
@@ -4294,7 +4322,7 @@ PY
     # Browser insertion preserves the existing clipboard and appends to the
     # verified editor. Native Cmd+V is not used until clipboard-safe tested.
     local focused
-    focused=$(chrome_js '(()=>{const e=document.getElementById("prompt-textarea");return !!e&&document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"NOT_FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || focused=UNKNOWN
+    focused=$(tx_bridge inspect-focus "$marker") || focused=UNKNOWN
     if [ "$focused" != FOCUSED ]; then
       tx_state ABORTED_PREMUTATION || return 1
       echo "OMP_NATIVE_FOCUS_BLOCK $focused; no report inserted"; return 1
@@ -4303,10 +4331,12 @@ PY
   tx_state STAGE_INTENT || return 1
   BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
-  result=$(tx_bridge stage "$marker") || return 1
+  local stage_action=stage
+  [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || stage_action=stage-test
+  result=$(tx_bridge "$stage_action" "$marker") || return 1
   case "$result" in
     INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
-    NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT)
+    TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT)
       # These returns occur before any composer mutation in TX_JS. Keep payload,
       # and do not make the global pending barrier permanent for a rejected edit.
       printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" || return 1
@@ -4318,18 +4348,9 @@ PY
 # Native foreground mode is explicit, and never falls back to a second click.
 # The system permission dialog must be approved by the Mac owner.
 tx_native_fullscreen(){
+  # Keep the user's fixed left-side Chrome layout.
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
-  bounded 15 /usr/bin/osascript - >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
-tell application "System Events"
-  tell application process "Google Chrome"
-    if not frontmost then error "Chrome not frontmost"
-    if (count of windows) is 0 then error "No Chrome window"
-    if value of attribute "AXFullScreen" of front window is false then
-      set value of attribute "AXFullScreen" of front window to true
-    end if
-  end tell
-end tell
-APPLE
+  echo 'OMP_NATIVE_FIXED_WINDOW: preserving calibrated Chrome layout'
 }
 tx_native_click(){
   local marker="$1" action="${2:-native-point}" point x y
@@ -4349,7 +4370,9 @@ on run argv
   tell application "System Events"
     if (name of first application process whose frontmost is true) is not "Google Chrome" then error "Chrome not frontmost"
     tell application process "Google Chrome"
-      if value of attribute "AXFullScreen" of front window is not true then error "Fullscreen lost"
+      set {wx, wy} to position of front window
+      set {ww, wh} to size of front window
+      if px < wx or py < wy or px >= wx + ww or py >= wy + wh then error "Target outside Chrome window"
       click at {px, py}
     end tell
   end tell
@@ -4528,8 +4551,10 @@ send_report_once(){
   echo "CHROME_COMPOSER_READY elapsed_s=$((SECONDS-ready_start))" | tee -a "$DIR/chrome-error.txt"
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     local empty
-    empty=$(chrome_js '(()=>{const e=document.getElementById("prompt-textarea");return e&&!(e.value??e.innerText??"").trim()?"EMPTY":"NOT_EMPTY"})()' 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$empty" = EMPTY ] || { echo 'OMP_TEST_BLOCK: existing user draft preserved'; return 1; }
+    empty=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || empty=BRIDGE_ERROR
+    empty="${empty%%~*}"
+    echo "OMP_TEST_COMPOSER_PREFLIGHT $empty" | tee -a "$DIR/chrome-error.txt"
+    [ "$empty" = EMPTY ] || { echo "OMP_TEST_BLOCK: $empty; composer untouched" | tee -a "$DIR/chrome-error.txt"; return 1; }
   fi
   echo 'OMP_PROGRESS 95 Đang xác minh mã báo cáo và ô nhập'
   # Put a short explicit request + unique marker in the composer separately so
@@ -4869,7 +4894,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.96 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.97 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6693,8 +6718,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.96 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.96 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.97 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.97 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
