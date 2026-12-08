@@ -8295,10 +8295,156 @@ private final class OMPThinScroller:NSScroller{
         if scroll.hasHorizontalScroller,let thin=replacement(scroll.horizontalScroller,horizontal:true){scroll.horizontalScroller=thin}
     }
 }
+// Fixed native overlay. Its thumb follows the actual clip/document geometry,
+// not SwiftUI's lazy row estimates or a replaced NSScroller's cached value.
+// No timer, no per-scroll SwiftUI state write and no layout invalidation.
+private final class OMPScrollThumbOverlay:NSView{
+    override var isFlipped:Bool{true}
+    private weak var ownerScroll:NSScrollView?
+    private weak var observedClip:NSClipView?
+    private weak var observedDocument:NSView?
+    private var vertical=false,horizontal=false
+    private var verticalThumb=NSRect.zero,horizontalThumb=NSRect.zero
+    private var verticalTrack=NSRect.zero,horizontalTrack=NSRect.zero
+    private var draggingVertical:Bool?
+    private var dragStart:CGFloat=0,dragValue:CGFloat=0
+    override var isOpaque:Bool{false}
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    static func configure(_ scroll:NSScrollView,vertical:Bool,horizontal:Bool){
+        let existing=scroll.subviews.compactMap{$0 as? OMPScrollThumbOverlay}.first
+        guard vertical || horizontal else{existing?.removeFromSuperview();return}
+        let indicator:OMPScrollThumbOverlay
+        if let existing{indicator=existing}
+        else{
+            indicator=OMPScrollThumbOverlay(frame:scroll.bounds)
+            indicator.autoresizingMask=[.width,.height]
+            indicator.setAccessibilityElement(false)
+            scroll.addSubview(indicator,positioned:.above,relativeTo:nil)
+        }
+        indicator.vertical=vertical;indicator.horizontal=horizontal
+        indicator.connect(scroll)
+        indicator.refresh()
+    }
+    private func connect(_ scroll:NSScrollView){
+        let clip=scroll.contentView,doc=scroll.documentView
+        guard ownerScroll !== scroll || observedClip !== clip || observedDocument !== doc else{return}
+        NotificationCenter.default.removeObserver(self)
+        ownerScroll=scroll;observedClip=clip;observedDocument=doc
+        clip.postsBoundsChangedNotifications=true;clip.postsFrameChangedNotifications=true
+        let center=NotificationCenter.default
+        center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.boundsDidChangeNotification,object:clip)
+        center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.frameDidChangeNotification,object:clip)
+        if let doc{
+            doc.postsFrameChangedNotifications=true
+            doc.postsBoundsChangedNotifications=true
+            center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.frameDidChangeNotification,object:doc)
+            center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.boundsDidChangeNotification,object:doc)
+        }
+    }
+    deinit{NotificationCenter.default.removeObserver(self)}
+    override func viewDidMoveToSuperview(){
+        super.viewDidMoveToSuperview()
+        if superview==nil{NotificationCenter.default.removeObserver(self);ownerScroll=nil;observedClip=nil;observedDocument=nil}
+    }
+    override func setFrameSize(_ newSize:NSSize){super.setFrameSize(newSize);refresh()}
+    @objc private func geometryChanged(_ note:Notification){refresh()}
+    private func limits(_ clip:NSClipView,vertical:Bool)->(CGFloat,CGFloat){
+        var low=clip.bounds,high=clip.bounds
+        if vertical{low.origin.y = -1_000_000_000;high.origin.y = 1_000_000_000}
+        else{low.origin.x = -1_000_000_000;high.origin.x = 1_000_000_000}
+        let a=clip.constrainBoundsRect(low).origin,b=clip.constrainBoundsRect(high).origin
+        return vertical ? (min(a.y,b.y),max(a.y,b.y)):(min(a.x,b.x),max(a.x,b.x))
+    }
+    private func position(_ clip:NSClipView,vertical:Bool)->CGFloat{
+        let (lo,hi)=limits(clip,vertical:vertical)
+        guard hi-lo>0.5 else{return 0}
+        let pos=vertical ? clip.bounds.minY:clip.bounds.minX
+        let normalized=max(0,min(1,(pos-lo)/(hi-lo)))
+        return vertical && ownerScroll?.documentView?.isFlipped==false ? 1-normalized:normalized
+    }
+    private func thumb(_ clip:NSClipView,track:NSRect,vertical:Bool)->NSRect{
+        let (lo,hi)=limits(clip,vertical:vertical)
+        let travel=hi-lo
+        let viewport=vertical ? clip.bounds.height:clip.bounds.width
+        let length=vertical ? track.height:track.width
+        guard travel>0.5,viewport>0,length>0 else{return .zero}
+        let size=min(length,max(14,length*viewport/(viewport+travel)))
+        let offset=(length-size)*position(clip,vertical:vertical)
+        return vertical ? NSRect(x:track.minX,y:track.minY+offset,width:track.width,height:size):
+            NSRect(x:track.minX+offset,y:track.minY,width:size,height:track.height)
+    }
+    private func refresh(){
+        guard let scroll=ownerScroll,let clip=observedClip,let doc=scroll.documentView else{return}
+        if observedDocument !== doc{connect(scroll)}
+        let viewport=convert(clip.bounds,from:clip).intersection(bounds)
+        let oldV=verticalThumb,oldH=horizontalThumb
+        verticalTrack=NSRect(x:max(viewport.minX,viewport.maxX-3),y:viewport.minY+2,width:2,height:max(0,viewport.height-4))
+        horizontalTrack=NSRect(x:viewport.minX+2,y:max(viewport.minY,viewport.maxY-3),width:max(0,viewport.width-4),height:2)
+        verticalThumb=vertical ? thumb(clip,track:verticalTrack,vertical:true):.zero
+        horizontalThumb=horizontal ? thumb(clip,track:horizontalTrack,vertical:false):.zero
+        if oldV != verticalThumb{setNeedsDisplay(oldV.union(verticalThumb).insetBy(dx:-1,dy:-1))}
+        if oldH != horizontalThumb{setNeedsDisplay(oldH.union(horizontalThumb).insetBy(dx:-1,dy:-1))}
+    }
+    override func draw(_ dirtyRect:NSRect){
+        NSColor.labelColor.withAlphaComponent(0.42).setFill()
+        for rect in [verticalThumb,horizontalThumb] where !rect.isEmpty{
+            NSBezierPath(roundedRect:rect,xRadius:1,yRadius:1).fill()
+        }
+    }
+    private func axis(at point:NSPoint)->Bool?{
+        if !verticalThumb.isEmpty,verticalTrack.insetBy(dx:-5,dy:0).contains(point){return true}
+        if !horizontalThumb.isEmpty,horizontalTrack.insetBy(dx:0,dy:-5).contains(point){return false}
+        return nil
+    }
+    override func hitTest(_ point:NSPoint)->NSView?{
+        guard !isHidden,axis(at:convert(point,from:superview)) != nil else{return nil}
+        return self
+    }
+    private func scroll(to fraction:CGFloat,vertical:Bool){
+        guard let scroll=ownerScroll,let clip=observedClip else{return}
+        let (lo,hi)=limits(clip,vertical:vertical)
+        var rect=clip.bounds
+        var p=max(0,min(1,fraction))
+        if vertical && scroll.documentView?.isFlipped==false{p=1-p}
+        if vertical{rect.origin.y=lo+p*(hi-lo)}else{rect.origin.x=lo+p*(hi-lo)}
+        clip.scroll(to:clip.constrainBoundsRect(rect).origin)
+        scroll.reflectScrolledClipView(clip);refresh()
+    }
+    override func mouseDown(with event:NSEvent){
+        let point=convert(event.locationInWindow,from:nil)
+        guard let vertical=axis(at:point),let clip=observedClip else{return}
+        let track=vertical ? verticalTrack:horizontalTrack
+        let thumb=vertical ? verticalThumb:horizontalThumb
+        let coordinate=vertical ? point.y:point.x
+        let trackStart=vertical ? track.minY:track.minX
+        let length=vertical ? track.height:track.width
+        let size=vertical ? thumb.height:thumb.width
+        let hit=vertical ? thumb.insetBy(dx:-5,dy:0):thumb.insetBy(dx:0,dy:-5)
+        if !hit.contains(point){scroll(to:(coordinate-trackStart-size/2)/max(1,length-size),vertical:vertical)}
+        draggingVertical=vertical;dragStart=coordinate;dragValue=position(clip,vertical:vertical)
+    }
+    override func mouseDragged(with event:NSEvent){
+        guard let vertical=draggingVertical else{return}
+        let point=convert(event.locationInWindow,from:nil)
+        let track=vertical ? verticalTrack:horizontalTrack
+        let thumb=vertical ? verticalThumb:horizontalThumb
+        let distance=vertical ? track.height-thumb.height:track.width-thumb.width
+        let coordinate=vertical ? point.y:point.x
+        scroll(to:dragValue+(coordinate-dragStart)/max(1,distance),vertical:vertical)
+    }
+    override func mouseUp(with event:NSEvent){draggingVertical=nil}
+    override func scrollWheel(with event:NSEvent){ownerScroll?.scrollWheel(with:event)}
+}
 private struct OMPThinScrollProbe:NSViewRepresentable{
     var nativeControl=false
+    var managed=false
+    var vertical=true
+    var horizontal=false
     final class Probe:NSView{
         var nativeControl=false
+        var managed=false
+        var vertical=true
+        var horizontal=false
         private weak var configured:NSScrollView?
         private var pending=false
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();configureSoon()}
@@ -8329,7 +8475,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
         }
         func configureSoon(){
             guard window != nil,!pending else{return}
-            if let scroll=configured,scroll.window===window,
+            if !managed,let scroll=configured,scroll.window===window,
                (!scroll.hasVerticalScroller || scroll.verticalScroller is OMPThinScroller),
                (!scroll.hasHorizontalScroller || scroll.horizontalScroller is OMPThinScroller),
                scroll.scrollerStyle == .overlay{return}
@@ -8339,13 +8485,23 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
                 self.pending=false
                 guard self.window != nil,
                       let scroll=self.nativeControl ? self.nearbyNativeScroll():self.enclosingScrollView else{return}
+                if let old=self.configured,old !== scroll,self.managed{
+                    OMPScrollThumbOverlay.configure(old,vertical:false,horizontal:false)
+                }
                 self.configured=scroll
-                OMPThinScroller.install(in:scroll)
+                if self.managed{OMPScrollThumbOverlay.configure(scroll,vertical:self.vertical,horizontal:self.horizontal)}
+                else{OMPThinScroller.install(in:scroll)}
             }
         }
     }
-    func makeNSView(context:Context)->Probe{let view=Probe(frame:.zero);view.nativeControl=nativeControl;return view}
-    func updateNSView(_ view:Probe,context:Context){view.nativeControl=nativeControl;view.configureSoon()}
+    func makeNSView(context:Context)->Probe{
+        let view=Probe(frame:.zero)
+        view.nativeControl=nativeControl;view.managed=managed;view.vertical=vertical;view.horizontal=horizontal
+        return view
+    }
+    func updateNSView(_ view:Probe,context:Context){
+        view.nativeControl=nativeControl;view.managed=managed;view.vertical=vertical;view.horizontal=horizontal;view.configureSoon()
+    }
 }
 // One policy for all in-app SwiftUI scroll views, including newly added
 // settings pages. Respect explicit hidden-indicator modes (e.g. fullscreen).
@@ -8357,13 +8513,11 @@ private struct OMPScrollView<Content:View>:View{
         self.axes=axes;self.showsIndicators=showsIndicators;self.content=content()
     }
     var body:some View{
-        ScrollView(axes,showsIndicators:showsIndicators){
-            // Keep one content branch; only the optional scroller probe changes.
-            // Large lazy grids and settings pages retain their concrete identity.
+        ScrollView(axes,showsIndicators:false){
             content.background{
-                if showsIndicators{
-                    OMPThinScrollProbe().frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
-                }
+                OMPThinScrollProbe(managed:true,vertical:showsIndicators && axes.contains(.vertical),
+                    horizontal:showsIndicators && axes.contains(.horizontal))
+                    .frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
@@ -15600,7 +15754,7 @@ struct PlayerView: View {
                                strings:I18n.viewTranslations(uiLanguage))
         let background=palette.panel.opacity(musicBackdropActive ? (palette.theme == "Light Minimal" ? 0.12:0.20):0.70)
         return VStack(alignment:.leading,spacing:6) {
-            OMPScrollView {
+            OMPScrollView(showsIndicators:false) {
                     VStack(alignment:.leading,spacing:6) {
                         Text(style.strings.text("LIBRARY")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
                         nav("home","Home","house",style:style)
@@ -17844,7 +17998,7 @@ struct PlayerView: View {
         }.padding(18)
     }
     private var settingsNavigation:some View{
-        OMPScrollView{
+        OMPScrollView(showsIndicators:false){
             OMPSettingsSidebar(selection:settingsPageSelection,accent:accent,language:uiLanguage)
         }.frame(width:206).background(panel.opacity(0.55))
     }

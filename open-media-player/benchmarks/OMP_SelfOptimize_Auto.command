@@ -220,7 +220,7 @@ else
     open my $log, ">>:raw", $path or die "Cannot write console log: $!\n";
     binmode STDIN, ":raw"; binmode STDOUT, ":raw";
     select((select($log),$|=1)[0]); $|=1;
-    my ($pct,$stage,$key,$build,$round,$buf)=(0,"Đang chuẩn bị","",undef,0,"");
+    my ($pct,$stage,$key,$build,$round,$buf)=(0,"Đang chuẩn bị","Đang chuẩn bị",undef,0,"");
     my $since=clock_gettime(CLOCK_MONOTONIC);
     my $last="";
     my $live_wait=0;
@@ -246,7 +246,9 @@ else
       return if $line eq $last;
       if($is_wait->()){
         if($tty){print "\r\e[2K$line";$live_wait=1;}
-        elsif($last eq ""){print "$line\n";}
+        # GUI receives an occasional complete progress record while waiting.
+        # Do not depend on mouse/scroll events to refresh an idle display.
+        elsif($last eq "" || $sec%5==0){print "$line\n";}
       }else{print "$line\n";}
       $last=$line;
     };
