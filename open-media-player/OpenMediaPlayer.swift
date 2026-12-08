@@ -800,6 +800,50 @@ private enum OMPLocalThumb {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
         return decode(source)
     }
+    // Quick Look can lack a thumbnail provider even for a playable MOV.
+    // Decode a real frame off the presentation actor; preserve portrait rotation.
+    static func videoFrame(_ url:URL,duration:Double?)->CGImage?{
+        let asset=AVURLAsset(url:url)
+        let generator=AVAssetImageGenerator(asset:asset)
+        generator.appliesPreferredTrackTransform=true
+        generator.maximumSize=CGSize(width:320,height:320)
+        let length=duration ?? 0
+        let usable=length.isFinite && length>0
+        let first=usable ? min(1.0,length*0.15):0
+        let middle=usable ? min(5.0,length*0.5):0
+        let tolerance=CMTime(seconds:usable ? min(0.25,length*0.1):0.1,preferredTimescale:600)
+        generator.requestedTimeToleranceBefore=tolerance
+        generator.requestedTimeToleranceAfter=tolerance
+        for seconds in [first,0,middle]{
+            if let image=try? generator.copyCGImage(at:CMTime(seconds:seconds,preferredTimescale:600),actualTime:nil){return image}
+        }
+        return nil
+    }
+    // Optional local FFmpeg fallback for containers/codecs unsupported by
+    // Apple's decoder. Never download tools or block the UI to decode a frame.
+    static func externalVideoFrame(_ url:URL,duration:Double?)->CGImage?{
+        let candidates=["/opt/homebrew/bin/ffmpeg","/usr/local/bin/ffmpeg","/opt/local/bin/ffmpeg"]
+        guard let executable=candidates.first(where:{FileManager.default.isExecutableFile(atPath:$0)}) else{return nil}
+        let output=FileManager.default.temporaryDirectory.appendingPathComponent("omp-thumb-"+UUID().uuidString+".jpg")
+        defer{try? FileManager.default.removeItem(at:output)}
+        let process=Process()
+        process.executableURL=URL(fileURLWithPath:executable)
+        let length=duration ?? 0
+        let seek=length.isFinite && length>0 ? min(1.0,length*0.15):0
+        process.arguments=["-nostdin","-hide_banner","-loglevel","error","-threads","1","-ss",String(format:"%.3f",locale:Locale(identifier:"en_US_POSIX"),seek),"-i",url.path,"-map","0:v:0","-an","-sn","-dn","-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-threads","1","-y",output.path]
+        process.standardOutput=FileHandle.nullDevice
+        process.standardError=FileHandle.nullDevice
+        let done=DispatchSemaphore(value:0)
+        process.terminationHandler={_ in done.signal()}
+        do{try process.run()}catch{return nil}
+        if done.wait(timeout:.now()+6) == .timedOut{
+            if process.isRunning{process.terminate()}
+            if done.wait(timeout:.now()+1) == .timedOut,process.isRunning{kill(process.processIdentifier,SIGKILL);_ = done.wait(timeout:.now()+1)}
+            return nil
+        }
+        guard process.terminationStatus==0 else{return nil}
+        return fromFile(output)
+    }
     static func musicFile(_ url:URL,_ cached:URL)->CGImage?{
         if let image=fromFile(cached){return image}
         let stem=url.deletingPathExtension()
@@ -838,13 +882,17 @@ private enum OMPThumbnailDisk {
         let duration:Double
         let jpeg:Data?
         let created:Date
+        var decoderRevision:Int?=nil
     }
+    static let decoderRevision=2
     static var directory:URL{FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/Thumbnails-v1",isDirectory:true)}
     static func file(_ id:String)->URL{directory.appendingPathComponent(SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()+".json")}
-    static func read(_ id:String,facts:OMPCachedFile)->Record?{
+    static func read(_ id:String,facts:OMPCachedFile,retryVisual:Bool)->Record?{
         guard let data=try? Data(contentsOf:file(id)),data.count<2*1024*1024,
               let record=try? JSONDecoder().decode(Record.self,from:data),record.facts==facts,
-              Date().timeIntervalSince(record.created)<(record.jpeg==nil ? 86400:30*86400) else{return nil}
+              Date().timeIntervalSince(record.created)<(record.jpeg==nil ? (retryVisual ? 300:86400):30*86400) else{return nil}
+        // Keep successful v1 records, but immediately retry old visual misses.
+        if retryVisual,record.jpeg==nil,record.decoderRevision != decoderRevision{return nil}
         return record
     }
     static func save(_ id:String,record:Record){
@@ -1041,7 +1089,7 @@ private struct OMPMediaThumbnail:View,Equatable {
     @MainActor private static func completedResult(_ id:String)->(NSImage?,Double)?{
         guard let duration=completedDurations[id] else{return nil}
         if let image=cached(id){return(image,duration)}
-        if let miss=localMisses[id],ProcessInfo.processInfo.systemUptime-miss<86400{return(nil,duration)}
+        if let miss=localMisses[id],ProcessInfo.processInfo.systemUptime<miss{return(nil,duration)}
         return nil
     }
     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
@@ -1183,7 +1231,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         let needsImage=cached(id)==nil
         let (facts,disk,decoded)=await Task.detached(priority:priority){
             let facts=knownFacts ?? OMPCachedFile.read(item)
-            let disk=OMPThumbnailDisk.read(id,facts:facts)
+            let disk=OMPThumbnailDisk.read(id,facts:facts,retryVisual:item.kind == .video || item.kind == .photos)
             let decoded=needsImage ? disk?.jpeg.flatMap{OMPLocalThumb.fromData($0)}:nil
             return (facts,disk,decoded)
         }.value
@@ -1208,7 +1256,10 @@ private struct OMPMediaThumbnail:View,Equatable {
                     useDecoded(cg)
                 }
             }
-        }else if item.kind == .music {
+        }
+        // A corrupt cached JPEG must not become a permanent placeholder.
+        let retryDecode=disk==nil || (disk?.jpeg != nil && found==nil)
+        if retryDecode,item.kind == .music {
             let url=item.url
             if found==nil,let cg=await Task.detached(priority:priority,operation:{
                 let cachedURL=OMPSongArt.hasManual(id) ? OMPSongArt.manualFile(id):OMPSongArt.file(id)
@@ -1222,7 +1273,7 @@ private struct OMPMediaThumbnail:View,Equatable {
                 }
             }
             if length==nil{length=(try? await asset.load(.duration))?.seconds}
-        }else{
+        }else if retryDecode{
             if found==nil,item.kind == .photos{
                 let url=item.url
                 if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromFile(url)}).value{useDecoded(cg)}
@@ -1231,7 +1282,15 @@ private struct OMPMediaThumbnail:View,Equatable {
                 let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
                 if let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request){found=result.nsImage}
             }
-            if item.kind == .video,length==nil{length=(try? await AVURLAsset(url:item.url).load(.duration))?.seconds}
+            if item.kind == .video{
+                if length==nil{length=(try? await AVURLAsset(url:item.url).load(.duration))?.seconds}
+                if found==nil,!Task.isCancelled{
+                    let url=item.url,duration=length
+                    if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.videoFrame(url,duration:duration)}).value{useDecoded(cg)}
+                    if found==nil,!Task.isCancelled,generations[id]==generation,
+                       let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.externalVideoFrame(url,duration:duration)}).value{useDecoded(cg)}
+                }
+            }
         }
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let latest=cached(id){found=latest}
@@ -1244,8 +1303,8 @@ private struct OMPMediaThumbnail:View,Equatable {
             // into NSCache just to complete the accompanying duration.
             if cached(id) !== found{remember(found,id:id)}
             localMisses.removeValue(forKey:id)
-        }else{localMisses[id]=ProcessInfo.processInfo.systemUptime}
-        if disk==nil || (disk?.jpeg==nil && found != nil){
+        }else{localMisses[id]=ProcessInfo.processInfo.systemUptime+(item.kind == .video || item.kind == .photos ? 300:86400)}
+        if retryDecode || (disk?.jpeg==nil && found != nil){
             let cg=(found != nil && found === decodedImage) ? decodedCG:found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
             // Persist after committing RAM state; the cell no longer waits for
             // JPEG encoding or filesystem writes before showing its result.
@@ -1260,7 +1319,7 @@ private struct OMPMediaThumbnail:View,Equatable {
                 }else{bytes=nil}
                 // A changed file must never acquire an old thumbnail record.
                 guard OMPCachedFile.read(item)==facts else{return}
-                OMPThumbnailDisk.save(id,record:.init(facts:facts,duration:safeLength,jpeg:bytes,created:Date()))
+                OMPThumbnailDisk.save(id,record:.init(facts:facts,duration:safeLength,jpeg:bytes,created:Date(),decoderRevision:OMPThumbnailDisk.decoderRevision))
             }
         }
         return(found,safeLength)
