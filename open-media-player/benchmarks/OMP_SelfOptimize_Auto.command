@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.110: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.111: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -4072,11 +4072,9 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(s!==null&&canon(s)===canon(expected))return true;
     // Browser rendering adds blank lines between ProseMirror blocks.
     // Compare complete payload; never send a marker-only draft.
-    const withoutBlankLines=v=>canon(v).split('\n').filter(l=>l.trim()).join('\n');
-    const withoutLineBreaks=v=>canon(v).replace(/\n/g,'');
-    const words=v=>canon(v).replace(/\s+/g,' ').trim();
+    const dense=v=>canon(v).replace(/\s+/g,'');
     const variants=[read(),s,e.textContent].filter(v=>typeof v==='string');
-    return variants.some(v=>withoutBlankLines(v)===withoutBlankLines(expected)||withoutLineBreaks(v)===withoutLineBreaks(expected)||words(v)===words(expected));
+    return variants.some(v=>dense(v)===dense(expected));
   };
   const mismatch=expected=>{
     const a=canon(read()),b=canon(expected);let i=0;
@@ -4142,9 +4140,11 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
       if(!setter)return false;setter.call(e,read()+text);e.dispatchEvent(new Event('input',{bubbles:true}));return true;
     }
-    if(!e.isContentEditable||!document.queryCommandSupported('insertText'))return false;
-    e.focus();const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
-    const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);return document.execCommand('insertText',false,text);
+    if(!e.isContentEditable)return false;
+    e.focus();
+    const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
+    const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);
+    return document.execCommand('insertText',false,text);
   };
   const nativePoint=target=>{
     if(!document.hasFocus()||window.devicePixelRatio<=0)return done('NATIVE_VIEWPORT_UNSAFE');
@@ -4232,7 +4232,11 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
         return done('INLINE_STAGED');
       }
     }
-    return done(equal(proof.expected)?'INLINE_STAGED':'INLINE_UNCERTAIN');
+    if(equal(proof.expected)){
+      proof.fullSnapshot=read();
+      return done('INLINE_STAGED');
+    }
+    return done('INLINE_UNCERTAIN');
   }
   const p=window[key];
   if(!p||p.marker!==marker||p.token!==token||p.digest!==digest||p.clicked)return done('NO_TRANSACTION_PROOF');
@@ -4250,15 +4254,19 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!equal(p.expected))return done(mismatch(p.expected));
   }else{
     if(cards.length)return done('UNRELATED_CARD');
-    if(typeof p.testSnapshot==='string'){
+    if(typeof p.fullSnapshot==='string'&&read()===p.fullSnapshot){
+      // Already verified complete report on the same document.
+    }else if(typeof p.testSnapshot==='string'){
       if(!read().trim()||read()!==p.testSnapshot)return done('DRAFT_CHANGED_AFTER_TEST_PASTE');
     }else if(!equal(p.expected))return done(mismatch(p.expected));
+    else p.fullSnapshot=read();
   }
-  if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
   if(action==='verify')return done('DRAFT_VERIFIED');
-  if(action==='native-point')return nativePoint(button);
-  if(action!=='submit')return done('INVALID_ACTION');
-  p.clicked=true;button.click();return done('CLICKED');
+  if(action==='native-point'){
+    if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
+    return nativePoint(button);
+  }
+  return done('INVALID_ACTION');
 })
 OMP_TX_JS
 IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
@@ -4324,7 +4332,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.110: one transaction directory per immutable compact report.
+# V13.111: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4752,6 +4760,39 @@ APPLE
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   echo 'OMP_NATIVE_FIXED_WINDOW: calibrated left half'
 }
+# Chrome only locates the button. The native mouse driver receives coordinates
+# and never accesses the report, DOM verification, or ACK scanner.
+omp_send_mouse_point(){
+  local point
+  IFS= read -r -d '' point <<'JS' || true
+(()=>{
+  const e=document.querySelector('#prompt-textarea,.ProseMirror');
+  if(!e)return 'NO_EDITOR';
+  const visible=b=>b.getClientRects().length>0&&getComputedStyle(b).visibility!=='hidden';
+  const label=b=>[b.getAttribute('aria-label'),b.title,b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
+  const send=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
+  let b=null;
+  for(let root=e.parentElement,n=0;root&&n<15&&root!==document.body;root=root.parentElement,n++){
+    const list=[...root.querySelectorAll('button')].filter(x=>visible(x)&&send(x)&&!x.disabled&&x.getAttribute('aria-disabled')!=='true'&&!/stop|dung tao/.test(label(x)));
+    if(list.length===1){b=list[0];break;}
+    if(list.length>1)return 'AMBIGUOUS_SEND';
+  }
+  if(!b)return 'SEND_NOT_READY';
+  const dx=window.outerWidth-window.innerWidth,dy=window.outerHeight-window.innerHeight;
+  const ox=window.screenX+dx/2,oy=window.screenY+dy;
+  const r=b.getBoundingClientRect();
+  const hit=(x,y)=>b.contains(document.elementFromPoint(x,y));
+  // Exact tested positions first; live button center when composer expands.
+  for(const [x,y] of [[654,850],[644,366]]){
+    if(hit(x-ox,y-oy))return 'NATIVE_POINT_'+x+'_'+y;
+  }
+  const x=r.left+r.width/2,y=r.top+r.height/2;
+  if(!hit(x,y))return 'SEND_OBSCURED';
+  return 'NATIVE_POINT_'+Math.round(ox+x)+'_'+Math.round(oy+y);
+})()
+JS
+  chrome_js "$point" 2>>"$DIR/chrome-error.txt"
+}
 tx_native_click(){
   local point="$1" x y output rc helper="$HOME/Applications/OMP-Mouse/OMPClick"
   [ -x "$helper" ] || { echo 'OMP_CLICK_HELPER_MISSING'; return 10; }
@@ -4800,10 +4841,8 @@ tx_rotate_rejected(){
 }
 tx_verify_submit(){
   local marker="$1" ui result point
-  if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
-    tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
-    sleep 1
-  fi
+  tx_native_fullscreen || { echo 'OMP_NATIVE_FULLSCREEN_BLOCK: check macOS Accessibility/Automation permission'; return 1; }
+  sleep 1
   local start=$SECONDS next=0 evidence intent=0 click_rc restored=0
   while [ $((SECONDS-start)) -lt 120 ]; do
     check_superseded
@@ -4818,11 +4857,9 @@ tx_verify_submit(){
       DRAFT_VERIFIED)
         tx_state DRAFT_VERIFIED || return 1
         verify_delivery_head || return 18
-        if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
-          point=$(tx_bridge mouse-send-point "$marker") || return 1
-          [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
-          echo "OMP_MOUSE_INDEPENDENT_READY $point"
-        fi
+        point=$(omp_send_mouse_point) || return 1
+        [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; sleep 1; continue; }
+        echo "OMP_MOUSE_INDEPENDENT_READY $point"
         # Exclusive marker intent, shared by all future versions/restarts.
         if [ "$intent" = 0 ]; then
           (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
@@ -4832,16 +4869,12 @@ tx_verify_submit(){
         fi
         tx_state SUBMIT_INTENT || return 1
         DELIVERY_PHASE=submit
-        if [ "${OMP_NATIVE_CLICK:-1}" = 1 ]; then
-          tx_native_click "$point"; click_rc=$?
-          case "$click_rc" in
-            0) result=NATIVE_CLICK_DISPATCHED;;
-            10) next=$((SECONDS+20)); echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
-            *) result=NATIVE_CLICK_UNCERTAIN;;
-          esac
-        else
-          result=$(tx_bridge submit "$marker") || result=BRIDGE_UNCERTAIN
-        fi
+        tx_native_click "$point"; click_rc=$?
+        case "$click_rc" in
+          0) result=NATIVE_CLICK_DISPATCHED;;
+          10) next=$((SECONDS+20)); echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
+          *) result=NATIVE_CLICK_UNCERTAIN;;
+        esac
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
         if [ "$result" = NATIVE_CLICK_UNCERTAIN ]; then tx_receipt "$marker" external "$start"; else tx_receipt "$marker" automatic "$start"; fi
         return $?;;
@@ -4936,7 +4969,7 @@ tx_reconcile(){
   local saved_source
   saved_source=$(cat "$TX_DIR/source") || return 1
   case "$saved_source" in
-    "$REV"|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    "$REV"|0e933b48cc87ba70158607ed290dc12028e79340|c8081bbfa14bc66387ed7daab272a2445a3656da|6ca72d55172e7be03cb93c95facbb43d70c8cf11|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
     *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
   esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
@@ -5345,7 +5378,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.110 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.111 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7169,8 +7202,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.110 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.110 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.111 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.111 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
