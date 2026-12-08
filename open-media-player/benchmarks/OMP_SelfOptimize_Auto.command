@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.46: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.47: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -763,6 +763,9 @@ typing_delivery_test_v1346(){
   if [ ! -s "$stamp" ]; then
     (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
   fi
+  if [ "$(cat "$stamp")" = 93eeef5215daea9a75dbc15a5f1ead53f372a5e2 ]; then
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$$" && mv "$stamp.tmp.$$" "$stamp") || return 0
+  fi
   [ "$(cat "$stamp")" = "$current" ] || return 1
   if ! cache_same_app_source "$old" "$current"; then
     echo 'OMP_PROGRESS 95 Không xác minh được nguồn app cũ; giữ log, không benchmark'
@@ -806,8 +809,8 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.46: gửi log cũ một lần, không giữ phím, không benchmark'
-  OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  echo 'OMP_PROGRESS 95 TEST V13.47: gửi log cũ một lần, không giữ phím, không benchmark'
+  OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
   if [ "$rc" = 0 ]; then
@@ -2174,7 +2177,7 @@ try_chat_composer(){
     if chrome_bind; then
       state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
       if [ "$state" = DRAFT_EXISTS ]; then
-        if clear_composer_before_report || [ "$BROWSER_PASTE" = 1 ]; then state=READY; fi
+        if [ "$BROWSER_PASTE" = 1 ]; then state=READY; fi
       fi
       if [ "$i" = 1 ] || [ "$i" = 8 ]; then echo "OMP_COMPOSER_PROBE state=$state tab=$CHROME_TAB" | tee -a "$DIR/chrome-error.txt"; fi
       case "$state" in
@@ -2509,18 +2512,7 @@ PY
     }
     // No keyboard interception. Browser edits are short, checked transactions.
     window.__ompReportPriority?.release?.();
-    if(current.trim()){
-      e.focus();
-      if(e.isContentEditable){
-        const range=document.createRange();range.selectNodeContents(e);
-        const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
-        document.execCommand('delete',false,null);
-      }else if(e.tagName==='TEXTAREA'){
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'');
-        e.dispatchEvent(new Event('input',{bubbles:true}));
-      }
-      if((e.value??e.innerText??'').trim())return 'PRIORITY_CLEAR_FAILED';
-    }
+    // Keep the operator's existing draft; append the report, never delete it.
     // Avoid rendering a huge paste in ProseMirror. Use the actual composer
     // file picker when uniquely identifiable; the full report stays intact.
     // No private endpoint and no submit here. A change event is not a receipt.
@@ -2546,18 +2538,20 @@ PY
     if(value.length<=16000&&e.isContentEditable&&document.queryCommandSupported('insertText')){
       const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
       const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
-      const inserted=document.execCommand('insertText',false,value);
+      const inserted=document.execCommand('insertText',false,(current?'\n\n':'')+value);
       const t=e.innerText||e.textContent||'';
       if(t.includes(marker)&&t.includes('===== OMP REPORT DELIVERY END ====='))return 'BROWSER_TEXT_INSERTED';
       return inserted||t.trim()?'INSERT_UNCONFIRMED':'INSERT_NO_EFFECT';
     }
     if(value.length<=16000&&e.tagName==='TEXTAREA'){
       const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
-      setter.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));
-      return e.value===value?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
+      const combined=current+(current?'\n\n':'')+value;
+      setter.call(e,combined);e.dispatchEvent(new Event('input',{bubbles:true}));
+      return e.value===combined?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
     }
     // Only use a synthetic paste when direct browser editing is unavailable.
-    const paste=new DataTransfer();paste.setData('text/plain',value);
+    if(e.isContentEditable){const r=document.createRange();r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length);}
+    const paste=new DataTransfer();paste.setData('text/plain',(current?'\n\n':'')+value);
     e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:paste,bubbles:true,cancelable:true,composed:true}));
     return 'BROWSER_PASTE_DISPATCHED';
   }
@@ -2814,7 +2808,9 @@ return_and_send(){
   done
   if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
     resume_existing_inline_report "$OMP_RESUME_INLINE_MARKER"; rc=$?
-    if [ "$rc" != 0 ] && [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ]; then
+    if [ "$rc" = 2 ] && [ "${OMP_USER_REQUESTED_APPEND_RETRY:-0}" = 1 ] && [ "$DELIVERY_PHASE" = draft ]; then
+      resume_append_after_missing "$OMP_RESUME_INLINE_MARKER"; rc=$?
+    elif [ "$rc" != 0 ] && [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ]; then
       recover_inline_after_reload "$OMP_RESUME_INLINE_MARKER"; rc=$?
     fi
   else
@@ -3074,31 +3070,17 @@ resume_existing_inline_report(){
   const t=read(),idx=t.lastIndexOf(end);
   if(idx<0||!t.includes('===== OMP MULTIMEDIA BENCHMARK')||!t.includes(marker))return 'NOT_INLINE';
   const instruction=testOnly?marker+' - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: '+marker+' on its own line. Do not optimize or modify code.':marker+' - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: '+marker+' on its own line, then reply in Vietnamese.';
-  const prefix=t.slice(0,idx+end.length);
-  const expected=prefix+'\n'+instruction;
-  // ProseMirror renders paragraph and hard-break boundaries differently
-  // from the inserted plain text; compare semantic text, not DOM whitespace.
   const canonical=v=>v.replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
-  const matches=()=>canonical(read())===canonical(expected);
-  // Never hold keys while preparing or submitting a report.
+  const matches=()=>canonical(read()).includes(canonical(instruction));
   window.__ompReportPriority?.release?.();
   if(!matches()){
     if(submit)return 'DRAFT_CHANGED';
     e.focus();
     if(e.tagName==='TEXTAREA'){
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,expected);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,read()+'\n'+instruction);
       e.dispatchEvent(new Event('input',{bubbles:true}));
     }else{
-      // Select only the suffix after the exact end marker, preserving the body.
-      const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
-      let node,last=null,offset=0,joined='',nodes=[];
-      while((node=walker.nextNode())){nodes.push([node,joined.length]);joined+=node.data;}
-      const i=joined.lastIndexOf(end);
-      if(i<0)return 'END_MARKER_NOT_MAPPED';
-      const pos=i+end.length;
-      for(const pair of nodes){if(pair[1]<=pos&&pos<=pair[1]+pair[0].length){last=pair[0];offset=pos-pair[1];break;}}
-      if(!last)return 'END_MARKER_NOT_MAPPED';
-      const range=document.createRange();range.selectNodeContents(e);range.setStart(last,offset);
+      const range=document.createRange();range.selectNodeContents(e);range.collapse(false);
       const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
       if(!document.execCommand('insertText',false,'\n'+instruction))return 'EDIT_FAILED';
     }
@@ -3120,7 +3102,7 @@ JS
   # Look for an existing receipt first, including on a reloaded runner.
   result=$(chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
   case "$result" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*|USER_MESSAGE_RECEIPT~*) DELIVERY_PHASE=submit; confirm_report_delivery "$marker"; return $?;; esac
-  if [ -n "$journal" ] && [ -f "$journal" ]; then
+  if [ -n "$journal" ] && { [ -f "$journal" ] || [ -f "$(dirname "$CACHE_STATUS_FILE")/submit-$marker" ]; }; then
     DELIVERY_PHASE=submit
     confirm_report_delivery "$marker"; return $?
   fi
@@ -3154,13 +3136,33 @@ JS
 }
 # User-authorized reload of the verified conversation after a failed draft
 # repair. Never reload an in-flight submit or treat a quota notice as a fault.
+# Explicit operator-requested resend after F5. Keep existing plain text and
+# reuse the marker; never re-upload over a visible report or attachment.
+resume_append_after_missing(){
+  local marker="$1" evidence state
+  [ -n "${CACHE_STATUS_FILE:-}" ] || return 1
+  [ ! -e "$(dirname "$CACHE_STATUS_FILE")/resume-submit-$marker" ] &&
+    [ ! -e "$(dirname "$CACHE_STATUS_FILE")/submit-$marker" ] || return 1
+  refresh_bound_route || return 1
+  evidence=$(chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$evidence" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*|USER_MESSAGE_RECEIPT~*) DELIVERY_PHASE=submit; confirm_report_delivery "$marker"; return $?;; NOT_YET~*) ;; *) return 1;; esac
+  state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$state" in READY|DRAFT_EXISTS) ;; *) return 1;; esac
+  state=$(chrome_js "(()=>{const e=document.querySelector('#prompt-textarea');if(!e)return 'NO_EDITOR';const t=e.value??e.textContent??'';if(t.includes('$marker')||t.includes('OMP MULTIMEDIA BENCHMARK'))return 'REPORT_PRESENT';let r=e.parentElement;for(let i=0;r&&i<10&&r.tagName!=='MAIN'&&r!==document.body;i++,r=r.parentElement){if(r.querySelector('[data-message-author-role]'))break;if(r.querySelector('[data-testid*=attachment],[data-testid*=pasted-text]')||[...r.querySelectorAll('button[aria-label],button[title]')].some(b=>/remove (file|attachment|image)|delete attachment|xóa (tệp|văn bản|ảnh)|gỡ (tệp|văn bản|ảnh)/i.test((b.getAttribute('aria-label')||'')+' '+(b.title||''))))return 'ATTACHMENT_PRESENT';}return 'PLAIN'})()" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "$state" = PLAIN ] || return 1
+  DELIVERY_PHASE=prepaste
+  cache_status_write "$CACHE_STATUS_FILE" unsent || return 1
+  POST_FULL_RECOVERY_MARKER="$marker"
+  echo 'OMP_PROGRESS 95 Nối log cũ vào ô chat hiện có, giữ nguyên chữ đang gõ'
+  send_report_once
+}
 recover_inline_after_reload(){
   local marker="$1" old_token token ui evidence n route journal="" stamp="" now last=0 rc
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
   [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ] || return 1
   if [ -n "${CACHE_STATUS_FILE:-}" ]; then
     journal="$(dirname "$CACHE_STATUS_FILE")/resume-submit-$marker"
-    [ ! -e "$journal" ] || return 1
+    [ ! -e "$journal" ] && [ ! -e "$(dirname "$CACHE_STATUS_FILE")/submit-$marker" ] || return 1
     stamp="$(dirname "$CACHE_STATUS_FILE")/reload-$marker"
     [ ! -s "$stamp" ] || last=$(cat "$stamp")
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -3200,10 +3202,11 @@ recover_inline_after_reload(){
     [ "$DELIVERY_PHASE" != submit ] || return 1
     local own
     own=$(chrome_js "(()=>{const e=document.querySelector('#prompt-textarea');return e&&(e.innerText||e.value||'').includes('$marker')?'OWN':'OTHER'})()" 2>>"$DIR/chrome-error.txt") || return 1
-    [ "$own" = OWN ] || return 1
-    DELIVERY_PHASE=prepaste
-    cache_status_write "${CACHE_STATUS_FILE:-}" unsent || return 1
-    clear_composer_before_report || return 1
+    if [ "$own" != OWN ] && [ "${OMP_USER_REQUESTED_APPEND_RETRY:-0}" = 1 ]; then
+      resume_append_after_missing "$marker"; return $?
+    fi
+    # Keep partial reports and typed text intact; never delete the composer.
+    return 1
   elif [ "$ui" != READY ]; then return 1
   fi
   # Only for this explicitly resumed report: no click journal, no receipt,
@@ -3252,7 +3255,7 @@ send_report_once(){
           CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
           [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
           result=READY
-          echo 'OMP_PRIORITY_DRAFT: clear late text atomically with report insertion'
+          echo 'OMP_PRIORITY_DRAFT: append report while preserving typed text'
           break
         fi
         if clear_composer_before_report; then continue; fi
@@ -3315,11 +3318,7 @@ send_report_once(){
   [ "$pasted" = 1 ] || { echo "PASTE_UNCONFIRMED: elapsed=$((SECONDS-paste_start))s; retained, no repeat" | tee -a "$DIR/chrome-error.txt"; return 1; }
   DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
-  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    echo 'OMP_PROGRESS 95 TEST GÕ PHÍM: thử nhập chữ trong 5 giây trước khi gửi'
-    sleep 5
-    check_superseded
-  fi
+  # No artificial typing delay: send as soon as the report is ready.
   # Complete inline reports can finish in the same verified composer without
   # a second paste. File-card reports continue through the attachment path.
   if resume_existing_inline_report "$marker"; then return 0; else
@@ -3417,7 +3416,11 @@ JS
     USER_MESSAGE_VISIBLE) DELIVERY_PHASE=submit; echo 'Report already sent; checking delivery...';;
     READY_TO_SEND)
       verify_delivery_head || return 18
-      # Reserve this SHA immediately before the only submit action.
+      # Persist the click intent for every send path before the action.
+      if [ -n "${CACHE_STATUS_FILE:-}" ]; then
+        local submit_journal="$(dirname "$CACHE_STATUS_FILE")/submit-$marker"
+        (umask 077; printf '%s\n' "$marker" > "$submit_journal.tmp.$$" && mv "$submit_journal.tmp.$$" "$submit_journal") || return 1
+      fi
       DELIVERY_PHASE=submit
       if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
         printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" || return 1
@@ -3698,7 +3701,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.46 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.47 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4665,8 +4668,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.46 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.46 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.47 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.47 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
