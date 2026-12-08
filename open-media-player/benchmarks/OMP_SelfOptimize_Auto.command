@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.83: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.84: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4377,7 +4377,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.83 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.84 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5658,16 +5658,28 @@ if not ledger.get('seeded'):
 known_risk={'rotated-mov-h264':3,'portrait-mp4-h264':2,'portrait-mkv-av1':2}
 risk=dict(known_risk)
 recent_failure={}
+cached_pip_rows={}
+# Rank by evidence directory modification time, not the SHA-prefixed name.
+# Exclude the active round before applying the 12-directory budget.
+recent_directories=[]
+for directory in root.parent.glob('*'):
+ try:
+  if directory==root or directory.is_symlink() or not directory.is_dir():continue
+  recent_directories.append((directory.stat().st_mtime_ns,directory.name,directory))
+ except OSError:continue
 # Read only local synthetic benchmark evidence. Include partial previous
 # rounds (e.g. superseded deep runs) without treating them as completed PASS.
-for directory in sorted(root.parent.glob('*'),key=lambda x:x.name,reverse=True)[:12]:
- if directory==root or directory.is_symlink() or not directory.is_dir():continue
+for _,_,directory in sorted(recent_directories,reverse=True)[:12]:
  for category,filename in [('cold','results.json'),('pip','pip-results.json')]:
   try:
    p=directory/filename
    if not p.is_file() or p.is_symlink() or p.stat().st_size>4_000_000:continue
    stamp=p.stat().st_mtime
-   for row in json.loads(p.read_text()):
+   evidence_rows=json.loads(p.read_text())
+   if not isinstance(evidence_rows,list):continue
+   if category=='pip':cached_pip_rows[str(directory)]=evidence_rows
+   for row in evidence_rows:
+    if not isinstance(row,dict):continue
     name=row.get('format')
     if name not in {x[0] for x in formats}:continue
     result=row.get('result')
@@ -5691,6 +5703,25 @@ def passed(category,name):
  if category=='pip' and name in risk:
   return record.get('adaptive_verified_sha')==installed_sha and record.get('measured',0)>=risk[name]*2
  return True
+def cached_pip_latency(name,record):
+ # Diagnostic only: never mutate the ledger, plan, PASS, or measurement policy.
+ # Reuse only same-app evidence already read within the 12-directory budget.
+ import math
+ result={'status':'UNAVAILABLE','new_measurement':False}
+ if record.get('measured_sha')!=installed_sha:return dict(result,status='HISTORICAL_OTHER_APP')
+ expected=record.get('expected')
+ if not isinstance(expected,int) or expected<1 or record.get('measured')!=expected:return result
+ rows=[r for r in cached_pip_rows.get(record.get('evidence'),[]) if isinstance(r,dict) and r.get('format')==name]
+ keys={(r.get('scenario'),r.get('repeat'),r.get('cycle')) for r in rows}
+ if len(rows)!=expected or len(keys)!=expected or any(r.get('result')!='PASS' for r in rows):return result
+ def values(key):
+  v=[r.get(key) for r in rows]
+  return v if all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) and x>=0 for x in v) else []
+ total=values('exit_request_to_main_frame_s')
+ if not total or not isinstance(record.get('median_s'),(int,float)) or abs(statistics.median(total)-record['median_s'])>1e-6:return result
+ ipc=values('exit_s');frame=values('main_frame_s')
+ if not ipc or not frame:return result
+ return {'status':'CACHED_STAGE_DIAGNOSTIC','new_measurement':False,'samples':expected,'target_s':0.5,'over_target':sum(x>0.5 for x in total),'exit_ipc_median_s':statistics.median(ipc),'main_frame_after_ack_median_s':statistics.median(frame),'exit_to_main_median_s':statistics.median(total),'exit_to_main_p95_s':sorted(total)[math.ceil(.95*len(total))-1]}
 # Precompute once so a later PASS cannot change the active plan mid-round.
 plan={}
 for name,*_ in formats:
@@ -5763,6 +5794,7 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  for category in ('cold','pip'):
   if (category=='cold' or priority(name)) and (passed(category,name) or full and ledger[category].get(name,{}).get('result')=='PASS'):
    item={'format':name,'category':category,**ledger[category][name]}
+   if category=='pip':item['cached_latency_diagnostic']=cached_pip_latency(name,ledger[category][name])
    historical.append(item);print('VIDEO_HISTORICAL_PASS '+json.dumps(item,separators=(',',':')),flush=True)
  # Verify every cached fixture before use. Import previous material without
  # regenerating; missing passed fixtures may be regenerated lazily on full run.
@@ -6166,8 +6198,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.83 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.83 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.84 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.84 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
