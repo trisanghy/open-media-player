@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.125: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.126: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-02
+# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-03
 # OMP_LISTEN_ACTION=long
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4422,13 +4422,13 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     const restoring=action==='restore-inline', restaging=action==='restage-empty';
     const previous=window[key];
-    if(!stage||stage.marker!==marker||stage.kind!=='report')return done('STAGE_CONFLICT');
+    if(!stage||stage.marker!==marker||stage.kind!=='report')return done('STAGE_BUFFER_MISSING');
     if(restoring){
       if(!previous||previous.marker!==marker||previous.token!==token||previous.digest!==digest||previous.clicked||previous.mode!=='file')return done('RESTORE_BLOCK_PROOF');
     }else if(restaging){
       if(previous&&(previous.marker!==marker||previous.token!==token||previous.digest!==digest||previous.clicked))return done('RESTAGE_BLOCK_PROOF');
       if(emptyDraft()!=='EMPTY')return done('RESTAGE_BLOCK_NOT_EMPTY');
-    }else if(previous)return done('STAGE_CONFLICT');
+    }
     const bytes=[];for(const part of stage.parts)for(const ch of atob(part))bytes.push(ch.charCodeAt(0));
     const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
     const end='===== OMP REPORT DELIVERY END ===== '+marker;
@@ -4450,6 +4450,17 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       if(original.trim()&&!equal(instruction))return done('RESTORE_BLOCK_DRAFT');
       if(cards.length||tile.length)return done('RESTORE_BLOCK_ATTACHMENT');
     }else if(cards.length||tile.length||original.trim())return done('EXISTING_DRAFT');
+    // A fresh synthetic job may reuse an empty composer after a failed
+    // synthetic job. Replace only the obsolete in-memory proof, never
+    // remove a user draft, attachment, or a persisted receipt.
+    if(previous&&!restoring&&!restaging){
+      if(action!=='stage-test'||previous.marker===marker||
+        !value.includes('===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====')||
+        !value.includes('Synthetic transport only; no app data; no code changes. ID=')||
+        !instruction.includes('ONE-TIME DELIVERY TEST ONLY.')||
+        !previous.instruction?.includes('ONE-TIME DELIVERY TEST ONLY.')||
+        (previous.name&&fileHits(previous.name).length))return done('STAGE_CONFLICT');
+    }
     const proof={marker,token,digest,original:'',expected:value,instruction,mode:'inline',clicked:false,instructionAttempted:false};
     window[key]=proof;
     if(!restoring){
@@ -4647,7 +4658,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.125: one transaction directory per immutable compact report.
+# V13.126: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5095,7 +5106,7 @@ PY
   fi
   case "$result" in
     INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
-    TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT|FILE_PICKER_UNAVAILABLE)
+    TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT|STAGE_BUFFER_MISSING|FILE_PICKER_UNAVAILABLE)
       # These returns occur before any composer mutation in TX_JS. Keep payload,
       # and do not make the global pending barrier permanent for a rejected edit.
       printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" || return 1
@@ -5948,7 +5959,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.125 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.126 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7787,8 +7798,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.125 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.125 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.126 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.126 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
