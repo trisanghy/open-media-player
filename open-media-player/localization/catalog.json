@@ -724,7 +724,9 @@
       "Gesture mouseDoubleClick": "Double-click for Smart Zoom",
       "Gesture mouseDoubleClick detail": "Double-click a photo to zoom to 2× around the pointer; double-click again to return to 1×. Photos only.",
       "Gesture mousePlay": "Click to play or pause",
-      "Gesture mousePlay detail": "Single-click the video or IPTV picture to play or pause. Dragging pans instead; Smart Zoom is not available for video or IPTV."
+      "Gesture mousePlay detail": "Single-click the video or IPTV picture to play or pause. Dragging pans instead; Smart Zoom is not available for video or IPTV.",
+      "Combine quick controls into one button": "Combine quick controls into one button",
+      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -894,7 +896,7 @@
       "Artist": "Ca sĩ",
       "Find lyrics": "Tìm lời bài hát",
       "Search online using the entered information": "Tìm trực tuyến bằng thông tin đã nhập",
-      "Show quick playback controls": "Hiện ba nút điều khiển nhanh",
+      "Show quick playback controls": "Hiện nút điều khiển nhanh",
       "Tap lyrics to seek": "Chạm dòng lời để tua",
       "Seek to lyric": "Tua đến dòng lời",
       "Expand lyrics": "Mở rộng lời nhạc",
@@ -1425,7 +1427,9 @@
       "Gesture mouseDoubleClick": "Nhấp đúp chuột để Smart Zoom",
       "Gesture mouseDoubleClick detail": "Nhấp đúp vào ảnh để zoom nhanh 2× theo vị trí con trỏ; nhấp đúp lần nữa để về 1×. Chỉ áp dụng cho ảnh.",
       "Gesture mousePlay": "Nhấp chuột để phát hoặc tạm dừng",
-      "Gesture mousePlay detail": "Nhấp chuột trái một lần vào video hoặc IPTV để phát/tạm dừng. Giữ và kéo chuột để pan; video và IPTV không có Smart Zoom."
+      "Gesture mousePlay detail": "Nhấp chuột trái một lần vào video hoặc IPTV để phát/tạm dừng. Giữ và kéo chuột để pan; video và IPTV không có Smart Zoom.",
+      "Combine quick controls into one button": "Gộp thành một nút điều khiển",
+      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó."
     },
     "es": {
       "Ready": "Listo",
@@ -1643,7 +1647,9 @@
       "Gesture mouseDoubleClick": "Doble clic para zoom inteligente",
       "Gesture mouseDoubleClick detail": "Haz doble clic en una foto para ampliar a 2× alrededor del puntero; repite para volver a 1×. Solo fotos.",
       "Gesture mousePlay": "Clic para reproducir o pausar",
-      "Gesture mousePlay detail": "Haz un clic en el vídeo o IPTV para reproducir o pausar. Arrastrar desplaza la imagen; sin zoom inteligente."
+      "Gesture mousePlay detail": "Haz un clic en el vídeo o IPTV para reproducir o pausar. Arrastrar desplaza la imagen; sin zoom inteligente.",
+      "Combine quick controls into one button": "Combinar los controles rápidos en un botón",
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic: reproducir o pausar; dos: siguiente; tres: anterior."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1909,7 +1915,9 @@
       "Gesture mouseDoubleClick": "双击智能缩放",
       "Gesture mouseDoubleClick detail": "双击照片，以指针为中心放大至 2×；再次双击恢复 1×。仅限照片。",
       "Gesture mousePlay": "单击播放或暂停",
-      "Gesture mousePlay detail": "单击视频或 IPTV 画面可播放或暂停。拖动用于平移，不支持智能缩放。"
+      "Gesture mousePlay detail": "单击视频或 IPTV 画面可播放或暂停。拖动用于平移，不支持智能缩放。",
+      "Combine quick controls into one button": "将快捷控制合并为一个按钮",
+      "Click once to play or pause, twice for next, or three times for previous.": "单击播放或暂停，双击下一项，三击上一项。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -2258,7 +2266,9 @@
       "Gesture mouseDoubleClick": "ダブルクリックでスマートズーム",
       "Gesture mouseDoubleClick detail": "写真をダブルクリックするとポインタを中心に2×、もう一度で1×に戻ります。写真のみ。",
       "Gesture mousePlay": "クリックで再生・一時停止",
-      "Gesture mousePlay detail": "動画やIPTV画面を1回クリックすると再生・一時停止します。ドラッグは移動専用で、スマートズームはありません。"
+      "Gesture mousePlay detail": "動画やIPTV画面を1回クリックすると再生・一時停止します。ドラッグは移動専用で、スマートズームはありません。",
+      "Combine quick controls into one button": "クイック操作を1つのボタンにまとめる",
+      "Click once to play or pause, twice for next, or three times for previous.": "1回で再生・一時停止、2回で次へ、3回で前へ。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2463,7 +2473,9 @@
       "Gesture mouseDoubleClick": "더블 클릭 스마트 줌",
       "Gesture mouseDoubleClick detail": "사진을 더블 클릭하면 포인터 중심으로 2× 확대되고 다시 더블 클릭하면 1×로 돌아갑니다. 사진 전용입니다.",
       "Gesture mousePlay": "클릭하여 재생 또는 일시 정지",
-      "Gesture mousePlay detail": "동영상 또는 IPTV 화면을 한 번 클릭해 재생하거나 일시 정지합니다. 드래그는 이동이며 스마트 줌은 지원하지 않습니다."
+      "Gesture mousePlay detail": "동영상 또는 IPTV 화면을 한 번 클릭해 재생하거나 일시 정지합니다. 드래그는 이동이며 스마트 줌은 지원하지 않습니다.",
+      "Combine quick controls into one button": "빠른 제어 버튼을 하나로 합치기",
+      "Click once to play or pause, twice for next, or three times for previous.": "한 번: 재생/일시 정지, 두 번: 다음, 세 번: 이전."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2668,7 +2680,9 @@
       "Gesture mouseDoubleClick": "Двойной щелчок для умного зума",
       "Gesture mouseDoubleClick detail": "Дважды щёлкните фото для увеличения до 2× вокруг указателя; повторите для возврата к 1×. Только фото.",
       "Gesture mousePlay": "Щелчок для воспроизведения или паузы",
-      "Gesture mousePlay detail": "Один щелчок по видео или IPTV переключает воспроизведение. Перетаскивание перемещает изображение; умного зума нет."
+      "Gesture mousePlay detail": "Один щелчок по видео или IPTV переключает воспроизведение. Перетаскивание перемещает изображение; умного зума нет.",
+      "Combine quick controls into one button": "Объединить быстрые кнопки в одну",
+      "Click once to play or pause, twice for next, or three times for previous.": "Одно нажатие: воспроизведение/пауза, два: далее, три: назад."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -2873,7 +2887,9 @@
       "Gesture mouseDoubleClick": "Double-clic pour le zoom intelligent",
       "Gesture mouseDoubleClick detail": "Double-cliquez sur une photo pour zoomer à 2× autour du pointeur, puis à nouveau pour revenir à 1×. Photos uniquement.",
       "Gesture mousePlay": "Clic pour lire ou mettre en pause",
-      "Gesture mousePlay detail": "Cliquez une fois sur la vidéo ou IPTV pour lire ou mettre en pause. Le glissement déplace l’image ; pas de zoom intelligent."
+      "Gesture mousePlay detail": "Cliquez une fois sur la vidéo ou IPTV pour lire ou mettre en pause. Le glissement déplace l’image ; pas de zoom intelligent.",
+      "Combine quick controls into one button": "Regrouper les commandes rapides en un bouton",
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic : lecture/pause ; deux : suivant ; trois : précédent."
     }
   },
   "preview": [
