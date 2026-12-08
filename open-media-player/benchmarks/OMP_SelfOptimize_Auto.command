@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.93: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.94: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-reconcile-01
 # OMP_LISTEN_ACTION=reconcile
@@ -2168,7 +2168,12 @@ APPLE
 chrome_prepare_single_tab(){
   local wanted="" routefile="" strict=0 i
   if [ -n "${CACHE_STATUS_FILE:-}" ]; then routefile="$(dirname "$CACHE_STATUS_FILE")/delivery-chat-url"; fi
-  if [ -n "$routefile" ] && [ -s "$routefile" ]; then
+  if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then
+    wanted="$OMP_EXPECT_CHAT_URL"; strict=1
+    if [ -n "$routefile" ] && [ -s "$routefile" ] && ! same_chat_route "$wanted" "$(cat "$routefile")"; then
+      echo 'OMP_PINNED_ROUTE_CONFLICT: existing report belongs to another chat'; return 1
+    fi
+  elif [ -n "$routefile" ] && [ -s "$routefile" ]; then
     wanted=$(cat "$routefile"); strict=1
   elif [ -n "$CHROME_URL" ]; then
     wanted="$CHROME_URL"; strict=1
@@ -4003,6 +4008,18 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     e.focus();const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
     const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);return document.execCommand('insertText',false,text);
   };
+  const nativePoint=target=>{
+    if(!document.hasFocus()||window.devicePixelRatio<=0||Math.abs(window.outerWidth-window.innerWidth)>2||Math.abs(window.outerHeight-window.innerHeight)>2)return done('NATIVE_VIEWPORT_UNSAFE');
+    const r=target.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    if(r.width<8||r.height<8||x<0||y<0||x>=window.innerWidth||y>=window.innerHeight||!target.contains(document.elementFromPoint(x,y)))return done('NATIVE_TARGET_OBSCURED');
+    const sx=Math.round(window.screenX+x),sy=Math.round(window.screenY+y);
+    if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
+    return done('NATIVE_POINT_'+sx+'_'+sy);
+  };
+  if(action==='native-editor'){
+    if(cards.length||read().includes('===== OMP MULTIMEDIA BENCHMARK')||/OMP-SELFOPT3-\d+-\d+/.test(read()))return done('EXISTING_DRAFT');
+    return nativePoint(e);
+  }
   if(action==='stage'){
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     if(!stage||stage.marker!==marker||stage.kind!=='report'||window[key])return done('STAGE_CONFLICT');
@@ -4048,15 +4065,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   }
   if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||button.matches(':disabled'))return done('SEND_DISABLED');
   if(action==='verify')return done('DRAFT_VERIFIED');
-  if(action==='native-point'){
-    // Fullscreen geometry is strict: do not guess browser chrome offsets.
-    if(!document.hasFocus()||window.devicePixelRatio<=0||Math.abs(window.outerWidth-window.innerWidth)>2||Math.abs(window.outerHeight-window.innerHeight)>2)return done('NATIVE_VIEWPORT_UNSAFE');
-    const r=button.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-    if(r.width<8||r.height<8||x<0||y<0||x>=innerWidth||y>=innerHeight||!button.contains(document.elementFromPoint(x,y)))return done('NATIVE_TARGET_OBSCURED');
-    const sx=Math.round(window.screenX+x),sy=Math.round(window.screenY+y);
-    if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
-    return done('NATIVE_POINT_'+sx+'_'+sy);
-  }
+  if(action==='native-point')return nativePoint(button);
   if(action!=='submit')return done('INVALID_ACTION');
   p.clicked=true;button.click();return done('CLICKED');
 })
@@ -4079,7 +4088,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
 })
 OMP_TX_RECEIPT_JS
-# V13.93: one transaction directory per immutable compact report.
+# V13.94: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4193,6 +4202,25 @@ PY
   done < "$DIR/tx-chunks"
   rm -f "$DIR/tx-chunks"
   verify_delivery_head || return 1
+  if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
+    if ! tx_native_fullscreen; then
+      tx_state ABORTED_PREMUTATION || return 1
+      echo 'OMP_NATIVE_FULLSCREEN_BLOCK: no report inserted; check Accessibility and Automation'; return 1
+    fi
+    sleep 1
+    if ! tx_native_click "$marker" native-editor; then
+      tx_state ABORTED_PREMUTATION || return 1
+      echo 'OMP_NATIVE_EDITOR_BLOCK: no report inserted'; return 1
+    fi
+    # Browser insertion preserves the existing clipboard and appends to the
+    # verified editor. Native Cmd+V is not used until clipboard-safe tested.
+    local focused
+    focused=$(chrome_js '(()=>{const e=document.getElementById("prompt-textarea");return !!e&&document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"NOT_FOCUSED"})()' 2>>"$DIR/chrome-error.txt") || focused=UNKNOWN
+    if [ "$focused" != FOCUSED ]; then
+      tx_state ABORTED_PREMUTATION || return 1
+      echo "OMP_NATIVE_FOCUS_BLOCK $focused; no report inserted"; return 1
+    fi
+  fi
   tx_state STAGE_INTENT || return 1
   BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
@@ -4225,14 +4253,16 @@ end tell
 APPLE
 }
 tx_native_click(){
-  local marker="$1" point x y rest
+  local marker="$1" action="${2:-native-point}" point x y
+  case "$action" in native-editor|native-point) ;; *) return 1;; esac
   # Only the verified pinned tab and fullscreen point are eligible.
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] || return 1
   refresh_bound_route || return 1
-  point=$(tx_bridge native-point "$marker") || return 1
+  point=$(tx_bridge "$action" "$marker") || return 1
   [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point" | tee -a "$DIR/chrome-error.txt"; return 1; }
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
-  # The actual click is attempted only once, after durable SUBMIT_INTENT.
+  # Submit clicks are attempted only once after durable SUBMIT_INTENT; editor
+  # clicks only focus the already pinned composer and never submit.
   bounded 8 /usr/bin/osascript - "$x" "$y" >>"$DIR/chrome-error.txt" 2>&1 <<'APPLE'
 on run argv
   set px to (item 1 of argv) as integer
@@ -4337,6 +4367,10 @@ tx_reconcile(){
     return 1
   fi
   route=$(cat "$TX_DIR/route") || return 1
+  if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then
+    same_chat_route "$route" "$OMP_EXPECT_CHAT_URL" || { echo 'OMP_TX_RECONCILE pinned route differs'; return 1; }
+    chrome_open_exact "${route%%\?*}" || return 1
+  fi
   chrome_bind && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_RECONCILE select original conversation'; return 1; }
   if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
     DELIVERY_PHASE=submit
@@ -4747,7 +4781,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.93 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.94 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6571,8 +6605,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.93 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.93 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.94 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.94 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
@@ -6608,11 +6642,24 @@ if [ "${1:-}" = --listen ]; then
   LISTEN="$STATE_DIR/listener-v1"
   mkdir -p "$LISTEN/jobs" || exit 1
   export OMP_NATIVE_CLICK="${OMP_NATIVE_CLICK:-1}"
-  echo 'OMP_LISTENER_READY: waiting for OMP job; Ctrl+C stops'
-  last_seen=""
+  # Snapshot the chosen chat locally once; a later ALL SELF focus change must
+  # never redirect OMP jobs to another conversation.
+  if [ -z "${OMP_EXPECT_CHAT_URL:-}" ]; then
+    OMP_EXPECT_CHAT_URL=$(/usr/bin/osascript -e 'tell application "Google Chrome" to return URL of active tab of front window' 2>/dev/null) || { echo 'OMP_LISTENER_BLOCK open the intended OMP Chrome chat first'; exit 1; }
+  fi
+  OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\?*}"
+  OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\#*}"
+  OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%/}"
+  [[ "$OMP_EXPECT_CHAT_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]] || { echo 'OMP_LISTENER_BLOCK existing conversation required'; exit 1; }
+  export OMP_EXPECT_CHAT_URL
+  echo 'OMP_LISTENER_READY: pinned OMP chat; waiting for job; Ctrl+C stops'
+  last_seen=""; last_heartbeat=$SECONDS
   while :; do
     SHA=$(head_sha 2>>"$STATE_DIR/launcher-events.log") || { sleep 5; continue; }
-    if [ "$SHA" = "$last_seen" ]; then sleep 5; continue; fi
+    if [ "$SHA" = "$last_seen" ]; then
+      if [ $((SECONDS-last_heartbeat)) -ge 30 ]; then echo "OMP_LISTENER_WAIT sha=$SHA"; last_heartbeat=$SECONDS; fi
+      sleep 5; continue
+    fi
     LAUNCHER="$WORK/oneclick-launcher-$SHA.command"
     fetch_script "$SHA" OMP_SelfOptimize_Auto.command "$LAUNCHER" '# OMP_ONECLICK_WORKER_PROTOCOL=1' >>"$STATE_DIR/launcher-events.log" 2>&1 || { sleep 5; continue; }
     [ "$(head_sha)" = "$SHA" ] || { sleep 2; continue; }
