@@ -4247,6 +4247,19 @@ final class PlayerState: ObservableObject {
     fileprivate weak var tvPresentationWindow:NSWindow?
     private var videoSurfaceGeneration=UUID()
     fileprivate private(set) var debugPiPReturnStage="idle"
+    private var pipReturnPlayback:UUID?
+    private var pipReturnReady=false
+    fileprivate func beginPiPReturn(){
+        guard current?.kind == .video,current?.url.isFileURL == true,!casting,!useFrameOutput else{return}
+        // Invalidate queued native vout resets from the PiP entry before
+        // SwiftUI publishes the main presentation and reparents the host.
+        videoSurfaceGeneration=UUID()
+        pipReturnPlayback=playbackGeneration;pipReturnReady=false
+        debugPiPReturnStage="waiting-main"
+    }
+    fileprivate func completePiPReturn(){
+        if pipReturnPlayback==playbackGeneration{pipReturnReady=true}
+    }
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
     // The main representable has already synchronized its surface and
@@ -4257,6 +4270,9 @@ final class PlayerState: ObservableObject {
         guard streamSwitchTarget==nil,!casting,videoHost === host,
               current?.kind == .video || current?.kind == .streams else{return false}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return false}
+        if pipReturnPlayback==playbackGeneration{
+            return pipReturnReady && !videoHostAway && !(window is NSPanel)
+        }
         if connectedVideoWindow !== window || connectedVideoParent !== parent || nativeDrawable !== host.native{return true}
         if pendingVideo || (localVideoDemand && suspendedVideo != nil){return true}
         return !useFrameOutput && (player.drawable as? NSView) !== host.native
@@ -4264,7 +4280,14 @@ final class PlayerState: ObservableObject {
     func reconnectVideoSurface(_ host:OMPVideoHost,afterWindowMove:Bool=false,returningFromPiP:Bool=false){
         guard streamSwitchTarget==nil,!casting,videoHost === host,current?.kind == .video || current?.kind == .streams else{return}
         guard let window=host.window,let parent=host.superview,host.bounds.width>1,host.bounds.height>1 else{return}
-        let moved=afterWindowMove || connectedVideoWindow !== window || connectedVideoParent !== parent
+        if pipReturnPlayback != nil,pipReturnPlayback != playbackGeneration{
+            pipReturnPlayback=nil;pipReturnReady=false
+        }
+        let queuedReturn=pipReturnPlayback==playbackGeneration
+        if queuedReturn && (!pipReturnReady || videoHostAway || window is NSPanel){return}
+        let isPiPReturn=returningFromPiP || queuedReturn
+        if queuedReturn{pipReturnPlayback=nil;pipReturnReady=false}
+        let moved=afterWindowMove || isPiPReturn || connectedVideoWindow !== window || connectedVideoParent !== parent
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
@@ -4278,7 +4301,7 @@ final class PlayerState: ObservableObject {
             if moved{host.invalidateSizing()}
             startVideoIfReady();return
         }
-        if moved,returningFromPiP,current?.kind == .video,current?.url.isFileURL == true{
+        if moved,isPiPReturn,current?.kind == .video,current?.url.isFileURL == true{
             // Returning from PiP must not unconditionally destroy a working
             // native output. The old same-tick disable/enable can race VLC's
             // asynchronous vout teardown while the main NSView is reattached.
@@ -4297,10 +4320,9 @@ final class PlayerState: ObservableObject {
                       self.videoHost === host,host.window === self.connectedVideoWindow,
                       host.superview === self.connectedVideoParent,!self.videoHostAway,
                       !self.casting,!self.useFrameOutput else{return}
-                if engine.hasVideoOut{
-                    self.debugPiPReturnStage="vout-retained"
-                    return
-                }
+                // Native hasVideoOut alone can refer to the previous
+                // window. Recreate the local video ES once after ownership
+                // changes; the audio decoder and current media remain live.
                 guard savedTrack>=0,engine.isPlaying,!self.userPausedPlayback,
                       self.suspendedVideo==nil,self.localVideoDemand else{
                     self.debugPiPReturnStage="deferred"
@@ -4311,7 +4333,8 @@ final class PlayerState: ObservableObject {
                 // Save audio/session/track selection. Give libVLC a separate
                 // run-loop interval to release its old native video output.
                 engine.currentVideoTrackIndex = -1
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.18){[weak self] in
+                engine.drawable=nil
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.25){[weak self] in
                     guard let self,self.playbackGeneration==playback,
                           self.player === engine,!self.casting,!self.useFrameOutput,
                           self.suspendedVideo==nil else{return}
@@ -7954,6 +7977,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var geometryMediaID:String?
     private var metadataAspect:CGFloat?
     private var geometryGeneration=UUID()
+    private var applyingAspect=false
     var active:Bool{panel != nil}
     private func updateMediaGeometry(_ state:PlayerState){
         let item=state.current
@@ -7965,7 +7989,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let generation=geometryGeneration,url=item.url
         // Local video rotation and pixel/display dimensions can differ from
         // libVLC's coded width/height. Resolve asynchronously once per source.
-        metadataTask=Task{[weak self] in
+        metadataTask=Task{ @MainActor [weak self] in
             let asset=AVURLAsset(url:url)
             guard let tracks=try? await asset.loadTracks(withMediaType:.video),
                   let track=tracks.first,
@@ -7976,8 +8000,10 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             guard let ratio=OMPPiPGeometry.aspect(transformed),let self,
                   self.geometryGeneration==generation,self.panel != nil,
                   self.state?.current?.id==item.id else{return}
+            // Publish metadata on MainActor only. The main-run-loop timer
+            // owns NSWindow frame changes, not the async AVAsset completion.
             self.metadataAspect=ratio
-            self.lastAspectSample=0;self.refreshAspect()
+            self.lastAspectSample=0
         }
     }
     private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
@@ -7995,7 +8021,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         (window.contentView as? OMPPiPRoot)?.resizeAspect=aspect
     }
     private func refreshAspect(){
-        guard let panel,let state,let root=panel.contentView as? OMPPiPRoot,
+        guard Thread.isMainThread else{
+            DispatchQueue.main.async{[weak self] in self?.refreshAspect()}
+            return
+        }
+        guard !closing,!applyingAspect,let panel,panel.isVisible,let state,let root=panel.contentView as? OMPPiPRoot,
               !root.isResizingVideo,!panel.inLiveResize,
               let screen=panel.screen ?? NSScreen.main else{return}
         updateMediaGeometry(state)
@@ -8007,6 +8037,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
         let mismatch=abs(old.width-old.height*next)>1
         guard aspectChanged || mismatch else{return}
+        applyingAspect=true
+        defer{applyingAspect=false}
         aspect=next
         configureLimits(panel,screen:available)
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
@@ -8138,6 +8170,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         // Clear ownership before any focus/window notification can re-enter.
         window.delegate=nil;panel=nil;controls=nil;host=nil;parent=nil;state=nil;mainWindow=nil;onClose=nil
         owner?.debugEvent("PiP close returnToMain="+String(returnToMain))
+        owner?.beginPiPReturn()
         owner?.videoHostInPiP=false
         if let video{
             video.sizingMode=UserDefaults.standard.string(forKey:"media.videoSizing") ?? previousSizing
@@ -8166,6 +8199,9 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                 if !NSApp.isActive{NSApp.activate(ignoringOtherApps:true)}
                 main.contentView?.layoutSubtreeIfNeeded()
             }
+            // Only now permit a native reconnect. SwiftUI callbacks before
+            // this point must not schedule a competing track reset.
+            owner.completePiPReturn()
             // Make the destination visible and resolve its final geometry
             // before reattaching VLC's native drawable.
             if let video,owner.videoHost === video{
