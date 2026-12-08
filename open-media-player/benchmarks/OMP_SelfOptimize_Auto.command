@@ -3150,6 +3150,21 @@ if [ -f "$DIR/install.txt" ]; then
 else
   echo "BUILD_TIMING reused_installed_app=true" | tee -a "$REPORT"
 fi
+# Include per-module Rust/Swift A/B decisions and samples even when the
+# executable uses Swift fallback, or the installed app is reused.
+rust_ab_report="$APP/Contents/Resources/omp-rust-search-$(uname -m).json"
+if [ -f "$rust_ab_report" ]; then
+  {
+    echo '===== RUST / SWIFT MODULE A/B (synthetic; cached provenance preserved) ====='
+    if [ "$(wc -c < "$rust_ab_report" | tr -d ' ')" -le 65536 ]; then
+      cat "$rust_ab_report"; printf '\n'
+    else
+      echo 'RUST_AB_REPORT_INVALID_SIZE'
+    fi
+  } | tee -a "$REPORT"
+else
+  echo 'RUST_AB_REPORT_NOT_AVAILABLE' | tee -a "$REPORT"
+fi
 echo 'OMP_PROGRESS 40 Đang kiểm tra chữ ký và bản cài đặt'
 log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
 # Real installed binary identity; target may differ for runner-only changes.
