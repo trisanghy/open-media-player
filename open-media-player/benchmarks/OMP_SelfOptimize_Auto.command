@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.76: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.77: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -811,7 +811,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.76: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.77: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -877,7 +877,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.76: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.77: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -943,7 +943,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.76: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.77: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1358,6 +1358,45 @@ if [ "${1:-}" = "--loop" ]; then
         continue
       fi
     fi
+    # Sang identified this exact submitted-but-rejected report in the screenshot.
+    # Reuse it once, with live browser verification; never rerun its benchmark.
+    FULL_MARKER=OMP-SELFOPT3-1796732671-77353
+    FULL_SHA=78eb4f433c237985a67b1b58bdc9d2665ecbc048
+    FULL_STATE="$STATE_DIR/thread-full-recovery-$FULL_MARKER.state"
+    if [ ! -e "$FULL_STATE" ]; then
+      FULL_REPORT=""; FULL_ROUTE=""
+      for candidate in "$STATE_DIR"/outbox/*/report-sanitized.txt /tmp/OMP-Benchmark-*/report-sanitized.txt; do
+        [ -s "$candidate" ] && [ -O "$candidate" ] && [ ! -L "$candidate" ] || continue
+        parent="$(dirname "$candidate")"
+        [ -O "$parent" ] && [ ! -L "$parent" ] || continue
+        [ "$(cat "$parent/send-marker.txt" 2>/dev/null)" = "$FULL_MARKER" ] || continue
+        grep -Fxq "Target commit: $FULL_SHA" "$candidate" && grep -q '^VIDEO_SUMMARY ' "$candidate" || continue
+        route=$(cat "$parent/chat-url.txt" 2>/dev/null || true)
+        if ! chat_route_key "$route" >/dev/null 2>&1; then route="$ORIGINAL_CHAT"; fi
+        if ! chat_route_key "$route" >/dev/null 2>&1; then route=$(cat "$STATE_DIR/omp-last-chat-url" 2>/dev/null || true); fi
+        chat_route_key "$route" >/dev/null 2>&1 || continue
+        FULL_REPORT="$candidate"; FULL_ROUTE="$route"; break
+      done
+      if [ -n "$FULL_REPORT" ]; then
+        printf '%s\n' attempting > "$FULL_STATE.tmp.$$" && mv "$FULL_STATE.tmp.$$" "$FULL_STATE" || exit 1
+        echo 'OMP_PROGRESS 95 Khôi phục báo cáo bị từ chối vì chat quá dài; không chạy lại test'
+        OMP_RECOVERY_THREAD_FULL_MARKER="$FULL_MARKER" OMP_RECOVERY_THREAD_FULL_ROUTE="$FULL_ROUTE" OMP_RECOVERY_MEASURED_SHA="$FULL_SHA" OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$FULL_REPORT"
+        FULL_RC=$?
+        printf '%s\n' "result=$FULL_RC" > "$FULL_STATE"
+        [ "$FULL_RC" != 130 ] && [ "$FULL_RC" != 143 ] || exit 130
+        printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+        if [ "$FULL_RC" = 0 ]; then
+          printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
+          if [ -s "$OMP_CHAT_ROUTE_FILE" ]; then
+            NEW_CHAT=$(cat "$OMP_CHAT_ROUTE_FILE")
+            if chat_route_key "$NEW_CHAT" >/dev/null 2>&1; then ORIGINAL_CHAT="$NEW_CHAT"; export OMP_ORIGINAL_CHAT="$NEW_CHAT"; printf '%s\n' "$NEW_CHAT" > "$ROUTE_DIR/pinned-chat"; fi
+          fi
+        else
+          echo 'OMP_PROGRESS 95 Chưa xác minh được lỗi trên đúng chat cũ; giữ log, không gửi trùng'
+        fi
+        continue
+      fi
+    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -1641,7 +1680,7 @@ OMP_VIDEO_HANDOFF
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test được nhúng trong open-media-player/benchmarks/OMP_SelfOptimize_Auto.command; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải bộ thực thi thống nhất mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2.4 (Sang 08/12/2026): luôn đo baseline mới; mặc định cộng dồn PASS lịch sử, chỉ đo bài chưa đạt, giữ danh mục 118; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 118 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 dùng tối ưu cộng dồn, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
 Commit mới tự build/test không cần kiểm tra Chrome trước; gửi vào tab ChatGPT đang mở theo lựa chọn của Sang, giữ nguyên đích trong quá trình dán/gửi; không gửi lặp khi giao nhận không rõ, không vượt quota. Chỉ khi chat đầy hoặc đã lưu trữ mới mở chat mới, ưu tiên cùng dự án nếu biết đường dẫn; không xoay chat để vượt quota tài khoản. Hot reload rev2: theo dõi HEAD mỗi 2s khi mạng phản hồi, kể cả đang test/ẩn/chờ gửi/backoff; ngắt probe chẩn đoán có thể ngắt, xác minh HEAD ngay trước gửi; giao dịch build/cài/ký chờ điểm an toàn, không ngắt giữa chừng. Theo dõi HEAD (cả thay đổi app lẫn runner) liên tục kể cả đang test; khi có SHA mới hủy vòng cũ an toàn, lưu log INVALID, không gửi báo cáo cũ chưa gửi, không chạy song song; không ngắt giữa giao dịch cài/ký app; không tự thoát khi hết 10 phút hoặc đạt PASS; báo cáo lỗi runner/build/IPC, giữ outbox và tự thử lại báo cáo chắc chắn chưa gửi; lỗi tạm thời tự tải runner mới với backoff; không gửi lại báo cáo cùng SHA đã thử gửi; chỉ build SHA thuộc nhánh self-optimize. Không tự chạy hai phiên benchmark đồng thời. Audit V2.4: mặc định đo baseline mới và các bài chưa PASS trong danh mục 118, lịch sử PASS ghi riêng; OMP_UI_RETEST_ALL=1 đo mới cả 118; nếu log đầy đủ của cùng SHA ứng dụng và SHA256 executable đã được xác minh thì dùng lại, không đo lại chỉ vì launcher đổi. OMP_FORCE_RETEST=1 ép đo lại; OMP_UI_RETEST_ALL=0 chỉ xem tiến độ cache, không xác nhận PASS hiện tại. Giữ ngưỡng cũ. UI SCORE AUDIT V2 ghi lý do fail từng bài, số mẫu, độ phân giải tỷ lệ khựng và first gap; UI DIAGNOSTIC REPLAY lấy sample main thread riêng, không chấm điểm (OMP_UI_DEEP_PROFILE=0 tắt). Sang yêu cầu ngày 07/12/2026: mặc định UI ONLY; yêu cầu mới 08/12/2026: baseline mới và 118 mục gồm PASS_CACHED lịch sử + các bài chưa đạt đo mới, giữ profiling UI riêng và dữ liệu môi trường ngắn; không chạy lại các bài CPU/media, idle, soak, recovery vì đã kiểm tra trước đó. OMP_CPU_REGRESSION=0 là mặc định; OMP_CPU_REGRESSION=1 chỉ khi chủ động yêu cầu mới bật 16 phase CPU media, 4 phase idle (visible/hidden/minimized/hidden soak 60s) và 3 chu kỳ ẩn/hiện phục hồi. PASS UI không phụ thuộc system audit khi không được yêu cầu; không coi NOT_REQUESTED là PASS toàn hệ thống. Không dùng ledger CPU cũ để xác nhận PASS; 20 phase + 3 recovery phải đạt trong cùng vòng, cùng SHA. Giữ nguyên 16 ngưỡng CPU cũ; bổ sung idle visible 1.5%, idle hidden/minimized/soak 0.6% tham chiếu mục tiêu paused music; recovery xác minh trạng thái và ghi latency, không áp ngưỡng thời gian chưa có baseline. Media playing yêu cầu clock app tăng 0.5–1.5 lần uptime đo (clock thiếu/wrap/không đồng bộ là INVALID, không kết luận lỗi giải mã); paused yêu cầu delta trong ±1.5s. Thu delta counters spectrum/render/cast, peak top MEM/thread/idlew, RSS, footprint, network tổng hợp, I/O hệ thống; không nhầm với FPS thực. OMP_CPU_REGRESSION=0 bỏ system audit, chỉ xác nhận UI. OMP_FULL_DIAGNOSTICS=0 mặc định; khi bật thủ công 1 thu thêm footprint/GPU/power nếu quyền có sẵn; không xin sudo hoặc ép tắt app khác. CPU scoring và profiler tách riêng; GPU/footprint là chẩn đoán, không phải FPS hay chứng minh không rò RAM. Chỉ giữ chữ ký và bundle ID hiện có, không reset quyền hoặc hạ ký ad-hoc. Không chia sẻ token, playlist, đường dẫn cá nhân.
-Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab ChatGPT đang mở, đóng các tab/cửa sổ Chrome khác trước khi gửi; không xóa dữ liệu duyệt web. Chỉ cần ô nhập có thể nhập liệu, không chờ toàn bộ trang tải xong. Chỉ mở chat mới nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
+Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab ChatGPT đang mở, đóng các tab/cửa sổ Chrome khác trước khi gửi; không xóa dữ liệu duyệt web. Chỉ cần ô nhập có thể nhập liệu, không chờ toàn bộ trang tải xong. Chỉ mở chat mới nếu nhận diện rõ THREAD_FULL hoặc CHAT_ARCHIVED trước khi dán, hoặc THREAD_FULL được xác minh hai lần sau khi gửi đúng marker nhưng chưa có ACK; không chuyển chat vì quota, không gửi lặp khi chưa xác nhận.
 Sang yêu cầu mới nhất: dùng chat ChatGPT đang mở, không cần kiểm tra tên chat hoặc dự án trước khi gửi; đóng các tab/cửa sổ Chrome khác ngay trước khi gửi. Chỉ mở chat mới nếu chat đầy hoặc đã lưu trữ; không chuyển chat do quota hoặc trang tải chậm. Xác nhận gửi ngay khi mã báo cáo xuất hiện trong tin nhắn người dùng. Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán khi composer đang hoạt động và đúng document; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển chat khi có bằng chứng đầy hoặc đã lưu trữ, không luân chuyển do quota tài khoản/model.
 QUY TẮC BẤT BIẾN MỞ RỘNG (Sang xác nhận 08/12/2026, kiến trúc v1): Trao toàn quyền chủ động thực hiện thay đổi kiến trúc lớn trong riêng nhánh self-optimize, không cần xin phép từng vòng: tái cấu trúc toàn bộ hoặc từng phần app, tách/gộp/thay thế bộ máy phát, decoder, renderer, pipeline media, bộ máy UI, state, thư viện, cache, module, framework và ngôn ngữ; thử nghiệm SwiftUI/AppKit/Metal/Core Animation, Rust/native FFI, hoặc các engine/module phù hợp khác; được thử kiến trúc hybrid, thay dependency/build pipeline và tạo adapter để tương thích. Không mặc định phải giữ VLC hay SwiftUI nếu bằng chứng cho thấy giải pháp khác tốt hơn. Tự chọn phạm vi, triển khai, benchmark A/B, giữ hoặc rollback bằng commit mới dựa trên số đo thực tế và kiểm tra chức năng; không lặp chỉnh sửa nhỏ thiếu hiệu quả khi có căn cứ cần thay đổi lớn. Phải giữ đầy đủ tính năng, chất lượng media/hiệu ứng, quyền riêng tư, dữ liệu người dùng, bundle ID, chữ ký Apple Development, tương thích nền tảng hiện có; không phá hủy dữ liệu, không giảm chất lượng hoặc bỏ tính năng để đạt PASS. Kiểm tra giấy phép, bảo mật, khả năng build, tương thích codec/đồng hồ native/PiP/Cast/phụ đề/gesture và hồi quy phù hợp với module bị thay; khi đổi engine hoặc kiến trúc lớn, chủ động chạy thêm kiểm thử chức năng, CPU/media và UI mới theo phạm vi rủi ro, ghi rõ cấu hình, baseline, SHA, kết quả và khả năng so sánh. PASS_CACHED vẫn chỉ là lịch sử; chỉ xác nhận toàn bộ UI khi 118 bài mới và baseline cùng SHA đều đạt. Tăng version cùng commit mỗi lần đổi mã app, chỉ sửa experiment/open-media-player-self-optimize, fast-forward, không force-push, không tự sửa main/lab hoặc phát hành Stable. Thay đổi riêng quy tắc/runner không tăng version app nếu mã app không đổi. Không tuyên bố thành công khi chưa build/test thực tế.
 QUY TẮC BẤT BIẾN NGHIÊN CỨU LIÊN TỤC (Sang 08/12/2026, Research & Architecture V1): Mỗi vòng self-optimize chủ động rà soát điểm nghẽn, tìm kiếm kiến trúc, thuật toán, engine, module, framework và kỹ thuật mới từ tài liệu chính thức, mã nguồn upstream, release notes, benchmark độc lập và nghiên cứu kỹ thuật phù hợp; không giới hạn SwiftUI/AppKit/VLC/Rust hay công nghệ đang dùng. Đánh giá khả năng áp dụng trên thiết bị mục tiêu, chi phí tích hợp, giấy phép, bảo mật, khả năng bảo trì, chất lượng media, đầy đủ tính năng và khả năng rollback; phân biệt bằng chứng đo thực tế với giả thuyết. Duy trì danh sách ứng viên theo tác động kỳ vọng, độ tin cậy, rủi ro và chi phí; ưu tiên giải quyết nút thắt có tác động rộng hoặc độ trễ/CPU/RAM lớn nhất thay vì vi tối ưu không đáng kể. Nếu 3 vòng hợp lệ liên tiếp không có PASS mới hoặc không có cải thiện đáng kể lặp lại ở chỉ số mục tiêu, chủ động đổi hướng, tìm phương án kiến trúc khác hoặc thử prototype A/B; không tự hạ ngưỡng để thoát bế tắc. Với thay đổi lớn, đo baseline và ứng viên trên điều kiện tương đương, kiểm tra trạng thái thực và hồi quy các module liên quan; lưu SHA/version, nguồn tham khảo, giả thuyết, kết quả trước/sau, đánh đổi và lý do giữ/loại. Chỉ công nhận cải thiện rõ rệt khi có số liệu hợp lệ và đủ khả năng so sánh, ưu tiên kết quả lặp lại; không cam kết tỷ lệ cải thiện chưa đo. Tiếp tục nghiên cứu kể cả khi đạt PASS để tìm cơ hội cải thiện thực tế, nhưng không thay đổi vô ích hoặc gây hồi quy. Quy tắc áp dụng mỗi khi runner gửi báo cáo và phiên xử lý có khả năng nghiên cứu/triển khai; không giả định ChatGPT tự làm việc giữa các phiên. Giữ toàn bộ giới hạn nhánh, dữ liệu, chất lượng, chữ ký, version, benchmark và quyền tự quyết kiến trúc đã lưu ở trên.
@@ -2539,6 +2578,20 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
     }
     if(!editor)return 'CHAT_ARCHIVED';
   }
+  // Post-submit length rejection can be rendered INSIDE a conversation turn,
+  // not as a semantic alert. Require the actual visible new-chat action and
+  // the adjacent exact platform length wording, excluding user text/drafts.
+  const rejectedTurn='[data-message-author-role="user"],[data-turn="user"],[data-testid="conversation-turn-user"],[data-testid="user-message"],form,[contenteditable="true"],pre,code,blockquote,[data-testid*="attachment"],[data-testid*="pasted-text"],nav,aside,[role="menu"],[role="dialog"]';
+  const realFull=/ban da dat den (thoi luong|do dai) toi da cho cuoc tro chuyen nay|(?:you(?:'ve| have) reached|you reached) the maximum length for this conversation|maximum length (?:for|of) this conversation/;
+  for(const b of document.querySelectorAll('main button,main a,main [role="button"],[role="main"] button,[role="main"] a,[role="main"] [role="button"]')){
+    if(!visible(b)||b.closest(rejectedTurn))continue;
+    if(![b.innerText,b.getAttribute('aria-label'),b.title].some(x=>/^(bat dau (mot )?(cuoc tro chuyen|doan chat) moi|start (a )?new (chat|conversation))[.!]?$/.test(norm(x))))continue;
+    for(let e=b.parentElement,n=0;e&&n<6&&e!==document.body&&e.tagName!=='MAIN';e=e.parentElement,n++){
+      if(e.closest(rejectedTurn)||e.querySelector('[data-message-author-role="user"],[data-turn="user"],form,[contenteditable="true"]'))break;
+      const t=noticeText(e);if(t.length>900)break;
+      if(realFull.test(t)&&!activeQuota(t)){threadNotice=true;break;}
+    }
+  }
   const visibleNotices=[...leafNotices,...notices.map(noticeText).filter(t=>t.length<=1000)];
   if(visibleNotices.some(activeQuota)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(visibleNotices.some(t=>conversationLoadError.test(t)))return 'CONVERSATION_LOAD_TEMPORARY';
@@ -3031,7 +3084,9 @@ return_and_send(){
     check_superseded
   done
   echo 'OMP_DELIVERY_LOCK: acquired'
-  if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
+  if [ -n "${OMP_RECOVERY_THREAD_FULL_MARKER:-}" ]; then
+    recover_rejected_thread_report "$OMP_RECOVERY_THREAD_FULL_MARKER"; rc=$?
+  elif [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
     resume_existing_inline_report "$OMP_RESUME_INLINE_MARKER"; rc=$?
     echo "OMP_RECOVERY_TRANSITION rc=$rc phase=$DELIVERY_PHASE append=${OMP_USER_REQUESTED_APPEND_RETRY:-0}" | tee -a "$DIR/chrome-error.txt"
     if [ "$rc" = 2 ] && [ "${OMP_USER_REQUESTED_APPEND_RETRY:-0}" = 1 ] && [ "$DELIVERY_PHASE" = draft ]; then
@@ -3051,6 +3106,33 @@ return_and_send(){
   python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_UN)' || true
   exec 9>&-
   return "$rc"
+}
+# Recover only a completed report with the exact marker and saved old route.
+# The browser must independently prove the full-thread rejection twice.
+recover_rejected_thread_report(){
+  local marker="$1" n probe ui result route probe_js
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+  CHROME_URL="${OMP_RECOVERY_THREAD_FULL_ROUTE:-}"
+  chat_route_key "$CHROME_URL" >/dev/null || return 1
+  chrome_prepare_single_tab || return 1
+  probe_js="(()=>{let evidence='NOT_YET',ui='UNKNOWN';try{evidence=($DELIVERY_RECEIPT_JS('$marker',false))}catch(e){evidence='OBSERVER_ERROR'}try{ui=($CHROME_UI_JS)}catch(e){}return location.href+'|'+ui+'|'+evidence})()"
+  for n in 1 2; do
+    probe=$(OMP_CHROME_JS_TIMEOUT=8 chrome_delivery_probe "$probe_js" 2>>"$DIR/chrome-error.txt") || return 1
+    route="${probe%%|*}"; result="${probe##*|}"; ui="${probe%|*}"; ui="${ui##*|}"
+    same_chat_route "$route" "$CHROME_URL" || return 1
+    case "$result" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*) DELIVERY_PHASE=submit; confirm_report_delivery "$marker"; return $?;; esac
+    [ "$ui" = THREAD_FULL ] || return 1
+    [[ "$result" == USER_MESSAGE_RECEIPT~* || "$result" == NOT_YET~*marker=1,ack=0 ]] || return 1
+    sleep 1
+  done
+  echo "OMP_RECOVER_REJECTED_THREAD marker=$marker; exact old report; no benchmark" | tee -a "$DIR/chrome-error.txt"
+  POST_FULL_RECOVERY_MARKER="$marker"
+  POST_FULL_RECOVERY_USED=1
+  DELIVERY_PHASE=prepaste
+  ROTATED_CHAT=0
+  new_chat || return 1
+  chrome_close_other_tabs || return 1
+  send_report_once
 }
 return_and_send_locked(){
   local attempt rc project known
@@ -3746,7 +3828,7 @@ confirm_report_delivery(){
   # Accept exact marker or validated new attachment evidence on the pinned tab.
   # Temporary route changes do not abort read-only verification.
   local delivery_budget=120 delivery_start=$SECONDS
-  local probe probe_js ui full_rejection_samples=0 route_and_ui
+  local probe probe_js ui full_rejection_samples=0 route_and_ui user_receipt_since=-1
   # Positive exact-marker evidence takes precedence over URL canonicalization,
   # BUSY/model state and generic UI banners. Same tab and HTTPS ChatGPT only.
   # Restore the original exact marker selector if the observer fails.
@@ -3763,21 +3845,41 @@ confirm_report_delivery(){
       # ACK or a verified user receipt is authoritative. An explicit full
       # banner with the current marker but no receipt is the observed failure.
       # Require two observations on the same pinned route before recovery.
-      if [ "$ui" = THREAD_FULL ] && [[ "$result" == NOT_YET~*marker=1,ack=0 ]] &&
+      if [ "$ui" = THREAD_FULL ] &&
+         [[ "$result" == USER_MESSAGE_RECEIPT~* || "$result" == NOT_YET~*marker=1,ack=0 ]] &&
          same_chat_route "$next_url" "$CHROME_URL"; then
         full_rejection_samples=$((full_rejection_samples+1))
-        if [ "$full_rejection_samples" -ge 2 ] && [ "${POST_FULL_RECOVERY_USED:-0}" = 0 ]; then
+        user_receipt_since=-1
+        if [ "$full_rejection_samples" -ge 2 ]; then
+          if [ "${POST_FULL_RECOVERY_USED:-0}" != 0 ]; then
+            echo 'OMP_POST_SUBMIT_THREAD_FULL: recovery already used; retained' | tee -a "$DIR/chrome-error.txt"
+            return 1
+          fi
           check_superseded
           POST_FULL_RECOVERY_USED=1
           POST_FULL_RECOVERY_MARKER="$marker"
-          echo "OMP_POST_SUBMIT_THREAD_FULL: marker=$marker; no verified receipt; recovering once" | tee -a "$DIR/chrome-error.txt"
+          echo "OMP_POST_SUBMIT_THREAD_FULL: marker=$marker; visible rejection after submit; recovering once" | tee -a "$DIR/chrome-error.txt"
           chrome_delivery_probe "$DELIVERY_RECEIPT_JS('$marker',true)" >/dev/null 2>&1 || true
           DELIVERY_PHASE=prepaste
           ROTATED_CHAT=0
           return 17
         fi
+        sleep 1
+        continue
       else
         full_rejection_samples=0
+      fi
+      # A user bubble may be shown optimistically before the length error.
+      # Do not mark it delivered on the first sighting, even if it has a file.
+      if [[ "$result" == USER_MESSAGE_RECEIPT~* ]]; then
+        case "$ui" in
+          THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT|CONVERSATION_LOAD_TEMPORARY|UNKNOWN)
+            user_receipt_since=-1; sleep 1; continue;;
+        esac
+        if [ "$user_receipt_since" -lt 0 ]; then user_receipt_since=$SECONDS; fi
+        if [ $((SECONDS-user_receipt_since)) -lt 10 ]; then sleep 1; continue; fi
+      else
+        user_receipt_since=-1
       fi
       if [ "$ui" = QUOTA_OR_RATE_LIMIT ] && [[ "$result" != ASSISTANT_ACK~* && "$result" != ASSISTANT_ACK_PAIR~* && "$result" != USER_MESSAGE_RECEIPT~* ]]; then
         echo 'QUOTA_OR_RATE_LIMIT: report retained; no chat rotation' | tee -a "$DIR/chrome-error.txt"
@@ -3986,7 +4088,16 @@ if [ "${1:-}" = "--resend" ]; then
   if [ -n "${OMP_AUTO_REPORT_SHA:-}" ]; then
     [[ "$OMP_AUTO_REPORT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
     [ "$(latest_head)" = "$OMP_AUTO_REPORT_SHA" ] || exit 44
-    if [ -n "${OMP_RECOVERY_MEASURED_SHA:-}" ]; then
+    if [ -n "${OMP_RECOVERY_THREAD_FULL_MARKER:-}" ]; then
+      [[ "$OMP_RECOVERY_THREAD_FULL_MARKER" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || exit 1
+      [[ "${OMP_RECOVERY_MEASURED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || exit 1
+      case "$SOURCE" in "$STATE_DIR"/outbox/*/report-sanitized.txt|/tmp/OMP-Benchmark-*/report-sanitized.txt|/private/tmp/OMP-Benchmark-*/report-sanitized.txt) ;; *) exit 1;; esac
+      recovery_parent="$(dirname "$SOURCE")"
+      [ -O "$SOURCE" ] && [ ! -L "$SOURCE" ] && [ -O "$recovery_parent" ] && [ ! -L "$recovery_parent" ] || exit 1
+      [ "$(cat "$recovery_parent/send-marker.txt" 2>/dev/null)" = "$OMP_RECOVERY_THREAD_FULL_MARKER" ] || exit 1
+      grep -Fxq "Target commit: $OMP_RECOVERY_MEASURED_SHA" "$SOURCE" && grep -q '^VIDEO_SUMMARY ' "$SOURCE" || exit 1
+      chat_route_key "${OMP_RECOVERY_THREAD_FULL_ROUTE:-}" >/dev/null || exit 1
+    elif [ -n "${OMP_RECOVERY_MEASURED_SHA:-}" ]; then
       [[ "$OMP_RECOVERY_MEASURED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
       case "$SOURCE" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) exit 1;; esac
       grep -Fxq "Target commit: $OMP_RECOVERY_MEASURED_SHA" "$SOURCE" || exit 1
@@ -4019,7 +4130,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.76 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.77 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5808,8 +5919,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.76 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.76 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.77 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.77 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
