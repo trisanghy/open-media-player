@@ -9425,11 +9425,25 @@ private struct OMPPlayerRowLayout:Layout{
         }else if subviews.count==1{
             subviews[0].place(at:CGPoint(x:bounds.minX,y:bounds.midY),anchor:.leading,proposal:ProposedViewSize(width:w,height:h))
         }else{
-            // Defensive handling of unexpected transitional subview counts.
-            // Delegate to the original stack algorithm, not overlapping views.
-            let stack=HStackLayout(spacing:0)
-            var stackCache=stack.makeCache(subviews:subviews)
-            stack.placeSubviews(in:bounds,proposal:ProposedViewSize(width:w,height:h),subviews:subviews,cache:&stackCache)
+            // Unexpected transitional subview counts: use the public
+            // LayoutSubview API, not HStackLayout's internal cache/placement.
+            // Keep normal 1/3-child fast paths unchanged. Measure only the
+            // leading children here; the last (media canvas) gets the remainder.
+            var x=bounds.minX
+            var remaining=w
+            for (index,child) in subviews.enumerated(){
+                let slot:CGFloat
+                if index==subviews.count-1{slot=remaining}
+                else{
+                    let measured=child.sizeThatFits(ProposedViewSize(width:nil,height:h)).width
+                    let fairShare=remaining/CGFloat(subviews.count-index)
+                    slot=min(remaining,measured.isFinite ? max(0,measured):fairShare)
+                }
+                child.place(at:CGPoint(x:x,y:bounds.midY),anchor:.leading,
+                    proposal:ProposedViewSize(width:slot,height:h))
+                x += slot
+                remaining=max(0,remaining-slot)
+            }
         }
     }
 }
@@ -17885,7 +17899,7 @@ struct PlayerView: View {
         // The new hosting boundary changes native scroll identity. Re-measure
         // all twelve edge traversals for this candidate even if historically
         // passed; retain other historical rows and unchanged scoring.
-        let recheckLibrary=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.125"
+        let recheckLibrary=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.126"
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
