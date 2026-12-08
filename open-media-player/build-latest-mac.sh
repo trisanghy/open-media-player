@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v17 / Fast Build — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v18 / Fast Build — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -55,9 +55,28 @@ if [[ "$mode" == install ]]; then
     if [[ ! "$lock_mtime" =~ ^[0-9]+$ ]] || (( now - lock_mtime < 30 )); then
       echo "OMP_UPDATE_BUSY: legacy lock is recent; retry later." >&2; exit 75
     fi
-    process_snapshot="$(/bin/ps -axo pid=,command=)" || exit 75
-    if printf '%s\n' "$process_snapshot" | /usr/bin/awk -v me="$" '$1 != me && /build-latest-mac[.]sh|omp-source[.]|fast-build-self-optimize|OpenMediaPlayer[.]swift|OMP-Benchmark-[^ ]+\/launcher/ { found=1 } END { exit !found }'; then
-      echo "OMP_UPDATE_BUSY: a possible legacy build is still active; lock preserved." >&2; exit 75
+    process_snapshot="$(/bin/ps -axo pid=,ppid=,command=)" || exit 75
+    # Our pre-build process tree has no active compiler yet. Ignore only
+    # this installer and its snapshot children/ancestors, not other builds.
+    if blocking_pids="$(printf '%s\n' "$process_snapshot" | /usr/bin/awk -v me="$$" '
+      { pid=$1; parent[pid]=$2; $1=$2=""; commands[pid]=$0 }
+      END {
+        p=me; while (p>0 && !ignored[p]) { ignored[p]=1; p=parent[p]+0 }
+        for (pid in commands) {
+          if (ignored[pid]) continue
+          p=pid; while (p>0 && p!=me) p=parent[p]+0
+          if (p==me) continue
+          cmd=commands[pid]
+          if (cmd ~ /(^|[[:space:]\/])build-latest-mac[.]sh([[:space:]]|$)/ || cmd ~ /omp-source[.]|fast-build-self-optimize|OpenMediaPlayer[.]swift|OMP-Benchmark-[^ ]+\/launcher/) {print pid; found=1}
+        }
+        exit !found
+      }')"; then
+      echo "OMP_UPDATE_BUSY: a possible legacy build is still active; lock preserved. PIDs: $blocking_pids" >&2; exit 75
+    else
+      filter_rc=$?
+      if [[ "$filter_rc" != 1 ]]; then
+        echo "OMP_UPDATE_BUSY: process scan failed; lock preserved." >&2; exit 75
+      fi
     fi
     if ! rmdir "$candidate_lock" 2>/dev/null; then
       echo "OMP_UPDATE_LOCK_INVALID: nonempty or inaccessible legacy marker; preserved." >&2; exit 1
