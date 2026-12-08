@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.36: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.37: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1198,6 +1198,7 @@ Yêu cầu bổ sung của Sang: Chrome chỉ giữ một tab ChatGPT đang mở
 Sang yêu cầu mới nhất: dùng chat ChatGPT đang mở, không cần kiểm tra tên chat hoặc dự án trước khi gửi; đóng các tab/cửa sổ Chrome khác ngay trước khi gửi. Chỉ mở chat mới nếu chat đầy hoặc đã lưu trữ; không chuyển chat do quota hoặc trang tải chậm. Xác nhận gửi ngay khi mã báo cáo xuất hiện trong tin nhắn người dùng. Sang yêu cầu giữ nguyên tab đã mở từ đầu; không tải lại cùng cuộc trò chuyện khi URL canonical thay đổi. Chỉ dán khi composer đang hoạt động và đúng document; xác nhận nội dung báo cáo đã dán trước khi dán chỉ dẫn; không dán lặp khi trạng thái không rõ. Nhận diện cả thông báo đầy cuộc trò chuyện khi gửi tay, chỉ luân chuyển chat khi có bằng chứng đầy hoặc đã lưu trữ, không luân chuyển do quota tài khoản/model.
 QUY TẮC BẤT BIẾN MỞ RỘNG (Sang xác nhận 08/12/2026, kiến trúc v1): Trao toàn quyền chủ động thực hiện thay đổi kiến trúc lớn trong riêng nhánh self-optimize, không cần xin phép từng vòng: tái cấu trúc toàn bộ hoặc từng phần app, tách/gộp/thay thế bộ máy phát, decoder, renderer, pipeline media, bộ máy UI, state, thư viện, cache, module, framework và ngôn ngữ; thử nghiệm SwiftUI/AppKit/Metal/Core Animation, Rust/native FFI, hoặc các engine/module phù hợp khác; được thử kiến trúc hybrid, thay dependency/build pipeline và tạo adapter để tương thích. Không mặc định phải giữ VLC hay SwiftUI nếu bằng chứng cho thấy giải pháp khác tốt hơn. Tự chọn phạm vi, triển khai, benchmark A/B, giữ hoặc rollback bằng commit mới dựa trên số đo thực tế và kiểm tra chức năng; không lặp chỉnh sửa nhỏ thiếu hiệu quả khi có căn cứ cần thay đổi lớn. Phải giữ đầy đủ tính năng, chất lượng media/hiệu ứng, quyền riêng tư, dữ liệu người dùng, bundle ID, chữ ký Apple Development, tương thích nền tảng hiện có; không phá hủy dữ liệu, không giảm chất lượng hoặc bỏ tính năng để đạt PASS. Kiểm tra giấy phép, bảo mật, khả năng build, tương thích codec/đồng hồ native/PiP/Cast/phụ đề/gesture và hồi quy phù hợp với module bị thay; khi đổi engine hoặc kiến trúc lớn, chủ động chạy thêm kiểm thử chức năng, CPU/media và UI mới theo phạm vi rủi ro, ghi rõ cấu hình, baseline, SHA, kết quả và khả năng so sánh. PASS_CACHED vẫn chỉ là lịch sử; chỉ xác nhận toàn bộ UI khi 118 bài mới và baseline cùng SHA đều đạt. Tăng version cùng commit mỗi lần đổi mã app, chỉ sửa experiment/open-media-player-self-optimize, fast-forward, không force-push, không tự sửa main/lab hoặc phát hành Stable. Thay đổi riêng quy tắc/runner không tăng version app nếu mã app không đổi. Không tuyên bố thành công khi chưa build/test thực tế.
 QUY TẮC BẤT BIẾN NGHIÊN CỨU LIÊN TỤC (Sang 08/12/2026, Research & Architecture V1): Mỗi vòng self-optimize chủ động rà soát điểm nghẽn, tìm kiếm kiến trúc, thuật toán, engine, module, framework và kỹ thuật mới từ tài liệu chính thức, mã nguồn upstream, release notes, benchmark độc lập và nghiên cứu kỹ thuật phù hợp; không giới hạn SwiftUI/AppKit/VLC/Rust hay công nghệ đang dùng. Đánh giá khả năng áp dụng trên thiết bị mục tiêu, chi phí tích hợp, giấy phép, bảo mật, khả năng bảo trì, chất lượng media, đầy đủ tính năng và khả năng rollback; phân biệt bằng chứng đo thực tế với giả thuyết. Duy trì danh sách ứng viên theo tác động kỳ vọng, độ tin cậy, rủi ro và chi phí; ưu tiên giải quyết nút thắt có tác động rộng hoặc độ trễ/CPU/RAM lớn nhất thay vì vi tối ưu không đáng kể. Nếu 3 vòng hợp lệ liên tiếp không có PASS mới hoặc không có cải thiện đáng kể lặp lại ở chỉ số mục tiêu, chủ động đổi hướng, tìm phương án kiến trúc khác hoặc thử prototype A/B; không tự hạ ngưỡng để thoát bế tắc. Với thay đổi lớn, đo baseline và ứng viên trên điều kiện tương đương, kiểm tra trạng thái thực và hồi quy các module liên quan; lưu SHA/version, nguồn tham khảo, giả thuyết, kết quả trước/sau, đánh đổi và lý do giữ/loại. Chỉ công nhận cải thiện rõ rệt khi có số liệu hợp lệ và đủ khả năng so sánh, ưu tiên kết quả lặp lại; không cam kết tỷ lệ cải thiện chưa đo. Tiếp tục nghiên cứu kể cả khi đạt PASS để tìm cơ hội cải thiện thực tế, nhưng không thay đổi vô ích hoặc gây hồi quy. Quy tắc áp dụng mỗi khi runner gửi báo cáo và phiên xử lý có khả năng nghiên cứu/triển khai; không giả định ChatGPT tự làm việc giữa các phiên. Giữ toàn bộ giới hạn nhánh, dữ liệu, chất lượng, chữ ký, version, benchmark và quyền tự quyết kiến trúc đã lưu ở trên.
+Sang xác nhận 08/12/2026: ưu tiên gửi log; tự xóa toàn bộ văn bản và tệp nháp chưa gửi trong ô nhập của tab đã xác minh trước lần dán báo cáo đầu tiên, không hỏi lại. Không xóa tin nhắn đã gửi, không xóa lịch sử hoặc báo cáo có trạng thái gửi chưa rõ, không bỏ qua quota.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
 }
@@ -1852,14 +1853,73 @@ APPLE
   printf '%s\n' "$result" >> "$DIR/chrome-error.txt"
   echo "$result"
 }
- # A ready composer on the active ChatGPT page wins over any saved route.
- # Never disturb a draft or an uncertain earlier submission.
+# Sang explicitly prioritizes reports over unsent drafts. Clear the
+# pinned current composer only before the first possible report paste.
+IFS= read -r -d '' CHROME_CLEAR_DRAFT_JS <<'JS' || true
+((token)=>{
+  if(String(Math.floor(performance.timeOrigin))!==token)return 'DOCUMENT_CHANGED';
+  const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const editors=[...document.querySelectorAll(selectors)].filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA'));
+  const e=editors[0];
+  if(!e||editors.some(other=>other!==e&&!e.contains(other)&&!other.contains(e)))return 'EDITOR_UNCERTAIN';
+  if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return 'BUSY';
+  const norm=t=>(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase().trim();
+  const remove=/^(?:remove|delete|dismiss) (?:file|attachment|image|upload)(?:\b|:)|^(?:xoa|go|bo) (?:tep|van ban|hinh anh|anh)(?:\b|:)/;
+  let buttons=[];
+  for(let box=e.parentElement,i=0;box&&i<10&&box!==document.body&&box.tagName!=='MAIN';i++,box=box.parentElement){
+    if(box.querySelector('[data-message-author-role],[data-message-id],[data-testid*="conversation-turn"]'))break;
+    const found=[...box.querySelectorAll('button[aria-label],button[title]')].filter(b=>visible(b)&&!b.disabled&&[b.getAttribute('aria-label'),b.title].some(t=>remove.test(norm(t))));
+    if(found.length)buttons=found;
+  }
+  if(buttons.length){buttons[0].click();return 'ATTACHMENT_REMOVED';}
+  if(!(e.value??e.innerText??'').trim()&&!e.querySelector('img,[contenteditable=false],pre,code,table'))return 'EMPTY';
+  e.focus();
+  if(document.activeElement!==e&&!e.contains(document.activeElement))return 'FOCUS_FAILED';
+  if(e.isContentEditable){
+    const range=document.createRange();range.selectNodeContents(e);
+    const sel=window.getSelection();if(!sel)return 'NO_SELECTION';
+    sel.removeAllRanges();sel.addRange(range);
+    if(!document.execCommand('delete',false,null))return 'CLEAR_UNCONFIRMED';
+  }else{
+    const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+    setter.call(e,'');e.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  return 'CLEARED';
+})
+JS
+clear_composer_before_report(){
+  local token result state i status
+  [ "$DELIVERY_PHASE" = prepaste ] || return 1
+  if [ -n "${CACHE_STATUS_FILE:-}" ] && [ -s "$CACHE_STATUS_FILE" ]; then
+    status=$(cat "$CACHE_STATUS_FILE") || return 1
+    case "$status" in unsent|quota_wait) ;; *) return 1;; esac
+  fi
+  verify_delivery_head || return 1
+  token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  [[ "$token" =~ ^[0-9]{10,}$ ]] || return 1
+  for i in $(seq 1 32); do
+    check_superseded
+    [ "$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt")" = "$token" ] || return 1
+    state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$state" in
+      READY) echo 'OMP_COMPOSER_CLEARED: Ô nhập đã trống, ưu tiên gửi báo cáo' | tee -a "$DIR/chrome-error.txt"; return 0;;
+      DRAFT_EXISTS) ;;
+      *) echo "OMP_CHAT_STATE $state: clear stopped" >> "$DIR/chrome-error.txt"; return 1;;
+    esac
+    result=$(chrome_js "$CHROME_CLEAR_DRAFT_JS('$token')" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$result" in CLEARED|ATTACHMENT_REMOVED) sleep .2;; EMPTY) sleep .4;; *) echo "OMP_COMPOSER_CLEAR_BLOCKED $result" >> "$DIR/chrome-error.txt"; return 1;; esac
+  done
+  return 1
+}
+# Prefer the current pinned composer; never disturb uncertain submissions.
 try_chat_composer(){
   local i state project='' token
   for i in $(seq 1 8); do
     check_superseded
     if chrome_bind; then
       state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
+      if [ "$state" = DRAFT_EXISTS ] && clear_composer_before_report; then state=READY; fi
       if [ "$i" = 1 ] || [ "$i" = 8 ]; then echo "OMP_COMPOSER_PROBE state=$state tab=$CHROME_TAB" | tee -a "$DIR/chrome-error.txt"; fi
       case "$state" in
         READY)
@@ -2230,6 +2290,18 @@ chrome_paste(){
   paste_result=$(chrome_js '(()=>{const e=document.activeElement;return !!e&&e.isConnected&&document.hasFocus()&&(e.isContentEditable||e.tagName==="TEXTAREA")?"FOCUSED":"NO_FOCUS"})()' 2>>"$DIR/chrome-error.txt") || return 1
   [ "$paste_result" = FOCUSED ] || return 1
   [ "$(chrome_tab_id)" = "$CHROME_TAB" ] && [ "$(chrome_url)" = "$CHROME_URL" ] || return 1
+  if [ "$kind" = report ] && [ "$prior_phase" = prepaste ]; then
+    local live_state
+    live_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    if [ "$live_state" = DRAFT_EXISTS ]; then
+      clear_composer_before_report || return 1
+      paste_result=$(chrome_js '(()=>{const e=document.querySelector("#prompt-textarea,form textarea,form [contenteditable=true]");if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"NO_FOCUS"})()' 2>>"$DIR/chrome-error.txt") || return 1
+      [ "$paste_result" = FOCUSED ] || return 1
+      [ "$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt")" = "$CHROME_DOC_TOKEN" ] || return 1
+      live_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    fi
+    [ "$live_state" = READY ] || return 1
+  fi
   check_superseded
   # Journal before any possible mutation. The clipboard is populated by
   # the caller; the UI is never mutated by a read-only probe.
@@ -2655,7 +2727,11 @@ send_report_once(){
       THREAD_FULL) echo 'OMP_CHAT_STATE THREAD_FULL' | tee -a "$DIR/chrome-error.txt"; return 17;;
       CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
       CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY' | tee -a "$DIR/chrome-error.txt"; return 20;;
-      BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING|DRAFT_EXISTS)
+      DRAFT_EXISTS)
+        if clear_composer_before_report; then continue; fi
+        echo 'OMP_CHAT_STATE DRAFT_EXISTS: clear unconfirmed; report retained' | tee -a "$DIR/chrome-error.txt"
+        return 1;;
+      BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
       *) echo "$result" >> "$DIR/chrome-error.txt"; return 1;;
@@ -3056,7 +3132,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.36 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.37 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4017,8 +4093,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.36 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.36 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.37 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.37 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
