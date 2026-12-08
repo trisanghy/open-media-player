@@ -121,3 +121,92 @@ pub unsafe extern "C" fn omp_rust_media_extension(p:*const u8,n:usize)->i32 {
       b"m3u"|b"m3u8"=>3,_=>-1,
     }
 }
+
+// Batch ranks keep borrowed buffers bounded, and return -2 for Swift fallback.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_rank_batch(p:*const u8,n:usize,ends:*const u32,count:usize,q:*const u8,qn:usize,out:*mut i32)->i32 {
+    if count==0{return 0;}
+    if count>256 || n>1_048_576 || qn>4096 || ends.is_null() || out.is_null() || (n!=0 && p.is_null()) || (qn!=0 && q.is_null()){return -1;}
+    let s=if n==0{&[]}else{unsafe{std::slice::from_raw_parts(p,n)}};
+    let needle=if qn==0{&[]}else{unsafe{std::slice::from_raw_parts(q,qn)}};
+    let offsets=unsafe{std::slice::from_raw_parts(ends,count)};
+    let result=unsafe{std::slice::from_raw_parts_mut(out,count)};
+    let mut start=0;
+    for (i,&end) in offsets.iter().enumerate(){
+        let end=end as usize;
+        if end<start || end>n{return -1;}
+        result[i]=rank(&s[start..end],needle);
+        start=end;
+    }
+    if start!=n{return -1;} 0
+}
+// Exact ASCII similarity using the same 160-character limit and threshold.
+// Non-printable or Unicode input always uses Swift's grapheme semantics.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_similarity(a:*const u8,an:usize,b:*const u8,bn:usize,minimum:f64)->f64 {
+    let Some(a)=ascii_input(a,an,4096) else{return -2.0;};
+    let Some(b)=ascii_input(b,bn,4096) else{return -2.0;};
+    if a.iter().chain(b).any(|&x|!(32..=126).contains(&x)) || !minimum.is_finite() || !(0.0..=1.0).contains(&minimum){return -2.0;}
+    if a==b{return if a.is_empty(){0.0}else{1.0};}
+    let x=&a[..a.len().min(160)];let y=&b[..b.len().min(160)];
+    if x.is_empty() || y.is_empty(){return 0.0;}
+    let den=x.len().max(y.len()) as f64;
+    let mut start=0;let mut xe=x.len();let mut ye=y.len();
+    while start<xe.min(ye) && x[start]==y[start]{start+=1;}
+    while xe>start && ye>start && x[xe-1]==y[ye-1]{xe-=1;ye-=1;}
+    let h=xe-start;let w=ye-start;
+    if w==0 || h==0{return 1.0-w.max(h) as f64/den;}
+    if minimum>0.0 && 1.0-w.abs_diff(h) as f64/den<minimum{return 0.0;}
+    let mut prev=[0usize;161];let mut next=[0usize;161];
+    for j in 0..=w{prev[j]=j;}
+    for i in 0..h{
+        next[0]=i+1;
+        for j in 0..w{next[j+1]=(next[j]+1).min(prev[j+1]+1).min(prev[j]+usize::from(x[start+i]!=y[start+j]));}
+        if minimum>0.0 && 1.0-(*next[..=w].iter().min().unwrap()) as f64/den<minimum{return 0.0;}
+        std::mem::swap(&mut prev,&mut next);
+    }
+    let score=1.0-prev[w] as f64/den;
+    if minimum>0.0 && score<minimum{0.0}else{score}
+}
+// Return byte offsets of regex-equivalent ASCII LRC tags. Swift owns text,
+// decimal conversion, offsets and sorting. Unsupported input falls back.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_lrc_tags(p:*const u8,n:usize,out:*mut u32,cap:usize)->i32 {
+    let Some(s)=ascii_input(p,n,65536) else{return -2;};
+    if cap==0 || cap>64 || out.is_null(){return -2;}
+    let result=unsafe{std::slice::from_raw_parts_mut(out,cap*3)};
+    let mut i=0;let mut count=0;
+    while i<s.len(){
+        if s[i]!=b'['{i+=1;continue;}
+        let start=i+1;let mut j=start;
+        while j<s.len() && s[j].is_ascii_digit() && j-start<3{j+=1;}
+        if j==start || s.get(j)!=Some(&b':'){i+=1;continue;}
+        let colon=j;j+=1;
+        if j+2>s.len() || !s[j..j+2].iter().all(u8::is_ascii_digit){i+=1;continue;}
+        j+=2;
+        if s.get(j)==Some(&b'.'){
+            j+=1;let f=j;
+            while j<s.len() && s[j].is_ascii_digit() && j-f<3{j+=1;}
+            if j==f{i+=1;continue;}
+        }
+        if s.get(j)!=Some(&b']'){i+=1;continue;}
+        if count==cap{return -2;}
+        result[count*3]=start as u32;result[count*3+1]=colon as u32;result[count*3+2]=j as u32;
+        count+=1;i=j+1;
+    }
+    count as i32
+}
+#[cfg(test)]
+mod hybrid_v3_tests {
+    use super::*;
+    #[test] fn kernels() {unsafe{
+        let hay=b"abcxyz";let ends=[3u32,6];let mut ranks=[0;2];
+        assert_eq!(omp_rust_rank_batch(hay.as_ptr(),6,ends.as_ptr(),2,b"abc".as_ptr(),3,ranks.as_mut_ptr()),0);
+        assert_eq!(ranks,[0,-1]);
+        assert_eq!(omp_rust_similarity(b"abc".as_ptr(),3,b"axc".as_ptr(),3,0.0),1.0-1.0/3.0);
+        assert_eq!(omp_rust_similarity(b"abc".as_ptr(),3,b"axc".as_ptr(),3,0.9),0.0);
+        let tags=b"[01:02.345][2:03] text";let mut out=[0;6];
+        assert_eq!(omp_rust_lrc_tags(tags.as_ptr(),tags.len(),out.as_mut_ptr(),2),2);
+        assert_eq!(out,[1,3,10,12,13,16]);
+    }}
+}

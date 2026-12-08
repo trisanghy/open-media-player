@@ -14355,17 +14355,32 @@ struct PlayerView: View {
         let preparedSearch=LibraryTools.prepareSearch(search)
         let folderPrefix=folderFilter.isEmpty ? nil:(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/")
         var seen=Set<String>(), ranks=[String:Int](), names=[String:String]()
-        let filtered=entries.filter{item in
+        var filtered=entries.filter{item in
             if !basePrepared{
                 guard seen.insert(item.id).inserted && (filter=="all" || item.kind.rawValue==filter) && state.isVisibleInLibrary(item) else{return false}
             }
             if let folderPrefix{
                 guard item.url.isFileURL,item.url.standardizedFileURL.path.hasPrefix(folderPrefix) else{return false}
             }
-            if search.isEmpty{return true}
+            if search.isEmpty || LibraryTools.rustBatchEnabled{return true}
             let name=state.mediaDisplay(item)
             guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,preparedSearch) else{return false}
             ranks[item.id]=rank;names[item.id]=name;return true
+        }
+        if !search.isEmpty && LibraryTools.rustBatchEnabled{
+            var matches=[MediaEntry]();matches.reserveCapacity(filtered.count)
+            for start in stride(from:0,to:filtered.count,by:256){
+                let chunk=filtered[start..<min(start+256,filtered.count)]
+                let labels=chunk.map{state.mediaDisplay($0)}
+                let texts=zip(chunk,labels).map{item,name in
+                    item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path
+                }
+                let scores=LibraryTools.batchRanks(texts,preparedSearch)
+                for (i,item) in chunk.enumerated(){
+                    if let rank=scores[i]{ranks[item.id]=rank;names[item.id]=labels[i];matches.append(item)}
+                }
+            }
+            filtered=matches
         }
         // Sort preferences are invariant for this snapshot. Read once, not
         // from the SwiftUI navigation property wrapper for each comparison.

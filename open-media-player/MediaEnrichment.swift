@@ -169,14 +169,38 @@ enum EnrichmentTools {
         guard succeeded else{throw URLError(.cannotLoadFromNetwork)}
         return mergedManualLyrics(rows,title:title,artist:artist,duration:duration,searchQuery:searchQuery)
     }
-    static func lrc(_ text:String)->[TimedLyric] {
+    static func lrc(_ text:String)->[TimedLyric]{lrcCandidate(text,useRust:LibraryTools.rustLRCEnabled)}
+    static func lrcCandidate(_ text:String,useRust:Bool)->[TimedLyric] {
         let pattern = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]"#)
         var result:[TimedLyric]=[]
         var offset=0.0
         if let match=text.range(of:#"\[offset:[+-]?\d+\]"#,options:.regularExpression) {
             offset=(Double(text[match].dropFirst(8).dropLast()) ?? 0)/1000
         }
+        #if OMP_RUST_SEARCH
+        var tags=Array(repeating:UInt32(0),count:64*3)
+        #endif
         for line in text.components(separatedBy:.newlines) {
+            #if OMP_RUST_SEARCH
+            if useRust{
+                var s=line
+                let count=s.withUTF8{b in tags.withUnsafeMutableBufferPointer{o in omp_rust_lrc_tags(b.baseAddress,b.count,o.baseAddress,64)}}
+                if count==0{continue}
+                if count>0{
+                    let bytes=Array(line.utf8)
+                    let last=Int(tags[(Int(count)-1)*3+2])
+                    let value=String(decoding:bytes[(last+1)...],as:UTF8.self).trimmingCharacters(in:.whitespaces)
+                    for i in 0..<Int(count){
+                        let a=Int(tags[i*3]),c=Int(tags[i*3+1]),e=Int(tags[i*3+2])
+                        if let minutes=Double(String(decoding:bytes[a..<c],as:UTF8.self)),
+                           let seconds=Double(String(decoding:bytes[(c+1)..<e],as:UTF8.self)),seconds<60{
+                            result.append(TimedLyric(seconds:max(0,minutes*60+seconds+offset),text:value))
+                        }
+                    }
+                    continue
+                }
+            }
+            #endif
             let ns=line as NSString
             let matches=pattern.matches(in:line,range:NSRange(location:0,length:ns.length))
             guard let last=matches.last else{continue}
@@ -372,7 +396,17 @@ enum EnrichmentTools {
     }
     // A positive minimum is only for callers that reject scores below it.
     // Scores at or above the minimum are still exact.
-    static func similarity(_ a:String,_ b:String,minimum:Double=0)->Double {
+    static func similarity(_ a:String,_ b:String,minimum:Double=0)->Double{
+        similarityCandidate(a,b,minimum:minimum,useRust:LibraryTools.rustSimilarityEnabled)
+    }
+    static func similarityCandidate(_ a:String,_ b:String,minimum:Double=0,useRust:Bool)->Double{
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var x=a,y=b
+            let result=x.withUTF8{p in y.withUTF8{q in omp_rust_similarity(p.baseAddress,p.count,q.baseAddress,q.count,minimum)}}
+            if result>=0{return result}
+        }
+        #endif
         if a==b{return a.isEmpty ? 0:1}
         let x=Array(a.prefix(160)),y=Array(b.prefix(160))
         guard !x.isEmpty,!y.isEmpty else{return 0}

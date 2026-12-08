@@ -51,7 +51,32 @@ import Foundation
             for _ in 0..<512{for t in extensions{sum &+= MediaKind.classifyExtension(t,useRust:rust).flatMap{kinds.firstIndex(of:$0)} ?? -1}}
             return sum
         }
-        let report:[String:Any]=["status":"AB_COMPLETE","fixture":"omp-native-hybrid-v2","rounds":7,"policy":"median ratio <= 0.90, max <= 1.05, wins >= 5/7, Swift median >= 1ms","modules":["search":search,"hls":hls,"extinf":extinf,"extension":ext]]
+        // Compare batch against the fastest eligible existing scalar engine,
+        // and independently check every rank against original Swift.
+        let scalarRust=search["decision"] as? String == "ENABLE"
+        let batchTexts=(0..<4096).map{index in texts[index%texts.count]+" / "+String(index)}
+        let batchQueries=Array(queries.prefix(8))
+        let batch=assess(batchTexts.count*batchQueries.count,parity:batchQueries.allSatisfy{q in
+            LibraryTools.batchRankCandidate(batchTexts,q,useRust:true,scalarRust:false)==LibraryTools.batchRankCandidate(batchTexts,q,useRust:false,scalarRust:false)
+        }){rust in
+            var sum=0
+            for q in batchQueries{for rank in LibraryTools.batchRankCandidate(batchTexts,q,useRust:rust,scalarRust:scalarRust){sum &+= rank ?? -3}}
+            return sum
+        }
+        let similarityPairs=(0..<256).map{i in (texts[i%texts.count],texts[(i*7+3)%texts.count])}+[("abc","axc"),("abc","ab"),("",""),("A\r\nB","AB"),("東京","東京"),(String(repeating:"a",count:161),String(repeating:"a",count:160)+"b")]
+        let thresholds=[0.0,0.5,0.8,0.95,1.0]
+        let similarity=assess(similarityPairs.count*thresholds.count,parity:similarityPairs.allSatisfy{a,b in thresholds.allSatisfy{m in EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:false)==EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:true)}}){rust in
+            var sum=0
+            for (a,b) in similarityPairs{for m in thresholds{sum &+= Int(EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:rust)*1_000_000)}}
+            return sum
+        }
+        let lyricDocs=["[offset:-500]\n[00:01.23][00:04] Hello\n[00:05] Việt Nam", "[0:02.3]a\n[999:59.999]b\n[01:99] invalid\n[1:02.1234] bad\n[1:2] bad\n[12:34]","[1:00][2:00]東京\n[١:٠٢] unicode","[1:03]a\r\n[1:02]b",String(repeating:"[00:01]",count:65)+"many", (0..<512).map{"[\($0/60):"+String(format:"%02d",$0%60)+".123] Synthetic lyric "+String($0)}.joined(separator:"\n")]
+        let lrc=assess(lyricDocs.count,parity:lyricDocs.allSatisfy{EnrichmentTools.lrcCandidate($0,useRust:false)==EnrichmentTools.lrcCandidate($0,useRust:true)}){rust in
+            var sum=0
+            for _ in 0..<8{for doc in lyricDocs{for line in EnrichmentTools.lrcCandidate(doc,useRust:rust){sum &+= Int(line.seconds*1000)+line.text.utf8.count}}}
+            return sum
+        }
+        let report:[String:Any]=["status":"AB_COMPLETE","fixture":"omp-native-hybrid-v3","rounds":7,"policy":"median ratio <= 0.90, max <= 1.05, wins >= 5/7, Swift median >= 1ms","modules":["search":search,"hls":hls,"extinf":extinf,"extension":ext,"batch":batch,"similarity":similarity,"lrc":lrc]]
         let data=try JSONSerialization.data(withJSONObject:report,options:[.sortedKeys])
         try data.write(to:URL(fileURLWithPath:CommandLine.arguments[1]),options:.atomic)
         print(String(decoding:data,as:UTF8.self))

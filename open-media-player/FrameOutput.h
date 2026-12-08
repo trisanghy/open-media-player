@@ -4,6 +4,9 @@ NS_ASSUME_NONNULL_BEGIN
 extern int32_t omp_rust_hls_prefix(const uint8_t * _Nullable p, size_t n);
 extern int32_t omp_rust_extinf_comma(const uint8_t * _Nullable p, size_t n);
 extern int32_t omp_rust_media_extension(const uint8_t * _Nullable p, size_t n);
+extern int32_t omp_rust_rank_batch(const uint8_t * _Nullable p, size_t n, const uint32_t * _Nullable ends, size_t count, const uint8_t * _Nullable q, size_t qn, int32_t * _Nullable out);
+extern double omp_rust_similarity(const uint8_t * _Nullable a, size_t an, const uint8_t * _Nullable b, size_t bn, double minimum);
+extern int32_t omp_rust_lrc_tags(const uint8_t * _Nullable p, size_t n, uint32_t * _Nullable out, size_t cap);
 extern int32_t omp_rust_search_rank(const uint8_t * _Nullable hay, size_t hlen, const uint8_t * _Nullable needle, size_t nlen);
 @interface OMPCastDiscovery : NSObject
 - (BOOL)start;

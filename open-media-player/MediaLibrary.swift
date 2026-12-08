@@ -543,7 +543,10 @@ enum LibraryTools {
     static let rustHLSEnabled=rustModuleEnabled("hls")
     static let rustCommaEnabled=rustModuleEnabled("extinf")
     static let rustExtensionEnabled=rustModuleEnabled("extension")
-    static var searchEngine:String{rustSearchEnabled ? "rust_ascii_swift_unicode":"swift"}
+    static let rustBatchEnabled=ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift" && rustModuleEnabled("batch")
+    static let rustSimilarityEnabled=rustModuleEnabled("similarity")
+    static let rustLRCEnabled=rustModuleEnabled("lrc")
+    static var searchEngine:String{rustBatchEnabled ? "rust_batch_swift_unicode":(rustSearchEnabled ? "rust_ascii_swift_unicode":"swift")}
     static let searchBuildReport:[String:Any] = {
         #if arch(arm64)
         let arch="arm64"
@@ -572,6 +575,45 @@ enum LibraryTools {
         }
         #endif
         return matchRankReference(haystack,query)
+    }
+    static func batchRanks(_ texts:[String],_ query:PreparedSearch)->[Int?]{
+        batchRankCandidate(texts,query,useRust:rustBatchEnabled,scalarRust:rustSearchEnabled)
+    }
+    static func batchRankCandidate(_ texts:[String],_ query:PreparedSearch,useRust:Bool,scalarRust:Bool)->[Int?]{
+        if query.needle.isEmpty{return Array(repeating:0,count:texts.count)}
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var result:[Int?]=[];result.reserveCapacity(texts.count)
+            var needle=query.needle
+            for start in stride(from:0,to:texts.count,by:256){
+                let chunk=texts[start..<min(start+256,texts.count)]
+                let normalized=chunk.map(Self.normalized)
+                var bytes=[UInt8](),ends=[UInt32]()
+                var valid=true
+                for s in normalized{
+                    if s.utf8.count>1_048_576-bytes.count{valid=false;break}
+                    bytes.append(contentsOf:s.utf8);ends.append(UInt32(bytes.count))
+                }
+                if !valid{
+                    result.append(contentsOf:chunk.map{matchRankCandidate($0,query,useRust:scalarRust)});continue
+                }
+                var ranks=Array(repeating:Int32(-2),count:ends.count)
+                let code=bytes.withUnsafeBufferPointer{b in ends.withUnsafeBufferPointer{e in
+                    needle.withUTF8{q in ranks.withUnsafeMutableBufferPointer{o in
+                        omp_rust_rank_batch(b.baseAddress,b.count,e.baseAddress,e.count,q.baseAddress,q.count,o.baseAddress)
+                    }}
+                }}
+                for (i,s) in normalized.enumerated(){
+                    let rank=code==0 ? ranks[i] : -2
+                    if rank==0 || rank==1{result.append(Int(rank))}
+                    else if rank == -1{result.append(nil)}
+                    else{result.append(matchRankReference(s,query))}
+                }
+            }
+            return result
+        }
+        #endif
+        return texts.map{matchRankCandidate($0,query,useRust:scalarRust)}
     }
     private static func matchRankReference(_ haystack:String,_ query:PreparedSearch)->Int? {
         if haystack.contains(query.needle){return 0}
