@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.59: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.60: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.59: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.60: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.59: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.60: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.59: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.60: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1351,6 +1351,16 @@ if [ "${1:-}" = "--loop" ]; then
           echo 'OMP_PROGRESS 95 Đang gửi lại báo cáo chưa gửi'
           echo 'Retrying retained unsent error/benchmark report; no rebuild.'
           rm -f "$OMP_CHAT_ROUTE_FILE"
+          RETRY_COUNT_FILE="$(dirname "$PENDING")/automatic-retry-count"
+          RETRY_COUNT=$(cat "$RETRY_COUNT_FILE" 2>/dev/null || echo 0)
+          [[ "$RETRY_COUNT" =~ ^[0-9]{1,3}$ ]] || RETRY_COUNT=3
+          if [ "$RETRY_COUNT" -ge 3 ]; then
+            printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+            echo 'OMP_DELIVERY_PAUSED: three safe retries exhausted; retained report, no further paste'
+            continue
+          fi
+          printf '%s\n' "$((10#$RETRY_COUNT+1))" > "$RETRY_COUNT_FILE.tmp.$" &&
+            mv "$RETRY_COUNT_FILE.tmp.$" "$RETRY_COUNT_FILE" || { sleep 15; continue; }
           OMP_AUTO_REPORT_SHA="$CURRENT" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$PENDING"
           RETRY_RC=$?
           [ "$RETRY_RC" -ne 130 ] && [ "$RETRY_RC" -ne 143 ] || exit 130
@@ -3942,7 +3952,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.59 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.60 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5414,8 +5424,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.59 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.59 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.60 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.60 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
