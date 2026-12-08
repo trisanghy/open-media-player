@@ -1775,7 +1775,9 @@ private final class OMPPhotoWindowSnapshot{
     // .109 measurements showed that changing style after publishing the
     // fullscreen state forced a more expensive synchronous hosting layout.
     // Restore the .108 ordering while retaining guarded state writes.
-    static let isolatedMusicStyle=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"] != "legacy" &&
+    // .124 reduced style mutation but increased end-to-end handler time.
+    // Preserve for explicit A/B only; use the original transaction by default.
+    static let isolatedMusicStyle=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"] == "isolated" &&
         !UserDefaults.standard.bool(forKey:"media.fullscreen.useLegacyStyle")
     // AppKit can rebuild the view hierarchy when styleMask changes. For
     // music only, try performing that operation with a lightweight temporary
@@ -9358,6 +9360,76 @@ private struct OMPFixedLibraryGridRowLayout:Layout{
         for (index,subview) in subviews.enumerated(){
             subview.place(at:CGPoint(x:bounds.minX+CGFloat(index)*(tileWidth+spacing),y:bounds.minY),
                           anchor:.topLeading,proposal:tileProposal)
+        }
+    }
+}
+// The player shell already knows the exact viewport, header and transport
+// heights, and the fixed 218pt sidebar width. Supply those proposals
+// directly instead of repeatedly probing the media tree for ideal sizes.
+// Use AnyLayout at the call site to retain existing child identities.
+private enum OMPPlayerShellEngine{
+    static let fixed=ProcessInfo.processInfo.environment["OMP_SHELL_ENGINE"] != "stack"
+        && !UserDefaults.standard.bool(forKey:"media.layout.useLegacyShell")
+}
+@available(macOS 13.0,*)
+private struct OMPPlayerColumnLayout:Layout{
+    let width:CGFloat
+    let height:CGFloat
+    let headerHeight:CGFloat
+    let centerHeight:CGFloat
+    let transportHeight:CGFloat
+    static var layoutProperties:LayoutProperties{
+        var properties=LayoutProperties()
+        properties.stackOrientation = .vertical
+        return properties
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        CGSize(width:max(0,width),height:max(0,height))
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        let slots=[max(0,headerHeight),max(0,centerHeight),max(0,transportHeight)]
+        var y=bounds.minY
+        for (index,child) in subviews.enumerated(){
+            let h=index<slots.count ? slots[index]:max(0,bounds.maxY-y)
+            child.place(at:CGPoint(x:bounds.midX,y:y),anchor:.top,proposal:ProposedViewSize(width:max(0,bounds.width),height:h))
+            y += h
+        }
+    }
+}
+@available(macOS 13.0,*)
+private struct OMPPlayerRowLayout:Layout{
+    let width:CGFloat
+    let height:CGFloat
+    static var layoutProperties:LayoutProperties{
+        var properties=LayoutProperties()
+        properties.stackOrientation = .horizontal
+        return properties
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        CGSize(width:max(0,width),height:max(0,height))
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        let w=max(0,bounds.width),h=max(0,bounds.height)
+        if subviews.count==3{
+            let sidebar=min(218,w)
+            // Only the divider is intrinsically sized; never probe the
+            // expensive library or playback subtree for flexible width.
+            let measured=subviews[1].sizeThatFits(ProposedViewSize(width:nil,height:h)).width
+            let divider=min(max(0,w-sidebar),measured.isFinite ? max(0,measured):1)
+            let center=max(0,w-sidebar-divider)
+            var x=bounds.minX
+            for (child,slot) in zip(subviews,[sidebar,divider,center]){
+                child.place(at:CGPoint(x:x,y:bounds.midY),anchor:.leading,proposal:ProposedViewSize(width:slot,height:h))
+                x += slot
+            }
+        }else if subviews.count==1{
+            subviews[0].place(at:CGPoint(x:bounds.minX,y:bounds.midY),anchor:.leading,proposal:ProposedViewSize(width:w,height:h))
+        }else{
+            // Defensive handling of unexpected transitional subview counts.
+            // Delegate to the original stack algorithm, not overlapping views.
+            let stack=HStackLayout(spacing:0)
+            var stackCache=stack.makeCache(subviews:subviews)
+            stack.placeSubviews(in:bounds,proposal:ProposedViewSize(width:w,height:h),subviews:subviews,cache:&stackCache)
         }
     }
 }
@@ -17126,6 +17198,7 @@ struct PlayerView: View {
         let video=isVideo
         let libraryVisible=browsing
         let selectedSection=section
+        let useFixedShell=OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight
         let showSidebar=sidebar && !fullscreen && localVisible
         let showDisplay=state.current != nil && (video || (localVisible && !libraryVisible))
         let showLibrary=libraryVisible && localVisible
@@ -17169,12 +17242,14 @@ struct PlayerView: View {
             let controlScale=tvShortcut ? min(rawScale,max(0.1,width/826)):rawScale
             let transportHeight:CGFloat=fullscreen ? 0:baseHeight*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
-            VStack(spacing:0) {
+            let columnLayout=useFixedShell ? AnyLayout(OMPPlayerColumnLayout(width:width,height:height,headerHeight:headerHeight,centerHeight:contentHeight,transportHeight:transportHeight)):AnyLayout(VStackLayout(spacing:0))
+            let rowLayout=useFixedShell && width>=240 ? AnyLayout(OMPPlayerRowLayout(width:width,height:contentHeight)):AnyLayout(HStackLayout(spacing:0))
+            columnLayout {
                 Group{
                     if showTransport{header(compact:width<1000)}
                     else{Color.clear.accessibilityHidden(true)}
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
-                HStack(spacing:0){
+                rowLayout{
                     if showSidebar{
                         sidebarContent.layoutPriority(1)
                         Divider()
@@ -17810,12 +17885,12 @@ struct PlayerView: View {
         // The new hosting boundary changes native scroll identity. Re-measure
         // all twelve edge traversals for this candidate even if historically
         // passed; retain other historical rows and unchanged scoring.
-        let recheckLibrary=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.124"
+        let recheckLibrary=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.125"
         // Changing the default library path invalidates cached traversal
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
         let cached=retestAll ? [:]:ledger.filter{
-            if recheckLibrary && $0.key.contains("_scroll_"){return false}
+            if recheckLibrary && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key.hasPrefix("sidebar_") || $0.key.hasSuffix("_open") || $0.key.contains("fullscreen") || $0.key=="list_mode" || $0.key=="grid_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && $0.key.hasPrefix("music_") &&
                 ($0.key.contains("fullscreen") || $0.key.contains("lyrics_block") || $0.key.contains("touch_reject")){return false}
             return true
@@ -18468,6 +18543,7 @@ struct PlayerView: View {
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
+                    "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
