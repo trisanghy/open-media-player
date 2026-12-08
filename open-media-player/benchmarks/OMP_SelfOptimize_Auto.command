@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.107: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.108: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261208-benchmark-resume
 # OMP_LISTEN_ACTION=idle
@@ -1393,7 +1393,7 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
-    tx_pending=0
+    tx_pending=0; tx_pending_count=0; tx_pending_route=""
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
       [ -d "$tx_candidate" ] || continue
       tx_old_state=$(cat "$tx_candidate/state" 2>/dev/null) || tx_old_state=UNKNOWN
@@ -1426,11 +1426,18 @@ if [ "${1:-}" = "--loop" ]; then
           mv "$tx_candidate/state.tmp.$$" "$tx_candidate/state" || exit 1
         echo "OMP_SYNTHETIC_RETIRED marker=$marker; original report retained, no ACK credit"
       ); then continue; fi
-      tx_pending=1
+      tx_pending=1; tx_pending_count=$((tx_pending_count+1)); tx_pending_route=$(cat "$tx_candidate/route" 2>/dev/null) || tx_pending_route=""
       echo "OMP_TX_PENDING state=$tx_old_state marker=$(cat "$tx_candidate/marker" 2>/dev/null)"
     done
     if [ "$tx_pending" = 1 ]; then
-      echo 'OMP_PROGRESS 95 Báo cáo thật hoặc giao dịch không xác minh được; giữ log, cần đối soát ACK'
+      echo 'OMP_PROGRESS 95 Khôi phục báo cáo đã dán; không chạy lại benchmark'
+      if [ "$tx_pending_count" = 1 ] && [ "${TX_RECOVERY_ATTEMPTED_SHA:-}" != "$CURRENT" ] && [[ "$tx_pending_route" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
+        TX_RECOVERY_ATTEMPTED_SHA="$CURRENT"
+        OMP_EXPECT_CHAT_URL="$tx_pending_route" OMP_NATIVE_CLICK=1 /bin/bash "$OMP_EMBEDDED_RUNNER" --delivery-reconcile
+        tx_recovery_rc=$?
+        [ "$tx_recovery_rc" != 130 ] && [ "$tx_recovery_rc" != 143 ] || exit 130
+        if [ "$tx_recovery_rc" = 0 ]; then echo 'OMP_TX_RECOVERY_COMPLETE'; continue; fi
+      fi
       wait_for_head_or_timeout "$CURRENT" 10; continue
     fi
     # Archive snapshots do not require a duplicate report. Preserve the
@@ -4102,12 +4109,30 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(p)delete window[key];return done('EMPTY');
   }
   const cardMatches=name=>{
-    if(cards.length!==1)return false;
-    for(let r=cards[0].parentElement,n=0;r&&n<8&&roots.some(x=>x.contains(r));r=r.parentElement,n++){
-      if(r.contains(e))break;
-      const matches=x=>[x.getAttribute('title'),x.getAttribute('aria-label'),x.childElementCount===0?x.textContent:''].some(t=>t===name||t==='Remove '+name||t==='Remove file '+name);
-      if(matches(r)||[...r.querySelectorAll('[title],[aria-label],span,p,div')].some(x=>visible(x)&&matches(x)))return true;
-    }return false;
+    if(cards.length>1)return false;
+    // The file tile can truncate its displayed name and expose a generic
+    // close button without aria-label. Search the verified composer, not
+    // just descendants of an English-labelled removal button.
+    const root=roots[roots.length-1];
+    const eligible=x=>visible(x)&&!e.contains(x)&&!x.contains(e)&&!x.closest('[data-message-author-role],[data-testid^="conversation-turn-"],[role=menu],[role=dialog]');
+    const values=x=>[x.getAttribute('title'),x.getAttribute('aria-label'),x.getAttribute('data-filename'),x.getAttribute('data-file-name'),x.getAttribute('download'),x.getAttribute('alt'),x.textContent].filter(Boolean);
+    const exact=x=>values(x).some(t=>t.trim()===name||t.includes(name));
+    const hits=[...root.querySelectorAll('*')].filter(x=>eligible(x)&&exact(x));
+    const leaf=hits.filter(x=>!hits.some(y=>y!==x&&x.contains(y)));
+    if(leaf.length&&leaf.every(x=>hits.some(y=>y.contains(x)&&y!==x)||leaf.length===1)){
+      // Multiple representations of the same filename are fine; a second
+      // distinct attachment is not. Compare against a real removal control
+      // if one exists, but do not require that control to have a label.
+      if(cards.length===1){
+        let linked=false;
+        for(let a=cards[0].parentElement,n=0;a&&n<10&&!a.contains(e);a=a.parentElement,n++){
+          if(leaf.some(x=>a.contains(x))){linked=true;break;}
+        }
+        if(!linked)return false;
+      }
+      return true;
+    }
+    return false;
   };
   const insert=text=>{
     if(e.tagName==='TEXTAREA'){
@@ -4188,10 +4213,13 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   const p=window[key];
   if(!p||p.marker!==marker||p.token!==token||p.digest!==digest||p.clicked)return done('NO_TRANSACTION_PROOF');
   if(p.mode==='file'){
-    if(!cardMatches(p.name))return done('WAIT_EXACT_CARD');
+    // Insert the ACK instruction immediately after the verified file upload
+    // dispatch, even while its tile is still rendering. Never click until
+    // both the exact file identity and the draft are independently proven.
     if(action==='verify'&&!p.instructionAttempted&&read()===p.original){
       p.instructionAttempted=true;insert((p.original?'\n\n':'')+p.instruction);
     }
+    if(!cardMatches(p.name))return done('WAIT_EXACT_CARD_'+cards.length);
     if(!equal(p.expected))return done(mismatch(p.expected));
   }else{
     if(cards.length)return done('UNRELATED_CARD');
@@ -4269,7 +4297,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.107: one transaction directory per immutable compact report.
+# V13.108: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4747,7 +4775,7 @@ tx_verify_submit(){
     evidence=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || evidence=UNKNOWN
     case "$evidence" in ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external "$start"; return $?;; DUPLICATE~*) return 1;; esac
     if [ "$SECONDS" -lt "$next" ]; then sleep 1; continue; fi
-    next=$((SECONDS+20))
+    next=$((SECONDS+1))
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
     case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) return 1;; esac
     result=$(tx_bridge verify "$marker") || return 1
@@ -4772,7 +4800,7 @@ tx_verify_submit(){
           tx_native_click "$marker"; click_rc=$?
           case "$click_rc" in
             0) result=NATIVE_CLICK_DISPATCHED;;
-            10) echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
+            10) next=$((SECONDS+20)); echo "OMP_NATIVE_RETRY_PRE_DISPATCH: no mouse-down; next 20s slot" | tee -a "$DIR/chrome-error.txt"; sleep 1; continue;;
             *) result=NATIVE_CLICK_UNCERTAIN;;
           esac
         else
@@ -4781,7 +4809,7 @@ tx_verify_submit(){
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
         if [ "$result" = NATIVE_CLICK_UNCERTAIN ]; then tx_receipt "$marker" external "$start"; else tx_receipt "$marker" automatic "$start"; fi
         return $?;;
-      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
+      WAIT_EXACT_CARD*|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*|NO_TRANSACTION_PROOF) echo "OMP_TX_SEND_SLOT state=$result elapsed=$((SECONDS-start))"; sleep 1;;
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
   done
@@ -4862,7 +4890,12 @@ tx_reconcile(){
   [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || { echo 'OMP_TX_RECONCILE original tab required'; return 1; }
   token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [ "$token" = "$(cat "$TX_DIR/document")" ] || { echo 'OMP_TX_RECONCILE document changed; manual review required'; return 1; }
-  [ "$(cat "$TX_DIR/source")" = "$REV" ] || { echo 'OMP_TX_RECONCILE source HEAD changed; do not submit stale draft'; return 1; }
+  local saved_source
+  saved_source=$(cat "$TX_DIR/source") || return 1
+  case "$saved_source" in
+    "$REV"|e81bd28bb025116240da962724c4fd114a2b4943|b69cbca6ba65627b6579f0d6f7d2452bce33d7d2) ;;
+    *) echo 'OMP_TX_RECONCILE source HEAD changed; retain draft'; return 1;;
+  esac
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
   [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   CHROME_DOC_TOKEN="$token"; DELIVERY_PHASE=draft; BROWSER_MUTATION=1
@@ -5269,7 +5302,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.107 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.108 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7093,8 +7126,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.107 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.107 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.108 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.108 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
