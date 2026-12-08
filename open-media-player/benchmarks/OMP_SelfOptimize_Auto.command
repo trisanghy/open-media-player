@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.39: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.40: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -663,6 +663,86 @@ cache_find_latest(){
     cache_status_write "$dest/delivery.state" "$state" || return 1
   printf '%s\n' "$dest/report-sanitized.txt"
 }
+# Delivery-only recovery explicitly requested for the V13.38 report which
+# never reached paste/submit: native keystrokes denied and browser rejected
+# EXISTING_DRAFT. Missing video rows are retained, not counted as passes.
+recover_requested_report_v1340(){
+  local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
+  local source="$STATE_DIR/outbox/20261208-161059-58037" journal marker dest statusfile status prepared rc
+  cache_same_app_source "$old" "$current" || return 1
+  if [ ! -s "$source/report-sanitized.txt" ]; then source=/tmp/OMP-Benchmark-AWfhgs; fi
+  dest="$STATE_DIR/verified-reports/requested-resend-211401c2-v1340"
+  statusfile="$dest/delivery.state"
+  if [ ! -s "$statusfile" ]; then
+    journal="$source/chrome-error.txt"
+    if [ ! -O "$source" ] || [ -L "$source" ] || [ ! -s "$source/report-sanitized.txt" ] ||
+       [ ! -O "$source/report-sanitized.txt" ] || [ -L "$source/report-sanitized.txt" ] ||
+       [ ! -O "$journal" ] || [ -L "$journal" ] ||
+       ! grep -Fxq "Target commit: $old" "$source/report-sanitized.txt" ||
+       ! grep -q '^===== FINAL SYSTEM =====$' "$source/report-sanitized.txt" ||
+       ! grep -Fxq 'PLAYBACK_STOPPED_ACK' "$source/report-sanitized.txt" ||
+       ! grep -q '^FINISH_SILENT_ACK:' "$source/report-sanitized.txt" ||
+       ! grep -Fq 'OMP_NATIVE_PASTE_DENIED_1002' "$journal" ||
+       ! grep -Fxq 'OMP_BROWSER_PASTE kind=report result=EXISTING_DRAFT' "$journal" ||
+       ! grep -Fxq 'OMP_DELIVERY_ATTEMPT attempt=1 phase=paste rc=1' "$journal" ||
+       grep -Eq 'SEND_CONFIRMED_UI|OMP_NATIVE_PASTE_OK|OMP_REPORT_PASTE_KEY_SENT|OMP_REPORT_PASTE_CONFIRMED|OMP_INSTRUCTION_PASTE_KEY_SENT|BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|Report submitted|OMP_SUBMIT_UNCERTAIN' "$journal"; then
+      echo 'OMP_PROGRESS 95 Không xác minh được log cũ; giữ nguyên, không đo lại ứng dụng'
+      wait_for_head_or_timeout "$current" 30
+      return 0
+    fi
+    marker=$(cat "$source/send-marker.txt" 2>/dev/null) || marker=""
+    if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
+      echo 'OMP_PROGRESS 95 Thiếu mã nhận diện log cũ; không đo lại ứng dụng'
+      wait_for_head_or_timeout "$current" 30; return 0
+    fi
+    if [ -f "$STATE_DIR/delivery-receipts/$marker.receipt" ]; then
+      echo 'OMP_PROGRESS 100 Báo cáo cũ đã được xác nhận'
+      wait_for_head_or_timeout "$current" 10; return 0
+    fi
+    (umask 077; mkdir -p "$dest" && cp -p "$source/report-sanitized.txt" "$dest/report-sanitized.txt" &&
+      cp -p "$source/send-marker.txt" "$dest/original-marker.txt") || return 0
+    cache_status_write "$statusfile" unsent || return 0
+    echo 'OMP_RECOVERY_V1340: exact pre-mutation failure verified; reuse original 93-row measurement'
+  fi
+  status=$(cat "$statusfile" 2>/dev/null) || status=uncertain
+  case "$status" in
+    confirmed)
+      printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+      printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+      echo 'OMP_PROGRESS 100 Đã gửi log cũ; đang chờ phiên bản mới'
+      wait_for_head_or_timeout "$current" 10; return 0;;
+    quota_wait)
+      local stamp now
+      stamp=$(/usr/bin/stat -f %m "$statusfile" 2>/dev/null) || stamp=0
+      now=$(date +%s)
+      if [ "$((now-stamp))" -lt 300 ]; then
+        echo 'OMP_PROGRESS 95 Chờ hết giới hạn gửi; không đo lại ứng dụng'
+        wait_for_head_or_timeout "$current" 30; return 0
+      fi
+      cache_status_write "$statusfile" unsent || return 0;;
+    unsent) ;;
+    *)
+      echo 'OMP_PROGRESS 95 Log cũ chưa xác nhận giao nhận; không đo lại hoặc gửi trùng'
+      wait_for_head_or_timeout "$current" 30; return 0;;
+  esac
+  prepared="$dest/resend-$current.txt"
+  awk -v current="$current" -v old="$old" '
+    !done && /^Target commit: / {print "Target commit: "current;print "OMP_REUSED_BENCHMARK: measured_target="old" delivery_target="current;print "Historical incomplete UI report (93/118 rows); no fresh test, no new PASS. Original results unchanged.";done=1;next}{print}
+  ' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
+  echo 'OMP_PROGRESS 95 Gửi lại log cũ ngay, không build hoặc benchmark'
+  OMP_DELIVERY_TEST_ONLY=0 OMP_DELIVERY_TEST_RECOVERY=0 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  rc=$?
+  case "$rc" in 130|143) exit 130;; esac
+  if [ "$rc" = 0 ]; then
+    cache_status_write "$statusfile" confirmed
+    printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+    printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+    echo 'OMP_PROGRESS 100 Đã gửi lại log cũ'
+  else
+    wait_for_head_or_timeout "$current" 15
+  fi
+  return 0
+}
 reuse_completed_log(){
   local current="$1" appsha hash report dir status statusfile prepared prior rc replay="" replay_state=""
   [ "${OMP_CPU_REGRESSION:-0}" = 0 ] && [ "${OMP_FULL_DIAGNOSTICS:-0}" = 0 ] &&
@@ -933,6 +1013,8 @@ if [ "${1:-}" = "--loop" ]; then
     # Production mode: the successful one-time delivery test is finished.
     # Do not let its state or inherited test-only flags intercept real reports.
     unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_DELIVERY_TEST_PROJECT_HOME OMP_RUN_ONEOFF_DELIVERY_TEST
+    # Explicit resend takes precedence over hold state and FORCE_FIRST.
+    if recover_requested_report_v1340 "$CURRENT"; then continue; fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -3292,7 +3374,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.39 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.40 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4259,8 +4341,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.39 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.39 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.40 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.40 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
