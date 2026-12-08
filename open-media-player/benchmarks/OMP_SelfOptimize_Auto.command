@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.140: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.141: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5875,7 +5875,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.140 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.141 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7632,6 +7632,12 @@ def cached_pip_latency(name,record):
 # stale PASS per round; preserve the existing crash-risk schedule.
 stale_pip_candidates=[name for name,*_ in formats if priority(name) and name not in risk and ledger['pip'].get(name,{}).get('result')=='PASS' and ledger['pip'][name].get('measured_sha')!=installed_sha]
 stale_pip_probe=next(iter(stale_pip_candidates),None)
+# Confirm the mixed AV1 timing result on the same app build before
+# changing recovery again. One targeted extra probe per app SHA.
+av1_record=ledger['pip'].get('portrait-mkv-av1',{})
+av1_confirmation=(av1_record.get('measured_sha')==installed_sha and av1_record.get('result')=='PASS'
+ and isinstance(av1_record.get('p95_s'),(int,float)) and av1_record['p95_s']>0.5
+ and av1_record.get('recovery_confirmation_v13141')!=installed_sha)
 plan={}
 for name,*_ in formats:
  if full:
@@ -7653,7 +7659,7 @@ for name,*_ in formats:
  hevc_visual_probe=(name=='portrait-mp4-hevc10' and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
     and ledger['pip'].get(name,{}).get('hevc_visual_probe_v13135')!=installed_sha
     and passed('pip',name))
- current_pip_probe=name==stale_pip_probe
+ current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation)
  if latency_probe or hevc_visual_probe or current_pip_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
@@ -8020,16 +8026,16 @@ def real_profile_risk(meta):
 def real_failed(record):
  return bool(record) and (record.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or record.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED'))
 def real_required(record,f):
- if real_failed(record):return max(2,int(record.get('risk_required',1)))
+ if real_failed(record) or record.get('gap_pending'):return max(2,int(record.get('risk_required',1)))
  if 'risk_required' in record:return int(record['risk_required'])
  if record and (f.suffix.lower()=='.flv' or (f.suffix.lower()=='.mov' and record.get('scenario')=='app_then_file' and record.get('pip_result')!='NOT_PLANNED')):return 2
  return 1
 def real_stable(record,f):
- return record.get('sha')==installed_sha and record.get('result')=='IPC_OK_VISUAL_UNVERIFIED' and record.get('pip_result') in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') and record.get('process_stopped') is True and record.get('quit_result')=='GRACEFUL' and (real_required(record,f)==1 or record.get('risk_confirmations',0)>=2 and record.get('pip_result')=='IPC_OK_VISUAL_UNVERIFIED')
+ return not record.get('gap_pending',False) and record.get('sha')==installed_sha and record.get('result')=='IPC_OK_VISUAL_UNVERIFIED' and record.get('pip_result') in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') and record.get('process_stopped') is True and record.get('quit_result')=='GRACEFUL' and (real_required(record,f)==1 or record.get('risk_confirmations',0)>=2 and record.get('pip_result')=='IPC_OK_VISUAL_UNVERIFIED')
 def real_risk(record,f):
  if not record:return 3
  if record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED') or ('process_stopped' not in record and f.suffix.lower()=='.flv'):return 0
- if real_failed(record):return 0
+ if real_failed(record) or record.get('gap_pending'):return 0
  if real_required(record,f)>1:return 1
  if record.get('sha')!=installed_sha:return 3
  return 2
@@ -8377,6 +8383,10 @@ try:
      stat['latency_probe_v13114']=installed_sha
     if category=='pip' and plan[name].get('hevc_visual_probe_v13135') and verdict=='PASS':
      stat['hevc_visual_probe_v13135']=installed_sha
+    if category=='pip' and name=='portrait-mkv-av1' and av1_confirmation:
+     stat['recovery_confirmation_v13141']=installed_sha
+    elif category=='pip' and name=='portrait-mkv-av1' and ledger['pip'].get(name,{}).get('recovery_confirmation_v13141')==installed_sha:
+     stat['recovery_confirmation_v13141']=installed_sha
     profile_stats.append(stat)
     ledger[category][name]=stat
     print('VIDEO_PROFILE '+json.dumps(stat,separators=(',',':')),flush=True)
@@ -8403,15 +8413,21 @@ try:
   print('OMP_PROGRESS %d Kiểm tra video thật %d/%d'%(80+min(9,9*(i-1)//max(1,len(real_files))),i,len(real_files)),flush=True)
   row=real_trial(f,m,mode,pip);row['sample']=i;real_rows.append(row)
   prior=real_ledger.get(key,{})
-  required=max(2 if real_profile_risk(m) or row['pip_result'] not in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or row['result']!='IPC_OK_VISUAL_UNVERIFIED' or row.get('quit_result')!='GRACEFUL' else 1,real_required(prior,f))
+  observed_gap=any(not y['output'] for phase in ('pip_enter_samples','pip_exit_samples') for y in row.get(phase,[])) or any(row.get(phase,{}).get('output') is False for phase in ('pip_enter_ack_state','pip_exit_ack_state'))
+  required=max(2 if observed_gap or real_profile_risk(m) or row['pip_result'] not in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or row['result']!='IPC_OK_VISUAL_UNVERIFIED' or row.get('quit_result')!='GRACEFUL' else 1,real_required(prior,f))
   good=row['result']=='IPC_OK_VISUAL_UNVERIFIED' and row['process_stopped'] and row.get('quit_result')=='GRACEFUL' and row['pip_result'] in (('IPC_OK_VISUAL_UNVERIFIED',) if required==2 else ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED'))
   confirmations=(prior.get('risk_confirmations',0) if prior.get('sha')==installed_sha else 0)+1 if good else 0
-  row.update(risk_required=required,risk_confirmations=confirmations)
+  # Functional IPC confirmation and no-output-gap confirmation are
+  # independent: a successful recovery must not hide an interruption.
+  clean_pip=good and row['pip_result']=='IPC_OK_VISUAL_UNVERIFIED' and not observed_gap
+  gap_free=(prior.get('gap_free_confirmations',0) if prior.get('sha')==installed_sha else 0)+1 if clean_pip else 0
+  gap_pending=observed_gap or (bool(prior.get('gap_pending')) and gap_free<2)
+  row.update(risk_required=required,risk_confirmations=confirmations,observed_output_gap=observed_gap,gap_pending=gap_pending,gap_free_confirmations=gap_free)
   # Retain expanded decoder diagnostics only for a missing output or failed PiP.
   if row['pip_result']=='IPC_OK_VISUAL_UNVERIFIED' and all(y['output'] for phase in ('pip_enter_samples','pip_exit_samples') for y in row.get(phase,[])):
    for phase in ('pip_enter_samples','pip_exit_samples'):
     if phase in row:row[phase]=[{k:y[k] for k in ('t_s','rtt_s','pip','output','clock_s','stage')} for y in row[phase]]
-  real_ledger[key]={'sha':installed_sha,'result':row['result'],'pip_result':row['pip_result'],'scenario':mode,'process_stopped':row['process_stopped'],'quit_result':row.get('quit_result','QUIT_UNVERIFIED'),'risk_required':required,'risk_confirmations':confirmations,'verified_at':time.time()}
+  real_ledger[key]={'sha':installed_sha,'result':row['result'],'pip_result':row['pip_result'],'scenario':mode,'process_stopped':row['process_stopped'],'quit_result':row.get('quit_result','QUIT_UNVERIFIED'),'risk_required':required,'risk_confirmations':confirmations,'gap_pending':gap_pending,'gap_free_confirmations':gap_free,'verified_at':time.time()}
   atomic_json(real_ledger_path,real_ledger)
   atomic_json(root/'real-ipc-results.json',real_rows)
   print('VIDEO_REAL_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
@@ -8446,7 +8462,8 @@ try:
  # Check the complete local candidate ledger, not just this batch's count.
  pending_known=sum(1 for x in real_ledger.values() if isinstance(x,dict) and (real_failed(x) or (int(x.get('risk_required',1))>1 and (x.get('sha')!=installed_sha or x.get('risk_confirmations',0)<int(x.get('risk_required',1))))))
  if pending_known:gate_reasons.append('known_real_risk_pending')
- if real_summary['pip_enter_observed_output_gap'] or real_summary['pip_exit_observed_output_gap']:gate_reasons.append('real_output_gap_observed')
+ real_summary['known_gap_pending']=sum(1 for x in real_ledger.values() if isinstance(x,dict) and x.get('gap_pending'))
+ if real_summary['known_gap_pending'] or any(x.get('observed_output_gap') for x in real_rows):gate_reasons.append('real_output_gap_observed')
  gate={'policy':'video-ui-v1','ready':not gate_reasons,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':gate_reasons,'known_real_risk_pending':pending_known,'real_visual_verified':False,'full_matrix_current_verified':bool(summary['full_matrix_pass'])}
  print('VIDEO_PHASE_GATE '+json.dumps(gate,separators=(',',':')),flush=True)
  atomic_json(root/'phase-gate.json',gate)
@@ -8523,8 +8540,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.140 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.140 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.141 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.141 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
