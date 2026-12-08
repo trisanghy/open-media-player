@@ -359,6 +359,18 @@ struct OMPViewportTransform:Equatable{
         x=anchorX+(x-anchorX)*ratio;y=anchorY+(y-anchorY)*ratio
         if zoom==1{x=0;y=0}
     }
+    // Uniform scaling to the rotated media's full bounding width. Preserve
+    // the existing maximum zoom and center the image, leaving pan available.
+    mutating func zoomToFitWidth(width:Double,height:Double,viewportWidth:Double,viewportHeight:Double){
+        guard width.isFinite,height.isFinite,viewportWidth.isFinite,viewportHeight.isFinite,
+              width>0,height>0,viewportWidth>0,viewportHeight>0 else{return}
+        let fit=rotationFit(width:width,height:height,viewportWidth:viewportWidth,viewportHeight:viewportHeight)
+        let rotatedWidth=(abs(cos(radians))*width+abs(sin(radians))*height)*fit
+        guard rotatedWidth>0 else{return}
+        zoomTo(viewportWidth/rotatedWidth)
+        x=0;y=0
+        constrain(width:width,height:height,viewportWidth:viewportWidth,viewportHeight:viewportHeight)
+    }
     mutating func rotate(_ delta:Double){
         guard delta.isFinite else{return}
         degrees=(degrees+delta).truncatingRemainder(dividingBy:360)

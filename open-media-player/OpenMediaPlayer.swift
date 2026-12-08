@@ -7091,7 +7091,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
     let handle:(NSEvent,CGSize,CGPoint)->Bool
     var fullscreenFallback=false
     var fullscreenRegion:((CGSize,CGPoint)->Bool)?=nil
-    var fullscreenSwipe:((Bool)->Void)?=nil
+    var fullscreenSwipe:((Bool,CGSize)->Void)?=nil
     final class ProbeView:NSView{
         weak var gestureCoordinator:Coordinator?
         var windowChanged:(()->Void)?
@@ -7105,7 +7105,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         var monitor:Any?
         var trackingGesture=false
         var fullscreenRegion:((CGSize,CGPoint)->Bool)?
-        var fullscreenSwipe:((Bool)->Void)?
+        var fullscreenSwipe:((Bool,CGSize)->Void)?
         var directSwipe:OMPDirectFullscreenSwipe?
         private var verticalAxis=0 // 0 undecided, 1 vertical, -1 horizontal/ineligible
         private var verticalX:CGFloat=0
@@ -7139,7 +7139,10 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
                 guard let self,let view=self.view else{return false}
                 return self.regionAllows(view.convert(location,from:nil))
             }
-            recognizer.onSwipe={[weak self] enter in self?.fullscreenSwipe?(enter)}
+            recognizer.onSwipe={[weak self] enter in
+                guard let self,let view=self.view else{return}
+                self.fullscreenSwipe?(enter,view.bounds.size)
+            }
             host.addGestureRecognizer(recognizer);directSwipe=recognizer
         }
         func verticalScroll(_ event:NSEvent,p:NSPoint,size:CGSize,anchor:CGPoint)->Bool{
@@ -7173,7 +7176,7 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
                     finishHorizontal()
                     if !phase.contains(.cancelled),regionAllows(p),
                        let enter=OMPDirectFullscreenSwipe.direction(dx:verticalX,dy:verticalY){
-                        fullscreenSwipe?(enter)
+                        if let view{fullscreenSwipe?(enter,view.bounds.size)}
                     }
                 }
                 return consumed
@@ -7193,7 +7196,8 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
         // NSEvent/NSTouch is posted; hardware delivery remains a manual check.
         func normalizedDirectSwipe(dx:CGFloat,dy:CGFloat,p:NSPoint)->Bool{
             guard regionAllows(p),let enter=OMPDirectFullscreenSwipe.direction(dx:dx,dy:dy) else{return false}
-            fullscreenSwipe?(enter);return true
+            guard let view else{return false}
+            fullscreenSwipe?(enter,view.bounds.size);return true
         }
         func detach(){
             if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
@@ -13939,8 +13943,21 @@ struct PlayerView: View {
         if state.current?.kind == .music{return !showingTrackList && !showEditMetadata && !showLyricTypography}
         return mediaViewport.zoom<=1 && !fullscreenHover && !photoControlsHover && ProcessInfo.processInfo.systemUptime>=rotationSession.ignoreScrollUntil
     }
-    private func swipePlayerFullscreen(_ enter:Bool){
+    private func swipePlayerFullscreen(_ enter:Bool,_ size:CGSize){
         guard canSwipePlayerFullscreen else{return}
+        // A second upward gesture in the single-photo fullscreen canvas
+        // uses the same bounded transform as pinch/pan. Do not claim vertical
+        // gestures once zoomed: the existing region policy gives them to pan.
+        if enter,photoFullscreen,!state.slideshowRunning,state.photo != nil{
+            let fitted=photoFittedSize(size)
+            var next=mediaViewport
+            next.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+            guard next != mediaViewport else{return}
+            rotationSession.reset();zoomAnchorSession.reset()
+            if reduceMotion{state.setMediaViewport(next,reference:size)}
+            else{withAnimation(.easeInOut(duration:0.22)){state.setMediaViewport(next,reference:size)}}
+            return
+        }
         switch OMPVerticalPlayerNavigation.action(up:enter,fullscreen:anyFullscreen){
         case .enterFullscreen,.exitFullscreen:
             toggleFullscreen()
@@ -14159,6 +14176,7 @@ struct PlayerView: View {
                 window.toggleFullScreen(nil)
             }else{photoWindowSnapshot?.restore(animated:!reduceMotion)}
         }
+        if mediaViewport.zoom>1{resetMediaViewport()}
         photoFullscreen=false;ownsSlideshowFullscreen=false
         photoControlsVisible=false;photoControlsHover=false
         ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
@@ -17715,7 +17733,7 @@ struct PlayerView: View {
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
                 videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
             }
-            if photoFullscreen,let window=notification.object as? NSWindow,window === photoFullscreenWindow{photoFullscreen=false;photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false);ownsPhotoWindowFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil;photoFullscreenRequest=UUID()}
+            if photoFullscreen,let window=notification.object as? NSWindow,window === photoFullscreenWindow{if mediaViewport.zoom>1{resetMediaViewport()};photoFullscreen=false;photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false);ownsPhotoWindowFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil;photoFullscreenRequest=UUID()}
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
             if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
         }
@@ -18044,6 +18062,7 @@ struct PlayerView: View {
             benchmarkDensityOverride=oldBenchmarkDensity
         }
         var rows:[[String:Any]]=[]
+        var photoWidthFitChecks:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
         // Historical PASS is a completed optimization milestone, not fresh
@@ -18072,7 +18091,9 @@ struct PlayerView: View {
         // and lyrics-block cases when testing the new native transaction.
         let recheckGrid=["0.10.2.127","0.10.2.132","0.10.2.133","0.10.2.135"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
+        let recheckPhotoWidth=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.136"
         let cached=retestAll ? [:]:ledger.filter{
+            if recheckPhotoWidth && $0.key.hasPrefix("photos_"){return false}
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
             if recheckGrid && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key=="grid_mode" || $0.key=="list_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key.hasPrefix("sidebar_") || $0.key.hasSuffix("_open") || $0.key.contains("fullscreen") || $0.key=="list_mode" || $0.key=="grid_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
@@ -18460,6 +18481,41 @@ struct PlayerView: View {
                 }
                 _ = await restoreGestureStart()
             }
+            // New functionality is separately reported; preserve the 118
+            // scored actions and their measurement windows exactly.
+            if kind == .photos && !state.slideshowRunning{
+                for device in ["trackpad","touch"]{
+                    guard await restoreGestureStart() else{
+                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"restore_not_ready"]);continue
+                    }
+                    resetMediaViewport()
+                    toggleFullscreen()
+                    guard await wait({photoFullscreen && window.screen.map{sameFrame(window.frame,$0.frame)}==true},limit:3) else{
+                        photoWidthFitChecks.append(["device":device,"status":"FAIL_STATE","reason":"fullscreen_not_ready"]);continue
+                    }
+                    try? await Task.sleep(nanoseconds:550_000_000)
+                    guard focused(),let root=window.contentView,let probe=fullscreenProbe(root),let c=probe.gestureCoordinator else{
+                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"probe_not_ready"]);continue
+                    }
+                    let size=probe.bounds.size,p=CGPoint(x:probe.bounds.midX,y:probe.bounds.midY)
+                    let fitted=photoFittedSize(size)
+                    var expected=mediaViewport
+                    expected.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
+                    var consumed=false
+                    if device=="trackpad"{
+                        _=c.verticalScroll(phase:.began,inverted:true,dy:-36,p:p)
+                        _=c.verticalScroll(phase:.changed,inverted:true,dy:-36,p:p)
+                        consumed=c.verticalScroll(phase:.ended,inverted:true,p:p)
+                    }else{consumed=c.normalizedDirectSwipe(dx:0,dy:90,p:p)}
+                    try? await Task.sleep(nanoseconds:300_000_000)
+                    let zoom=mediaViewport.zoom
+                    let matched=consumed && photoFullscreen && state.current?.id==originalID && abs(zoom-expected.zoom)<0.0001
+                    let panRegionReleased=zoom<=1 || !c.regionAllows(p)
+                    photoWidthFitChecks.append(["device":device,"status":matched && panRegionReleased ? "PASS":"FAIL_STATE","zoom":zoom,"expectedZoom":expected.zoom,"panRegionReleased":panRegionReleased,"alreadyFitsWidth":expected.zoom<=1])
+                    resetMediaViewport()
+                    _=await restoreGestureStart()
+                }
+            }
         }
         state.shuffle=false;state.repeatMode = .off
         if state.player.isPlaying{state.toggle()}
@@ -18640,7 +18696,7 @@ struct PlayerView: View {
         let failed=rows.count-passed-carried-skipped
         return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
-                "fullSteps":rows,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
+                "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]
     }
     @MainActor private func runLocalBenchmark() async{
