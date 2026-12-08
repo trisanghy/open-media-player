@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.97: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.98: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-04
+# OMP_LISTEN_JOB=20261208-short-05
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4148,18 +4148,55 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.97: one transaction directory per immutable compact report.
+# V13.98: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
   [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] || return 1
   printf '%s\n' "$1" > "$TX_DIR/state.tmp.$$" && mv "$TX_DIR/state.tmp.$$" "$TX_DIR/state"
 }
+# Timeout opens the verified OMP project's new-conversation composer once.
+# It never erases the original draft, closes the original tab, or replays
+# a report with an unknown delivery result. A quota notice is a hard stop.
+tx_timeout_new_composer(){
+  local reason="$1" route project="" ui i
+  [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] || return 1
+  route=$(cat "$TX_DIR/route" 2>/dev/null) || return 1
+  refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || return 1
+  ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$ui" in QUOTA_OR_RATE_LIMIT|CONVERSATION_LOAD_TEMPORARY|WRONG_SITE|UNKNOWN) echo "OMP_TIMEOUT_NEW_CHAT_BLOCK $ui"; return 1;; esac
+  # Derive project only from the verified saved conversation, never
+  # an unrelated frontmost tab. For an unscoped alias require local proof.
+  if [[ "$route" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/[A-Za-z0-9_-]+ ]]; then
+    project="${BASH_REMATCH[1]}/project"
+  else
+    project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || return 1
+    project_chat_scope_ok "$route" "$project" || return 1
+  fi
+  project_url_valid "$project" || return 1
+  # Preserve the original journal and make the opening idempotent.
+  mkdir "$TX_DIR/timeout-new-composer" 2>/dev/null || { echo 'OMP_TIMEOUT_NEW_CHAT_ALREADY_REQUESTED'; return 1; }
+  printf '%s\n' "$reason" > "$TX_DIR/timeout-new-composer/reason" || return 1
+  echo 'OMP_ACK_TIMEOUT_60S: opening OMP new-chat composer; original retained' | tee -a "$DIR/chrome-error.txt"
+  # Subshell leaves the original route/tab variables unchanged for recovery.
+  (
+    chrome_open_exact "$project" || exit 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      if chrome_bind && project_composer_url_ok "$CHROME_URL" "$project"; then
+        echo 'OMP_NEW_CHAT_COMPOSER_OPENED: no duplicate report sent' | tee -a "$DIR/chrome-error.txt"
+        printf '%s\n' OPENED > "$TX_DIR/timeout-new-composer/state"
+        exit 0
+      fi
+      sleep 1
+    done
+    exit 1
+  )
+}
 tx_receipt(){
   local marker="$1" origin="${2:-automatic}" result kind mid ms ui i=0 start=$SECONDS route method=ASSISTANT_ACK_PAIR
   [ "$origin" != external ] || method=ASSISTANT_ACK_PAIR_EXTERNAL
   route=$(cat "$TX_DIR/route") || return 1
-  while [ $((SECONDS-start)) -lt 120 ]; do
+  while [ $((SECONDS-start)) -lt 60 ]; do
     i=$((i+1))
     refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_BLOCK route_changed'; return 1; }
     local history=false diag
@@ -4191,7 +4228,8 @@ tx_receipt(){
     # A HEAD change must not interrupt read-only confirmation of an existing click.
     sleep 1
   done
-  echo 'OMP_TX_UNCERTAIN: no paired ACK; journal retained; no replay'
+  echo 'OMP_TX_UNCERTAIN: 60s without paired ACK; journal retained; no replay'
+  if [ "$origin" = automatic ]; then tx_timeout_new_composer ACK_TIMEOUT || true; fi
   return 1
 }
 # One-time retirement of the known failed synthetic test; never a receipt.
@@ -4415,7 +4453,8 @@ tx_verify_submit(){
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
   done
-  echo 'OMP_TX_VERIFY_TIMEOUT: retained; no repeat'
+  echo 'OMP_TX_VERIFY_TIMEOUT: 60s without verified send; retained; no repeat'
+  tx_timeout_new_composer VERIFY_TIMEOUT || true
   return 1
 }
 # Explicit operator recovery. Never re-stage, navigate, or repeat a click.
@@ -4894,7 +4933,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.97 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.98 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6718,9 +6757,68 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.97 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.97 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.98 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.98 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
+  # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
+  # mailbox job once, then wait for new HEAD without running a benchmark.
+  if [ "${1:-}" = --loop ] || [ "$#" -eq 0 ]; then
+    job=$(/usr/bin/sed -n '1,12s/^# OMP_LISTEN_JOB=//p' "$0")
+    action=$(/usr/bin/sed -n '1,12s/^# OMP_LISTEN_ACTION=//p' "$0")
+    case "$action" in
+      short|long|reconcile)
+        [[ "$job" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || exit 45
+        mkdir -p "$STATE_DIR/listener-v1/jobs" || exit 45
+        J="$STATE_DIR/listener-v1/jobs/$job"
+        if mkdir "$J" 2>/dev/null; then
+          printf '%s\n' "$SHA" > "$J/sha" && printf '%s\n' "$action" > "$J/action" && printf '%s\n' STARTED > "$J/state" || exit 45
+          if [ -z "${OMP_EXPECT_CHAT_URL:-}" ]; then
+            count=0; saved_route=""
+            for d in "$STATE_DIR"/delivery-tx-v1/*; do
+              [ -d "$d" ] || continue
+              case "$(cat "$d/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) continue;; esac
+              count=$((count+1)); saved_route=$(cat "$d/route" 2>/dev/null) || saved_route=""
+            done
+            if [ "$count" = 1 ]; then
+              OMP_EXPECT_CHAT_URL="$saved_route"
+            elif [ "$count" = 0 ]; then
+              OMP_EXPECT_CHAT_URL=$(/usr/bin/osascript -e 'tell application "Google Chrome" to return URL of active tab of front window' 2>/dev/null) || OMP_EXPECT_CHAT_URL=""
+              OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\?*}"; OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\#*}"
+              project=$(cat "$STATE_DIR/omp-project-url" 2>/dev/null) || project=""
+              if ! [[ "$project" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+/project$ ]] ||
+                 [[ "$OMP_EXPECT_CHAT_URL" != "${project%/project}"/c/* ]]; then
+                OMP_EXPECT_CHAT_URL=""
+              fi
+            else
+              OMP_EXPECT_CHAT_URL=""
+            fi
+          fi
+          OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\?*}"
+          OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%%\#*}"
+          OMP_EXPECT_CHAT_URL="${OMP_EXPECT_CHAT_URL%/}"
+          rc=1
+          if [[ "$OMP_EXPECT_CHAT_URL" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
+            export OMP_EXPECT_CHAT_URL OMP_NATIVE_CLICK=1 OMP_VERBOSE=1
+            echo "OMP_LISTENER_JOB job=$job action=$action sha=$SHA source=ALL_SELF_LOOP"
+            if [ "$action" = reconcile ]; then /bin/bash "$AUTO" --delivery-reconcile; rc=$?
+            else /bin/bash "$AUTO" --delivery-test "$action"; rc=$?; fi
+          else
+            echo 'OMP_LISTENER_BLOCK: no verified OMP conversation; no send'
+          fi
+          printf '%s\n' "$rc" > "$J/rc.tmp.$$" && mv "$J/rc.tmp.$$" "$J/rc" && printf '%s\n' FINISHED > "$J/state.tmp.$$" && mv "$J/state.tmp.$$" "$J/state" || exit 45
+          echo "OMP_LISTENER_RESULT job=$job rc=$rc; waiting for new job"
+          [ "$rc" != 130 ] && [ "$rc" != 143 ] || exit 130
+        else
+          echo "OMP_LISTENER_ALREADY_SEEN job=$job"
+        fi
+        while :; do
+          echo 'OMP_PROGRESS 95 Đang chờ chỉ thị OMP mới; không chạy benchmark'
+          sleep 5
+          NOW=$(head_sha) || continue
+          [ "$NOW" = "$SHA" ] || exit 46
+        done;;
+    esac
+  fi
   exec /bin/bash "$AUTO" "$@"
 fi
 mkdir -p "$STATE_DIR" || exit 1
