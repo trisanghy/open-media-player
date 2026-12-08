@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.91: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.92: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4037,7 +4037,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
 })
 OMP_TX_RECEIPT_JS
-# V13.91: one transaction directory per immutable compact report.
+# V13.92: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4643,12 +4643,15 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.91 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.92 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
   check_superseded
   if return_and_send; then
+    if [ "${OMP_TX_RECONCILE_ONLY:-0}" = 1 ]; then
+      echo "OMP_TX_RECONCILE_DONE state=$(cat "$TX_DIR/state" 2>/dev/null); no new test send"; exit 0
+    fi
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
     echo "Report visible in chat: $SOURCE"; exit 0
   fi
@@ -6464,8 +6467,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.91 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.91 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.92 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.92 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
