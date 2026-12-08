@@ -3,7 +3,7 @@
 # OMP_ONECLICK_WORKER_PROTOCOL=1
 # Unified supervisor V13.127: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-04
+# OMP_LISTEN_JOB=20261209-file-delivery-v13127-retry-01
 # OMP_LISTEN_ACTION=long
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
