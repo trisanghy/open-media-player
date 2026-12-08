@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.45: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.46: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -755,6 +755,71 @@ typing_delivery_test_v1343(){
   fi
   return 0
 }
+typing_delivery_test_v1346(){
+  local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
+  local base="$STATE_DIR/verified-reports/requested-resend-211401c2-v1340"
+  local dest="$STATE_DIR/verified-reports/typing-delivery-v1346" source statusfile status marker="" prepared rc
+  local stamp="$STATE_DIR/typing-delivery-v1346-request-sha"
+  if [ ! -s "$stamp" ]; then
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
+  fi
+  [ "$(cat "$stamp")" = "$current" ] || return 1
+  if ! cache_same_app_source "$old" "$current"; then
+    echo 'OMP_PROGRESS 95 Không xác minh được nguồn app cũ; giữ log, không benchmark'
+    wait_for_head_or_timeout "$current" 15; return 0
+  fi
+  acknowledge_received_v1342 || true
+  statusfile="$dest/delivery.state"
+  if [ ! -s "$statusfile" ]; then
+    source="$STATE_DIR/verified-reports/typing-delivery-v1343/report-sanitized.txt"
+    if [ ! -s "$source" ]; then source="$base/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source="$STATE_DIR/outbox/20261208-161059-58037/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source=/tmp/OMP-Benchmark-AWfhgs/report-sanitized.txt; fi
+    if [ ! -O "$source" ] || [ -L "$source" ] || [ ! -s "$source" ] ||
+       ! grep -q '^===== COMPARISON =====' "$source" || ! grep -q '^===== FINAL SYSTEM =====' "$source"; then
+      echo 'OMP_PROGRESS 95 Không tìm thấy log cũ để thử gửi; không chạy app'
+      wait_for_head_or_timeout "$current" 15; return 0
+    fi
+    (umask 077; mkdir -p "$dest" && cp -p "$source" "$dest/report-sanitized.txt") || return 0
+    cache_status_write "$statusfile" unsent || return 0
+  fi
+  status=$(cat "$statusfile" 2>/dev/null) || status=uncertain
+  case "$status" in
+    confirmed)
+      printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+      printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+      echo 'OMP_PROGRESS 100 Test gửi khi gõ phím đã xác nhận; chờ commit mới'
+      wait_for_head_or_timeout "$current" 10; return 0;;
+    quota_wait)
+      local now stamp
+      now=$(date +%s); stamp=$(/usr/bin/stat -f %m "$statusfile" 2>/dev/null) || stamp=0
+      if [ "$((now-stamp))" -lt 300 ]; then wait_for_head_or_timeout "$current" 30; return 0; fi
+      cache_status_write "$statusfile" unsent || return 0;;
+    uncertain|draft_wait)
+      marker=$(cat "$dest/send-marker.txt" 2>/dev/null) || marker=""
+      if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
+        echo 'OMP_PROGRESS 95 Thiếu marker thử gửi; giữ log, không chạy app'
+        wait_for_head_or_timeout "$current" 15; return 0
+      fi;;
+    unsent) ;;
+    *) wait_for_head_or_timeout "$current" 15; return 0;;
+  esac
+  prepared="$dest/test-$current.txt"
+  awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
+  echo 'OMP_PROGRESS 95 TEST V13.46: gửi log cũ một lần, không giữ phím, không benchmark'
+  OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  rc=$?
+  case "$rc" in 130|143) exit 130;; esac
+  if [ "$rc" = 0 ]; then
+    cache_status_write "$statusfile" confirmed || true
+    printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+    printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+    echo 'OMP_PROGRESS 100 Test gửi thành công; chờ phiên bản mới'
+  else
+    wait_for_head_or_timeout "$current" 15
+  fi
+  return 0
+}
 recover_requested_report_v1340(){
   local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
   local source="$STATE_DIR/outbox/20261208-161059-58037" journal marker dest statusfile status prepared rc
@@ -1114,6 +1179,7 @@ if [ "${1:-}" = "--loop" ]; then
     # Explicit resend takes precedence over hold state and FORCE_FIRST.
     # The exact V13.43 test reached ChatGPT and its ACK was returned.
     # Preserve old logs; never resend this acknowledged one-time test.
+    if typing_delivery_test_v1346 "$CURRENT"; then continue; fi
     if finish_received_typing_test_v1344 "$CURRENT"; then continue; fi
     acknowledge_received_v1342 || true
     if [ "$CURRENT" = 42ea8f05cb201aac8e5673bf73776a79ee360210 ]; then
@@ -2850,7 +2916,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   };
   // Normalize formatting characters only; retain exact report identity.
   const clean=t=>(t||'').replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,'').replace(/\u00A0/g,' ').replace(/[\u2010\u2011]/g,'-').trim();
-  const content=e=>clean(e.innerText||e.textContent||'');
+  const content=e=>clean(e.textContent||'');
   const flat=t=>clean(t).replace(/\s+/g,' ');
   const excluded=e=>!e||!!e.closest('form,[contenteditable=true],#prompt-textarea,[data-type="unified-composer"],nav,aside,[role="dialog"],[aria-hidden="true"],[role="textbox"],textarea');
   const visible=e=>!excluded(e)&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
@@ -2877,6 +2943,22 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
       if(raw.length>2048||!ackStart(raw)||promptText(raw)||!visible(e))continue;
       return e;
     }
+    // Some layouts use plain div/span text without any role attributes.
+    // Read only matching text nodes, then validate their nearest small block.
+    for(const root of document.querySelectorAll('main,[role="main"]')){
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      let node;while((node=walker.nextNode())){
+        if(!node.data.includes('OMP_ACK'))continue;
+        const e=node.parentElement;
+        if(!e||excluded(e)||e.closest('pre,code,blockquote,[data-turn="user"],[data-message-author-role="user"],[data-testid="user-message"]'))continue;
+        let block=e;
+        for(let n=0;block&&block!==root&&n<4;n++,block=block.parentElement){
+          const raw=block.textContent||'';
+          if(raw.length>2048)break;
+          if(!excluded(block)&&ackStart(raw)&&!promptText(raw)&&visible(block))return block;
+        }
+      }
+    }
     return null;
   };
   const idOf=e=>{
@@ -2892,7 +2974,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
       if(excluded(e))continue;
       if(ackStart(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
       for(const p of e.querySelectorAll('p')){
-        if(!excluded(p)&&ackStart(p.innerText||p.textContent))return 'ASSISTANT_ACK~'+idOf(e);
+        if(!excluded(p)&&ackStart(p.textContent||''))return 'ASSISTANT_ACK~'+idOf(e);
       }
     }
     // Check explicit user receipts before the expensive role-less scan.
@@ -3616,7 +3698,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.45 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.46 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4583,8 +4665,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.45 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.45 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.46 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.46 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
