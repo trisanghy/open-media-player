@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.85: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.86: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -2913,8 +2913,9 @@ PY
   if(!value.includes(marker))return 'INVALID_PAYLOAD';
   const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const e=[...document.querySelectorAll(selector)].find(x=>visible(x)&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true');
-  if(!e)return 'NO_EDITOR';
+  const editors=[...document.querySelectorAll(selector)].filter(x=>visible(x)&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true');
+  const e=editors[0];
+  if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e)))return 'NO_EDITOR';
   const current=e.value??e.innerText??'';
   if(kind==='report'){
     // Report priority: resolve the late-typing race in the SAME browser
@@ -2949,28 +2950,31 @@ PY
       picker.dispatchEvent(new Event('change',{bubbles:true}));
       return 'BROWSER_FILE_CHANGE_DISPATCHED';
     }
-    // Prefer the same browser editing mechanism used successfully for
-    // clearing the composer. No second dispatch after a possible mutation.
-    e.focus();
-    if(value.length<=16000&&e.isContentEditable&&document.queryCommandSupported('insertText')){
+    // Direct insertion is a browser edit, not a synthetic paste event.
+    // The previous paste event was acknowledged even when no content appeared.
+    // Preserve the complete staged report and the original draft verbatim.
+    const canonical=v=>v.replace(/\r\n?/g,'\n').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
+    const combined=current+(current?'\n\n':'')+value;
+    const matches=()=>canonical(e.value??e.innerText??'')===canonical(combined);
+    if(value.length<=65536&&e.isContentEditable&&document.queryCommandSupported('insertText')){
+      e.focus();
       const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
-      const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
+      const sel=getSelection();if(!sel)return 'NO_EDITOR';
+      sel.removeAllRanges();sel.addRange(r);
+      // Once this mutation is attempted, never try a second transport.
       const inserted=document.execCommand('insertText',false,(current?'\n\n':'')+value);
-      const t=e.innerText||e.textContent||'';
-      if(t.includes(marker)&&t.includes('===== OMP REPORT DELIVERY END ====='))return 'BROWSER_TEXT_INSERTED';
-      return inserted||t.trim()?'INSERT_UNCONFIRMED':'INSERT_NO_EFFECT';
+      if(matches())return 'BROWSER_TEXT_INSERTED';
+      return inserted?'INSERT_UNCONFIRMED':'INSERT_NO_EFFECT';
     }
-    if(value.length<=16000&&e.tagName==='TEXTAREA'){
-      const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
-      const combined=current+(current?'\n\n':'')+value;
+    if(value.length<=65536&&e.tagName==='TEXTAREA'){
+      const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
+      if(!setter)return 'FILE_PICKER_UNAVAILABLE';
       setter.call(e,combined);e.dispatchEvent(new Event('input',{bubbles:true}));
-      return e.value===combined?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
+      return matches()?'BROWSER_TEXT_INSERTED':'INSERT_UNCONFIRMED';
     }
-    // Only use a synthetic paste when direct browser editing is unavailable.
-    if(e.isContentEditable){const r=document.createRange();r.selectNodeContents(e);r.collapse(false);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);}else if(e.setSelectionRange){e.setSelectionRange(e.value.length,e.value.length);}
-    const paste=new DataTransfer();paste.setData('text/plain',(current?'\n\n':'')+value);
-    e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:paste,bubbles:true,cancelable:true,composed:true}));
-    return 'BROWSER_PASTE_DISPATCHED';
+    // No verified editor or unique file picker: retain the complete report.
+    // Do not generate a synthetic paste, truncate, or claim success.
+    return 'FILE_PICKER_UNAVAILABLE';
   }
   if(current.includes(marker+' - '))return 'INSTRUCTION_ALREADY_PRESENT';
   e.focus();
@@ -2992,8 +2996,9 @@ JS
   result=$(OMP_CHROME_JS_TIMEOUT=8 chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
   echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
   case "$result" in
-    BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
+    BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
     NO_STAGE|INVALID_PAYLOAD|NO_EDITOR|EXISTING_DRAFT|EXISTING_ATTACHMENT|BUSY|PRIORITY_CLEAR_FAILED|FILE_PICKER_UNAVAILABLE) BROWSER_MUTATION=0; return 1;;
+    EXISTING_REPORT) echo 'OMP_EXISTING_REPORT: retain and inspect existing draft; no repeat' >> "$DIR/chrome-error.txt"; return 1;;
     *) return 1;;
   esac
 }
@@ -4450,7 +4455,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.85 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.86 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6271,8 +6276,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.85 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.85 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.86 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.86 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
