@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.98: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.99: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-short-05
+# OMP_LISTEN_JOB=20261208-short-06
 # OMP_LISTEN_ACTION=short
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -1396,7 +1396,7 @@ if [ "${1:-}" = "--loop" ]; then
     tx_pending=0
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
       [ -d "$tx_candidate" ] || continue
-      case "$(cat "$tx_candidate/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) ;; *) tx_pending=1; break;; esac
+      case "$(cat "$tx_candidate/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) ;; *) tx_pending=1; break;; esac
     done
     if [ "$tx_pending" = 1 ]; then
       echo 'OMP_PROGRESS 95 Giao dịch gửi chưa xác nhận; giữ nguyên log, không benchmark'
@@ -4148,7 +4148,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.98: one transaction directory per immutable compact report.
+# V13.99: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4177,7 +4177,7 @@ tx_timeout_new_composer(){
   # Preserve the original journal and make the opening idempotent.
   mkdir "$TX_DIR/timeout-new-composer" 2>/dev/null || { echo 'OMP_TIMEOUT_NEW_CHAT_ALREADY_REQUESTED'; return 1; }
   printf '%s\n' "$reason" > "$TX_DIR/timeout-new-composer/reason" || return 1
-  echo 'OMP_ACK_TIMEOUT_60S: opening OMP new-chat composer; original retained' | tee -a "$DIR/chrome-error.txt"
+  echo 'OMP_ACK_TIMEOUT_120S: opening OMP new-chat composer; original retained' | tee -a "$DIR/chrome-error.txt"
   # Subshell leaves the original route/tab variables unchanged for recovery.
   (
     chrome_open_exact "$project" || exit 1
@@ -4192,16 +4192,53 @@ tx_timeout_new_composer(){
     exit 1
   )
 }
+# Explicit receipt from the owner-uploaded exact report in this conversation.
+# This one-time recovery cannot assert a native click or a paired browser ACK.
+# Only the exact payload digest and source are eligible; no draft is cleared.
+tx_accept_uploaded_report(){
+  local d="$1" marker digest actual ready
+  [ "$(cat "$d/state" 2>/dev/null)" = STAGED_OR_UNCERTAIN ] || return 1
+  [ ! -e "$d/submit-intent" ] && [ ! -e "$d/user-receipt" ] || return 1
+  [ "$(cat "$d/source" 2>/dev/null)" = 2483faf1a0cf1afe424dbf868e8d452719d13878 ] || return 1
+  digest=$(cat "$d/payload-sha256" 2>/dev/null) || return 1
+  [ "$digest" = 0d35d6693680f0444d98bd2a56000739879bcf1188f469d313fd44354052e5da ] || return 1
+  actual=$(/usr/bin/shasum -a 256 "$d/payload.txt" | awk '{print $1}')
+  [ "$actual" = "$digest" ] || return 1
+  marker=$(cat "$d/marker" 2>/dev/null) || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+  [ "$(head -1 "$d/payload.txt")" = "$marker" ] || return 1
+  same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)" || return 1
+  ready=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','retire-proof','$digest')" 2>>"$DIR/chrome-error.txt") || return 1
+  ready="${ready%%~*}"
+  [ "$ready" = EMPTY ] || { echo "OMP_EXTERNAL_REPORT_BLOCK draft=$ready"; return 1; }
+  TX_DIR="$d"
+  printf '%s\n' 'method=USER_UPLOADED_EXACT_PAYLOAD' "payload_sha256=$digest" "marker=$marker" 'automatic_send=false' > "$d/external-receipt.tmp.$$" &&
+    mv "$d/external-receipt.tmp.$$" "$d/external-receipt" &&
+    tx_state RECEIVED_EXTERNAL || return 1
+  echo "OMP_EXTERNAL_REPORT_ACCEPTED marker=$marker; exact uploaded payload; not automatic ACK" | tee -a "$DIR/chrome-error.txt"
+  return 0
+}
+# Poll on the requested 20-second cadence, bounded by the 120-second window.
+# Never dispatch a repeated click merely because the receipt is late.
+tx_wait_20(){
+  local began="$1" elapsed remaining delay
+  elapsed=$((SECONDS-began))
+  remaining=$((120-elapsed))
+  [ "$remaining" -gt 0 ] || return 0
+  delay=$((20-elapsed%20))
+  [ "$delay" -le "$remaining" ] || delay="$remaining"
+  sleep "$delay"
+}
 tx_receipt(){
   local marker="$1" origin="${2:-automatic}" result kind mid ms ui i=0 start=$SECONDS route method=ASSISTANT_ACK_PAIR
   [ "$origin" != external ] || method=ASSISTANT_ACK_PAIR_EXTERNAL
   route=$(cat "$TX_DIR/route") || return 1
-  while [ $((SECONDS-start)) -lt 60 ]; do
+  while [ $((SECONDS-start)) -lt 120 ]; do
     i=$((i+1))
     refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_BLOCK route_changed'; return 1; }
     local history=false diag
     [ "$origin" != external ] || history=true
-    result=$(chrome_js "$TX_RECEIPT_JS('$marker',$history)" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    result=$(chrome_js "$TX_RECEIPT_JS('$marker',$history)" 2>>"$DIR/chrome-error.txt") || { tx_wait_20 "$start"; continue; }
     IFS='~' read -r kind mid ms diag <<< "$result"
     echo "OMP_TX_RECEIPT kind=$kind dom_ms=$ms attempt=$i $diag" >> "$DIR/chrome-error.txt"
     [ "$kind" != DUPLICATE ] || { echo 'OMP_TX_DUPLICATE_DETECTED: retain and stop'; return 1; }
@@ -4226,9 +4263,9 @@ tx_receipt(){
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
     case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;; esac
     # A HEAD change must not interrupt read-only confirmation of an existing click.
-    sleep 1
+    tx_wait_20 "$start"
   done
-  echo 'OMP_TX_UNCERTAIN: 60s without paired ACK; journal retained; no replay'
+  echo 'OMP_TX_UNCERTAIN: 120s without paired ACK; journal retained; no replay'
   if [ "$origin" = automatic ]; then tx_timeout_new_composer ACK_TIMEOUT || true; fi
   return 1
 }
@@ -4285,7 +4322,8 @@ tx_prepare(){
   for d in "$root"/*; do
     [ -d "$d" ] || continue
     state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
-    case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) continue;; esac
+    case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
+    if tx_accept_uploaded_report "$d"; then continue; fi
     if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && tx_retire_failed_test "$d"; then continue; fi
     TX_DIR="$d"; DELIVERY_PHASE=submit
     if { [ "$state" = SUBMIT_INTENT ] || [ -e "$d/submit-intent" ]; } && same_chat_route "$CHROME_URL" "$(cat "$d/route" 2>/dev/null)"; then
@@ -4303,6 +4341,9 @@ tx_prepare(){
   done
   TX_DIR="$root/$TX_DIGEST"
   if [ -d "$TX_DIR" ]; then
+    if [ "$(cat "$TX_DIR/state" 2>/dev/null)" = RECEIVED_EXTERNAL ]; then
+      DELIVERY_PHASE=submit; echo "OMP_TX_ALREADY_RECEIVED_EXTERNAL: no duplicate; no auto ACK"; return 1
+    fi
     [ "$(cat "$TX_DIR/state" 2>/dev/null)" = ACK ] || return 1
     DELIVERY_PHASE=confirmed; echo 'OMP_TX_ALREADY_ACK: no duplicate; not a new send'; return 2
   fi
@@ -4425,7 +4466,7 @@ tx_verify_submit(){
     sleep 1
   fi
   local start=$SECONDS
-  while [ $((SECONDS-start)) -lt 60 ]; do
+  while [ $((SECONDS-start)) -lt 120 ]; do
     check_superseded
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
     case "$ui" in THREAD_FULL|CHAT_ARCHIVED|QUOTA_OR_RATE_LIMIT) return 1;; esac
@@ -4436,7 +4477,7 @@ tx_verify_submit(){
         verify_delivery_head || return 18
         if [ "${OMP_NATIVE_CLICK:-0}" = 1 ]; then
           point=$(tx_bridge native-point "$marker") || return 1
-          [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_BLOCK $point"; return 1; }
+          [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || { echo "OMP_NATIVE_POINT_WAIT $point"; tx_wait_20 "$start"; continue; }
         fi
         # Exclusive marker intent, shared by all future versions/restarts.
         (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
@@ -4449,11 +4490,11 @@ tx_verify_submit(){
         fi
         echo "OMP_TX_SUBMIT result=$result" | tee -a "$DIR/chrome-error.txt"
         tx_receipt "$marker"; return $?;;
-      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*) sleep 1;;
+      WAIT_EXACT_CARD|SEND_DISABLED|BRIDGE_UNCERTAIN|DRAFT_CHANGED_*) echo "OMP_TX_POLL_20S state=$result elapsed=$((SECONDS-start))"; tx_wait_20 "$start";;
       *) echo "OMP_TX_VERIFY_BLOCK $result"; return 1;;
     esac
   done
-  echo 'OMP_TX_VERIFY_TIMEOUT: 60s without verified send; retained; no repeat'
+  echo 'OMP_TX_VERIFY_TIMEOUT: 120s without verified send; retained; no repeat'
   tx_timeout_new_composer VERIFY_TIMEOUT || true
   return 1
 }
@@ -4463,7 +4504,7 @@ tx_reconcile(){
   for d in "$STATE_DIR"/delivery-tx-v1/*; do
     [ -d "$d" ] || continue
     state=$(cat "$d/state" 2>/dev/null) || state=UNKNOWN
-    case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) continue;; esac
+    case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
     count=$((count+1)); chosen="$d"
   done
   [ "$count" = 1 ] || { echo "OMP_TX_RECONCILE pending_count=$count; no mutation"; return 1; }
@@ -4933,7 +4974,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.98 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.99 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6757,8 +6798,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.98 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.98 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.99 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.99 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
@@ -6776,7 +6817,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
             count=0; saved_route=""
             for d in "$STATE_DIR"/delivery-tx-v1/*; do
               [ -d "$d" ] || continue
-              case "$(cat "$d/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) continue;; esac
+              case "$(cat "$d/state" 2>/dev/null)" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
               count=$((count+1)); saved_route=$(cat "$d/route" 2>/dev/null) || saved_route=""
             done
             if [ "$count" = 1 ]; then
