@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.20.1: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.20.2: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1952,6 +1952,26 @@ return_and_send_once(){
   [ "$focused" = 1 ] || return 1
   # Preserve the currently selected reasoning effort.
   send_report_once; rc=$?
+  if [ "$rc" = 20 ] && [ "$DELIVERY_PHASE" = prepaste ]; then
+    # Temporary conversation-load failure is distinct from account quota.
+    # Wait, then re-check the same route; never rotate on quota or a draft.
+    local wait_i state
+    for wait_i in $(seq 1 120); do
+      [ "$INTERRUPTED" -eq 0 ] || return 1
+      check_superseded
+      sleep 1
+    done
+    refresh_bound_route || return 1
+    state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$state" in
+      CONVERSATION_LOAD_TEMPORARY)
+        [ "$ROTATED_CHAT" = 0 ] || return 1
+        new_chat || return 1;;
+      READY) ;;
+      *) return 1;;
+    esac
+    send_report_once; rc=$?
+  fi
   if [ "$rc" = 17 ] || [ "$rc" = 19 ]; then
     [ "$DELIVERY_PHASE" = prepaste ] && [ "$ROTATED_CHAT" = 0 ] || return 1
     local rotate_state
@@ -2004,6 +2024,7 @@ return_and_send(){
   # The same advisory lock is used by every Self-Optimize runner.
   # The shell retains the inherited open file description during delivery.
   local shared="$HOME/Library/Application Support/AllSelfOptimize" rc
+  command -v python3 >/dev/null || { echo "OMP_SHARED_LOCK: Python 3 required"; return 1; }
   mkdir -p "$shared" || return 1
   exec 9>>"$shared/chrome-delivery.lock" || return 1
   while ! python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' 2>/dev/null; do
