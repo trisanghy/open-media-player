@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.50: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.51: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -809,7 +809,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.50: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.51: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -875,7 +875,73 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.50: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.51: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  rc=$?
+  case "$rc" in 130|143) exit 130;; esac
+  if [ "$rc" = 0 ]; then
+    cache_status_write "$statusfile" confirmed || true
+    printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+    printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+    echo 'OMP_PROGRESS 100 Test gửi thành công; chờ phiên bản mới'
+  else
+    wait_for_head_or_timeout "$current" 15
+  fi
+  return 0
+}
+typing_delivery_test_v1351(){
+  local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
+  local base="$STATE_DIR/verified-reports/requested-resend-211401c2-v1340"
+  local dest="$STATE_DIR/verified-reports/typing-delivery-v1351" source statusfile status marker="" prepared rc
+  local stamp="$STATE_DIR/typing-delivery-v1351-request-sha"
+  if [ ! -s "$stamp" ]; then
+    (umask 077; printf '%s\n' "$current" > "$stamp.tmp.$" && mv "$stamp.tmp.$" "$stamp") || return 0
+  fi
+  [ "$(cat "$stamp")" = "$current" ] || return 1
+  if ! cache_same_app_source "$old" "$current"; then
+    echo 'OMP_PROGRESS 95 Không xác minh được nguồn app cũ; giữ log, không benchmark'
+    wait_for_head_or_timeout "$current" 15; return 0
+  fi
+  acknowledge_received_v1342 || true
+  statusfile="$dest/delivery.state"
+  if [ ! -s "$statusfile" ]; then
+    source="$STATE_DIR/verified-reports/typing-delivery-v1346/report-sanitized.txt"
+    if [ ! -s "$source" ]; then source="$STATE_DIR/verified-reports/typing-delivery-v1343/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source="$base/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source="$STATE_DIR/outbox/20261208-161059-58037/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source=/tmp/OMP-Benchmark-AWfhgs/report-sanitized.txt; fi
+    if [ ! -O "$source" ] || [ -L "$source" ] || [ ! -s "$source" ] ||
+       ! grep -q '^===== COMPARISON =====' "$source" || ! grep -q '^===== FINAL SYSTEM =====' "$source"; then
+      echo 'OMP_PROGRESS 95 Không tìm thấy log cũ để thử gửi; không chạy app'
+      wait_for_head_or_timeout "$current" 15; return 0
+    fi
+    (umask 077; mkdir -p "$dest" && cp -p "$source" "$dest/report-sanitized.txt") || return 0
+    cache_status_write "$statusfile" unsent || return 0
+  fi
+  status=$(cat "$statusfile" 2>/dev/null) || status=uncertain
+  case "$status" in
+    confirmed)
+      printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+      printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+      echo 'OMP_PROGRESS 100 Test gửi khi gõ phím đã xác nhận; chờ commit mới'
+      wait_for_head_or_timeout "$current" 10; return 0;;
+    quota_wait)
+      local now stamp
+      now=$(date +%s); stamp=$(/usr/bin/stat -f %m "$statusfile" 2>/dev/null) || stamp=0
+      if [ "$((now-stamp))" -lt 300 ]; then wait_for_head_or_timeout "$current" 30; return 0; fi
+      cache_status_write "$statusfile" unsent || return 0;;
+    uncertain|draft_wait)
+      marker=$(cat "$dest/send-marker.txt" 2>/dev/null) || marker=""
+      if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
+        echo 'OMP_PROGRESS 95 Thiếu marker thử gửi; giữ log, không chạy app'
+        wait_for_head_or_timeout "$current" 15; return 0
+      fi;;
+    unsent) ;;
+    *) wait_for_head_or_timeout "$current" 15; return 0;;
+  esac
+  prepared="$dest/test-$current.txt"
+  awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
+  echo 'OMP_PROGRESS 95 TEST V13.51: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1248,6 +1314,7 @@ if [ "${1:-}" = "--loop" ]; then
     # Explicit resend takes precedence over hold state and FORCE_FIRST.
     # The exact V13.43 test reached ChatGPT and its ACK was returned.
     # Preserve old logs; never resend this acknowledged one-time test.
+    if typing_delivery_test_v1351 "$CURRENT"; then continue; fi
     if typing_delivery_test_v1350 "$CURRENT"; then continue; fi
     if typing_delivery_test_v1346 "$CURRENT"; then continue; fi
     if finish_received_typing_test_v1344 "$CURRENT"; then continue; fi
@@ -1849,7 +1916,6 @@ tell application "Google Chrome"
       if actual starts with "https://chatgpt.com/" or actual starts with "https://chat.openai.com/" then
         set active tab index of w to n
         set index of w to 1
-        activate
         return "FOUND"
       end if
     end repeat
@@ -1857,6 +1923,54 @@ tell application "Google Chrome"
 end tell
 error "No ChatGPT tab"
 APPLE
+}
+# Dedicated Chrome delivery: restore the saved chat if missing, select its
+# tab without activating the app, and enforce exactly one Chrome tab.
+chrome_prepare_single_tab(){
+  local wanted="" routefile="" strict=0 i
+  if [ -n "${CACHE_STATUS_FILE:-}" ]; then routefile="$(dirname "$CACHE_STATUS_FILE")/delivery-chat-url"; fi
+  if [ -n "$routefile" ] && [ -s "$routefile" ]; then
+    wanted=$(cat "$routefile"); strict=1
+  elif [ -n "$CHROME_URL" ]; then
+    wanted="$CHROME_URL"; strict=1
+  elif [ -s "$LAST_CHAT_FILE" ]; then wanted=$(cat "$LAST_CHAT_FILE")
+  elif [ -s "$PROJECT_CHAT_FILE" ]; then wanted=$(cat "$PROJECT_CHAT_FILE"); fi
+  if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then strict=1; fi
+  if [ "$strict" = 1 ] && ! chat_route_key "$wanted" >/dev/null; then
+    echo 'OMP_SINGLE_TAB_BLOCK: pending report has no verified chat route' | tee -a "$DIR/chrome-error.txt"; return 1
+  fi
+  if [ "$strict" = 0 ] && /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind; then
+    wanted="$CHROME_URL"
+  else
+    if ! chat_route_key "$wanted" >/dev/null; then
+      if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_focus_any_chatgpt && chrome_bind; then
+        wanted="$CHROME_URL"
+      else wanted='https://chatgpt.com/'; fi
+    fi
+    if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
+      echo 'OMP_SINGLE_TAB_START_CHROME' | tee -a "$DIR/chrome-error.txt"
+      /usr/bin/open -g -a 'Google Chrome' "$wanted" || return 1
+    else
+      echo 'OMP_SINGLE_TAB_SELECT_OR_REOPEN' | tee -a "$DIR/chrome-error.txt"
+      chrome_open_exact "$wanted" || return 1
+    fi
+    for i in $(seq 1 30); do
+      check_superseded
+      if chrome_bind && { same_chat_route "$CHROME_URL" "$wanted" || [ "$CHROME_URL" = "$wanted" ]; }; then break; fi
+      sleep 1
+    done
+    { same_chat_route "$CHROME_URL" "$wanted" || [ "$CHROME_URL" = "$wanted" ]; } || return 1
+  fi
+  refresh_bound_route || return 1
+  # Closing other tabs is explicitly requested; no history or site data is erased.
+  chrome_close_other_tabs || { echo 'OMP_SINGLE_TAB_BLOCK: cleanup incomplete' | tee -a "$DIR/chrome-error.txt"; return 1; }
+  refresh_bound_route || return 1
+  if [ -n "$routefile" ] && chat_route_key "$CHROME_URL" >/dev/null; then
+    save_private_route "$routefile" "${CHROME_URL%%\?*}" || return 1
+  fi
+  AUTO_SEND=1
+  BROWSER_PASTE=1
+  echo 'OMP_SINGLE_TAB_READY: verified destination; browser delivery without native keys' | tee -a "$DIR/chrome-error.txt"
 }
 chrome_bind(){
   local snapshot url tab
@@ -2765,45 +2879,12 @@ return_and_send_once(){
   [ -s "$DIR/report-sanitized.txt" ] || return 1
   # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
   echo 'OMP_PROGRESS 95 Đang kiểm tra cuộc trò chuyện và phiên khôi phục'
-  if [ "${OMP_BACKGROUND_DELIVERY_TEST:-0}" = 1 ]; then
-    # Background test only: require the existing Chrome tab; do not open or
-    # foreground a replacement window. The normal composer checks still apply.
-    if ! chrome_bind; then
-      echo 'OMP_BACKGROUND_DELIVERY: existing ChatGPT tab unavailable; report retained' | tee -a "$DIR/chrome-error.txt"
-      return 1
-    fi
-  elif ! prepare_chrome; then
-    echo 'OMP_DELIVERY_BLOCKED: Chrome preparation failed; report retained'
-    tail -12 "$DIR/chrome-error.txt" 2>/dev/null || true
+  if ! chrome_prepare_single_tab; then
+    echo 'OMP_DELIVERY_BLOCKED: cannot restore verified single tab; report retained'
     return 1
   fi
-  refresh_bound_route || { echo "OMP_PREFLIGHT_ROUTE_CHANGED"; return 1; }
-  # Tab cleanup is housekeeping, not a precondition for a valid composer.
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   local rc
-  if [ "${OMP_BACKGROUND_DELIVERY_TEST:-0}" = 1 ]; then
-    # Use the already selected tab and browser composer without making Chrome
-    # frontmost. Keep this experiment separate from the production send path.
-    BROWSER_PASTE=1
-    echo 'OMP_BACKGROUND_DELIVERY: no Chrome activation or native keystrokes' | tee -a "$DIR/chrome-error.txt"
-  else
-    # Activation may lag after an interrupted fullscreen/sheet transition.
-    # No paste or submit has happened yet. Retry only the same pinned route.
-    local focus_attempt focused=0
-    for focus_attempt in 1 2 3; do
-      refresh_bound_route || return 1
-      if activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then focused=1; break; fi
-      echo "CHROME_ACTIVATION_RETRY attempt=$focus_attempt" >> "$DIR/chrome-error.txt"
-      sleep 2
-      check_superseded
-    done
-    [ "$focused" = 1 ] || return 1
-    # Cleanup after focus; a Chrome window reorder must not discard a ready report.
-    if ! chrome_close_other_tabs 2>>"$DIR/chrome-error.txt"; then
-      echo 'OMP_TAB_CLEANUP_DEFERRED: sending on verified tab' | tee -a "$DIR/chrome-error.txt"
-    fi
-    activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
-  fi
   # Preserve the currently selected reasoning effort.
   send_report_once; rc=$?
   if [ "$rc" = 20 ] && [ "$DELIVERY_PHASE" = prepaste ]; then
@@ -2820,7 +2901,7 @@ return_and_send_once(){
     case "$state" in
       CONVERSATION_LOAD_TEMPORARY)
         [ "$ROTATED_CHAT" = 0 ] || return 1
-        new_chat || return 1;;
+        return 1;;
       READY) ;;
       *) return 1;;
     esac
@@ -2833,6 +2914,7 @@ return_and_send_once(){
     case "$rotate_state" in THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
     echo "OMP_CHAT_ROTATION reason=$rotate_state" | tee -a "$DIR/chrome-error.txt"
     new_chat || return 1
+    chrome_close_other_tabs || return 1
     send_report_once; rc=$?
   fi
   if [ "$rc" = 0 ]; then
@@ -3136,7 +3218,7 @@ resume_existing_inline_report(){
   if [ -n "${CACHE_STATUS_FILE:-}" ]; then
     journal="$(dirname "$CACHE_STATUS_FILE")/resume-submit-$marker"
   fi
-  chrome_bind || return 1
+  chrome_prepare_single_tab || return 1
   token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$token" =~ ^[0-9]{10,}$ ]] || return 1
   CHROME_DOC_TOKEN="$token"
@@ -3814,7 +3896,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.50 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.51 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4781,8 +4863,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.50 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.50 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.51 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.51 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
