@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.129: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.130: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1554,6 +1554,30 @@ if [ "${1:-}" = "--loop" ]; then
       [ -d "$tx_candidate" ] || continue
       tx_old_state=$(cat "$tx_candidate/state" 2>/dev/null) || tx_old_state=UNKNOWN
       case "$tx_old_state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) continue;; esac
+      # Exact production receipt observed in the OMP conversation with ACK.
+      # Reconstructed complete file+instruction SHA matches attachment name.
+      # No browser navigation, paste, click, or automatic-send credit.
+      if (
+        [ "$tx_old_state" = SUBMIT_INTENT ] && [ -O "$tx_candidate" ] && [ ! -L "$tx_candidate" ] || exit 1
+        marker=OMP-SELFOPT3-1796751873-96852
+        digest=80fa2f1c16e99b4345263807b3ac9b243abf13eae582304b5ba8b07903177667
+        [ "$(cat "$tx_candidate/marker" 2>/dev/null)" = "$marker" ] &&
+        [ "$(cat "$tx_candidate/submit-intent" 2>/dev/null)" = "$marker" ] &&
+        [ "$(cat "$tx_candidate/source" 2>/dev/null)" = 776e6c06fefd4a4f028381da236c418525f53e34 ] &&
+        [ "$(cat "$tx_candidate/payload-sha256" 2>/dev/null)" = "$digest" ] &&
+        [ -f "$tx_candidate/payload.txt" ] && [ ! -L "$tx_candidate/payload.txt" ] || exit 1
+        [ "$(shasum -a 256 "$tx_candidate/payload.txt" | awk '{print $1}')" = "$digest" ] || exit 1
+        shared="$HOME/Library/Application Support/AllSelfOptimize"
+        mkdir -p "$shared" || exit 1
+        exec 9>>"$shared/chrome-delivery.lock" || exit 1
+        python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' || exit 1
+        [ "$(cat "$tx_candidate/state" 2>/dev/null)" = SUBMIT_INTENT ] || exit 1
+        printf '%s\n' 'method=CHAT_OBSERVED_EXACT_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$digest" 'automatic_send=false' > "$tx_candidate/external-receipt.tmp.$" &&
+          mv "$tx_candidate/external-receipt.tmp.$" "$tx_candidate/external-receipt" &&
+          printf '%s\n' RECEIVED_EXTERNAL > "$tx_candidate/state.tmp.$" &&
+          mv "$tx_candidate/state.tmp.$" "$tx_candidate/state" || exit 1
+        echo "OMP_TX_EXTERNAL_ACK_RECONCILED marker=$marker; no replay, no automatic credit"
+      ); then continue; fi
       # Sang ended synthetic transport testing and requested production.
       # Retire ONLY integrity-verified synthetic payloads, not real benchmarks.
       # Retain original files, submit intent, original state; never credit ACK.
@@ -4752,7 +4776,12 @@ tx_receipt(){
       route="$CHROME_URL"
       save_private_route "$TX_DIR/route" "$route" || return 1
     fi
-    if ! refresh_bound_route || { [ "$CHROME_URL" != "$route" ] && ! same_chat_route "$CHROME_URL" "$route"; }; then
+    # The new conversation may still be hydrating on the pinned tab.
+    # A temporary failure to read its URL is not proof of failed submit.
+    if ! refresh_bound_route; then
+      sleep 1; continue
+    fi
+    if [ "$CHROME_URL" != "$route" ] && ! same_chat_route "$CHROME_URL" "$route"; then
       if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$route" "$ROTATED_PROJECT"; then
         local next_route
         next_route=$(chrome_delivery_probe 'location.href' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
@@ -4807,6 +4836,7 @@ tx_receipt(){
     [ "$i" != 1 ] && [ $((i%5)) != 0 ] || echo "OMP_ACK_UI state=$ui"
     case "$ui" in
       THREAD_FULL)
+        [ "$origin" != external ] || { echo "OMP_TX_RECONCILE_READ_ONLY thread_full"; return 1; }
         full_samples=$((full_samples+1))
         if [ "$full_samples" -ge 2 ]; then
           # A visible full-thread rejection, sampled twice, authorizes one
@@ -4820,7 +4850,7 @@ tx_receipt(){
     esac
     # Chrome first, then physical mouse only if the same unsent test draft
     # is still in the composer after 30 seconds. No click on a sent message.
-    if [ "$mouse_fallback_done" = 0 ] &&
+    if [ "$origin" != external ] && [ "$mouse_fallback_done" = 0 ] &&
        [ $((SECONDS-start)) -ge 30 ] && [ -e "$TX_DIR/chrome-first-attempt" ] &&
        [ ! -e "$TX_DIR/user-receipt" ]; then
       local fallback_ready point
@@ -4837,7 +4867,7 @@ tx_receipt(){
     fi
     sleep 1
   done
-  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
+  if [ "$origin" != external ] && [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
      [ -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/rejected-submit-intent" ] &&
      grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
      grep -Fq 'Synthetic transport only; no app data; no code changes. ID=' "$TX_DIR/payload.txt"; then
@@ -5541,7 +5571,7 @@ tx_reconcile(){
   fi
   if [ "$state" = SUBMIT_INTENT ] || [ -e "$TX_DIR/submit-intent" ]; then
     DELIVERY_PHASE=submit
-    tx_receipt "$marker"; return $?
+    tx_receipt "$marker" external; return $?
   fi
   case "$state" in STAGE_INTENT|STAGED_OR_UNCERTAIN|DRAFT_VERIFIED) ;; *) return 1;; esac
   # A human may have sent the retained draft while the runner was stopped.
@@ -5841,7 +5871,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.129 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.130 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8100,8 +8130,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.129 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.129 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.130 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.130 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
