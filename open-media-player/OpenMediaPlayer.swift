@@ -10757,7 +10757,10 @@ private struct OMPShortcutSettings:View{
         return OMPKeyBinding(code:chosenCode,modifiers:flags.rawValue,key:OMPKeyBinding.keys.first{$0.code==chosenCode}?.key ?? "?")
     }
     var body:some View{
-        VStack(alignment:.leading,spacing:10){
+        // Decode once per body, not for every shortcut label and button.
+        // Mutating actions still read the latest binding through bindings.
+        let displayedBindings=bindings
+        return VStack(alignment:.leading,spacing:10){
             Text(tr("Keyboard shortcuts","Phím tắt")).font(.title2.bold())
             Text(tr("Click a shortcut and press a key or combination. Esc cancels. Shortcuts work in the player window, not while typing.","Bấm ô phím tắt rồi nhấn phím hoặc tổ hợp phím. Esc để hủy. Chỉ hoạt động trong cửa sổ trình phát, không chặn khi nhập văn bản.")).font(.caption).foregroundStyle(.secondary)
             HStack{
@@ -10770,11 +10773,11 @@ private struct OMPShortcutSettings:View{
                     HStack{
                         Text(vi ? action.vi:I18n.text(action.title))
                         Spacer(minLength:4)
-                        Button(recording==action ? tr("Press keys…","Nhấn phím…"):(bindings[action.rawValue]?.label ?? "—")){
+                        Button(recording==action ? tr("Press keys…","Nhấn phím…"):(displayedBindings[action.rawValue]?.label ?? "—")){
                             if recording==action{finish()}else{record(action)}
                         }.monospaced().frame(minWidth:78)
                         Button{choose(action)}label:{Image(systemName:"slider.horizontal.3")}.help(tr("Choose keys","Chọn phím"))
-                        Button{finish();var next=bindings;next.removeValue(forKey:action.rawValue);write(next)}label:{Image(systemName:"xmark.circle")}.buttonStyle(.borderless).disabled(bindings[action.rawValue]==nil).help(tr("Remove shortcut","Bỏ phím tắt"))
+                        Button{finish();var next=bindings;next.removeValue(forKey:action.rawValue);write(next)}label:{Image(systemName:"xmark.circle")}.buttonStyle(.borderless).disabled(displayedBindings[action.rawValue]==nil).help(tr("Remove shortcut","Bỏ phím tắt"))
                     }
                     if choosing==action{
                         HStack(spacing:8){
@@ -10943,6 +10946,19 @@ private struct OMPSidebarNavButton:View{
 }
 // Present the native settings sheet from its own observed state. The
 // large PlayerView need not invalidate its library/player for a modal toggle.
+// Diagnostic-only timings inside the same scored window. No prewarming,
+ // extra waits or shifted work outside the action's sampling interval.
+private enum OMPSettingsNativePhases{
+    private static var active=false
+    private static var values:[String:Double]=[:]
+    static func begin(){values.removeAll(keepingCapacity:true);active=true}
+    static func clock()->Double{active ? ProcessInfo.processInfo.systemUptime:0}
+    static func mark(_ key:String,_ start:Double){
+        guard active,start>0 else{return}
+        values[key,default:0]+=(ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func finish()->[String:Double]{active=false;return values}
+}
 private final class OMPSettingsPresentation:ObservableObject{
     @Published var presented=OMPLaunchFlags.ci && ProcessInfo.processInfo.environment["OMP_CAPTURE_SETTINGS"] == "1"
 }
@@ -10995,13 +11011,17 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             if !model.presented{
                 if let window,let parent,parent.attachedSheet === window{
                     ending=true
+                    let phase=OMPSettingsNativePhases.clock()
                     parent.endSheet(window)
+                    OMPSettingsNativePhases.mark("endSheet",phase)
                 }
                 return
             }
             guard let owner=anchor?.window,let content else{return}
             if let window,let parent,parent.attachedSheet === window{
+                let phase=OMPSettingsNativePhases.clock()
                 controller?.rootView=content(binding(model))
+                OMPSettingsNativePhases.mark("refreshAttachedRoot",phase)
                 return
             }
             // Another native sheet is still closing. Wait for its actual end
@@ -11014,13 +11034,18 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 return
             }
             sheetObserver=nil
+            let rootPhase=OMPSettingsNativePhases.clock()
             let root=content(binding(model))
+            OMPSettingsNativePhases.mark("makeRoot",rootPhase)
             let host:NSHostingController<AnyView>
             let modal:NSWindow
             if let controller,let window{
                 host=controller;modal=window
+                let phase=OMPSettingsNativePhases.clock()
                 host.rootView=root
+                OMPSettingsNativePhases.mark("reuseHostingRoot",phase)
             }else{
+                let phase=OMPSettingsNativePhases.clock()
                 host=NSHostingController(rootView:root)
                 if #available(macOS 13.0,*){host.sizingOptions=[]}
                 modal=NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
@@ -11030,9 +11055,18 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 modal.isReleasedWhenClosed=false
                 modal.contentViewController=host
                 controller=host;window=modal
+                OMPSettingsNativePhases.mark("createHostingWindow",phase)
             }
-            modal.setContentSize(NSSize(width:760,height:500))
+            // A retained window already has the fixed content geometry.
+            // Avoid asking AppKit to negotiate it again on every reopen.
+            let targetSize=NSSize(width:760,height:500)
+            if modal.contentRect(forFrameRect:modal.frame).size != targetSize{
+                let phase=OMPSettingsNativePhases.clock()
+                modal.setContentSize(targetSize)
+                OMPSettingsNativePhases.mark("contentSize",phase)
+            }
             parent=owner
+            let attachPhase=OMPSettingsNativePhases.clock()
             owner.beginSheet(modal){[weak self,weak modal] _ in
                 guard let self else{return}
                 modal?.orderOut(nil)
@@ -11040,9 +11074,12 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 self.ending=false;self.parent=nil
                 // Preserve a new open request arriving during dismissal.
                 if !requestedClose,self.presentation?.presented==true{self.presentation?.presented=false}
+                let phase=OMPSettingsNativePhases.clock()
                 self.controller?.rootView=AnyView(EmptyView())
+                OMPSettingsNativePhases.mark("unmountRoot",phase)
                 self.schedule()
             }
+            OMPSettingsNativePhases.mark("beginSheet",attachPhase)
             onOpen?()
         }
         private func binding(_ model:OMPSettingsPresentation)->Binding<Bool>{
@@ -17341,6 +17378,8 @@ struct PlayerView: View {
             guard !Task.isCancelled,NSApp.isActive,window.occlusionState.contains(.visible) else{
                 return ["uiValid":false,"uiReason":"focus_lost_or_cancelled","uiSteps":rows]
             }
+            let settingsAction=step=="settings_open" || step=="settings_close"
+            if settingsAction{OMPSettingsNativePhases.begin()}
             let started=ProcessInfo.processInfo.systemUptime
             if step=="settings_open"{showMetadata=true}
             else if step=="settings_close"{showMetadata=false}
@@ -17362,6 +17401,7 @@ struct PlayerView: View {
             // sheet state from an actually attached native sheet.
             if step=="settings_open" || step=="settings_close"{
                 row["nativeSheetAttached"]=window.attachedSheet != nil
+                row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()
             }
             row["firstMainGapMs"]=gaps.first ?? 0
             rows.append(row)
@@ -17477,6 +17517,8 @@ struct PlayerView: View {
             if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases()}
             let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
             if videoSwipe{OMPVideoSwipePhases.begin()}
+            let settingsAction=name.hasPrefix("settings_")
+            if settingsAction{OMPSettingsNativePhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
@@ -17506,6 +17548,7 @@ struct PlayerView: View {
             row["firstMainGapMs"]=gaps.first ?? 0
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
             if videoSwipe{row["videoSwipePhasesMs"]=OMPVideoSwipePhases.finish()}
+            if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
                 row["gestureTickMaxMs"]=tickHandlers.max() ?? 0
