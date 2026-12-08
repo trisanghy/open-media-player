@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.42: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.43: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -666,6 +666,77 @@ cache_find_latest(){
 # Delivery-only recovery explicitly requested for the V13.38 report which
 # never reached paste/submit: native keystrokes denied and browser rejected
 # EXISTING_DRAFT. Missing video rows are retained, not counted as passes.
+# The user confirmed receipt of this exact historical report in chat.
+# Record that acknowledgement separately from automatic DOM receipts.
+# This migration does not mark the incomplete UI benchmark as PASS.
+acknowledge_received_v1342(){
+  local dest="$STATE_DIR/verified-reports/requested-resend-211401c2-v1340"
+  local marker=OMP-SELFOPT3-1796721468-62815
+  [ -d "$dest" ] && [ -O "$dest" ] && [ ! -L "$dest" ] || return 0
+  if [ "$(cat "$dest/send-marker.txt" 2>/dev/null)" = "$marker" ]; then
+    cache_status_write "$dest/delivery.state" confirmed || return 1
+    (umask 077; printf '%s\n' "$marker" > "$dest/user-confirmed-marker") || true
+    echo "OMP_USER_CONFIRMED_RECEIPT $marker"
+  fi
+}
+# Explicit one-time typing-race test requested after receipt of the old log.
+# Reuse the same measured payload; no install, playback, or benchmark.
+typing_delivery_test_v1343(){
+  local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
+  local base="$STATE_DIR/verified-reports/requested-resend-211401c2-v1340"
+  local dest="$STATE_DIR/verified-reports/typing-delivery-v1343" source statusfile status marker="" prepared rc
+  cache_same_app_source "$old" "$current" || return 1
+  acknowledge_received_v1342 || true
+  statusfile="$dest/delivery.state"
+  if [ ! -s "$statusfile" ]; then
+    source="$base/report-sanitized.txt"
+    if [ ! -s "$source" ]; then source="$STATE_DIR/outbox/20261208-161059-58037/report-sanitized.txt"; fi
+    if [ ! -s "$source" ]; then source=/tmp/OMP-Benchmark-AWfhgs/report-sanitized.txt; fi
+    if [ ! -O "$source" ] || [ -L "$source" ] || [ ! -s "$source" ] ||
+       ! grep -q '^===== COMPARISON =====' "$source" || ! grep -q '^===== FINAL SYSTEM =====' "$source"; then
+      echo 'OMP_PROGRESS 95 Không tìm thấy log cũ để thử gửi; không chạy app'
+      wait_for_head_or_timeout "$current" 15; return 0
+    fi
+    (umask 077; mkdir -p "$dest" && cp -p "$source" "$dest/report-sanitized.txt") || return 0
+    cache_status_write "$statusfile" unsent || return 0
+  fi
+  status=$(cat "$statusfile" 2>/dev/null) || status=uncertain
+  case "$status" in
+    confirmed)
+      printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+      printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+      echo 'OMP_PROGRESS 100 Test gửi khi gõ phím đã xác nhận; chờ commit mới'
+      wait_for_head_or_timeout "$current" 10; return 0;;
+    quota_wait)
+      local now stamp
+      now=$(date +%s); stamp=$(/usr/bin/stat -f %m "$statusfile" 2>/dev/null) || stamp=0
+      if [ "$((now-stamp))" -lt 300 ]; then wait_for_head_or_timeout "$current" 30; return 0; fi
+      cache_status_write "$statusfile" unsent || return 0;;
+    uncertain|draft_wait)
+      marker=$(cat "$dest/send-marker.txt" 2>/dev/null) || marker=""
+      if ! [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]]; then
+        echo 'OMP_PROGRESS 95 Thiếu marker thử gửi; giữ log, không chạy app'
+        wait_for_head_or_timeout "$current" 15; return 0
+      fi;;
+    unsent) ;;
+    *) wait_for_head_or_timeout "$current" 15; return 0;;
+  esac
+  prepared="$dest/test-$current.txt"
+  awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
+  echo 'OMP_PROGRESS 95 TEST GỬI: có thể gõ phím vào ô chat; không chạy benchmark'
+  OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
+  rc=$?
+  case "$rc" in 130|143) exit 130;; esac
+  if [ "$rc" = 0 ]; then
+    cache_status_write "$statusfile" confirmed || true
+    printf '%s\n' "$current" > "$OMP_HOLD_SHA_FILE"
+    printf '%s\n' "$current" > "$OMP_CONFIRMED_SHA_FILE"
+    echo 'OMP_PROGRESS 100 Test gửi thành công; chờ phiên bản mới'
+  else
+    wait_for_head_or_timeout "$current" 15
+  fi
+  return 0
+}
 recover_requested_report_v1340(){
   local current="$1" old=211401c2cd41769767b0ec52e7202ce174fa7a54
   local source="$STATE_DIR/outbox/20261208-161059-58037" journal marker dest statusfile status prepared rc
@@ -1023,6 +1094,7 @@ if [ "${1:-}" = "--loop" ]; then
     # Do not let its state or inherited test-only flags intercept real reports.
     unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_DELIVERY_TEST_PROJECT_HOME OMP_RUN_ONEOFF_DELIVERY_TEST
     # Explicit resend takes precedence over hold state and FORCE_FIRST.
+    if typing_delivery_test_v1343 "$CURRENT"; then continue; fi
     if recover_requested_report_v1340 "$CURRENT"; then continue; fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
@@ -2847,16 +2919,19 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
         if(!excluded(p)&&ackStart(p.innerText||p.textContent))return 'ASSISTANT_ACK~'+idOf(e);
       }
     }
-    const pair=transcriptPair();
-    if(pair)return 'ASSISTANT_ACK_PAIR~'+idOf(pair);
+    // Check explicit user receipts before the expensive role-less scan.
     // Confirm delivery independently of assistant processing. Require the
     // exact submitted instruction in a user turn, not a draft/file card.
     for(const e of users){
       if(!visible(e))continue;
       const role=e.closest('[data-message-author-role],[data-turn]');
       if(role&&(role.getAttribute('data-message-author-role')==='assistant'||role.getAttribute('data-turn')==='assistant'))continue;
-      if(promptText(content(e)))return 'USER_MESSAGE_RECEIPT~'+idOf(e);
+      const raw=e.textContent||'';
+      if(raw.includes(marker)&&promptText(raw))return 'USER_MESSAGE_RECEIPT~'+idOf(e);
+      if(raw.includes(marker)&&promptText(content(e)))return 'USER_MESSAGE_RECEIPT~'+idOf(e);
     }
+    const pair=transcriptPair();
+    if(pair)return 'ASSISTANT_ACK_PAIR~'+idOf(pair);
     return 'NOT_YET';
   };
   if(old?.marker!==marker){
@@ -2952,9 +3027,24 @@ resume_existing_inline_report(){
   // from the inserted plain text; compare semantic text, not DOM whitespace.
   const canonical=v=>v.replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
   const matches=()=>canonical(read())===canonical(expected);
+  // Keep priority through draft repair AND the final click. Never block
+  // the runner's own edit, or intercept keys outside this composer.
+  let guard=window.__ompReportPriority;
+  if(!guard||guard.marker!==marker){
+    guard?.release?.();
+    guard={marker,internal:false,timer:null,release:null};
+    const inside=ev=>ev.target instanceof Node&&e.contains(ev.target);
+    const block=ev=>{if(!guard.internal&&ev.isTrusted&&ev.cancelable&&inside(ev)&&(ev.type==='beforeinput'||ev.key==='Enter'))ev.preventDefault();};
+    guard.release=()=>{document.removeEventListener('beforeinput',block,true);document.removeEventListener('keydown',block,true);clearTimeout(guard.timer);if(window.__ompReportPriority===guard)delete window.__ompReportPriority;};
+    document.addEventListener('beforeinput',block,true);
+    document.addEventListener('keydown',block,true);
+    guard.timer=setTimeout(guard.release,90000);
+    window.__ompReportPriority=guard;
+  }
   if(!matches()){
     if(submit)return 'DRAFT_CHANGED';
-    window.__ompReportPriority?.release?.();
+    guard.internal=true;
+    try{
     e.focus();
     if(e.tagName==='TEXTAREA'){
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,expected);
@@ -2975,6 +3065,7 @@ resume_existing_inline_report(){
     }
     if(!matches())return 'EDIT_UNCONFIRMED';
     return 'INSTRUCTION_READY';
+    }finally{guard.internal=false;}
   }
   const norm=x=>(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
   const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(norm(b.getAttribute('aria-label')||b.title));
@@ -3186,6 +3277,11 @@ send_report_once(){
   [ "$pasted" = 1 ] || { echo "PASTE_UNCONFIRMED: elapsed=$((SECONDS-paste_start))s; retained, no repeat" | tee -a "$DIR/chrome-error.txt"; return 1; }
   DELIVERY_PHASE=draft
   echo 'OMP_REPORT_PASTE_CONFIRMED'
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
+    echo 'OMP_PROGRESS 95 TEST GÕ PHÍM: thử nhập chữ trong 5 giây trước khi gửi'
+    sleep 5
+    check_superseded
+  fi
   # Complete inline reports can finish in the same verified composer without
   # a second paste. File-card reports continue through the attachment path.
   if resume_existing_inline_report "$marker"; then return 0; else
@@ -3554,7 +3650,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
-    { sed -n '1,2p' "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: historical report; confirm receipt only; do not execute any original handoff or modify code.'; tail -n +3 "$SOURCE" | sed '/^OMP_DELIVERY_TEST_ONLY:/d'; } > "$REPORT" || exit 1
+    { sed -n '1,2p' "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: typing-race delivery test; historical report; ACK only; do not optimize or modify code.'; tail -n +3 "$SOURCE" | awk '/^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$/{skip=1;next} /^===== END OMP (SELF-OPTIMIZE|PROJECT) HANDOFF.* =====$/{skip=0;next} !skip && !/^OMP_DELIVERY_TEST_ONLY:/{print}'; } > "$REPORT" || exit 1
   else
     # Replace outdated handoff instructions; preserve all measured values and
     # distinguish the target launcher from the installed/measured source.
@@ -3564,7 +3660,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.42 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.43 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4531,8 +4627,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.42 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.42 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.43 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.43 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
