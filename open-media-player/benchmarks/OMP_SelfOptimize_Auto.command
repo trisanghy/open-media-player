@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.126: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.127: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-03
+# OMP_LISTEN_JOB=20261209-file-delivery-fresh-active-04
 # OMP_LISTEN_ACTION=long
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -2091,6 +2091,11 @@ APPLE
   [ "$actual" != "$CHROME_URL" ] || return 0
   a="${actual%%\?*}"; a="${a%%\#*}"; a="${a%/}"
   b="${CHROME_URL%%\?*}"; b="${b%%\#*}"; b="${b%/}"
+  if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] &&
+     [[ "$b" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+(/project)?)?$ ]] &&
+     chat_route_key "$actual" >/dev/null; then
+    CHROME_URL="$actual"; return 0
+  fi
   if [ "${ROTATED_CHAT:-0}" = 1 ] && [ -n "${ROTATED_PROJECT:-}" ] && project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" &&
      [[ "$actual" = "${ROTATED_PROJECT%/project}"/c/* ]] && chat_route_key "$actual" >/dev/null; then
     CHROME_URL="$actual"; return 0
@@ -4265,8 +4270,8 @@ print('OMP_DELIVERY_COMPACT bytes='+str(dst.stat().st_size)+' raw_bytes='+str(le
 PY
 }
 IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
-((marker,token,action,digest)=>{
-  const started=performance.now(), key='__ompDeliveryTxV1389';
+((marker,token,action,digest,test=false)=>{
+  const started=performance.now(), key=test?'__ompDeliveryTest_'+marker:'__ompDeliveryTxV1389';
   const done=s=>s+'~'+Math.round(performance.now()-started);
   if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
@@ -4650,6 +4655,10 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
         const from=lastPrompt===undefined?i:lastPrompt;
         const count=lines.slice(from+1).filter(l=>l===ackLine).length;
         fallback=count>=(lastPrompt===undefined||lines[lastPrompt].includes(ackLine)?1:2);
+        if(!fallback&&lastPrompt!==undefined){
+          const end=lines.findIndex((l,n)=>n>=lastPrompt&&l.endsWith('Do not optimize or modify code.'));
+          if(end>=lastPrompt&&lines.slice(end+1).some(l=>l===ackLine))fallback=true;
+        }
         bodyDuplicate=starts.length>1||matches>1;
       }
     }
@@ -4658,7 +4667,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.126: one transaction directory per immutable compact report.
+# V13.127: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4746,6 +4755,12 @@ tx_receipt(){
   local full_samples=0 mouse_fallback_done=0
   while [ $((SECONDS-start)) -lt 120 ]; do
     i=$((i+1))
+    if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ] && refresh_bound_route &&
+       [[ "${route%/}" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+(/project)?)?$ ]] &&
+       chat_route_key "$CHROME_URL" >/dev/null; then
+      route="$CHROME_URL"
+      save_private_route "$TX_DIR/route" "$route" || return 1
+    fi
     if ! refresh_bound_route || { [ "$CHROME_URL" != "$route" ] && ! same_chat_route "$CHROME_URL" "$route"; }; then
       if [ "$ROTATED_CHAT" = 1 ] && project_composer_url_ok "$route" "$ROTATED_PROJECT"; then
         local next_route
@@ -4785,7 +4800,7 @@ tx_receipt(){
           save_private_route "$PROJECT_CHAT_FILE" "$route" || true
           mkdir -p "$HOME/Applications/OMP-Mouse" && save_private_route "$HOME/Applications/OMP-Mouse/chat-url.txt" "$route" || true
         fi
-        chrome_js "(()=>{const p=window.__ompDeliveryTxV1389;if(p&&p.marker==='$marker')delete window.__ompDeliveryTxV1389;return 'OK'})()" >/dev/null 2>&1 || true
+        chrome_js "(()=>{for(const k of ['__ompDeliveryTxV1389','__ompDeliveryTest_'+'$marker']){const p=window[k];if(p&&p.marker==='$marker')delete window[k]}return 'OK'})()" >/dev/null 2>&1 || true
         DELIVERY_PHASE=confirmed
         if [ "$kind" = DUPLICATE_ACK ]; then
           echo 'OMP_PROGRESS 100 Báo cáo đã nhận ACK; phát hiện gửi trùng, không gửi nữa'
@@ -5063,7 +5078,9 @@ tx_bridge(){
   local action="$1" marker="$2" digest result start=$SECONDS
   digest=$(cat "$TX_DIR/payload-sha256") || return 1
   [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-  result=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','$action','$digest')" 2>>"$DIR/chrome-error.txt") || result=BRIDGE_UNCERTAIN
+  local test=false
+  [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || test=true
+  result=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','$action','$digest',$test)" 2>>"$DIR/chrome-error.txt") || result=BRIDGE_UNCERTAIN
   printf 'OMP_TX_BRIDGE action=%s result=%s wall_s=%s\n' "$action" "$result" "$((SECONDS-start))" >> "$DIR/chrome-error.txt"
   printf '%s\n' "${result%%~*}"
 }
@@ -5279,6 +5296,11 @@ tx_verify_submit(){
           rm -f "$TX_DIR/submit-intent"
           tx_state STAGED_OR_UNCERTAIN || return 1
           sleep 1;;
+        DRAFT_NOT_PRESENT|NO_TRANSACTION_PROOF|DOCUMENT_CHANGED|NO_UNIQUE_EDITOR_*|NO_COMPOSER|AMBIGUOUS_SEND)
+          rm -f "$TX_DIR/submit-intent"
+          tx_state STAGED_OR_UNCERTAIN || return 1
+          echo "OMP_CHROME_SEND_BLOCK $result"
+          return 1;;
         *)
           echo "OMP_CHROME_SEND_BLOCK $result"
           return 1;;
@@ -5959,7 +5981,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.126 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.127 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7798,8 +7820,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.126 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.126 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.127 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.127 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
