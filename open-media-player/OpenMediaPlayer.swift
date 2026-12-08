@@ -1128,31 +1128,63 @@ private struct OMPMediaThumbnail:View,Equatable {
         localMisses.removeValue(forKey:id)
         coverStamps[id]=stamp
     }
+    // Fixed-size thumbnail composition: all children share one proposal.
+    // Keep the previous overlay tree as an explicit rollback/A-B candidate.
+    static let flatLayers=ProcessInfo.processInfo.environment["OMP_THUMB_LAYOUT"] != "overlays"
+        && !UserDefaults.standard.bool(forKey:"media.library.useLegacyThumbnailLayers")
+    @ViewBuilder private func thumbnailLayers(_ shown:NSImage?,durationLabel:String?)->some View{
+        if Self.flatLayers{
+            ZStack{
+                LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                    .frame(width:width,height:height)
+                if let image=shown{
+                    Image(nsImage:image).resizable().scaledToFill()
+                        .frame(width:width,height:height)
+                        .id(ObjectIdentifier(image))
+                }else{
+                    Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
+                        .frame(width:width,height:height)
+                }
+                if item.kind == .video{
+                    Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5)
+                        .frame(width:width,height:height)
+                }
+                if let durationLabel{
+                    Text(durationLabel).font(.caption2.monospacedDigit()).padding(4)
+                        .background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4))
+                        .foregroundStyle(.white).padding(5)
+                        .frame(width:width,height:height,alignment:.bottomTrailing)
+                }
+            }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+        }else{
+            LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                .frame(width:width,height:height)
+                .overlay{
+                if shown == nil{
+                    Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+                if let image=shown {
+                    Image(nsImage:image).resizable().scaledToFill()
+                        .frame(width:width,height:height)
+                        .id(ObjectIdentifier(image))
+                }
+                }
+                .overlay{
+                    if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                }
+                .overlay(alignment:.bottomTrailing){
+                    if let durationLabel{
+                        Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
+                    }
+                }.clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+        }
+    }
     var body:some View{
         let current=snapshot?.id==item.id ? snapshot:nil
         let shown=current?.image ?? Self.cached(item.id)
         let durationLabel=current?.durationLabel
-        return LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
-            .frame(width:width,height:height)
-            .overlay{
-            if shown == nil{
-                Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-            }
-            if let image=shown {
-                Image(nsImage:image).resizable().scaledToFill()
-                    .frame(width:width,height:height)
-                    .id(ObjectIdentifier(image))
-            }
-            }
-            .overlay{
-                if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
-            }
-            .overlay(alignment:.bottomTrailing){
-                if let durationLabel{
-                    Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
-                }
-            }.clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+        return thumbnailLayers(shown,durationLabel:durationLabel)
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
         .task(id:RequestIdentity(id:item.id,revision:revision,artworkEvent:artworkEvent)){
@@ -18210,7 +18242,10 @@ struct PlayerView: View {
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckPhotoWidth=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.136"
         let recheckVideoGeometry=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.139"
+        let recheckThumbnailLayout=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.140"
         let cached=retestAll ? [:]:ledger.filter{
+            // Keep historical evidence but remeasure affected library scroll actions.
+            if recheckThumbnailLayout && ($0.key.contains("_list_scroll_") || $0.key.contains("_grid_scroll_")){return false}
             // Video gesture geometry is now measured on a verified paused
             // frame. Remeasure the affected historical gesture cases.
             if recheckVideoGeometry && $0.key.hasPrefix("video_") &&
@@ -18966,6 +19001,7 @@ struct PlayerView: View {
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
                     "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? "lazy_fixed_columns":"lazy_rows",
+                    "thumbnailLayoutEngine":OMPMediaThumbnail.flatLayers ? "fixed_flat_layers":"legacy_overlays",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
