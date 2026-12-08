@@ -1,8 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.52: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.53: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
+export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
 umask 077
 # Unified payloads: extracted into the private session, never sourced into supervisor.
@@ -809,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.52: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.53: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -875,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.52: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.53: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -941,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.52: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.53: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1337,7 +1338,7 @@ if [ "${1:-}" = "--loop" ]; then
     WAIT_DISPLAY_KEY=""
     # Reuse a complete measurement before starting a new round.
     if [ "$FORCE_FIRST" != 1 ] || [ "$ROUND" != 0 ]; then
-      if reuse_completed_log "$CURRENT"; then continue; fi
+      if [ "$OMP_TEST_SCOPE" = ui ] && reuse_completed_log "$CURRENT"; then continue; fi
     fi
     # A report that was definitely not submitted can be retried, without
     # repeating the expensive build/benchmark. Ambiguous sends stay in outbox.
@@ -1574,6 +1575,15 @@ verify_delivery_head(){
 # Self-contained user-requested handoff, included in every report.
 # This describes the ongoing task; the actual commit and measured evidence below take precedence.
 write_handoff(){
+  if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
+    cat <<'OMP_VIDEO_HANDOFF'
+===== OMP SELF-OPTIMIZE HANDOFF =====
+AUDIT_SCOPE=video_coldstart
+Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 16 nhóm codec/container, 3 lần cho mỗi kịch bản app_then_file và cold_document (96 lượt dự kiến). Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên của phép lấy mẫu, không phải timestamp compositor chính xác. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+===== END OMP SELF-OPTIMIZE HANDOFF =====
+OMP_VIDEO_HANDOFF
+    return 0
+  fi
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test được nhúng trong open-media-player/benchmarks/OMP_SelfOptimize_Auto.command; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải bộ thực thi thống nhất mới theo từng SHA; không cần gửi lại file command.
@@ -3086,7 +3096,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     const i=x.indexOf(prefix);
     if(i<0)return false;
     const instruction=x.slice(i+prefix.length);
-    return (instruction.startsWith('Analyze this OMP Self Optimize FULL UI benchmark')||instruction.startsWith('ONE-TIME DELIVERY TEST ONLY'))&&instruction.includes('OMP_ACK: '+marker);
+    return (instruction.startsWith('Analyze this OMP Self Optimize FULL UI benchmark')||instruction.startsWith('Analyze this OMP Self Optimize benchmark')||instruction.startsWith('ONE-TIME DELIVERY TEST ONLY'))&&instruction.includes('OMP_ACK: '+marker);
   };
   // Role-less layout fallback: exact ACK in a small, visible transcript
   // block, never in a composer, code, quote, explicit user turn or prompt.
@@ -3228,7 +3238,7 @@ resume_existing_inline_report(){
   const end='===== OMP REPORT DELIVERY END ===== '+marker;
   const t=read(),idx=t.lastIndexOf(end);
   if(idx<0||!t.includes('===== OMP MULTIMEDIA BENCHMARK')||!t.includes(marker))return 'NOT_INLINE';
-  const instruction=testOnly?marker+' - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: '+marker+' on its own line. Do not optimize or modify code.':marker+' - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: '+marker+' on its own line, then reply in Vietnamese.';
+  const instruction=testOnly?marker+' - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: '+marker+' on its own line. Do not optimize or modify code.':marker+' - Analyze this OMP Self Optimize benchmark (follow the AUDIT_SCOPE and handoff in the report), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: '+marker+' on its own line, then reply in Vietnamese.';
   const canonical=v=>v.replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
   const matches=()=>canonical(read()).includes(canonical(instruction));
   window.__ompReportPriority?.release?.();
@@ -3480,7 +3490,7 @@ send_report_once(){
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     printf '\n%s - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: %s on its own line. Do not optimize or modify code.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   else
-    printf '\n%s - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
+    printf '\n%s - Analyze this OMP Self Optimize benchmark (follow the AUDIT_SCOPE and handoff in the report), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: %s on its own line, then reply in Vietnamese.\n' "$marker" "$marker" > "$DIR/instruction-paste.txt" || return 1
   fi
   { printf '%s\n' "$marker"; cat "$DIR/report-sanitized.txt"; printf '\n===== OMP REPORT DELIVERY END ===== %s\n' "$marker"; cat "$DIR/instruction-paste.txt"; } > "$DIR/report-paste.txt" || return 1
   pbcopy < "$DIR/report-paste.txt" || return 1
@@ -3760,13 +3770,13 @@ finish(){
     fi
   fi
   if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
-  { echo '===== COMPARISON ====='; cat "$SUMMARY"; echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  { echo '===== COMPARISON ====='; cat "$SUMMARY"; if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
   pbcopy < "$DIR/report-sanitized.txt"
   cat "$SUMMARY"
   echo "Raw logs: $DIR"
   CACHE_STATUS_FILE=""
-  cache_record_completed || true
+  if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then cache_record_completed || true; fi
   DELIVERY_ACTIVE=1
   check_superseded
   echo 'OMP_PROGRESS 95 Đang gửi và xác nhận báo cáo'
@@ -3878,6 +3888,7 @@ if [ "${1:-}" = "--resend" ]; then
     watch_revision
   fi
   if [ ! -f "$SOURCE" ] || [ ! -r "$SOURCE" ]; then echo 'Usage: --resend /path/to/report-sanitized.txt'; exit 2; fi
+  if grep -Fxq 'AUDIT_SCOPE=video_coldstart' "$SOURCE"; then export OMP_TEST_SCOPE=video; else export OMP_TEST_SCOPE=ui; fi
   if ! grep -Eq '^===== OMP MULTIMEDIA BENCHMARK (V|SelfOptimize-)' "$SOURCE"; then echo 'Not an OMP benchmark report'; exit 2; fi
   if [ "${OMP_DELIVERY_TEST_ONLY:-0}" = 1 ]; then
     { sed -n '1,2p' "$SOURCE"; echo 'OMP_DELIVERY_TEST_ONLY: typing-race delivery test; historical report; ACK only; do not optimize or modify code.'; tail -n +3 "$SOURCE" | awk '/^===== (OMP PROJECT HANDOFF V17 \(USER REQUEST\)|OMP SELF-OPTIMIZE HANDOFF) =====$/{skip=1;next} /^===== END OMP (SELF-OPTIMIZE|PROJECT) HANDOFF.* =====$/{skip=0;next} !skip && !/^OMP_DELIVERY_TEST_ONLY:/{print}'; } > "$REPORT" || exit 1
@@ -3890,7 +3901,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.52 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.53 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3937,8 +3948,10 @@ fi
 if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ] && [ -s "$OMP_BOOTSTRAP_ERROR_LOG" ]; then
   { echo '===== LAUNCHER RECOVERY ERRORS ====='; tail -40 "$OMP_BOOTSTRAP_ERROR_LOG"; } >> "$REPORT"
 fi
-log "V17 ledger: prior passing results are carried across commits; not proof of no regressions."
-ledger_report | tee -a "$REPORT"
+if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then
+  log "V17 ledger: prior passing results are carried across commits; not proof of no regressions."
+  ledger_report | tee -a "$REPORT"
+fi
 UI_PASS=0
 FULL_PASS=0
 SYSTEM_PASS=0
@@ -4125,7 +4138,7 @@ ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 
 printf 'OMP_IDENTITY %s %s %s\n' "$ACTUAL_VERSION" "$INSTALLED_SHA" "$REV"
 # The new hybrid batch, lyric and similarity paths require a fresh UI
 # regression for this experiment, not cumulative historical PASS.
-if [ "$ACTUAL_VERSION" = 0.10.2.130 ] || [ "$ACTUAL_VERSION" = 0.10.2.134 ]; then
+if [ "${OMP_TEST_SCOPE:-video}" = ui ] && { [ "$ACTUAL_VERSION" = 0.10.2.130 ] || [ "$ACTUAL_VERSION" = 0.10.2.134 ]; }; then
   OMP_UI_RETEST_ALL=1
   export OMP_UI_RETEST_ALL
   log "HYBRID_UI_REGRESSION: fresh baseline and all 118 interactions requested for $ACTUAL_VERSION"
@@ -4133,6 +4146,29 @@ fi
 if [ ! -f "$DIR/install.txt" ]; then log 'INSTALLED APP VERIFIED - NO BUILD'; else log 'BUILD AND INSTALL VERIFIED'; fi 
 { date; sw_vers; uname -m; sysctl hw.model hw.memsize hw.ncpu; pmset -g batt; pmset -g therm; sysctl vm.swapusage; memory_pressure -Q; shasum -a 256 "$BIN"; /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"; } >> "$REPORT" 2>&1
 BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)
+if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
+  log 'AUDIT_SCOPE=video_coldstart'
+  log '===== VIDEO COLDSTART MATRIX V2 ====='
+  echo 'OMP_PROGRESS 41 Đang tải bài kiểm thử phát video và đóng mở app'
+  VIDEO_RUNNER="$DIR/video-coldstart.sh"
+  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/open-media-player/benchmarks/video-coldstart.sh" -o "$VIDEO_RUNNER" ||
+     ! /bin/bash -n "$VIDEO_RUNNER" || ! grep -Fxq '# OMP_VIDEO_COLDSTART_PROTOCOL=2' "$VIDEO_RUNNER"; then
+    log 'VIDEO_RUNNER_DOWNLOAD_FAILED'; finish; exit 1
+  fi
+  check_superseded
+  # Run under the already-held OMP supervisor lock. Do not start a second controller.
+  /bin/bash "$VIDEO_RUNNER" "$APP" "$DIR/video" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
+  video_rc=${PIPESTATUS[0]}
+  cat "$REPORT.video" >> "$REPORT"
+  grep -E '^(VIDEO_TRIAL |VIDEO_SUMMARY |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
+  log "VIDEO_RUNNER_EXIT=$video_rc"
+  if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
+  check_superseded
+  if [ "$video_rc" = 44 ]; then exit 44; fi
+  # No UI IPC session was started by this parent; child verified process exit.
+  finish
+  case "$SEND_OK" in 1) exit 0;; 2) exit 43;; *) exit 1;; esac
+fi
 if [ "$POWER" -eq 1 ]; then sudo -n true 2>/dev/null || POWER=0; fi
 # A new launch is necessary to enable opt-in benchmark mode. Quit normally.
 if pgrep -x OpenMediaPlayer >/dev/null; then
@@ -4857,8 +4893,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.52 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.52 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.53 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.53 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
