@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.41: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.42: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2349,9 +2349,11 @@ PY
     // Guard only this document's composer during the short transaction;
     // no system keyboard interception, no permissions change, auto-expiry.
     window.__ompReportPriority?.release?.();
-    const guard={marker,release:null,timer:null};
+    const guard={marker,release:null,timer:null,internal:true};
+    // execCommand can emit trusted beforeinput too. Do not block our own edit.
+    setTimeout(()=>{guard.internal=false},0);
     const isEditorTarget=t=>t instanceof Element&&!!t.closest(selector)&&!t.closest('[data-message-author-role]');
-    const blockInput=ev=>{if(ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
+    const blockInput=ev=>{if(!guard.internal&&ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
     const blockEnter=ev=>{if(ev.key==='Enter'&&ev.isTrusted&&isEditorTarget(ev.target)&&ev.cancelable)ev.preventDefault();};
     guard.release=()=>{document.removeEventListener('beforeinput',blockInput,true);document.removeEventListener('keydown',blockEnter,true);clearTimeout(guard.timer);if(window.__ompReportPriority===guard)delete window.__ompReportPriority;};
     document.addEventListener('beforeinput',blockInput,true);
@@ -2427,7 +2429,7 @@ JS
   # A dispatched event is not evidence of successful paste. The existing
   # attachment and send-button probes must verify the result before submit.
   BROWSER_MUTATION=1
-  result=$(chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
+  result=$(OMP_CHROME_JS_TIMEOUT=30 chrome_js "$js('$marker','$kind','$token')" 2>>"$DIR/chrome-error.txt") || result=BROWSER_EVENT_UNCERTAIN
   echo "OMP_BROWSER_PASTE kind=$kind result=$result" | tee -a "$DIR/chrome-error.txt"
   case "$result" in
     BROWSER_FILE_CHANGE_DISPATCHED|BROWSER_PASTE_DISPATCHED|BROWSER_TEXT_INSERTED|INSTRUCTION_INSERTED|INSTRUCTION_ALREADY_PRESENT|BROWSER_EVENT_UNCERTAIN|INSERT_UNCONFIRMED|FILE_SELECTION_UNCONFIRMED|INSERT_NO_EFFECT) return 0;;
@@ -2663,6 +2665,9 @@ return_and_send(){
   done
   if [ -n "${OMP_RESUME_INLINE_MARKER:-}" ]; then
     resume_existing_inline_report "$OMP_RESUME_INLINE_MARKER"; rc=$?
+    if [ "$rc" != 0 ] && [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ]; then
+      recover_inline_after_reload "$OMP_RESUME_INLINE_MARKER"; rc=$?
+    fi
   else
     return_and_send_locked; rc=$?
   fi
@@ -2943,7 +2948,11 @@ resume_existing_inline_report(){
   const instruction=testOnly?marker+' - ONE-TIME DELIVERY TEST ONLY. Confirm receipt in Vietnamese only. Begin your reply with exactly OMP_ACK: '+marker+' on its own line. Do not optimize or modify code.':marker+' - Analyze this OMP Self Optimize FULL UI benchmark (baseline plus all interaction results), update only the self-optimize branch and increment its version for the next round. Begin your reply with exactly OMP_ACK: '+marker+' on its own line, then reply in Vietnamese.';
   const prefix=t.slice(0,idx+end.length);
   const expected=prefix+'\n'+instruction;
-  if(read().trim()!==expected.trim()){
+  // ProseMirror renders paragraph and hard-break boundaries differently
+  // from the inserted plain text; compare semantic text, not DOM whitespace.
+  const canonical=v=>v.replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  const matches=()=>canonical(read())===canonical(expected);
+  if(!matches()){
     if(submit)return 'DRAFT_CHANGED';
     window.__ompReportPriority?.release?.();
     e.focus();
@@ -2964,7 +2973,7 @@ resume_existing_inline_report(){
       const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
       if(!document.execCommand('insertText',false,'\n'+instruction))return 'EDIT_FAILED';
     }
-    if(read().trim()!==expected.trim())return 'EDIT_UNCONFIRMED';
+    if(!matches())return 'EDIT_UNCONFIRMED';
     return 'INSTRUCTION_READY';
   }
   const norm=x=>(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
@@ -3005,13 +3014,76 @@ JS
           CLICKED) echo 'Report submitted; checking chat delivery...'; confirm_report_delivery "$marker"; return $?;;
           *) [ -z "$journal" ] || rm -f "$journal"; DELIVERY_PHASE=draft; echo "OMP_RESUME_RECHECK $result";;
         esac;;
-      INSTRUCTION_READY|SEND_DISABLED|NO_SEND) ;;
+      INSTRUCTION_READY|SEND_DISABLED|NO_SEND|DRAFT_CHANGED) ;;
       NOT_INLINE) return 2;;
+      EDIT_UNCONFIRMED|EDIT_FAILED|END_MARKER_NOT_MAPPED) return 3;;
       *) return 1;;
     esac
     sleep 1
   done
   return 1
+}
+# User-authorized reload of the verified conversation after a failed draft
+# repair. Never reload an in-flight submit or treat a quota notice as a fault.
+recover_inline_after_reload(){
+  local marker="$1" old_token token ui evidence n route journal="" stamp="" now last=0 rc
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+  [ "$DELIVERY_PHASE" != submit ] && [ "$DELIVERY_PHASE" != confirmed ] || return 1
+  if [ -n "${CACHE_STATUS_FILE:-}" ]; then
+    journal="$(dirname "$CACHE_STATUS_FILE")/resume-submit-$marker"
+    [ ! -e "$journal" ] || return 1
+    stamp="$(dirname "$CACHE_STATUS_FILE")/reload-$marker"
+    [ ! -s "$stamp" ] || last=$(cat "$stamp")
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    now=$(date +%s); [ "$((now-last))" -ge 30 ] || return 1
+  fi
+  [ -n "$CHROME_TAB" ] && chat_route_key "$CHROME_URL" >/dev/null || return 1
+  route="$CHROME_URL"
+  # Do not reload a different tab/route after the user has switched chats.
+  if chat_route_key "${OMP_ORIGINAL_CHAT:-}" >/dev/null; then same_chat_route "$route" "$OMP_ORIGINAL_CHAT" || return 1; fi
+  verify_delivery_head || return 18
+  ui=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=JS_ERROR
+  case "$ui" in READY|DRAFT_EXISTS|NO_EDITOR|JS_ERROR) ;; *) return 1;; esac
+  old_token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || old_token=""
+  [ -z "$stamp" ] || printf '%s\n' "$now" > "$stamp"
+  echo 'OMP_PROGRESS 95 Tải lại đúng trang ChatGPT (F5) để phục hồi gửi log'
+  chrome_js '(()=>{window.__ompReportPriority?.release?.();setTimeout(()=>location.reload(),50);return "RELOADING"})()' 2>>"$DIR/chrome-error.txt" || return 1
+  token=""
+  for n in $(seq 1 30); do
+    check_superseded
+    sleep 1
+    refresh_bound_route || continue
+    same_chat_route "$CHROME_URL" "$route" || return 1
+    token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || continue
+    [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$old_token" ] || continue
+    ui=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || continue
+    case "$ui" in READY|DRAFT_EXISTS) break;; QUOTA_OR_RATE_LIMIT|THREAD_FULL|CHAT_ARCHIVED) return 1;; *) token="";; esac
+  done
+  [[ "$token" =~ ^[0-9]{10,}$ ]] && [ "$token" != "$old_token" ] || return 1
+  CHROME_DOC_TOKEN="$token"
+  evidence=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$DELIVERY_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$evidence" in ASSISTANT_ACK~*|ASSISTANT_ACK_PAIR~*|USER_MESSAGE_RECEIPT~*) DELIVERY_PHASE=submit; confirm_report_delivery "$marker"; return $?;; NOT_YET~*) ;; *) return 1;; esac
+  if [ "$ui" = DRAFT_EXISTS ]; then
+    resume_existing_inline_report "$marker"; rc=$?
+    [ "$rc" = 0 ] && return 0
+    # Existing unrelated or incomplete content is not a receipt. Only clear
+    # a composer that contains our exact marker, without other attachments.
+    [ "$DELIVERY_PHASE" != submit ] || return 1
+    local own
+    own=$(chrome_js "(()=>{const e=document.querySelector('#prompt-textarea');return e&&(e.innerText||e.value||'').includes('$marker')?'OWN':'OTHER'})()" 2>>"$DIR/chrome-error.txt") || return 1
+    [ "$own" = OWN ] || return 1
+    DELIVERY_PHASE=prepaste
+    cache_status_write "${CACHE_STATUS_FILE:-}" unsent || return 1
+    clear_composer_before_report || return 1
+  elif [ "$ui" != READY ]; then return 1
+  fi
+  # Only for this explicitly resumed report: no click journal, no receipt,
+  # and the reloaded composer is empty. Use the same marker and saved payload.
+  DELIVERY_PHASE=prepaste
+  cache_status_write "${CACHE_STATUS_FILE:-}" unsent || return 1
+  POST_FULL_RECOVERY_MARKER="$marker"
+  echo 'OMP_PROGRESS 95 Đã tải lại trang, gửi lại đúng log đã lưu'
+  send_report_once
 }
 send_report_once(){
   local result="" i=0 marker next_url verify_js ready_js ui baseline ready_start=$SECONDS
@@ -3089,14 +3161,15 @@ send_report_once(){
   chrome_paste "$DIR/report-paste.txt" report || { echo 'OMP_PASTE_FAILED: report retained; check Chrome focus/permission'; return 1; }
   echo 'OMP_REPORT_PASTE_KEY_SENT'
   # Wait for actual pasted report/attachment, not an arbitrary sleep.
-  local pasted=0 paste_start=$SECONDS token paste_budget=20
+  local pasted=0 paste_start=$SECONDS token paste_budget=45
   echo 'OMP_PROGRESS 95 Đang xác nhận tệp hoặc nội dung báo cáo đã xuất hiện'
   while [ $((SECONDS-paste_start)) -lt "$paste_budget" ]; do
     check_superseded
     # Read these states in a single AppleEvent, rather than three full
     # round-trips per poll. Still check quota and the pinned document.
     local probe
-    probe=$(chrome_js "(()=>{return [($CHROME_LOAD_JS),($CHROME_UI_JS),($DELIVERY_JS('$marker','$baseline'))].join('|')})()" 2>>"$DIR/chrome-error.txt") || return 1
+    # Avoid a full transcript scan immediately after a large editor insertion.
+    probe=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "(()=>{return [($CHROME_LOAD_JS),($CHROME_UI_JS),($DELIVERY_JS('$marker','$baseline'))].join('|')})()" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     IFS='|' read -r token ui result <<< "$probe"
     if [ "$ROTATED_CHAT" = 0 ] && [ "$result" = USER_MESSAGE_VISIBLE ]; then
       DELIVERY_PHASE=submit
@@ -3491,7 +3564,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.41 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.42 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4458,8 +4531,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.41 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.41 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.42 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.42 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
