@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.128: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.129: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5841,7 +5841,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.128 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.129 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7609,7 +7609,13 @@ for name,*_ in formats:
  if latency_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
- count=max(2 if latency_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_needed and cold_failure=='CRASH' else 2 if cold_needed and cold_failure in ('NO_FRAME','PLAYBACK_UNSTABLE') else 1)
+ cold_record=ledger['cold'].get(name,{})
+ cold_counts=cold_record.get('counts',{})
+ # A cold-document failure must not be retired by an app-then-file PASS.
+ # The aggregate ledger also protects failures after evidence ages out.
+ cold_failed=cold_needed and (bool(cold_failure) or cold_record.get('result') in ('FAIL','INCONCLUSIVE'))
+ cold_crashed=cold_needed and (cold_failure=='CRASH' or cold_counts.get('CRASH',0)>0)
+ count=max(2 if latency_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_crashed else 2 if cold_failed else 1)
  modes=[('app_then_file' if i%2==0 else 'cold_document',i//2+1) for i in range(count)]
  plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe}
 print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
@@ -7845,7 +7851,7 @@ def trial(name,f,mode,rep):
  if not quit_all():raise RuntimeError('OMP did not terminate')
  td=root/('%s-%s-%02d'%(name,mode,rep));td.mkdir()
  first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];clock_samples=[];pid=None;proc=None;err=None
- last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None
+ last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
   d=P(raw);os.chmod(d,0o700);t0=time.monotonic()
   try:
@@ -7930,10 +7936,16 @@ def trial(name,f,mode,rep):
    if proc:
     try:proc.wait(timeout=3)
     except s.TimeoutExpired:pass
-   if pid and (err or first is None or first>1 or black_count>=2 or not last or any(x['format']==name and x['scenario']==mode and x['repeat']==rep and x['result']!='PASS' for x in piprows)):
+   # Preserve the measurement and verdict; collect diagnostics for a frozen
+   # clock or slow PiP even if screenshot detection itself succeeded.
+   clock_suspicious=(len(clock_samples)<2 or clock_samples[-1][1]-clock_samples[0][1]<.05)
+   pip_suspicious=any(x['format']==name and x['scenario']==mode and x['repeat']==rep and (x['result']!='PASS' or (x.get('exit_request_to_main_frame_s') or 0)>.5) for x in piprows)
+   if pid and (err or first is None or first>1 or black_count>=2 or not last or clock_suspicious or pip_suspicious):
     try:
-     with (td/'unified.log').open('w') as lf:run(['/usr/bin/log','show','--last','2m','--style','compact','--predicate','processID == '+str(pid)],stdout=lf,stderr=s.STDOUT,timeout=12)
-    except (OSError,s.TimeoutExpired):pass
+     with (td/'unified.log').open('w') as lf:
+      log_run=run(['/usr/bin/log','show','--last','2m','--style','compact','--predicate','processID == '+str(pid)],stdout=lf,stderr=s.STDOUT,timeout=12)
+     log_status='collected' if log_run.returncode==0 else 'failed'
+    except (OSError,s.TimeoutExpired):log_status='unavailable'
  if (err and 'process_exited' in err) or any(x['format']==name and x['scenario']==mode and x['repeat']==rep and x['result']=='CRASH' for x in piprows):
   evidence=crash_evidence(pid);print('VIDEO_CRASH '+json.dumps({'format':name,'scenario':mode,'repeat':rep,'evidence':evidence}),flush=True);(td/'crash-summary.json').write_text(json.dumps(evidence,indent=2))
  if not stopped:err='process_not_stopped'
@@ -7943,6 +7955,8 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if result!='PASS' else []
+ row['unified_log_status']=log_status
  (td/'result.json').write_text(json.dumps(row));return row
 try:
  total=sum(len(plan[name]['modes']) for name,f in files)
@@ -8086,8 +8100,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.128 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.128 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.129 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.129 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
