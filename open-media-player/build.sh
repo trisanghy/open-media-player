@@ -183,6 +183,18 @@ prepare_rust_search(){
   fi
   if [[ "$cache_hit" != true ]]; then
   echo "OMP_BUILD_STAGE 55 Biên dịch Rust native"
+  # Run actual Rust unit tests on the same native target before linking.
+  # On failure, keep the existing Swift application path, never cache failure.
+  phase_start=$SECONDS
+  if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --test --target "$target" -C opt-level=2 RustSearchCore.rs -o dist/omp-rust-unit-check > "$native_log.tests" 2>&1 ||
+     ! dist/omp-rust-unit-check --test-threads=1 >> "$native_log.tests" 2>&1; then
+    printf '%s\n' '{"status":"RUST_UNIT_TEST_FAILED"}' > "$report"
+    echo "OMP_RUST_CORE: RUST_UNIT_TEST_FAILED; using Swift"
+    tail -30 "$native_log.tests" || true
+    return 0
+  fi
+  echo "BUILD_TIMING rust_unit_test_seconds=$((SECONDS-phase_start))"
+  echo "OMP_RUST_CORE: UNIT_TEST_PASS (fresh)"
   phase_start=$SECONDS
   if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --crate-type staticlib --target "$target" -C opt-level=3 -C panic=abort --print native-static-libs RustSearchCore.rs -o "$archive" > "$native_log" 2>&1 || [[ ! -s "$archive" ]]; then
     printf '%s\n' '{"status":"RUST_COMPILE_FAILED"}' > "$report"
@@ -247,6 +259,7 @@ with open(p+".tmp", "w",encoding="utf-8") as f: json.dump(d,f,sort_keys=True)
 os.replace(p+".tmp",p)
 OMP_RUST_REPORT
   fi
+  if [[ "$cache_hit" == true ]]; then echo "OMP_RUST_CORE: UNIT_TEST_CACHED (historical)"; fi
   echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
   echo "OMP_RUST_SEARCH: Native Rust modules A/B evaluated (cache=$cache_hit, link=$rust_engine)"
 }
