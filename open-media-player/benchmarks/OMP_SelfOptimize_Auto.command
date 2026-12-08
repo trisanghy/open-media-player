@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.34: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.35: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -1854,7 +1854,8 @@ try_chat_composer(){
         QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY)
           echo "OMP_CHAT_STATE $state: report retained; no navigation" | tee -a "$DIR/chrome-error.txt"
           return 2;;
-        THREAD_FULL|CHAT_ARCHIVED|CONVERSATION_LOAD_TEMPORARY) return 1;;
+        THREAD_FULL|CHAT_ARCHIVED) return 1;;
+        CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY: retained; no navigation' | tee -a "$DIR/chrome-error.txt"; return 2;;
       esac
     fi
     sleep 1
@@ -1907,17 +1908,29 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   const conversationLoadError=/(?:khong the|khong) tai (?:duoc )?cuoc tro chuyen (?:nay )?(?:do|vi) gioi han tam thoi|(?:unable|failed|could not|cannot) to load (?:this |the )?conversation (?:due to|because of) (?:a )?temporary (?:limit|restriction)/;
   const explicitQuota=/usage limit|rate limit|message limit|model limit|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan/;
   const archivedNotice=/this (chat|conversation) (is|has been) archived|(?:cuoc tro chuyen|doan chat) (?:nay )?da (?:duoc )?luu tru/;
-  const outside=e=>!e.closest('[data-message-author-role],pre,code,[contenteditable="true"]');
-  const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"],[data-sonner-toast],[data-testid*="toast"]')].filter(e=>visible(e)&&outside(e));
+  // Never classify transcript, pasted log previews, menu/help text, or
+  // an ancestor aggregating those contents as a live platform notice.
+  const transcript='[data-message-author-role],[data-message-id],[data-turn],[data-testid*="conversation-turn"],article[data-testid],pre,code,blockquote,[contenteditable="true"],[data-testid*="attachment"],[data-testid*="pasted-text"]';
+  const nonNotice='[role="menu"],[role="menuitem"],[role="tooltip"],[role="listbox"],nav,aside,[aria-hidden="true"],[inert]';
+  const outside=e=>!e.closest(transcript)&&!e.closest(nonNotice);
+  const cleanNotice=e=>visible(e)&&outside(e)&&!e.querySelector(transcript)&&!e.querySelector(nonNotice);
+  const notices=[...document.querySelectorAll('[role="alert"],[role="status"],[data-testid*="error"],[data-testid*="banner"],[data-sonner-toast],[data-testid*="toast"]')].filter(cleanNotice);
+  const noticeText=e=>norm(e.innerText||'');
+  // Strong quota evidence in actual notices is authoritative even when an
+  // editor remains editable. Generic "try again later" alone is not quota.
+  const activeQuota=t=>explicitQuota.test(t)&&!full.test(t)&&!conversationLoadError.test(t);
   const leafNotices=[];
   for(const e of document.querySelectorAll('main p,main span,main div')){
-    if(e.childElementCount!==0||!outside(e)||e.closest('[data-testid*="conversation-turn"],[data-turn],[data-message-id]'))continue;
-    const t=norm(e.textContent);
-    if(t.length>8&&t.length<500&&(full.test(t)||quota.test(t)||conversationLoadError.test(t)||archivedNotice.test(t))&&visible(e))leafNotices.push(t);
+    if(e.childElementCount!==0||!cleanNotice(e))continue;
+    const t=noticeText(e);
+    // Plain divs are accepted only near the composer or in semantic UI
+    // notices. Never treat ordinary text anywhere in main as account state.
+    const nearComposer=!!form&&form.contains(e);
+    if(t.length>8&&t.length<500&&(full.test(t)||conversationLoadError.test(t)||archivedNotice.test(t)||(nearComposer&&activeQuota(t))))leafNotices.push(t);
   }
-  const uiCopy=form?.cloneNode(true);
-  uiCopy?.querySelectorAll('#prompt-textarea,[contenteditable],textarea,input').forEach(e=>e.remove());
-  const text=norm(notices.map(e=>e.innerText||'').join(' ' )+' '+(uiCopy?.textContent||''));
+  // Do not clone the whole form: hidden help, model selector and pasted
+  // text previews may contain historical limit wording.
+  const text=notices.map(noticeText).filter(t=>t.length<=1000).join(' ');
   // Some localized banners are plain divs outside the composer and have no alert role.
   // Require the actual new-chat action plus a matching nearby notice, not transcript prose.
   const buttons=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>visible(e)&&outside(e));
@@ -1926,10 +1939,10 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
     const label=norm([button.innerText,button.getAttribute('aria-label'),button.title].filter(Boolean).join(' '));
     if(!/^(bat dau (mot )?(cuoc |doan )?tro chuyen moi|start (a )?new (chat|conversation))(\s|$)/.test(label))continue;
     for(let box=button.parentElement,n=0;box&&n<5&&box!==document.body&&box.tagName!=='MAIN';box=box.parentElement,n++){
-      if(box.querySelector('[data-message-author-role="user"]'))break;
-      const t=norm(box.innerText);
+      if(!cleanNotice(box))break;
+      const t=noticeText(box);
       if(t.length>1500)break;
-      if(quota.test(t)&&!full.test(t))quotaNotice=true;
+      if(activeQuota(t))quotaNotice=true;
       if(full.test(t)){threadNotice=true;break;}
     }
   }
@@ -1946,13 +1959,14 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
     }
     if(!editor)return 'CHAT_ARCHIVED';
   }
-  const visibleNotices=[text,...leafNotices,...notices.map(e=>norm(e.innerText))];
-  if(visibleNotices.some(t=>explicitQuota.test(t)&&!full.test(t)&&!conversationLoadError.test(t)))return 'QUOTA_OR_RATE_LIMIT';
+  const visibleNotices=[...leafNotices,...notices.map(noticeText).filter(t=>t.length<=1000)];
+  if(visibleNotices.some(activeQuota)||quotaNotice)return 'QUOTA_OR_RATE_LIMIT';
   if(visibleNotices.some(t=>conversationLoadError.test(t)))return 'CONVERSATION_LOAD_TEMPORARY';
   if(visibleNotices.some(t=>archivedNotice.test(t)))return 'CHAT_ARCHIVED';
   const threadFull=full.test(text)||threadNotice||leafNotices.some(t=>full.test(t));
-  const accountQuota=quotaNotice||notices.some(e=>{const t=norm(e.innerText);return quota.test(t)&&!full.test(t)})||leafNotices.some(t=>quota.test(t)&&!full.test(t));
-  if(accountQuota||(quota.test(text)&&!threadFull))return 'QUOTA_OR_RATE_LIMIT';
+  // A genuine visible retry/countdown notice without explicit quota words
+  // still blocks delivery, but is not an instruction to navigate elsewhere.
+  if(visibleNotices.some(t=>quota.test(t)&&!full.test(t)&&!conversationLoadError.test(t)))return 'QUOTA_OR_RATE_LIMIT';
   if(threadFull)return 'THREAD_FULL';
   if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
   const disabled=!editor||editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false';
@@ -2066,10 +2080,17 @@ JS
   return 0
 }
 new_chat(){
-  # A missing/expired chat is not a blocker: start from a real new composer.
-  local before="$CHROME_URL" project='' destination rc
+  # A new chat is permitted only for a positively identified full/archived
+  # current conversation. No editor, slow load and quota are not evidence.
+  local before="$CHROME_URL" project='' destination rc live_state
   [ "$DELIVERY_PHASE" = prepaste ] || return 1
   verify_delivery_head || return 1
+  [ -n "$before" ] && [ -n "$CHROME_TAB" ] || return 1
+  live_state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+  case "$live_state" in
+    THREAD_FULL|CHAT_ARCHIVED) ;;
+    *) echo "OMP_CHAT_STATE $live_state: retained; new chat not authorized" | tee -a "$DIR/chrome-error.txt"; return 1;;
+  esac
   [ ! -s "$PROJECT_URL_FILE" ] || project=$(cat "$PROJECT_URL_FILE")
   if ! project_url_valid "$project" && [[ "$before" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/project|/c/|$) ]]; then
     project="${BASH_REMATCH[1]}/project"
@@ -3011,7 +3032,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.34 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.35 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3972,8 +3993,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.34 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.34 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.35 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.35 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
