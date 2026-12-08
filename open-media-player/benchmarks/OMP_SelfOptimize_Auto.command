@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.35: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.36: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -141,6 +141,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       }
       if($l=~/^OMP_PROGRESS\s+(\d+)\s+(.+)$/){
         my ($p,$m)=($1,$2);
+        if($p==100 && $m=~/chờ phiên bản mới|chờ commit hoặc runner mới/i){$show->(100,"Đang chờ phiên bản mới");return;}
          if($m=~/^Kết thúc test gửi:|^Đã gửi và xác nhận log thử/){$show->($p,$m);return;}
         if($m=~/mo lai chat va dan|Chua gui xong|Bao cao chua/){$show->(95,"Đang chờ gửi lại báo cáo");return;}
         if($m=~/cho commit|theo doi HEAD/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
@@ -222,12 +223,17 @@ else
     my ($pct,$stage,$key,$build,$round,$buf)=(0,"Đang chuẩn bị","",undef,0,"");
     my $since=clock_gettime(CLOCK_MONOTONIC);
     my $last="";
+    my $live_wait=0;
+    my $tty=-t STDOUT;
+    my $is_wait=sub{ $pct==100 && $stage=~/chờ phiên bản mới|chờ commit hoặc runner mới/i };
+    my $finish_wait=sub{if($live_wait){print "\n";$live_wait=0;}};
     my $set=sub{
       my($p,$m,$b)=@_;
       return if $p<0 || $p>100;
+      if($p==100 && $m=~/chờ phiên bản mới|chờ commit hoặc runner mới/i){$m="Đang chờ phiên bản mới";}
       my $k=$m; $k=~s/\s*\(\d+\s*s\)$//;
       if($k ne $key || defined($b)!=defined($build)){
-        $since=clock_gettime(CLOCK_MONOTONIC); $key=$k;
+        $finish_wait->();$since=clock_gettime(CLOCK_MONOTONIC); $key=$k;$last="";
       }
       ($pct,$stage,$build)=($p,$m,$b);
     };
@@ -238,7 +244,11 @@ else
       my $label=defined($build)?"Build $build% · $stage":$stage;
       my $line="OMP_PROGRESS $pct $label · $clock";
       return if $line eq $last;
-      $last=$line; print "$line\n";
+      if($is_wait->()){
+        if($tty){print "\r\e[2K$line";$live_wait=1;}
+        elsif($last eq ""){print "$line\n";}
+      }else{print "$line\n";}
+      $last=$line;
     };
     my $handle=sub{
       my($line)=@_; $line=~s/\r$//;
@@ -275,12 +285,18 @@ else
       # a partial protocol line or a JSON report.
       while($buf=~s/^(.*?)([\r\n])//s){
         my($line,$end)=($1,$2);
-        print $line,$end; $handle->($line);
+        # Waiting progress is a display state, not an append-only event.
+        # Keep raw records on disk, suppress duplicate wait lines on stdout.
+        if($line=~/^OMP_PROGRESS\s+100\s+.*(?:chờ phiên bản mới|chờ commit hoặc runner mới)/i){
+          $handle->($line);
+        }else{
+          $finish_wait->();print $line,$end;$handle->($line);
+        }
       }
       $emit->();
     }
-    if(length($buf)){print $buf,"\n";$handle->($buf);}
-    $emit->();
+    if(length($buf)){$finish_wait->();print $buf,"\n";$handle->($buf);}
+    $emit->();$finish_wait->();
   ' "$CONSOLE") 2>&1
 fi
 bounded(){ local seconds="$1"; shift; /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$seconds" "$@"; }
@@ -901,6 +917,7 @@ if [ "${1:-}" = "--loop" ]; then
   fi
   printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
   FAILURES=0
+  WAIT_DISPLAY_KEY=""
   while :; do
     # Polling HEAD is not a new benchmark. Preserve 95/100% while a cached
     # result is pending; emit 0% only when an actual new round begins.
@@ -920,12 +937,19 @@ if [ "${1:-}" = "--loop" ]; then
       # A report was attempted for this SHA. Never duplicate it, even if
       # the server response was ambiguous. Stay alive and scan HEAD.
       if [ -s "$OMP_CONFIRMED_SHA_FILE" ] && [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" = "$CURRENT" ]; then
-        echo "OMP_PROGRESS 100 Đang chờ phiên bản mới (${CURRENT:0:8})"
+        if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:confirmed" ]; then
+          echo "OMP_PROGRESS 100 Đang chờ phiên bản mới (${CURRENT:0:8})"
+          WAIT_DISPLAY_KEY="$CURRENT:confirmed"
+        fi
       else
-        echo 'OMP_PROGRESS 95 Bao cao chua xac nhan gui; bao toan trang thai'
+        if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:uncertain" ]; then
+          echo 'OMP_PROGRESS 95 Báo cáo chưa xác nhận gửi; bảo toàn trạng thái'
+          WAIT_DISPLAY_KEY="$CURRENT:uncertain"
+        fi
       fi
       wait_for_head_or_timeout "$CURRENT" 10; continue
     fi
+    WAIT_DISPLAY_KEY=""
     # Reuse a complete measurement before starting a new round.
     if [ "$FORCE_FIRST" != 1 ] || [ "$ROUND" != 0 ]; then
       if reuse_completed_log "$CURRENT"; then continue; fi
@@ -3032,7 +3056,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.35 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.36 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -3993,8 +4017,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.35 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.35 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.36 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.36 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi

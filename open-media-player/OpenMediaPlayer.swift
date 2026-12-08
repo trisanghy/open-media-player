@@ -7644,7 +7644,10 @@ struct NativeVideo: NSViewRepresentable {
         // the surface. Avoid two sync passes for an attached main drawable.
         // Avoid redundant property writes and native attachment work on unrelated
         // library/settings invalidations. Keep sizing and reconnect checks below.
-        if host.sizingMode != sizingMode{host.sizingMode=sizingMode}
+        // PiP has its own aspect-matched viewport. A hidden main view
+        // must not overwrite it with the main player crop/zoom settings.
+        let targetSizing=state.videoHostInPiP ? "fit":sizingMode
+        if host.sizingMode != targetSizing{host.sizingMode=targetSizing}
         if host.sizingPlayer !== state.player{host.sizingPlayer=state.player}
         if host.nativeOutput != !state.useFrameOutput{host.nativeOutput = !state.useFrameOutput}
         if !state.videoHostAway{
@@ -7683,20 +7686,93 @@ private final class OMPBorderlessPiPPanel:NSPanel{
     override var canBecomeKey:Bool{true}
     override var canBecomeMain:Bool{false}
 }
+// PiP uses content dimensions throughout (borderless panel). Preserve
+// the exact decoded aspect, including portrait and ultrawide media.
+private enum OMPPiPGeometry{
+    static func aspect(_ size:CGSize)->CGFloat?{
+        guard size.width.isFinite,size.height.isFinite,size.width>0,size.height>0 else{return nil}
+        let value=size.width/size.height
+        return value.isFinite && value>0 ? value:nil
+    }
+    static func widthLimits(_ aspect:CGFloat,screen:NSRect)->(min:CGFloat,max:CGFloat){
+        let maximum=max(1,min(max(1,screen.width-24),max(1,screen.height-24)*aspect))
+        return (min(maximum,max(180,100*aspect)),maximum)
+    }
+    static func frame(width requested:CGFloat,aspect:CGFloat,origin:NSPoint,screen:NSRect)->NSRect{
+        let limits=widthLimits(aspect,screen:screen)
+        let width=min(limits.max,max(limits.min,requested))
+        let height=width/aspect
+        return NSRect(x:min(max(origin.x,screen.minX),max(screen.minX,screen.maxX-width)),
+                      y:min(max(origin.y,screen.minY),max(screen.minY,screen.maxY-height)),
+                      width:width,height:height)
+    }
+}
 private final class OMPPiPRoot:NSView{
     weak var controls:NSView?
+    weak var video:OMPVideoHost?
+    private var resizeStart:(frame:NSRect,mouse:NSPoint,x:Int,y:Int)?
+    var isResizingVideo:Bool{resizeStart != nil}
+    private func edges(_ point:NSPoint)->(Int,Int){
+        let margin:CGFloat=8
+        return (point.x<bounds.minX+margin ? -1:point.x>bounds.maxX-margin ? 1:0,
+                point.y<bounds.minY+margin ? -1:point.y>bounds.maxY-margin ? 1:0)
+    }
+    func syncGeometry(){
+        guard let video,video.superview === self else{return}
+        if video.frame != bounds{video.frame=bounds}
+        if let controls,controls.superview === self{
+            let bar=NSRect(x:bounds.minX,y:bounds.minY,width:bounds.width,height:38)
+            if controls.frame != bar{controls.frame=bar}
+        }
+        video.syncVideoSurface()
+        video.applySizingIfNeeded()
+    }
+    override func layout(){super.layout();syncGeometry()}
+    override func setFrameSize(_ newSize:NSSize){super.setFrameSize(newSize);syncGeometry()}
     override func hitTest(_ point:NSPoint)->NSView?{
         guard let hit=super.hitTest(point) else{return nil}
+        let edge=edges(convert(point,from:superview))
+        // The resize border takes priority over the overlay controls.
+        if edge.0 != 0 || edge.1 != 0{return self}
         if let controls,!controls.isHidden,(hit === controls || hit.isDescendant(of:controls)){return hit}
         return self
     }
+    override func resetCursorRects(){
+        super.resetCursorRects()
+        let m:CGFloat=8,w=bounds.width,h=bounds.height
+        guard w>2*m,h>2*m else{return}
+        addCursorRect(NSRect(x:0,y:m,width:m,height:h-2*m),cursor:.resizeLeftRight)
+        addCursorRect(NSRect(x:w-m,y:m,width:m,height:h-2*m),cursor:.resizeLeftRight)
+        addCursorRect(NSRect(x:0,y:0,width:w,height:m),cursor:.resizeUpDown)
+        addCursorRect(NSRect(x:0,y:h-m,width:w,height:m),cursor:.resizeUpDown)
+    }
     override func mouseDown(with event:NSEvent){
         guard let window else{return}
+        let edge=edges(convert(event.locationInWindow,from:nil))
+        if edge.0 != 0 || edge.1 != 0{
+            resizeStart=(window.frame,NSEvent.mouseLocation,edge.0,edge.1)
+            return
+        }
         if event.clickCount==2{
-            let name=Notification.Name("OMPReturnFromPiP")
-            NotificationCenter.default.post(name:name,object:window)
+            NotificationCenter.default.post(name:Notification.Name("OMPReturnFromPiP"),object:window)
         }else{window.performDrag(with:event)}
     }
+    override func mouseDragged(with event:NSEvent){
+        guard let start=resizeStart,let window,let screen=window.screen ?? NSScreen.main,
+              let aspect=OMPPiPGeometry.aspect(window.contentAspectRatio) else{return}
+        let delta=CGPoint(x:NSEvent.mouseLocation.x-start.mouse.x,y:NSEvent.mouseLocation.y-start.mouse.y)
+        let dw=CGFloat(start.x)*delta.x,dh=CGFloat(start.y)*delta.y*aspect
+        let change=start.x==0 ? dh:start.y==0 ? dw:abs(dw)>=abs(dh) ? dw:dh
+        let available=screen.visibleFrame
+        let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
+        let width=min(limits.max,max(limits.min,start.frame.width+change)),height=width/aspect
+        let x=start.x<0 ? start.frame.maxX-width:start.x>0 ? start.frame.minX:start.frame.midX-width/2
+        let y=start.y<0 ? start.frame.maxY-height:start.y>0 ? start.frame.minY:start.frame.midY-height/2
+        let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,origin:NSPoint(x:x,y:y),screen:available)
+        window.setFrame(frame,display:true)
+        syncGeometry()
+    }
+    override func mouseUp(with event:NSEvent){resizeStart=nil;syncGeometry()}
 }
 private struct OMPPiPControls:View{
     @ObservedObject var state:PlayerState
@@ -7730,7 +7806,53 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var hoverTimer:Timer?
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
+    private var aspect:CGFloat=16.0/9.0
+    private var lastAspectSample:TimeInterval=0
+    private var previousSizing="fit"
     var active:Bool{panel != nil}
+    private func configureLimits(_ window:NSPanel,screen:NSRect){
+        let limits=OMPPiPGeometry.widthLimits(aspect,screen:screen)
+        window.contentMinSize=NSSize(width:limits.min,height:limits.min/aspect)
+        window.contentMaxSize=NSSize(width:limits.max,height:limits.max/aspect)
+        window.contentAspectRatio=NSSize(width:aspect,height:1)
+    }
+    private func refreshAspect(){
+        guard let panel,let state,let root=panel.contentView as? OMPPiPRoot,
+              !root.isResizingVideo,!panel.inLiveResize,
+              let screen=panel.screen ?? NSScreen.main else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-lastAspectSample>=0.4 else{return};lastAspectSample=now
+        guard state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0),
+              let host,let next=OMPPiPGeometry.aspect(host.currentGestureVideoSize()),
+              abs(next-aspect)>max(0.001,aspect*0.002) else{return}
+        aspect=next
+        let old=panel.frame,available=screen.visibleFrame
+        configureLimits(panel,screen:available)
+        let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
+        let width=min(limits.max,max(limits.min,old.width))
+        panel.setFrame(OMPPiPGeometry.frame(width:width,aspect:aspect,
+            origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available),display:true)
+        root.syncGeometry()
+    }
+    func windowDidResize(_ notification:Notification){
+        guard let window=notification.object as? NSPanel,window === panel else{return}
+        (window.contentView as? OMPPiPRoot)?.syncGeometry()
+    }
+    // Exercise real panel and drawable bounds in the existing surface smoke
+    // test; this is not a simulated rendered-FPS or physical drag test.
+    func smokeResizeGeometry()->Bool{
+        guard let panel,let root=panel.contentView as? OMPPiPRoot,let host,
+              let screen=panel.screen ?? NSScreen.main else{return false}
+        let initial=panel.frame
+        var ok=true
+        for factor:CGFloat in [0.8,1.2,1]{
+            let frame=OMPPiPGeometry.frame(width:initial.width*factor,aspect:aspect,origin:initial.origin,screen:screen.visibleFrame)
+            panel.setFrame(frame,display:true);root.layoutSubtreeIfNeeded();root.syncGeometry()
+            ok = ok && abs(panel.frame.width/panel.frame.height-aspect)<0.015 &&
+                host.frame==root.bounds && host.native.frame==host.bounds && host.frames.frame==host.bounds
+        }
+        return ok
+    }
     func open(state:PlayerState,window:NSWindow?,onClose:@escaping()->Void)->Bool{
         guard panel==nil,!closing,!state.videoHostAway,let host=state.videoHost,let parent=host.superview,
               let main=host.window,!(main is NSPanel),window==nil || window === main,
@@ -7739,41 +7861,45 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         self.state=state;self.mainWindow=main;closing=false
         state.debugEvent("PiP open")
         state.videoHostInPiP=true
-        let size=state.player.videoSize
-        let aspect=size.width>0 && size.height>0 ? max(0.5,min(2.4,size.width/size.height)):16.0/9.0
+        previousSizing=host.sizingMode;host.sizingMode="fit"
+        host.setViewportTransform(OMPViewportTransform())
+        aspect=OMPPiPGeometry.aspect(state.player.videoSize) ?? 16.0/9.0
+        lastAspectSample=0
         let available=screen.visibleFrame
-        let width=min(CGFloat(420),available.width*0.42)
-        let height=min(width/aspect,available.height*0.55)
-        let frame=NSRect(x:available.maxX-width-20,y:available.minY+20,width:width,height:height)
+        let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
+        let width=min(limits.max,max(limits.min,min(420,available.width*0.42,available.height*0.55*aspect)))
+        let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
+            origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
         let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.resizable,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
         floating.title=I18n.text("Picture in picture")
-        floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=true
-        floating.contentAspectRatio=NSSize(width:aspect,height:1)
+        floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=false
+        configureLimits(floating,screen:available)
         floating.isReleasedWhenClosed=false;floating.hidesOnDeactivate=false;floating.isFloatingPanel=true
         floating.isExcludedFromWindowsMenu=true;floating.becomesKeyOnlyIfNeeded=true
         floating.level = .floating;floating.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        floating.minSize=NSSize(width:240,height:100);floating.backgroundColor = .clear
+        floating.backgroundColor = .clear
         floating.delegate=self
         let root=OMPPiPRoot(frame:NSRect(origin:.zero,size:frame.size))
         root.wantsLayer=true;root.layer?.backgroundColor=NSColor.black.cgColor
         root.layer?.cornerRadius=12;root.layer?.masksToBounds=true
         floating.contentView=root
-        host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=false
-        root.addSubview(host)
+        host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
+        host.frame=root.bounds;host.autoresizingMask=[.width,.height]
+        root.addSubview(host);root.video=host
         let controls=NSHostingView(rootView:OMPPiPControls(state:state,dismiss:{[weak self] in self?.close(returnToMain:false)},restore:{[weak self] in self?.close(returnToMain:true)}))
-        controls.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(controls)
+        if #available(macOS 13.0,*){controls.sizingOptions=[]}
+        controls.translatesAutoresizingMaskIntoConstraints=true
+        controls.frame=NSRect(x:0,y:0,width:root.bounds.width,height:38)
+        controls.autoresizingMask=[.width,.maxYMargin];root.addSubview(controls)
         root.controls=controls;self.controls=controls;controls.isHidden=true
-        NSLayoutConstraint.activate([
-            host.topAnchor.constraint(equalTo:root.topAnchor),host.leadingAnchor.constraint(equalTo:root.leadingAnchor),host.trailingAnchor.constraint(equalTo:root.trailingAnchor),
-            host.bottomAnchor.constraint(equalTo:root.bottomAnchor),
-            controls.leadingAnchor.constraint(equalTo:root.leadingAnchor),controls.trailingAnchor.constraint(equalTo:root.trailingAnchor),controls.bottomAnchor.constraint(equalTo:root.bottomAnchor),controls.heightAnchor.constraint(equalToConstant:38)
-        ])
+        root.syncGeometry()
         panel=floating
         returnObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPReturnFromPiP"),object:floating,queue:.main){[weak self] _ in self?.close(returnToMain:true)}
         let hover=Timer(timeInterval:0.15,repeats:true){[weak self] _ in
             guard let self,let panel=self.panel,let controls=self.controls else{return}
             let inside=panel.frame.contains(NSEvent.mouseLocation)
             if controls.isHidden==inside{controls.isHidden = !inside}
+            self.refreshAspect()
         }
         hoverTimer=hover;RunLoop.main.add(hover,forMode:.common)
         // Resolve the new panel's actual bounds before handing the drawable
@@ -7810,6 +7936,10 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         window.delegate=nil;panel=nil;controls=nil;host=nil;parent=nil;state=nil;mainWindow=nil;onClose=nil
         owner?.debugEvent("PiP close returnToMain="+String(returnToMain))
         owner?.videoHostInPiP=false
+        if let video{
+            video.sizingMode=UserDefaults.standard.string(forKey:"media.videoSizing") ?? previousSizing
+            video.invalidateSizing()
+        }
         callback?()
         if let video,owner?.videoHostOnTV != true{
             if let container=owner?.mainVideoContainer{container.restoreHost()}
@@ -18007,6 +18137,7 @@ struct PlayerView: View {
         enterPiP()
         let entered=pipActive && state.videoHostInPiP
         try? await Task.sleep(nanoseconds:450_000_000)
+        let pipResizeGeometry=entered && pipController.smokeResizeGeometry()
         pipController.close(returnToMain:true)
         try? await Task.sleep(nanoseconds:650_000_000)
         let returned = !pipActive && !state.videoHostAway && state.videoHost?.superview === state.mainVideoContainer && state.playing && state.frameOutput.frameCount>before
@@ -18055,7 +18186,7 @@ struct PlayerView: View {
                 if !ready{break}
             }
         }else{switchesOK=false}
-        let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK,"repeatedPiPReturns":repeatedPiPReturns]
+        let data=["enteredPiP":entered,"returnedToMain":returned,"repeatedVideoSwitches":switchesOK,"repeatedPiPReturns":repeatedPiPReturns,"pipResizeGeometry":pipResizeGeometry]
         if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:URL(fileURLWithPath:result),options:.atomic)}
     }
     // Keep the native presentation chain on a stable zero-size sibling,
