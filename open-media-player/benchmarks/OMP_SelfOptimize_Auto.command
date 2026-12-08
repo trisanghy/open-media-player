@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.118: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.119: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-01-full-recovery
+# OMP_LISTEN_JOB=20261209-file-delivery-01-high-fix
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -3059,34 +3059,62 @@ APPLE
 # Select high reasoning only on a newly rotated, positively pinned project composer.
 ensure_high_reasoning(){
   local state step code i
-  for step in open select verify; do
-    IFS= read -r -d '' code <<'JS' || true
+  IFS= read -r -d '' code <<'OMP_HIGH_JS' || true
 ((step)=>{
-  const v=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
-  const n=s=>(s||'').trim().split('\n')[0].trim();
-  const labels=e=>[e.innerText,e.getAttribute('aria-label'),e.title].map(n);
+  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const norm=s=>(s||'').trim().split('\n')[0].trim();
+  const labels=e=>[e.innerText,e.getAttribute('aria-label'),e.title].map(norm);
   const high=e=>labels(e).some(x=>/^(Cao|High)$/i.test(x));
-  const menu=e=>e.closest('[role=menu],[role=listbox],[data-state=open]');
-  const bs=[...document.querySelectorAll('button,[role=button]')].filter(v);
-  const effort=bs.filter(e=>!menu(e)&&labels(e).some(x=>/^(Cao|High|Trung bình|Medium|Thấp|Low|Tức thì|Instant|Rất cao|Extra High|Vừa)$/i.test(x)));
-  if(step==='open'&&effort.length===1){effort[0].click();return 'OK';}
-  if(step==='select'){
-    const opts=[...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],button')].filter(e=>v(e)&&high(e)&&menu(e));
-    const leaf=opts.filter(e=>!opts.some(x=>x!==e&&e.contains(x)));
-    if(leaf.length===1){leaf[0].click();return 'OK';}
+  const effortLabel=e=>labels(e).some(x=>/^(Cao|High|Trung bình|Medium|Thấp|Low|Tức thì|Instant|Rất cao|Extra High|Vừa)$/i.test(x));
+  // The trigger itself may have data-state=open: that is NOT a menu item.
+  const menu=e=>e.closest('[role=menu],[role=listbox],[role=menuitem],[role=menuitemradio],[role=option]');
+  const editors=[...document.querySelectorAll('#prompt-textarea,.ProseMirror,[contenteditable=true][role=textbox],form textarea')].filter(visible);
+  const ed=editors.find(x=>x.id==='prompt-textarea')||editors[0];
+  if(!ed)return 'NO_EDITOR';
+  let trigger=null;
+  for(let root=ed.parentElement,n=0;root&&n<12&&root!==document.body;root=root.parentElement,n++){
+    const bs=[...root.querySelectorAll('button,[role=button]')].filter(x=>visible(x)&&!menu(x)&&effortLabel(x));
+    if(bs.length===1){trigger=bs[0];break;}
+    if(bs.length>1)return 'AMBIGUOUS_TRIGGER';
   }
-  if(step==='verify'&&effort.some(high))return 'OK';
-  return 'WAIT';
+  if(!trigger)return 'WAIT_TRIGGER';
+  const open=()=>trigger.getAttribute('aria-expanded')==='true'||trigger.getAttribute('data-state')==='open';
+  const opts=[...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],button,[role=button]')].filter(x=>x!==trigger&&visible(x)&&high(x)&&menu(x));
+  const leaf=opts.filter(x=>!opts.some(y=>y!==x&&x.contains(y)));
+  if(step==='open'){
+    if(!open())trigger.click();
+    return 'OPENED';
+  }
+  if(step==='select'){
+    if(leaf.length===1){leaf[0].click();return 'HIGH_SELECTED';}
+    if(leaf.length>1)return 'AMBIGUOUS_HIGH';
+    // On the current model menu, the only options are GPT model names.
+    // When the composer already reads Cao, retain the selected effort;
+    // never click a model entry or the trigger as though it were High.
+    const models=[...document.querySelectorAll('[role=menuitem],[role=menuitemradio],[role=option],button,[role=button]')].some(x=>x!==trigger&&visible(x)&&menu(x)&&labels(x).some(t=>/^GPT[- ]/i.test(t)));
+    if(high(trigger)&&models){if(open())trigger.click();return 'HIGH_ALREADY_SELECTED';}
+    if(high(trigger)&&!open())return 'HIGH_ALREADY_SELECTED';
+    return 'WAIT_HIGH_OPTION';
+  }
+  if(step==='verify'){
+    if(!high(trigger))return 'WAIT_HIGH';
+    if(open()){trigger.click();return 'WAIT_MENU_CLOSE';}
+    return 'HIGH_VERIFIED';
+  }
+  return 'INVALID';
 })
-JS
+OMP_HIGH_JS
+  for step in open select verify; do
     state=WAIT
-    for i in 1 2 3 4 5; do
+    for i in 1 2 3 4 5 6; do
       state=$(chrome_js "$code('$step')" 2>>"$DIR/chrome-error.txt") || state=WAIT
-      [ "$state" != OK ] || break
+      case "$step:$state" in open:OPENED|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED) break;; esac
       sleep 1
     done
-    [ "$state" = OK ] || { echo "OMP_HIGH_BLOCK step=$step"; return 1; }
-    echo "OMP_HIGH_$step: OK" | tee -a "$DIR/chrome-error.txt"
+    case "$step:$state" in open:OPENED|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED)
+      echo "OMP_HIGH_$step: $state" | tee -a "$DIR/chrome-error.txt";;
+      *) echo "OMP_HIGH_BLOCK step=$step result=$state" | tee -a "$DIR/chrome-error.txt"; return 1;;
+    esac
     sleep 1
   done
 }
@@ -3108,7 +3136,21 @@ on run argv
     if (count of windows) is 0 then error "No Chrome window"
     if ((id of active tab of front window) as text) is not (item 1 of argv) then error "Wrong tab"
     tell front window
-      set newTab to make new tab at end of tabs with properties {URL:(item 2 of argv)}
+      set targetURL to item 2 of argv
+      set matchCount to 0
+      set matchIndex to 0
+      repeat with ti from 1 to count of tabs
+        if (URL of tab ti as text) is targetURL then
+          set matchCount to matchCount + 1
+          set matchIndex to ti
+        end if
+      end repeat
+      if matchCount is 1 then
+        set active tab index to matchIndex
+        return (id of active tab) as text
+      end if
+      if matchCount is greater than 1 then error "Multiple project composers"
+      set newTab to make new tab at end of tabs with properties {URL:targetURL}
       set active tab index to (count of tabs)
       return (id of newTab) as text
     end tell
@@ -4566,7 +4608,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.118: one transaction directory per immutable compact report.
+# V13.119: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5094,8 +5136,14 @@ tx_rotate_rejected(){
   # the old submit-intent has been archived. Retain original route evidence.
   if [ -e "$TX_DIR/rotation-intent" ]; then
     same_chat_route "$(cat "$TX_DIR/rotation-intent")" "$previous" || return 1
-    [ ! -e "$TX_DIR/rotation-resume-v13118" ] || { echo 'OMP_ROTATE_BLOCK bounded_recovery_exhausted'; return 1; }
-    (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13118") || return 1
+    if [ -e "$TX_DIR/rotation-resume-v13118" ]; then
+      [ "$marker" = OMP-SELFOPT3-1796749660-86071 ] &&
+        grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-DeliveryTest =====' "$TX_DIR/payload.txt" &&
+        [ ! -e "$TX_DIR/rotation-resume-v13119" ] || { echo 'OMP_ROTATE_BLOCK bounded_recovery_exhausted'; return 1; }
+      (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13119") || return 1
+    else
+      (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-resume-v13118") || return 1
+    fi
     echo 'OMP_ROTATE_RESUME: earlier opening failed before resend'
   else
     (set -C; printf '%s\n' "$previous" > "$TX_DIR/rotation-intent") || return 1
@@ -5699,7 +5747,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.118 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.119 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7538,8 +7586,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.118 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.118 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.119 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.119 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
