@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.136: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.137: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5873,7 +5873,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.136 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.137 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8204,7 +8204,7 @@ def real_quit(pid):
 # Allow only exact nonprivate states from PlayerState.debugPiPReturnStage.
 def safe_real_stage(v):
  stage=v.get('pipReturnStage')
- return stage if stage in ('idle','waiting-main','enter-rebind','rebind','deferred','enter-teardown','teardown','enter-track-restored','track-restored','vout-restored','vout-missing','native-reseek','reseek-vout-restored','reseek-vout-missing') else 'other'
+ return stage if stage in ('idle','waiting-main','enter-rebind','rebind','deferred','enter-teardown','teardown','enter-track-restored','track-restored','vout-restored','vout-missing','native-reseek','reseek-vout-restored','reseek-vout-missing','video-only-rebind','video-only-output','video-only-pending') else 'other'
 def real_pip_snapshot(v):
  state=v.get('state')
  # Fixed VLC enum spelling only; do not emit arbitrary IPC strings.
@@ -8488,8 +8488,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.136 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.136 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.137 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.137 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.

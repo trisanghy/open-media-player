@@ -4323,6 +4323,11 @@ final class PlayerState: ObservableObject {
             let playback=playbackGeneration,engine=player
             let savedTrack=engine.currentVideoTrackIndex
             let savedSubtitle=engine.currentVideoSubTitleIndex
+            // With no selected audio ES, disabling the sole video ES can
+            // stop the whole VLC input. Keep the decoder and selected track
+            // alive during a window transfer; never force a user resume.
+            let videoOnly=engine.currentAudioTrackIndex<0
+            let wasPlaying=engine.isPlaying && !userPausedPlayback
             debugPiPReturnStage=enteringPiP ? "enter-rebind":"rebind"
             engine.drawable=host.native
             host.invalidateSizing()
@@ -4335,6 +4340,38 @@ final class PlayerState: ObservableObject {
                       host.superview === self.connectedVideoParent,
                       self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,
                       !self.casting,!self.useFrameOutput else{return}
+                if videoOnly,savedTrack>=0 {
+                    // Rebind the same drawable without disabling the only
+                    // active elementary stream. This also covers an explicitly
+                    // disabled audio track. Preserve pause, seek and media intent.
+                    self.debugPiPReturnStage="video-only-rebind"
+                    engine.drawable=nil
+                    engine.drawable=host.native
+                    host.invalidateSizing()
+                    host.native.needsDisplay=true
+                    if wasPlaying,!self.userPausedPlayback,self.suspendedVideo==nil,self.localVideoDemand {
+                        self.videoOutputDeadline=Date().addingTimeInterval(5)
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.75){[weak self,weak host] in
+                            guard let self,let host,self.playbackGeneration==playback,
+                                  self.videoSurfaceGeneration==generation,self.player === engine,
+                                  self.videoHost === host,host.window === self.connectedVideoWindow,
+                                  host.superview === self.connectedVideoParent,
+                                  self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,
+                                  !self.casting,!self.useFrameOutput,!self.userPausedPlayback,
+                                  self.suspendedVideo==nil,self.localVideoDemand,self.videoSurfaceVisible,
+                                  self.seekTarget==nil,self.pendingResume==nil else{return}
+                            if engine.hasVideoOut && engine.isPlaying {
+                                self.debugPiPReturnStage="video-only-output"
+                            }else{
+                                // Re-arm the existing bounded recovery: a stale
+                                // positive vout sample may have cleared its deadline.
+                                self.debugPiPReturnStage="video-only-pending"
+                                self.videoOutputDeadline=Date().addingTimeInterval(2)
+                            }
+                        }
+                    }
+                    return
+                }
                 // Native hasVideoOut alone can refer to the previous
                 // window. Recreate the local video ES once after ownership
                 // changes; the audio decoder and current media remain live.
