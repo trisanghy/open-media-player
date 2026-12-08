@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.119: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.120: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261209-file-delivery-01-high-fix
+# OMP_LISTEN_JOB=20261209-file-delivery-01-bind-fix
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -3082,6 +3082,10 @@ ensure_high_reasoning(){
   const opts=[...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],button,[role=button]')].filter(x=>x!==trigger&&visible(x)&&high(x)&&menu(x));
   const leaf=opts.filter(x=>!opts.some(y=>y!==x&&x.contains(y)));
   if(step==='open'){
+    if(high(trigger)){
+      if(open())trigger.click();
+      return 'HIGH_PRESENT';
+    }
     if(!open())trigger.click();
     return 'OPENED';
   }
@@ -3108,10 +3112,10 @@ OMP_HIGH_JS
     state=WAIT
     for i in 1 2 3 4 5 6; do
       state=$(chrome_js "$code('$step')" 2>>"$DIR/chrome-error.txt") || state=WAIT
-      case "$step:$state" in open:OPENED|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED) break;; esac
+      case "$step:$state" in open:OPENED|open:HIGH_PRESENT|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED) break;; esac
       sleep 1
     done
-    case "$step:$state" in open:OPENED|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED)
+    case "$step:$state" in open:OPENED|open:HIGH_PRESENT|select:HIGH_SELECTED|select:HIGH_ALREADY_SELECTED|verify:HIGH_VERIFIED)
       echo "OMP_HIGH_$step: $state" | tee -a "$DIR/chrome-error.txt";;
       *) echo "OMP_HIGH_BLOCK step=$step result=$state" | tee -a "$DIR/chrome-error.txt"; return 1;;
     esac
@@ -4608,7 +4612,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches+',raw='+candidates.length+',eligible='+raw.length;
 })
 OMP_TX_RECEIPT_JS
-# V13.119: one transaction directory per immutable compact report.
+# V13.120: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -5285,11 +5289,29 @@ tx_reconcile(){
     return 1
   fi
   route=$(cat "$TX_DIR/route") || return 1
+  local saved_project bind_attempt bound=0
+  saved_project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || saved_project=""
   if [ -n "${OMP_EXPECT_CHAT_URL:-}" ]; then
     same_chat_route "$route" "$OMP_EXPECT_CHAT_URL" || { echo 'OMP_TX_RECONCILE pinned route differs'; return 1; }
-    chrome_open_exact "${route%%\?*}" || return 1
   fi
-  chrome_bind && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_RECONCILE select original conversation'; return 1; }
+  if [[ "$route" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then
+    saved_project="${BASH_REMATCH[1]}/project"
+  fi
+  # Profile 6 launch is asynchronous. Open exactly once and wait for the
+  # verified route to become active, never bind to the previous active tab.
+  chrome_open_exact "${route%%\?*}" "$saved_project" || return 1
+  for bind_attempt in $(seq 1 30); do
+    if chrome_bind && same_chat_route "$CHROME_URL" "$route"; then
+      if project_url_valid "$saved_project" && [[ "$CHROME_URL" = */g/* ]] && ! project_chat_scope_ok "$CHROME_URL" "$saved_project"; then
+        echo 'OMP_TX_BIND_BLOCK wrong project'; return 1
+      fi
+      bound=1; break
+    fi
+    [ $((bind_attempt%5)) != 0 ] || echo "OMP_TX_BIND_WAIT attempt=$bind_attempt/30"
+    sleep 1
+  done
+  [ "$bound" = 1 ] || { echo 'OMP_TX_RECONCILE select original conversation: timeout'; return 1; }
+  echo 'OMP_TX_BIND_CONFIRMED: original conversation selected'
   # This exact historical report arrived twice in the conversation and
   # both replies began with its ACK. The device log independently records
   # CLICK_DISPATCHED twice, but its DOM receipt scanner returned zero turns.
@@ -5747,7 +5769,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.119 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.120 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7586,8 +7608,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.119 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.119 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.120 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.120 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
