@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.24: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.25: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2192,7 +2192,7 @@ JS
 # Passive receipt observer, reinstalled after a natural page reload.
 IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
 ((marker,stop)=>{
-  const key='__ompDeliveryReceiptV1318',old=window[key];
+  const key='__ompDeliveryReceiptV1325',old=window[key];
   if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
   if(!/^OMP-SELFOPT3-[0-9]+-[0-9]+$/.test(marker))return 'NOT_YET';
   const nodes=role=>{
@@ -2202,7 +2202,7 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
       const explicit=turn.querySelector('[data-message-author-role="'+role+'"]');
       if(explicit){result.push(explicit);continue}
       if(turn.querySelector('[data-message-author-role]'))continue;
-      const heading=turn.querySelector('h5,h6,[role="heading"]');
+      const heading=turn.querySelector('h2,h3,h4,h5,h6,[role="heading"]');
       const label=(heading?.textContent||'').trim().toLowerCase();
       if(role==='assistant'&&/^(chatgpt (said|says|đã nói|nói)|chatgpt)$/.test(label))result.push(turn);
       if(role==='user'&&/^(you (said|say)|bạn (đã nói|nói))$/.test(label))result.push(turn);
@@ -2217,34 +2217,43 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
   const visible=e=>!excluded(e)&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
   const ack='OMP_ACK: '+marker;
   const ackLine=t=>clean(t).split(/\r?\n/).some(line=>flat(line)===ack);
+  // A streaming response may render the first ACK and later prose in one
+  // paragraph/container. Require the exact token at the start of that block.
+  const ackStart=t=>{const x=clean(t);return x===ack|| (x.startsWith(ack)&&/^\s/.test(x.slice(ack.length)))};
   const promptText=t=>{
     const x=flat(t);
-    return x.startsWith(marker+' - ') && x.includes('OMP_ACK: '+marker) &&
-      (x.includes('Analyze this OMP Self Optimize FULL UI benchmark')||x.includes('ONE-TIME DELIVERY TEST ONLY'));
+    const prefix=marker+' - ';
+    const i=x.indexOf(prefix);
+    if(i<0)return false;
+    const instruction=x.slice(i+prefix.length);
+    return (instruction.startsWith('Analyze this OMP Self Optimize FULL UI benchmark')||instruction.startsWith('ONE-TIME DELIVERY TEST ONLY'))&&instruction.includes('OMP_ACK: '+marker);
   };
   // Some ChatGPT layouts no longer expose role attributes consistently.
   // Match independent, ordered transcript blocks, not arbitrary page text.
   // Requiring the exact submitted instruction AND a separate exact ACK
   // prevents confirmation from an empty composer, quoted request or draft.
   const transcriptPair=()=>{
-    const root=document.querySelector('main,[role="main"]')||document.body;
+    // Search all transcript roots; some layouts have an empty first main.
+    const root=document.body;
     if(!root)return null;
-    const candidates=[...root.querySelectorAll('p,pre,code,div,span,article,[data-message-id]')];
+    const candidates=[...root.querySelectorAll('main p,main pre,main code,main div,main span,main article,[role="main"] p,[role="main"] div,[data-message-id],[data-testid^="conversation-turn-"],[data-turn]')];
     const prompts=[],acks=[];
     for(const e of candidates){
       if(excluded(e))continue;
       // Reject broad containers before reading innerText.
       const raw=e.textContent||'';
-      if(raw.length>2400||!raw.includes(marker.slice(-8)))continue;
+      if(!raw.includes(marker))continue;
       if(!visible(e))continue;
       const t=content(e);
-      if(promptText(t))prompts.push(e);
-      if(ackLine(t)&&flat(t)===ack)acks.push(e);
+      if(raw.length<=12000&&promptText(t))prompts.push(e);
+      if(raw.length<=12000&&ackStart(t)&&!promptText(t))acks.push(e);
     }
     for(const a of acks){
       const author=a.closest('[data-message-author-role]');
       if(author&&author.getAttribute('data-message-author-role')==='user')continue;
       for(const p of prompts){
+        const promptAuthor=p.closest('[data-message-author-role],[data-turn]');
+        if(promptAuthor&&(promptAuthor.getAttribute('data-message-author-role')==='assistant'||promptAuthor.getAttribute('data-turn')==='assistant'))continue;
         if(p===a||p.contains(a)||a.contains(p))continue;
         if(!(p.compareDocumentPosition(a)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
         // The instruction and ACK must be in separate DOM blocks. Never
@@ -2268,9 +2277,9 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     const assistants=nodes('assistant');
     for(const e of assistants){
       if(excluded(e))continue;
-      if(ackLine(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
+      if(ackLine(content(e))||ackStart(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
       for(const p of e.querySelectorAll('p,pre,code')){
-        if(!excluded(p)&&flat(p.innerText||p.textContent)===ack)return 'ASSISTANT_ACK~'+idOf(e);
+        if(!excluded(p)&&ackStart(p.innerText||p.textContent))return 'ASSISTANT_ACK~'+idOf(e);
       }
     }
     const pair=transcriptPair();
@@ -2763,7 +2772,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.24 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.25 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3687,8 +3696,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.24 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.24 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.25 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.25 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
