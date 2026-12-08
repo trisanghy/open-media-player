@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.133: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.134: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -5873,7 +5873,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.133 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.134 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8119,14 +8119,21 @@ def real_plan():
   used={x[0] for x in chosen}
   chosen.extend(x for x in eligible if x[0] not in used)
  chosen=chosen[:limit]
- planned=[]
+ planned=[];new_risk_profiles=set();deferred_new_risk=0
  for i,(key,f,m,failed,record) in enumerate(chosen):
   # Alternate launch path; revisit the failing path, not a different one.
   mode=record.get('scenario') if failed else ('cold_document' if i%2==0 else 'app_then_file')
   if mode not in ('cold_document','app_then_file'):mode='cold_document'
-  pip=bool(real_profile_risk(m) or (failed and record.get('pip_result')!='NOT_PLANNED') or i<6)
+  risk=real_profile_risk(m)
+  profile=(m['container'],m['codec'],m['rotation'],m['width'],m['height'],m['pixel_format'])
+  # Keep all already pending confirmations. Defer only newly found duplicates.
+  pending_risk=risk and bool(record) and not real_stable(record,f)
+  if risk and not pending_risk and profile in new_risk_profiles:
+   deferred_new_risk+=1;continue
+  if risk:new_risk_profiles.add(profile)
+  pip=bool(risk or (failed and record.get('pip_result')!='NOT_PLANNED') or len(planned)<6)
   planned.append((key,f,m,mode,pip))
- return planned,{'enabled':True,'requested':limit,'planned':len(planned),'candidates':len(candidates),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1'}
+ return planned,{'enabled':True,'requested':limit,'planned':len(planned),'deferred_new_duplicate_risk':deferred_new_risk,'candidates':len(candidates),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1'}
 def real_action(d,pid,action,timeout=5):
  deadline=time.monotonic()+timeout
  req=d/'request';resp=d/'response.json'
@@ -8186,7 +8193,7 @@ def real_quit(pid):
  return proof
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1')
- pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None
+ pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None
  if not quit_all():row['error']='prior_process_not_stopped';row['process_stopped']=False;row['quit_result']='QUIT_UNVERIFIED';return row
  private_ipc=tempfile.TemporaryDirectory(prefix='OMP-Benchmark-')
  try:
@@ -8201,6 +8208,7 @@ def real_trial(f,m,mode,want_pip):
     if ps:
      pid=ps[0]
      if out([helper,'path',pid])!=str(app):raise RuntimeError('unexpected_app')
+     if pid_first is None:pid_first=time.monotonic()-t0
     elif pid is not None or (proc is not None and proc.poll() is not None):raise RuntimeError('process_exited')
     win=out([helper,'window',pid]) if pid else ''
     if win and window_s is None:window_s=time.monotonic()-t0
@@ -8208,6 +8216,7 @@ def real_trial(f,m,mode,want_pip):
      opened=time.monotonic();run(['/usr/bin/open','-a',app,f],capture_output=True,check=True,timeout=10)
     if opened is not None and pid:
      v=status(d)
+     if v and 'launch_to_first_status_s' not in row:row['launch_to_first_status_s']=time.monotonic()-t0
      if v and str(v.get('extension','')).lower()==m['container'] and real_output(v):
       if 'open_to_first_output_ipc_s' not in row:row['open_to_first_output_ipc_s']=time.monotonic()-opened
       if not source_verified:
@@ -8227,31 +8236,31 @@ def real_trial(f,m,mode,want_pip):
       row['result']='PLAYBACK_STALLED_OR_UNSTABLE';break
      if time.monotonic()-opened>=15:break
     time.sleep(.10)
-   row.update(source_verified=source_verified,launch_to_window_s=window_s,open_to_verified_ipc_s=first-opened if first is not None else None,clock_advance_s=clock[-1][1]-clock[0][1] if len(clock)>=2 else None)
+   row.update(source_verified=source_verified,launch_to_process_observed_s=pid_first,launch_to_window_s=window_s,open_to_verified_ipc_s=first-opened if first is not None else None,clock_advance_s=clock[-1][1]-clock[0][1] if len(clock)>=2 else None)
    if row['result']=='INCONCLUSIVE' and source_verified:row['result']='OUTPUT_NOT_CONFIRMED'
    if want_pip and row['result']=='IPC_OK_VISUAL_UNVERIFIED':
     row['pip_result']='INCONCLUSIVE'
-    pre=real_action(d,pid,'status');remaining=float(pre.get('duration') or 0)-float(pre.get('elapsed') or 0)
+    status_start=time.monotonic();pre=real_action(d,pid,'status');row['pre_pip_status_roundtrip_s']=time.monotonic()-status_start;remaining=float(pre.get('duration') or 0)-float(pre.get('elapsed') or 0)
     if remaining>5:
      try:
       start=time.monotonic();entered=real_action(d,pid,'video_pip_enter');row['pip_enter_ack_s']=time.monotonic()-start
       if entered.get('result')!='ok' or not entered.get('pip'):row['pip_result']='PIP_ENTER_FAILED'
       else:
-       deadline=time.monotonic()+3;entered_clock=[]
+       deadline=time.monotonic()+3;entered_clock=[];enter_samples=[]
        while time.monotonic()<deadline:
-        pv=real_action(d,pid,'status')
+        qstart=time.monotonic();pv=real_action(d,pid,'status');enter_samples.append({'t_s':time.monotonic()-start,'rtt_s':time.monotonic()-qstart,'pip':bool(pv.get('pip')),'output':real_output(pv),'clock_s':float(pv.get('elapsed') or 0),'stage':pv.get('pipReturnStage') if pv.get('pipReturnStage') in ('waiting-main','rebind','teardown','enter-teardown','idle','ready','none') else 'other'})
         if pv.get('pip') and real_output(pv):
          entered_clock.append(float(pv.get('elapsed') or 0))
          if len(entered_clock)>=2 and entered_clock[-1]-entered_clock[0]>=.05:break
         else:entered_clock=[]
        if len(entered_clock)<2 or entered_clock[-1]-entered_clock[0]<.05:row['pip_result']='PIP_OUTPUT_UNCONFIRMED'
-       row['pip_enter_ipc_s']=time.monotonic()-start
+       row['pip_enter_ipc_s']=time.monotonic()-start;row['pip_enter_samples']=enter_samples[:8]
        start=time.monotonic();exited=real_action(d,pid,'video_pip_exit');row['pip_exit_ack_s']=time.monotonic()-start
        if exited.get('result')!='ok' or exited.get('pip'):row['pip_result']='PIP_EXIT_FAILED'
        else:
-        deadline=time.monotonic()+5;after=[]
+        deadline=time.monotonic()+5;after=[];exit_samples=[]
         while time.monotonic()<deadline:
-         v=real_action(d,pid,'status')
+         qstart=time.monotonic();v=real_action(d,pid,'status');exit_samples.append({'t_s':time.monotonic()-start,'rtt_s':time.monotonic()-qstart,'pip':bool(v.get('pip')),'output':real_output(v),'clock_s':float(v.get('elapsed') or 0),'stage':v.get('pipReturnStage') if v.get('pipReturnStage') in ('waiting-main','rebind','teardown','enter-teardown','idle','ready','none') else 'other'});row['pip_exit_samples']=exit_samples[:12]
          if not v.get('pip') and real_output(v):
           if not after:row['pip_exit_to_ipc_output_s']=time.monotonic()-start
           after.append(float(v.get('elapsed') or 0))
@@ -8373,6 +8382,9 @@ try:
   return {'measured':len(values),'median_s':statistics.median(values) if values else None,'p95_s':values[math.ceil(.95*len(values))-1] if values else None,'over_target':sum(x>target for x in values),'reference_target_s':target}
  real_summary['ipc_latency_by_scenario']={mode:real_metrics([x for x in real_rows if x['scenario']==mode],'open_to_verified_ipc_s',1) for mode in ('cold_document','app_then_file')}
  real_summary['pip_ipc_latency']=real_metrics(real_rows,'pip_exit_to_ipc_output_s',.5)
+ real_summary['pip_ack_latency']=real_metrics(real_rows,'pip_exit_ack_s',.5)
+ real_summary['status_roundtrip_latency']=real_metrics(real_rows,'pre_pip_status_roundtrip_s',.5)
+ real_summary['post_ack_output_latency']=real_metrics([{'post_ack':x['pip_exit_to_ipc_output_s']-x['pip_exit_ack_s']} for x in real_rows if x.get('pip_exit_to_ipc_output_s') is not None and x.get('pip_exit_ack_s') is not None],'post_ack',.5)
  real_summary['risk_confirmation_pending']=sum(x['risk_confirmations']<x['risk_required'] for x in real_rows if x['risk_required']>1)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
  atomic_json(root/'real-ipc-summary.json',real_summary)
@@ -8447,8 +8459,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.133 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.133 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.134 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.134 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
