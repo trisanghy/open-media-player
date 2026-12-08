@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.23: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.24: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -2646,6 +2646,12 @@ finish(){
   if return_and_send; then
     cache_status_write "$CACHE_STATUS_FILE" confirmed || true
     SEND_OK=1
+    # Delivery confirmation is independent of the benchmark/build exit code.
+    # The parent must retain 100% and avoid a duplicate after a sent error report.
+    if [ "$ITERATION_MODE" = 1 ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ -n "${OMP_CONFIRMED_SHA_FILE:-}" ]; then
+      printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$" && mv "$OMP_HOLD_SHA_FILE.tmp.$" "$OMP_HOLD_SHA_FILE"
+      printf '%s\n' "$REV" > "$OMP_CONFIRMED_SHA_FILE.tmp.$" && mv "$OMP_CONFIRMED_SHA_FILE.tmp.$" "$OMP_CONFIRMED_SHA_FILE"
+    fi
     if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STATE_DIR/launcher-errors.log" ]; then
       : > "$OMP_BOOTSTRAP_ERROR_LOG"
     fi
@@ -2757,7 +2763,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.23 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.24 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   cache_status_write "$CACHE_STATUS_FILE" uncertain || exit 1
@@ -3681,8 +3687,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.23 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.23 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.24 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.24 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
