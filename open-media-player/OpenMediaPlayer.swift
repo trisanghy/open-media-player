@@ -4353,11 +4353,40 @@ final class PlayerState: ObservableObject {
                     self.debugPiPReturnStage="track-restored"
                     self.videoOutputDeadline=Date().addingTimeInterval(5)
                     self.startVideoIfReady()
-                    DispatchQueue.main.asyncAfter(deadline:.now()+0.8){[weak self] in
+                    DispatchQueue.main.asyncAfter(deadline:.now()+1.4){[weak self] in
                         guard let self,self.playbackGeneration==playback,
-                              self.videoSurfaceGeneration==generation,self.player === engine else{return}
-                        self.debugPiPReturnStage=engine.hasVideoOut ? "vout-restored":"vout-missing"
-                        self.debugEvent("PiP return: "+self.debugPiPReturnStage)
+                              self.videoSurfaceGeneration==generation,self.player === engine,
+                              !self.videoHostAway,!self.casting,!self.useFrameOutput else{return}
+                        if engine.hasVideoOut{
+                            self.debugPiPReturnStage="vout-restored"
+                            self.debugEvent("PiP return: vout restored")
+                            return
+                        }
+                        self.debugPiPReturnStage="vout-missing"
+                        // Long-GOP AV1 can have an active audio clock after an
+                        // ES restart without receiving a new random-access
+                        // picture. Request one bounded native seek at the
+                        // actual current clock, not at the old PiP position.
+                        // Never override a user seek, pause, media switch or
+                        // another surface transfer. Leave the existing bounded
+                        // startup recovery in place if this attempt fails.
+                        guard engine.isPlaying,engine.isSeekable,
+                              !self.userPausedPlayback,self.suspendedVideo==nil,
+                              self.localVideoDemand,self.videoSurfaceVisible,
+                              self.seekTarget==nil,self.pendingResume==nil,
+                              self.duration>0,engine.currentVideoTrackIndex>=0 else{return}
+                        let position=Double(engine.time.intValue)/1000
+                        guard position.isFinite,position>=0,position<self.duration-0.5 else{return}
+                        self.debugPiPReturnStage="native-reseek"
+                        self.debugEvent("PiP return: request random-access picture at current clock")
+                        engine.position=Float(position/self.duration)
+                        DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
+                            guard let self,self.playbackGeneration==playback,
+                                  self.videoSurfaceGeneration==generation,self.player === engine,
+                                  !self.videoHostAway,!self.casting,!self.useFrameOutput else{return}
+                            self.debugPiPReturnStage=engine.hasVideoOut ? "reseek-vout-restored":"reseek-vout-missing"
+                            self.debugEvent("PiP return: "+self.debugPiPReturnStage)
+                        }
                     }
                 }
             }
