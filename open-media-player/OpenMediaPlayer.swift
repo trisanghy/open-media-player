@@ -11270,6 +11270,11 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         // Native child-panel candidate; env override keeps exact sheet path.
         private let usePanel=ProcessInfo.processInfo.environment["OMP_SETTINGS_ENGINE"] != "sheet" &&
             !UserDefaults.standard.bool(forKey:"media.settings.useNativeSheet")
+        // Test attaching the lightweight empty host first. AppKit can force
+        // layout while ordering/attaching a window; avoid a live settings
+        // graph in that transaction. Retain the original order for A/B.
+        private let mountAfterAttach=ProcessInfo.processInfo.environment["OMP_SETTINGS_MOUNT"] != "before_attach" &&
+            !UserDefaults.standard.bool(forKey:"media.settings.mountBeforeAttach")
         weak var anchor:OMPSettingsNativeAnchorView?
         weak var parent:NSWindow?
         var presentation:OMPSettingsPresentation?
@@ -11341,16 +11346,19 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             let rootPhase=OMPSettingsNativePhases.clock()
             let root=content(binding(model))
             OMPSettingsNativePhases.mark("makeRoot",rootPhase)
+            let attachEmpty=usePanel && mountAfterAttach
             let host:NSHostingController<AnyView>
             let modal:NSWindow
             if let controller,let window{
                 host=controller;modal=window
                 let phase=OMPSettingsNativePhases.clock()
-                host.rootView=root
-                OMPSettingsNativePhases.mark("reuseHostingRoot",phase)
+                if !attachEmpty{
+                    host.rootView=root
+                    OMPSettingsNativePhases.mark("reuseHostingRoot",phase)
+                }
             }else{
                 let phase=OMPSettingsNativePhases.clock()
-                host=NSHostingController(rootView:root)
+                host=NSHostingController(rootView:attachEmpty ? AnyView(EmptyView()):root)
                 if #available(macOS 13.0,*){host.sizingOptions=[]}
                 modal=usePanel ? makePanel():NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
                                styleMask:[.titled],backing:.buffered,defer:false)
@@ -11372,7 +11380,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             parent=owner
             if usePanel{
-                openPanel(modal,owner:owner,model:model)
+                openPanel(modal,owner:owner,model:model,mountRoot:attachEmpty ? root:nil)
                 onOpen?()
                 return
             }
@@ -11417,13 +11425,16 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.animationBehavior = .none // explicit async fade below
             return panel
         }
-        private func openPanel(_ panel:NSWindow,owner:NSWindow,model:OMPSettingsPresentation){
+        private func openPanel(_ panel:NSWindow,owner:NSWindow,model:OMPSettingsPresentation,mountRoot:AnyView?){
             let phase=OMPSettingsNativePhases.clock()
+            var stage=OMPSettingsNativePhases.clock()
             panelAnimationGeneration += 1
             let frame=owner.frame
             let target=NSPoint(x:frame.midX-panel.frame.width/2,y:frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(target)
             panel.alphaValue=0
+            OMPSettingsNativePhases.mark("panelPosition",stage)
+            stage=OMPSettingsNativePhases.clock()
             if let content=owner.contentView{
                 let dim=NSView(frame:content.bounds)
                 dim.autoresizingMask=[.width,.height]
@@ -11433,6 +11444,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 content.addSubview(dim,positioned:.above,relativeTo:nil)
                 dimView=dim
             }
+            OMPSettingsNativePhases.mark("panelDim",stage)
+            stage=OMPSettingsNativePhases.clock()
             // Block interaction with the owner while its settings are visible.
             // Nested native dialogs and other app windows keep normal behavior.
             panelMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseUp,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel,.magnify,.rotate,.swipe,.keyDown,.keyUp]){[weak self,weak owner,weak panel] event in
@@ -11451,12 +11464,28 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                     model?.presented=false
                     self?.schedule()
                 }
+            OMPSettingsNativePhases.mark("panelGuards",stage)
+            stage=OMPSettingsNativePhases.clock()
             owner.addChildWindow(panel,ordered:.above)
+            OMPSettingsNativePhases.mark("panelAttachWindow",stage)
+            if let mountRoot{
+                stage=OMPSettingsNativePhases.clock()
+                // The panel remains transparent, and its real settings
+                // content is installed before making it key or fading in.
+                // Do not defer work beyond the benchmark action window.
+                controller?.rootView=mountRoot
+                OMPSettingsNativePhases.mark("panelMountAfterAttach",stage)
+            }
+            stage=OMPSettingsNativePhases.clock()
             panel.makeKeyAndOrderFront(nil)
+            OMPSettingsNativePhases.mark("panelMakeKey",stage)
+            stage=OMPSettingsNativePhases.clock()
             NSAnimationContext.runAnimationGroup{context in
                 context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18
                 panel.animator().alphaValue=1
             }
+            OMPSettingsNativePhases.mark("panelFadeRequest",stage)
+            // Preserve the historical aggregate for the entire transaction.
             OMPSettingsNativePhases.mark("attachChildPanel",phase)
         }
         private func removePanelGuards(){
@@ -17919,7 +17948,9 @@ struct PlayerView: View {
         // evidence. Also rerun previously cached music fullscreen rejects
         // and lyrics-block cases when testing the new native transaction.
         let recheckGrid=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.127"
+        let recheckSettings=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.129"
         let cached=retestAll ? [:]:ledger.filter{
+            if recheckSettings && $0.key.hasPrefix("settings_"){return false}
             if recheckGrid && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key=="grid_mode" || $0.key=="list_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key.hasPrefix("sidebar_") || $0.key.hasSuffix("_open") || $0.key.contains("fullscreen") || $0.key=="list_mode" || $0.key=="grid_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
             if recheckLibrary && $0.key.hasPrefix("music_") &&
