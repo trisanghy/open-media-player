@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v16 / Fast Build — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v17 / Fast Build — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -33,10 +33,40 @@ if [[ "$mode" == install ]]; then
     "$HOME/Applications/Open Media Player.app"|"/Applications/Open Media Player.app") ;;
     *) echo "Unsupported application destination." >&2; exit 2 ;;
   esac
-  mkdir -p "$HOME/Library/Caches/org.openprojects.mediaplayer.preview"
-  candidate_lock="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/update.lock"
-  mkdir "$candidate_lock" 2>/dev/null || { echo "Another update is running (or a stale update lock exists)." >&2; exit 1; }
+  cache_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview"
+  mkdir -p "$cache_root"
+  candidate_lock="$cache_root/update.lock"
+  # Kernel advisory lock survives normal subprocesses and is released when
+  # the last descriptor closes, even after SIGKILL. Never unlink this file.
+  exec 9>>"$cache_root/update.flock"
+  if ! /usr/bin/perl -e 'exit(flock(STDIN, 6) ? 0 : 75)' <&9; then
+    echo "OMP_UPDATE_BUSY: another installer holds the kernel lock." >&2
+    exit 75
+  fi
+  # Keep the directory marker for compatibility with older installers.
+  # An old empty marker is recoverable only after a grace period and a
+  # conservative process check. Never recursively delete an unknown lock.
+  if ! mkdir "$candidate_lock" 2>/dev/null; then
+    if [[ ! -d "$candidate_lock" || -L "$candidate_lock" ]]; then
+      echo "OMP_UPDATE_LOCK_INVALID: $candidate_lock" >&2; exit 1
+    fi
+    lock_mtime="$(/usr/bin/stat -f %m "$candidate_lock")"
+    now="$(/bin/date +%s)"
+    if [[ ! "$lock_mtime" =~ ^[0-9]+$ ]] || (( now - lock_mtime < 30 )); then
+      echo "OMP_UPDATE_BUSY: legacy lock is recent; retry later." >&2; exit 75
+    fi
+    process_snapshot="$(/bin/ps -axo pid=,command=)" || exit 75
+    if printf '%s\n' "$process_snapshot" | /usr/bin/awk -v me="$" '$1 != me && /build-latest-mac[.]sh|omp-source[.]|fast-build-self-optimize|OpenMediaPlayer[.]swift|OMP-Benchmark-[^ ]+\/launcher/ { found=1 } END { exit !found }'; then
+      echo "OMP_UPDATE_BUSY: a possible legacy build is still active; lock preserved." >&2; exit 75
+    fi
+    if ! rmdir "$candidate_lock" 2>/dev/null; then
+      echo "OMP_UPDATE_LOCK_INVALID: nonempty or inaccessible legacy marker; preserved." >&2; exit 1
+    fi
+    echo "OMP_UPDATE_STALE_LOCK_RECOVERED: removed abandoned empty legacy marker."
+    mkdir "$candidate_lock" 2>/dev/null || { echo "OMP_UPDATE_BUSY: legacy installer acquired lock." >&2; exit 75; }
+  fi
   lock="$candidate_lock"
+  echo "OMP_UPDATE_LOCK_ACQUIRED: kernel lock + legacy marker"
 else
   lock=""
 fi
