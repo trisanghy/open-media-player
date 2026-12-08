@@ -10,7 +10,23 @@ enum MediaKind: String, CaseIterable, Codable {
     }
     static func classify(_ url: URL) -> MediaKind? {
         if !url.isFileURL { return .streams }
-        switch url.pathExtension.lowercased() {
+        return classifyExtension(url.pathExtension.lowercased(),useRust:LibraryTools.rustExtensionEnabled)
+    }
+    static func classifyExtension(_ ext:String,useRust:Bool)->MediaKind? {
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var s=ext
+            switch s.withUTF8({omp_rust_media_extension($0.baseAddress,$0.count)}){
+            case 0:return .video
+            case 1:return .music
+            case 2:return .photos
+            case 3:return .playlists
+            case -1:return nil
+            default:break
+            }
+        }
+        #endif
+        switch ext {
         case "mp4","mkv","mov","avi","webm","m4v","ts","mpeg","mpg","wmv","flv","vob","m2ts","3gp","ogv","iso": return .video
         case "mp3","flac","wav","aac","m4a","ogg","opus","aiff","aif","wma","alac","ape","mka","mid","wv","tta","tak","aifc","caf","w64","dsf","dff","thd","oga": return .music
         case "jpg","jpeg","png","heic","heif","gif","tiff","tif","bmp","webp": return .photos
@@ -511,13 +527,22 @@ enum LibraryTools {
     }
     // Swift retains Unicode normalization and the complete reference path.
     // The native Rust kernel is used only for printable ASCII after folding.
-    static let rustSearchEnabled:Bool = {
+    static func rustModuleEnabled(_ name:String)->Bool {
         #if OMP_RUST_SEARCH
-        return ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift"
+        let env=ProcessInfo.processInfo.environment
+        guard env["OMP_RUST_CORE"] != "swift",
+              env["OMP_RUST_"+name.uppercased()] != "swift",
+              let modules=searchBuildReport["modules"] as? [String:[String:Any]],
+              modules[name]?["decision"] as? String == "ENABLE" else{return false}
+        return true
         #else
         return false
         #endif
-    }()
+    }
+    static let rustSearchEnabled=ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift" && rustModuleEnabled("search")
+    static let rustHLSEnabled=rustModuleEnabled("hls")
+    static let rustCommaEnabled=rustModuleEnabled("extinf")
+    static let rustExtensionEnabled=rustModuleEnabled("extension")
     static var searchEngine:String{rustSearchEnabled ? "rust_ascii_swift_unicode":"swift"}
     static let searchBuildReport:[String:Any] = {
         #if arch(arm64)
@@ -618,7 +643,34 @@ enum LibraryTools {
     static func networkURL(_ url: URL) -> Bool {
         ["http","https","rtsp","rtmp","rtmps"].contains(url.scheme?.lowercased() ?? "") && url.host != nil && url.user == nil && url.password == nil
     }
-    static func isHLS(_ text: String) -> Bool { text.components(separatedBy:.newlines).contains { $0.trimmingCharacters(in:.whitespaces).uppercased().hasPrefix("#EXT-X-") } }
+    static func isHLS(_ text:String)->Bool{isHLSCandidate(text,useRust:rustHLSEnabled)}
+    static func isHLSCandidate(_ text:String,useRust:Bool)->Bool {
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var s=text
+            let value=s.withUTF8{omp_rust_hls_prefix($0.baseAddress,$0.count)}
+            if value==0 || value==1{return value==1}
+        }
+        #endif
+        return text.components(separatedBy:.newlines).contains { $0.trimmingCharacters(in:.whitespaces).uppercased().hasPrefix("#EXT-X-") }
+    }
+    static func extinfComma(_ raw:String,useRust:Bool)->String.Index? {
+        #if OMP_RUST_SEARCH
+        if useRust{
+            var s=raw
+            let value=s.withUTF8{omp_rust_extinf_comma($0.baseAddress,$0.count)}
+            if value == -1{return nil}
+            if value>=0,let u=raw.utf8.index(raw.utf8.startIndex,offsetBy:Int(value),limitedBy:raw.utf8.endIndex),
+               let i=String.Index(u,within:raw){return i}
+        }
+        #endif
+        var quoted=false
+        for i in raw.indices {
+            if raw[i] == "\"" {quoted.toggle()}
+            if raw[i] == "," && !quoted{return i}
+        }
+        return nil
+    }
     static func parse(_ text: String, base: URL, limit: Int = maximum) -> [MediaEntry] {
         guard !isHLS(text) else{return []}
         let first=text.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
@@ -631,8 +683,7 @@ enum LibraryTools {
             let raw = line.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
             if raw.uppercased().hasPrefix("#EXTINF:") {
                 // First comma outside quoted metadata separates the display title.
-                var quoted=false; var comma: String.Index?
-                for i in raw.indices { if raw[i] == "\"" { quoted.toggle() }; if raw[i] == "," && !quoted { comma=i; break } }
+                let comma=extinfComma(raw,useRust:rustCommaEnabled)
                 title = comma.map { String(raw[raw.index(after:$0)...]).trimmingCharacters(in:.whitespaces) }
                 group = nil
                 if let r=raw.range(of:"group-title=\""), let e=raw[r.upperBound...].firstIndex(of:"\"") { group=String(raw[r.upperBound..<e]) }

@@ -87,3 +87,37 @@ mod tests {
         assert_eq!(rank("東京".as_bytes(), b"abc"), -2);
     }
 }
+
+// Independent library and playlist candidates; borrowed memory, no thread pool.
+unsafe fn ascii_input<'a>(p:*const u8,n:usize,limit:usize)->Option<&'a [u8]> {
+    if n>limit || (n!=0 && p.is_null()) {return None;}
+    let s=if n==0 {&[]} else {unsafe{std::slice::from_raw_parts(p,n)}};
+    if !s.is_ascii(){return None;} Some(s)
+}
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_hls_prefix(p:*const u8,n:usize)->i32 {
+    let Some(s)=ascii_input(p,n,25*1024*1024) else {return -2;};
+    for line in s.split(|&b| matches!(b,b'\n'|b'\r'|0x0b|0x0c)){
+        let line=line.iter().position(|&b| b!=b' ' && b!=b'\t').map(|i| &line[i..]).unwrap_or(&[]);
+        if line.get(..7).map_or(false,|x|x.eq_ignore_ascii_case(b"#EXT-X-")){return 1;}
+    }
+    0
+}
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_extinf_comma(p:*const u8,n:usize)->i32 {
+    let Some(s)=ascii_input(p,n,1_048_576) else {return -2;};
+    let mut quoted=false;
+    for (i,&b) in s.iter().enumerate(){
+        if b==b'"'{quoted=!quoted;}else if b==b',' && !quoted{return i as i32;}
+    } -1
+}
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_media_extension(p:*const u8,n:usize)->i32 {
+    let Some(s)=ascii_input(p,n,256) else {return -2;};
+    match s {
+      b"mp4"|b"mkv"|b"mov"|b"avi"|b"webm"|b"m4v"|b"ts"|b"mpeg"|b"mpg"|b"wmv"|b"flv"|b"vob"|b"m2ts"|b"3gp"|b"ogv"|b"iso"=>0,
+      b"mp3"|b"flac"|b"wav"|b"aac"|b"m4a"|b"ogg"|b"opus"|b"aiff"|b"aif"|b"wma"|b"alac"|b"ape"|b"mka"|b"mid"|b"wv"|b"tta"|b"tak"|b"aifc"|b"caf"|b"w64"|b"dsf"|b"dff"|b"thd"|b"oga"=>1,
+      b"jpg"|b"jpeg"|b"png"|b"heic"|b"heif"|b"gif"|b"tiff"|b"tif"|b"bmp"|b"webp"=>2,
+      b"m3u"|b"m3u8"=>3,_=>-1,
+    }
+}

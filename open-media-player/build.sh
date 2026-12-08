@@ -136,11 +136,12 @@ prepare_rust_search(){
   case "$APP" in /*) report="$APP/Contents/Resources/omp-rust-search-$arch.json";; esac
   mkdir -p "$(dirname "$report")"
   printf '%s\n' '{"status":"SWIFT_FALLBACK"}' > "$report"
-  if [[ "$arch" != arm64 || "$HOST_ARCH" != arm64 || "${OMP_RUST_SEARCH_BUILD:-1}" != 1 ]]; then
-    echo "OMP_RUST_SEARCH: SWIFT_FALLBACK (non-native ARM64 build or explicitly disabled)"
+  if [[ "$arch" != "$HOST_ARCH" || "${OMP_RUST_SEARCH_BUILD:-1}" != 1 ]]; then
+    echo "OMP_RUST_SEARCH: SWIFT_FALLBACK (non-native build or explicitly disabled)"
     return 0
   fi
-  for candidate in "$(command -v rustc || true)" "$HOME/.cargo/bin/rustc" "$HOME"/.rustup/toolchains/*aarch64-apple-darwin/bin/rustc "$HOME"/Library/Application\ Support/AllSelfOptimize/profiles/iptv/toolchains/rust/rustup/toolchains/*aarch64-apple-darwin/bin/rustc; do
+  case "$arch" in arm64) target=aarch64-apple-darwin;; x86_64) target=x86_64-apple-darwin;; *) return 0;; esac
+  for candidate in "$(command -v rustc || true)" "$HOME/.cargo/bin/rustc" "$HOME"/.rustup/toolchains/*"$target"/bin/rustc "$HOME"/Library/Application\ Support/AllSelfOptimize/profiles/iptv/toolchains/rust/rustup/toolchains/*"$target"/bin/rustc; do
     if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" --version >/dev/null 2>&1; then rustc_path="$candidate"; break; fi
   done
   if [[ -z "$rustc_path" ]]; then
@@ -149,7 +150,6 @@ prepare_rust_search(){
     return 0
   fi
   echo "OMP_BUILD_STAGE 53 Kiểm tra cache Rust"
-  target=aarch64-apple-darwin
   archive="$PWD/dist/libomp_rust_search.a"
   native_log="$PWD/dist/rust-search-build.log"
   # Installer's fast cache is private and already serialized by its update
@@ -159,14 +159,14 @@ prepare_rust_search(){
     rust_version="$("$rustc_path" -vV)" || rust_version=""
     rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
     if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
-      rust_key="$({ printf '%s\n' 'omp-rust-search-cache-v1' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v2' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
       if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
-        rust_cache="$fast/rust-search"
+        rust_cache="$fast/rust-hybrid-$arch"
         if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&
               -s "$rust_cache/libomp_rust_search.a" && -s "$rust_cache/report.json" &&
               -s "$rust_cache/native-libs.txt" && -s "$rust_cache/SHA256SUMS" ]] &&
            (cd "$rust_cache" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) &&
-           grep -Eq '"status"[[:space:]]*:[[:space:]]*"PARITY_PASS"' "$rust_cache/report.json"; then
+           grep -Eq '"status"[[:space:]]*:[[:space:]]*"AB_COMPLETE"' "$rust_cache/report.json"; then
           archive="$rust_cache/libomp_rust_search.a"
           native_libs="$(cat "$rust_cache/native-libs.txt")"
           cp "$rust_cache/report.json" "$report"
@@ -182,7 +182,7 @@ prepare_rust_search(){
     fi
   fi
   if [[ "$cache_hit" != true ]]; then
-  echo "OMP_BUILD_STAGE 55 Biên dịch Rust ARM64"
+  echo "OMP_BUILD_STAGE 55 Biên dịch Rust native"
   phase_start=$SECONDS
   if ! MACOSX_DEPLOYMENT_TARGET=13.0 "$rustc_path" --edition=2021 --crate-type staticlib --target "$target" -C opt-level=3 -C panic=abort --print native-static-libs RustSearchCore.rs -o "$archive" > "$native_log" 2>&1 || [[ ! -s "$archive" ]]; then
     printf '%s\n' '{"status":"RUST_COMPILE_FAILED"}' > "$report"
@@ -201,7 +201,7 @@ prepare_rust_search(){
   if [[ "$cache_hit" != true ]]; then
   echo "OMP_BUILD_STAGE 58 Biên dịch kiểm tra Swift/Rust"
   phase_start=$SECONDS
-  if ! xcrun swiftc -target arm64-apple-macos13.0 -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
+  if ! xcrun swiftc -target "$arch-apple-macos13.0" -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
     printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: RUST_SWIFT_LINK_FAILED; using Swift"
     tail -20 "$native_log.swift" || true
@@ -228,8 +228,12 @@ prepare_rust_search(){
     link_flags[0]="$archive"
   fi
   fi
-  rust_flags=(-D OMP_RUST_SEARCH "${link_flags[@]}")
-  rust_engine=rust
+  if grep -Eq '"decision"[[:space:]]*:[[:space:]]*"ENABLE"' "$report"; then
+    rust_flags=(-D OMP_RUST_SEARCH "${link_flags[@]}")
+    rust_engine=rust
+  else
+    echo "OMP_RUST_CORE: no module met A/B policy; Swift-only executable"
+  fi
   # Keep the cached parity data immutable. Add current-build provenance and
   # timing only to the installed report. Never present cached timing as new.
   local total_s=$((SECONDS-rust_started))
@@ -244,7 +248,7 @@ os.replace(p+".tmp",p)
 OMP_RUST_REPORT
   fi
   echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
-  echo "OMP_RUST_SEARCH: ARM64 native Rust kernel enabled (validated parity; cache=$cache_hit)"
+  echo "OMP_RUST_SEARCH: Native Rust modules A/B evaluated (cache=$cache_hit, link=$rust_engine)"
 }
 # Keep separate objects and Swift executables for each architecture.
 if [[ -n "$fast" ]]; then
