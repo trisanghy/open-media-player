@@ -884,7 +884,7 @@ private enum OMPThumbnailDisk {
         let created:Date
         var decoderRevision:Int?=nil
     }
-    static let decoderRevision=2
+    static let decoderRevision=3
     static var directory:URL{FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/Thumbnails-v1",isDirectory:true)}
     static func file(_ id:String)->URL{directory.appendingPathComponent(SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()+".json")}
     static func read(_ id:String,facts:OMPCachedFile,retryVisual:Bool)->Record?{
@@ -1132,8 +1132,9 @@ private struct OMPMediaThumbnail:View,Equatable {
         let current=snapshot?.id==item.id ? snapshot:nil
         let shown=current?.image ?? Self.cached(item.id)
         let durationLabel=current?.durationLabel
-        return ZStack(alignment:.bottomTrailing){
-            LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+        return LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+            .frame(width:width,height:height)
+            .overlay{
             if shown == nil{
                 Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -1143,11 +1144,15 @@ private struct OMPMediaThumbnail:View,Equatable {
                     .frame(width:width,height:height)
                     .id(ObjectIdentifier(image))
             }
-            if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
-            if let durationLabel{
-                Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
             }
-        }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+            .overlay{
+                if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+            }
+            .overlay(alignment:.bottomTrailing){
+                if let durationLabel{
+                    Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
+                }
+            }.clipShape(RoundedRectangle(cornerRadius:cornerRadius))
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
         .task(id:RequestIdentity(id:item.id,revision:revision,artworkEvent:artworkEvent)){
@@ -1278,18 +1283,37 @@ private struct OMPMediaThumbnail:View,Equatable {
                 let url=item.url
                 if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.fromFile(url)}).value{useDecoded(cg)}
             }
+            // Use the native frame extractor first for Apple containers.
+            // Unsupported containers use the bundled VLC decoder rather than
+            // depending on a Homebrew installation or a Quick Look plugin.
+            if item.kind == .video{
+                let url=item.url
+                let nativeContainer=["mov","mp4","m4v","3gp","3g2"].contains(url.pathExtension.lowercased())
+                if nativeContainer{
+                    if length==nil || length==0{length=(try? await AVURLAsset(url:url).load(.duration))?.seconds}
+                    if found==nil,!Task.isCancelled{
+                        let duration=length
+                        if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.videoFrame(url,duration:duration)}).value{useDecoded(cg)}
+                    }
+                }
+                if found==nil,!Task.isCancelled,generations[id]==generation{
+                    if await OMPScrollActivity.idle(),generations[id]==generation{
+                        let decoded:(CGImage?,Double)=await withCheckedContinuation{continuation in
+                            OMPGenerateVideoThumbnail(url){image,seconds in continuation.resume(returning:(image,seconds))}
+                        }
+                        if let cg=decoded.0{useDecoded(cg)}
+                        if decoded.1>0 && (length==nil || length==0){length=decoded.1}
+                    }
+                }
+                if found==nil,!Task.isCancelled,generations[id]==generation{
+                    let duration=length
+                    if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.externalVideoFrame(url,duration:duration)}).value{useDecoded(cg)}
+                }
+                if length==nil || length==0{length=(try? await AVURLAsset(url:url).load(.duration))?.seconds}
+            }
             if found==nil,!Task.isCancelled{
                 let request=QLThumbnailGenerator.Request(fileAt:item.url,size:CGSize(width:320,height:180),scale:1,representationTypes:[.thumbnail,.lowQualityThumbnail])
                 if let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request){found=result.nsImage}
-            }
-            if item.kind == .video{
-                if length==nil{length=(try? await AVURLAsset(url:item.url).load(.duration))?.seconds}
-                if found==nil,!Task.isCancelled{
-                    let url=item.url,duration=length
-                    if let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.videoFrame(url,duration:duration)}).value{useDecoded(cg)}
-                    if found==nil,!Task.isCancelled,generations[id]==generation,
-                       let cg=await Task.detached(priority:priority,operation:{OMPLocalThumb.externalVideoFrame(url,duration:duration)}).value{useDecoded(cg)}
-                }
             }
         }
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
@@ -1301,8 +1325,12 @@ private struct OMPMediaThumbnail:View,Equatable {
             // Saved cover sync and existing RAM hits already inserted the
             // same image. Do not enumerate representations and reinsert it
             // into NSCache just to complete the accompanying duration.
+            let recoveredMiss=localMisses[id] != nil
             if cached(id) !== found{remember(found,id:id)}
             localMisses.removeValue(forKey:id)
+            // A mounted cell that previously showed a placeholder can receive
+            // the successful retry performed by another subscriber.
+            if recoveredMiss{OMPArtworkChanges.send(id)}
         }else{localMisses[id]=ProcessInfo.processInfo.systemUptime+(item.kind == .video || item.kind == .photos ? 300:86400)}
         if retryDecode || (disk?.jpeg==nil && found != nil){
             let cg=(found != nil && found === decodedImage) ? decodedCG:found?.cgImage(forProposedRect:nil,context:nil,hints:nil)
@@ -4207,6 +4235,10 @@ final class PlayerState: ObservableObject {
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
+        // PiP/TV can outlive the main SwiftUI representable. Synchronize
+        // the renderer selection directly, especially after next/previous.
+        if host.sizingPlayer !== player{host.sizingPlayer=player}
+        if host.nativeOutput != !useFrameOutput{host.nativeOutput = !useFrameOutput}
         host.syncVideoSurface(forceRedraw:moved)
         if localVideoDemand,suspendedVideo != nil{refreshBackgroundVideo()}
         if useFrameOutput{
@@ -5430,6 +5462,13 @@ final class PlayerState: ObservableObject {
     }
     func startVideoIfReady() {
         guard streamSwitchTarget==nil,pendingVideo,current != nil,!userPausedPlayback else{return}
+        // A PiP media switch must not wait for the main representable to
+        // update the decoder surface; it may be hidden or unmounted.
+        if let host=videoHost,videoHostAway{
+            if host.sizingPlayer !== player{host.sizingPlayer=player}
+            if host.nativeOutput != !useFrameOutput{host.nativeOutput = !useFrameOutput}
+            nativeDrawable=host.native;host.syncVideoSurface()
+        }
         // Software callbacks do not require a native drawable to start decoding.
         // Allow a short grace period for SwiftUI to attach the visible surface.
         if !videoSurfaceVisible{
@@ -7697,9 +7736,17 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             if controls.isHidden==inside{controls.isHidden = !inside}
         }
         hoverTimer=hover;RunLoop.main.add(hover,forMode:.common)
+        // Resolve the new panel's actual bounds before handing the drawable
+        // to VLC. The old host frame can otherwise survive the first move.
+        root.layoutSubtreeIfNeeded()
         floating.orderFrontRegardless()
         host.needsLayout=true
         state.reconnectVideoSurface(host,afterWindowMove:true)
+        DispatchQueue.main.async{[weak self,weak host,weak floating,weak state] in
+            guard let self,let host,let floating,let state,self.panel === floating,
+                  host.window === floating else{return}
+            if state.needsVideoSurfaceReconnect(host){state.reconnectVideoSurface(host)}
+        }
         return true
     }
     func close(returnToMain:Bool=false){

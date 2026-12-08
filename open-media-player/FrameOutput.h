@@ -33,4 +33,6 @@ extern int32_t omp_rust_search_rank(const uint8_t * _Nullable hay, size_t hlen, 
 - (BOOL)attachPlayer:(NSObject *)player NS_SWIFT_NAME(attach(_:));
 - (void)detachPlayer:(NSObject *)player NS_SWIFT_NAME(detach(_:));
 @end
+// Independent local-file decoder; callback runs on the main queue.
+extern void OMPGenerateVideoThumbnail(NSURL *url, void (^completion)(CGImageRef _Nullable image, double duration));
 NS_ASSUME_NONNULL_END
