@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.51: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.52: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 set -u
 umask 077
@@ -620,7 +620,7 @@ cache_same_app_source(){
   [ "$appsha" = "$target" ] && return 0
   [[ "$appsha" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || return 1
   /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 \
-    "https://api.github.com/repos/trisanghy/open-media-player/compare/$appsha...$target" -o "$f" || return 1
+    "https://api.github.com/repos/trisanghy/open-media-player/compare/$appsha...$target" -o "$f" || { echo "OMP_CACHE_COMPARE_UNAVAILABLE: old evidence retained; run fresh benchmark" >&2; return 1; }
   [ "$(/usr/bin/plutil -extract status raw -o - "$f" 2>/dev/null)" = ahead ] &&
     [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$f" 2>/dev/null)" = "$appsha" ] || return 1
   while name=$(/usr/bin/plutil -extract "files.$i.filename" raw -o - "$f" 2>/dev/null); do
@@ -809,7 +809,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.51: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.52: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -875,7 +875,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.51: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.52: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -941,7 +941,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.51: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.52: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1311,17 +1311,11 @@ if [ "${1:-}" = "--loop" ]; then
     # Production mode: the successful one-time delivery test is finished.
     # Do not let its state or inherited test-only flags intercept real reports.
     unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_DELIVERY_TEST_PROJECT_HOME OMP_RUN_ONEOFF_DELIVERY_TEST
-    # Explicit resend takes precedence over hold state and FORCE_FIRST.
-    # The exact V13.43 test reached ChatGPT and its ACK was returned.
-    # Preserve old logs; never resend this acknowledged one-time test.
-    if typing_delivery_test_v1351 "$CURRENT"; then continue; fi
-    if typing_delivery_test_v1350 "$CURRENT"; then continue; fi
-    if typing_delivery_test_v1346 "$CURRENT"; then continue; fi
-    if finish_received_typing_test_v1344 "$CURRENT"; then continue; fi
+    # Production always takes precedence. Historical delivery-only tests
+    # are retired; their retained evidence and receipts are not deleted.
+    # Never reserve a fresh HEAD for a historical test or loop at 95%
+    # when GitHub compare is unavailable or the installed source differs.
     acknowledge_received_v1342 || true
-    if [ "$CURRENT" = 42ea8f05cb201aac8e5673bf73776a79ee360210 ]; then
-      if typing_delivery_test_v1343 "$CURRENT"; then continue; fi
-    fi
     HOLD=""
     [ ! -s "$OMP_HOLD_SHA_FILE" ] || HOLD=$(cat "$OMP_HOLD_SHA_FILE")
     if [ "$HOLD" = "$CURRENT" ]; then
@@ -3896,7 +3890,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.51 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.52 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4017,7 +4011,7 @@ runner_only_ancestor(){
   local old="$1" comparison="$DIR/runner-only-compare.json"
   [[ "$old" =~ ^[0-9a-f]{40}$ ]] || return 1
   /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 \
-    "https://api.github.com/repos/trisanghy/open-media-player/compare/$old...$REV" -o "$comparison" || return 1
+    "https://api.github.com/repos/trisanghy/open-media-player/compare/$old...$REV" -o "$comparison" || { log "RUNNER_ONLY_COMPARE_UNAVAILABLE: rebuild pinned HEAD; never reuse unverified app"; return 1; }
   [ "$(/usr/bin/plutil -extract status raw -o - "$comparison" 2>/dev/null)" = ahead ] || return 1
   [ "$(/usr/bin/plutil -extract merge_base_commit.sha raw -o - "$comparison" 2>/dev/null)" = "$old" ] || return 1
   local i=0 name status
@@ -4863,8 +4857,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_EMBEDDED_RUNNER="$EMBED"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.51 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.51 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.52 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.52 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
