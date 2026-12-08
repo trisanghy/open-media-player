@@ -9501,6 +9501,7 @@ private struct OMPPlayerRowLayout:Layout{
     }
 }
 private final class OMPFileFacts {
+    let normalizedSearchIndex=OMPNormalizedSearchIndex()
     private var channelBase:(key:OMPChannelBaseKey,rows:[MediaEntry])?
     private var channelBaseGroups:(key:OMPChannelBaseGroupsKey,groups:[OMPChannelFolder])?
     func baseChannels(key:OMPChannelBaseKey,build:()->[MediaEntry])->[MediaEntry]{
@@ -9566,8 +9567,10 @@ private final class OMPFileFacts {
     func baseLibrary(revision:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
         if baseRevision != revision{
             var seen=Set<String>(),rows=[MediaEntry](),kinds=[String:[MediaEntry]]()
-            for item in build(){
-                guard seen.insert(item.id).inserted,allows(item) else{continue}
+            let source=build()
+            let candidates=LibraryTools.rustDedupEnabled ? OMPPlaylistTools.unique(source):source
+            for item in candidates{
+                guard (LibraryTools.rustDedupEnabled || seen.insert(item.id).inserted),allows(item) else{continue}
                 rows.append(item)
                 kinds[item.kind.rawValue,default:[]].append(item)
             }
@@ -14437,7 +14440,9 @@ struct PlayerView: View {
             }
             if search.isEmpty || LibraryTools.rustBatchEnabled{return true}
             let name=state.mediaDisplay(item)
-            guard let rank=LibraryTools.matchRank(item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path,preparedSearch) else{return false}
+            let searchText=item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path
+            let rank=LibraryTools.rustIndexEnabled ? fileFacts.normalizedSearchIndex.rank(searchText,preparedSearch,useRust:LibraryTools.rustSearchEnabled):LibraryTools.matchRank(searchText,preparedSearch)
+            guard let rank else{return false}
             ranks[item.id]=rank;names[item.id]=name;return true
         }
         if !search.isEmpty && LibraryTools.rustBatchEnabled{

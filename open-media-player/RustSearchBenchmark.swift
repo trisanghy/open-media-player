@@ -76,7 +76,49 @@ import Foundation
             for _ in 0..<8{for doc in lyricDocs{for line in EnrichmentTools.lrcCandidate(doc,useRust:rust){sum &+= Int(line.seconds*1000)+line.text.utf8.count}}}
             return sum
         }
-        let report:[String:Any]=["status":"AB_COMPLETE","fixture":"omp-native-hybrid-v3","rounds":7,"policy":"median ratio <= 0.90, max <= 1.05, wins >= 5/7, Swift median >= 1ms","modules":["search":search,"hls":hls,"extinf":extinf,"extension":ext,"batch":batch,"similarity":similarity,"lrc":lrc]]
+        let media=(0..<4096).map{i in MediaEntry(url:URL(string:"https://example.invalid/media/"+String(i%2048))!,title:"Channel "+String(i),group:"Group "+String(i%32))}
+        let unicodeMedia=media+[MediaEntry(url:URL(fileURLWithPath:"/tmp/Việt Nam.mp3"),group:"Nhạc"),MediaEntry(url:URL(fileURLWithPath:"/tmp/Café.mp3"),group:"Café")]
+        let dedup=assess(media.count,parity:[media,unicodeMedia,[]].allSatisfy{OMPPlaylistTools.uniqueCandidate($0,useRust:true)==OMPPlaylistTools.uniqueCandidate($0,useRust:false)}){rust in
+            var sum=0
+            for _ in 0..<12{sum &+= OMPPlaylistTools.uniqueCandidate(media,useRust:rust).count}
+            return sum
+        }
+        func groupResult(_ list:[MediaEntry],_ rust:Bool)->[[String]]{
+            OMPChannelFolders.groupCandidate(list,order:["Group 4","Group 2"],useRust:rust).map{[$0.id]+$0.entries.map(\.id)}
+        }
+        let group=assess(media.count,parity:[media,unicodeMedia,[]].allSatisfy{groupResult($0,true)==groupResult($0,false)}){rust in
+            var sum=0
+            for _ in 0..<8{for row in groupResult(media,rust){sum &+= row.count}}
+            return sum
+        }
+        let m3uBase=URL(string:"https://example.invalid/root/list.m3u")!
+        let playlistDocs=["#EXTM3U\n"+list,"#EXTM3U\r\n#EXTGRP:Group\n#EXTINF:-1 group-title=\"a,b\",Name\nrelative.ts\nhttp://user:pass@example.invalid/a\n# comment\nrelative.ts\n", "#EXTM3U\n#EXTINF:-1,Việt Nam\nhttps://example.invalid/a", "#EXTM3U\n#EXT-X-ENDLIST", "<html>bad", "https://example.invalid/a\n"]
+        let hlsRust=hls["decision"] as? String == "ENABLE",commaRust=extinf["decision"] as? String == "ENABLE"
+        func parsed(_ doc:String,_ rust:Bool)->[MediaEntry]{LibraryTools.parseCandidate(doc,base:m3uBase,useRust:rust,hlsRust:hlsRust,commaRust:commaRust)}
+        let m3u=assess(playlistDocs.count,parity:playlistDocs.allSatisfy{parsed($0,true)==parsed($0,false)}){rust in
+            var sum=0
+            for _ in 0..<12{for doc in playlistDocs{sum &+= parsed(doc,rust).count}}
+            return sum
+        }
+        let srtDocs=["1\n00:01:02,345 --> 00:02:03,456\nhello\n\n2\n00:04:00.001 --> 00:05:00.999\n<i>test</i>", "1\n0:01:02,345 --> 0:02:03,456 extra\nViệt Nam", "00:01:02,345 --> 00:02:03,456\nhello", "bad", (0..<256).map{"\($0+1)\n00:01:02,345 --> 00:02:03,456\nSynthetic cue \($0)"}.joined(separator:"\n\n")]
+        func styled(_ doc:String,_ rust:Bool)->String?{LibraryTools.styledSRTCandidate(doc,font:"System",size:36,foreground:"FFFFFF",background:"000000",opacity:128,bold:false,useRust:rust)}
+        let subtitle=assess(srtDocs.count,parity:srtDocs.allSatisfy{styled($0,true)==styled($0,false)}){rust in
+            var sum=0
+            for _ in 0..<8{for doc in srtDocs{sum &+= styled(doc,rust)?.utf8.count ?? 0}}
+            return sum
+        }
+        // Cold index construction and repeated queries are included in every measured run.
+        let indexTexts=Array(batchTexts.prefix(2048))
+        let parityIndex=OMPNormalizedSearchIndex()
+        let index=assess(indexTexts.count*batchQueries.count,parity:batchQueries.allSatisfy{q in indexTexts.allSatisfy{t in parityIndex.rank(t,q,useRust:scalarRust)==LibraryTools.matchRankCandidate(t,q,useRust:scalarRust)}}){candidate in
+            let cache=OMPNormalizedSearchIndex()
+            var sum=0
+            for q in batchQueries{for t in indexTexts{
+                sum &+= (candidate ? cache.rank(t,q,useRust:scalarRust):LibraryTools.matchRankCandidate(t,q,useRust:scalarRust)) ?? -3
+            }}
+            return sum
+        }
+        let report:[String:Any]=["status":"AB_COMPLETE","fixture":"omp-native-hybrid-v4","rounds":7,"policy":"median ratio <= 0.90, max <= 1.05, wins >= 5/7, Swift median >= 1ms","modules":["search":search,"hls":hls,"extinf":extinf,"extension":ext,"batch":batch,"similarity":similarity,"lrc":lrc,"index":index,"dedup":dedup,"group":group,"m3u":m3u,"subtitle":subtitle]]
         let data=try JSONSerialization.data(withJSONObject:report,options:[.sortedKeys])
         try data.write(to:URL(fileURLWithPath:CommandLine.arguments[1]),options:.atomic)
         print(String(decoding:data,as:UTF8.self))

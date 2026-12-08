@@ -117,6 +117,12 @@ enum OMPPlaylistTools {
         return selectedIDs.compactMap{seen.insert($0).inserted ? byID[$0]:nil}
     }
     static func unique(_ entries:[MediaEntry])->[MediaEntry]{
+        uniqueCandidate(entries,useRust:LibraryTools.rustDedupEnabled)
+    }
+    static func uniqueCandidate(_ entries:[MediaEntry],useRust:Bool)->[MediaEntry]{
+        if useRust,let first=LibraryTools.firstIndices(entries.map(\.id)){
+            return entries.enumerated().compactMap{first[$0.offset]==$0.offset ? $0.element:nil}
+        }
         var seen=Set<String>()
         return entries.filter{seen.insert($0.id).inserted}
     }
@@ -177,12 +183,24 @@ enum OMPChannelFolders {
         return name.isEmpty ? ungrouped:name
     }
     static func group(_ rows:[MediaEntry],order:[String]=[],alphabetical:Bool=false)->[OMPChannelFolder]{
+        groupCandidate(rows,order:order,alphabetical:alphabetical,useRust:LibraryTools.rustGroupEnabled)
+    }
+    static func groupCandidate(_ rows:[MediaEntry],order:[String]=[],alphabetical:Bool=false,useRust:Bool)->[OMPChannelFolder]{
         var keys:[String]=[]
         var buckets:[String:[MediaEntry]]=[:]
-        for item in rows{
-            let key=key(item)
-            if buckets[key]==nil{keys.append(key)}
-            buckets[key,default:[]].append(item)
+        let names=useRust ? rows.map(Self.key):[]
+        if useRust,let first=LibraryTools.firstIndices(names){
+            for (i,item) in rows.enumerated(){
+                let key=names[first[i]]
+                if first[i]==i{keys.append(key)}
+                buckets[key,default:[]].append(item)
+            }
+        }else{
+            for item in rows{
+                let key=key(item)
+                if buckets[key]==nil{keys.append(key)}
+                buckets[key,default:[]].append(item)
+            }
         }
         if alphabetical{
             keys.sort{a,b in
@@ -370,6 +388,25 @@ struct OMPViewportTransform:Equatable{
         return (width*f,height*f)
     }
 }
+final class OMPNormalizedSearchIndex{
+    private final class Value:NSObject{let text:String;init(_ text:String){self.text=text}}
+    private let cache=NSCache<NSString,Value>()
+    init(){
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        cache.countLimit=low ? 4096:12000
+        cache.totalCostLimit=(low ? 4:12)*1024*1024
+    }
+    func rank(_ text:String,_ query:LibraryTools.PreparedSearch,useRust:Bool)->Int?{
+        let key=text as NSString
+        let value:String
+        if let prior=cache.object(forKey:key){value=prior.text}
+        else{
+            value=LibraryTools.normalized(text)
+            cache.setObject(Value(value),forKey:key,cost:text.utf8.count+value.utf8.count+128)
+        }
+        return LibraryTools.normalizedRankCandidate(value,query,useRust:useRust)
+    }
+}
 enum LibraryTools {
     static func nextEntry(_ entries:[MediaEntry],current:MediaEntry,repeatMode:OMPRepeatMode,automatic:Bool,mixed:Bool=false)->MediaEntry?{
         if automatic && repeatMode == .one{return current}
@@ -414,6 +451,9 @@ enum LibraryTools {
         return max(0,min(max(0,safeTop),contentTop-(screenTop-max(0,safeTop))))
     }
     static func styledSRT(_ source:String,font:String,size:Int,foreground:String,background:String,opacity:Int,bold:Bool)->String?{
+        styledSRTCandidate(source,font:font,size:size,foreground:foreground,background:background,opacity:opacity,bold:bold,useRust:rustSubtitleEnabled)
+    }
+    static func styledSRTCandidate(_ source:String,font:String,size:Int,foreground:String,background:String,opacity:Int,bold:Bool,useRust:Bool)->String?{
         let text=source.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").replacingOccurrences(of:"\u{FEFF}",with:"")
         let pattern = #"(?m)^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})[^\n]*\n"#
         guard let re=try? NSRegularExpression(pattern:pattern) else{return nil}
@@ -428,12 +468,27 @@ enum LibraryTools {
             "[Events]","Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
         let headerCount=lines.count
         for block in text.components(separatedBy:"\n\n"){
-            guard let match=re.firstMatch(in:block,range:NSRange(block.startIndex...,in:block)),let range=Range(match.range,in:block) else{continue}
-            func timestamp(_ offset:Int)->String{
-                let parts=(offset..<(offset+4)).map{i in Range(match.range(at:i),in:block).map{Int(block[$0]) ?? 0} ?? 0}
-                return String(format:"%d:%02d:%02d.%02d",parts[0],parts[1],parts[2],parts[3]/10)
+            var parts:[Int]=[],bodyStart:String.Index?=nil
+            #if OMP_RUST_SEARCH
+            if useRust{
+                var s=block,out=Array(repeating:UInt32(0),count:9)
+                let code=s.withUTF8{b in out.withUnsafeMutableBufferPointer{o in omp_rust_srt_header(b.baseAddress,b.count,o.baseAddress)}}
+                if code==1,let u=block.utf8.index(block.utf8.startIndex,offsetBy:Int(out[8]),limitedBy:block.utf8.endIndex),let i=String.Index(u,within:block){
+                    parts=out.prefix(8).map(Int.init);bodyStart=i
+                }
             }
-            let body=String(block[range.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
+            #endif
+            if bodyStart==nil{
+                guard let match=re.firstMatch(in:block,range:NSRange(block.startIndex...,in:block)),let range=Range(match.range,in:block) else{continue}
+                parts=(1...8).map{i in Range(match.range(at:i),in:block).map{Int(block[$0]) ?? 0} ?? 0}
+                bodyStart=range.upperBound
+            }
+            guard let start=bodyStart else{continue}
+            func timestamp(_ offset:Int)->String{
+                let i=offset-1
+                return String(format:"%d:%02d:%02d.%02d",parts[i],parts[i+1],parts[i+2],parts[i+3]/10)
+            }
+            let body=String(block[start...]).trimmingCharacters(in:.whitespacesAndNewlines)
                 .replacingOccurrences(of:"\\",with:"＼").replacingOccurrences(of:"{",with:"｛").replacingOccurrences(of:"}",with:"｝")
                 .replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression).replacingOccurrences(of:"\n",with:"\\N")
             if !body.isEmpty{lines.append("Dialogue: 0,\(timestamp(1)),\(timestamp(5)),Default,,0,0,0,,\(body)")}
@@ -546,6 +601,28 @@ enum LibraryTools {
     static let rustBatchEnabled=ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift" && rustModuleEnabled("batch")
     static let rustSimilarityEnabled=rustModuleEnabled("similarity")
     static let rustLRCEnabled=rustModuleEnabled("lrc")
+    static let rustDedupEnabled=rustModuleEnabled("dedup")
+    static let rustGroupEnabled=rustModuleEnabled("group")
+    static let rustM3UEnabled=rustModuleEnabled("m3u")
+    static let rustSubtitleEnabled=rustModuleEnabled("subtitle")
+    static let rustIndexEnabled=ProcessInfo.processInfo.environment["OMP_SEARCH_ENGINE"] != "swift" && rustModuleEnabled("index")
+    static func firstIndices(_ strings:[String])->[Int]?{
+        #if OMP_RUST_SEARCH
+        guard strings.count<=30000 else{return nil}
+        if strings.isEmpty{return []}
+        var bytes=[UInt8](),ends=[UInt32]()
+        for s in strings{
+            if s.utf8.count>8*1024*1024-bytes.count{return nil}
+            bytes.append(contentsOf:s.utf8);ends.append(UInt32(bytes.count))
+        }
+        var out=Array(repeating:UInt32(0),count:strings.count)
+        let code=bytes.withUnsafeBufferPointer{b in ends.withUnsafeBufferPointer{e in out.withUnsafeMutableBufferPointer{o in
+            omp_rust_first_indices(b.baseAddress,b.count,e.baseAddress,e.count,o.baseAddress)
+        }}}
+        if code==0{return out.map(Int.init)}
+        #endif
+        return nil
+    }
     static var searchEngine:String{rustBatchEnabled ? "rust_batch_swift_unicode":(rustSearchEnabled ? "rust_ascii_swift_unicode":"swift")}
     static let searchBuildReport:[String:Any] = {
         #if arch(arm64)
@@ -563,7 +640,11 @@ enum LibraryTools {
     }
     static func matchRankCandidate(_ text:String,_ query:PreparedSearch,useRust:Bool)->Int? {
         if query.needle.isEmpty{return 0}
-        var haystack=normalized(text)
+        return normalizedRankCandidate(normalized(text),query,useRust:useRust)
+    }
+    static func normalizedRankCandidate(_ normalized:String,_ query:PreparedSearch,useRust:Bool)->Int?{
+        if query.needle.isEmpty{return 0}
+        var haystack=normalized
         #if OMP_RUST_SEARCH
         if useRust{
             var needle=query.needle
@@ -713,25 +794,47 @@ enum LibraryTools {
         }
         return nil
     }
-    static func parse(_ text: String, base: URL, limit: Int = maximum) -> [MediaEntry] {
-        guard !isHLS(text) else{return []}
+    private static func m3uRows(_ text:String)->[(String,Int)]?{
+        #if OMP_RUST_SEARCH
+        var s=text
+        let n=s.utf8.count
+        guard n<=25*1024*1024 else{return nil}
+        let cap=min(100000,n+1)
+        var offsets=Array(repeating:UInt32(0),count:cap*3)
+        let count=s.withUTF8{b in offsets.withUnsafeMutableBufferPointer{o in omp_rust_m3u_rows(b.baseAddress,b.count,o.baseAddress,cap)}}
+        guard count>=0 else{return nil}
+        let bytes=Array(s.utf8)
+        return (0..<Int(count)).map{i in
+            (String(decoding:bytes[Int(offsets[i*3])..<Int(offsets[i*3+1])],as:UTF8.self),Int(offsets[i*3+2]))
+        }
+        #else
+        return nil
+        #endif
+    }
+    static func parse(_ text:String,base:URL,limit:Int=maximum)->[MediaEntry]{
+        parseCandidate(text,base:base,limit:limit,useRust:rustM3UEnabled,hlsRust:rustHLSEnabled,commaRust:rustCommaEnabled)
+    }
+    static func parseCandidate(_ text:String,base:URL,limit:Int=maximum,useRust:Bool,hlsRust:Bool,commaRust:Bool)->[MediaEntry]{
+        guard !isHLSCandidate(text,useRust:hlsRust) else{return []}
         let first=text.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
         // Reject HTML login/error pages and JSON API responses rather than
         // turning their text into relative channel URLs.
         guard !first.hasPrefix("<"),!first.hasPrefix("{"),!first.hasPrefix("[") else{return []}
         let hasHeader=first.uppercased().hasPrefix("#EXTM3U")
         var result: [MediaEntry] = []; var seen = Set<String>(); var title: String?; var group: String?
-        for line in text.components(separatedBy:.newlines) {
-            let raw = line.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}"))
-            if raw.uppercased().hasPrefix("#EXTINF:") {
+        let lexical=useRust ? m3uRows(text):nil
+        let input=lexical ?? text.components(separatedBy:.newlines).map{($0,-1)}
+        for (line,kind) in input {
+            let raw = kind<0 ? line.trimmingCharacters(in:.whitespacesAndNewlines).trimmingCharacters(in:CharacterSet(charactersIn:"\u{feff}")):line
+            if kind==1 || (kind<0 && raw.uppercased().hasPrefix("#EXTINF:")) {
                 // First comma outside quoted metadata separates the display title.
-                let comma=extinfComma(raw,useRust:rustCommaEnabled)
+                let comma=extinfComma(raw,useRust:commaRust)
                 title = comma.map { String(raw[raw.index(after:$0)...]).trimmingCharacters(in:.whitespaces) }
                 group = nil
                 if let r=raw.range(of:"group-title=\""), let e=raw[r.upperBound...].firstIndex(of:"\"") { group=String(raw[r.upperBound..<e]) }
                 continue
             }
-            if raw.uppercased().hasPrefix("#EXTGRP:") { group=String(raw.dropFirst(8)); continue }
+            if kind==2 || (kind<0 && raw.uppercased().hasPrefix("#EXTGRP:")) { group=String(raw.dropFirst(8)); continue }
             if raw.isEmpty || raw.hasPrefix("#") { continue }
             defer { title=nil; group=nil }
             if !hasHeader && !base.isFileURL{

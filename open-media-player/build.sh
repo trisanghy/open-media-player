@@ -159,7 +159,7 @@ prepare_rust_search(){
     rust_version="$("$rustc_path" -vV)" || rust_version=""
     rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
     if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
-      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v3' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v4' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
       if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
         rust_cache="$fast/rust-hybrid-$arch"
         if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&

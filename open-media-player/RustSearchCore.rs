@@ -210,3 +210,87 @@ mod hybrid_v3_tests {
         assert_eq!(out,[1,3,10,12,13,16]);
     }}
 }
+
+// v4: stable first-occurrence map for printable ASCII keys only.
+// Swift's canonical Unicode equality remains authoritative.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_first_indices(p:*const u8,n:usize,ends:*const u32,count:usize,out:*mut u32)->i32{
+    if count==0{return 0;}
+    if count>30000 || n>8*1024*1024 || ends.is_null() || out.is_null(){return -2;}
+    let Some(s)=ascii_input(p,n,8*1024*1024) else{return -2;};
+    if s.iter().any(|&b| !(32..=126).contains(&b)){return -2;}
+    let offsets=unsafe{std::slice::from_raw_parts(ends,count)};
+    let result=unsafe{std::slice::from_raw_parts_mut(out,count)};
+    let mut seen=std::collections::HashMap::<&[u8],u32>::with_capacity(count);
+    let mut start=0;
+    for (i,&end) in offsets.iter().enumerate(){
+        let end=end as usize;if end<start || end>n{return -2;}
+        result[i]=*seen.entry(&s[start..end]).or_insert(i as u32);start=end;
+    }
+    if start!=n{return -2;} 0
+}
+// Full ASCII M3U lexical pass: trimmed byte ranges and token class.
+// URL resolution, security checks, title/group semantics remain Swift.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_m3u_rows(p:*const u8,n:usize,out:*mut u32,cap:usize)->i32{
+    let Some(s)=ascii_input(p,n,25*1024*1024) else{return -2;};
+    if s.iter().any(|&b| !(32..=126).contains(&b) && !matches!(b,b'\r'|b'\n'|b'\t')){return -2;}
+    if cap>100000 || (cap!=0 && out.is_null()){return -2;}
+    let result=if cap==0{&mut []}else{unsafe{std::slice::from_raw_parts_mut(out,cap*3)}};
+    let mut count=0;let mut pos=0;
+    while pos<s.len(){
+        let mut end=pos;while end<s.len() && !matches!(s[end],b'\r'|b'\n'){end+=1;}
+        let mut lo=pos;let mut hi=end;
+        while lo<hi && matches!(s[lo],b' '|b'\t'){lo+=1;}
+        while hi>lo && matches!(s[hi-1],b' '|b'\t'){hi-=1;}
+        if lo<hi {
+            let line=&s[lo..hi];
+            let kind=if line.get(..8).map_or(false,|v|v.eq_ignore_ascii_case(b"#EXTINF:")){1}
+                else if line.get(..8).map_or(false,|v|v.eq_ignore_ascii_case(b"#EXTGRP:")){2}
+                else if line[0]==b'#'{0}else{3};
+            if kind!=0{
+                if count==cap{return -2;}
+                result[count*3]=lo as u32;result[count*3+1]=hi as u32;result[count*3+2]=kind;
+                count+=1;
+            }
+        }
+        pos=end.saturating_add(1);
+    }
+    count as i32
+}
+// Canonical SRT timestamp line, with explicit fallback for nonstandard
+// whitespace, Unicode and other valid patterns. Swift owns ASS styling.
+#[no_mangle]
+pub unsafe extern "C" fn omp_rust_srt_header(p:*const u8,n:usize,out:*mut u32)->i32{
+    let Some(s)=ascii_input(p,n,65536) else{return -2;};
+    if out.is_null(){return -2;}
+    let Some(first)=s.iter().position(|&x|x==b'\n') else{return -2;};
+    let mut pos=0;
+    if first>0 && s[..first].iter().all(u8::is_ascii_digit){pos=first+1;}
+    let Some(rel_end)=s[pos..].iter().position(|&x|x==b'\n') else{return -2;};
+    let end=pos+rel_end;
+    let line=&s[pos..end];
+    // Strict 00:00:00,000 --> 00:00:00,000 only; all other cases regex.
+    if line.len()!=29 || &line[12..17]!=b" --> "{return -2;}
+    fn stamp(x:&[u8])->Option<[u32;4]>{
+        if x.len()!=12 || x[2]!=b':' || x[5]!=b':' || !matches!(x[8],b','|b'.'){return None;}
+        fn num(s:&[u8])->Option<u32>{let mut v=0;for &x in s{if !x.is_ascii_digit(){return None;}v=v*10+(x-b'0') as u32;}Some(v)}
+        Some([num(&x[..2])?,num(&x[3..5])?,num(&x[6..8])?,num(&x[9..12])?])
+    }
+    let Some(a)=stamp(&line[..12]) else{return -2;};
+    let Some(b)=stamp(&line[17..]) else{return -2;};
+    let o=unsafe{std::slice::from_raw_parts_mut(out,9)};
+    o[..4].copy_from_slice(&a);o[4..8].copy_from_slice(&b);o[8]=(end+1) as u32;1
+}
+#[cfg(test)]
+mod v4_tests {
+    use super::*;
+    #[test] fn stable_keys_and_lexers(){unsafe{
+        let b=b"abb";let e=[1u32,2,3];let mut o=[0u32;3];
+        assert_eq!(omp_rust_first_indices(b.as_ptr(),3,e.as_ptr(),3,o.as_mut_ptr()),0);assert_eq!(o,[0,1,1]);
+        let m=b"#EXTM3U\n #EXTINF:-1,A\r\nhttps://example.invalid/a\n";let mut rows=[0u32;6];
+        assert_eq!(omp_rust_m3u_rows(m.as_ptr(),m.len(),rows.as_mut_ptr(),2),2);assert_eq!(rows[2],1);assert_eq!(rows[5],3);
+        let s=b"1\n00:01:02,345 --> 00:02:03,456\nhello";let mut ts=[0u32;9];
+        assert_eq!(omp_rust_srt_header(s.as_ptr(),s.len(),ts.as_mut_ptr()),1);assert_eq!(&ts[..8],&[0,1,2,345,0,2,3,456]);
+    }}
+}
