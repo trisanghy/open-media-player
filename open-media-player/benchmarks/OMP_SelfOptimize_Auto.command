@@ -1,9 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.94: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.95: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
-# OMP_LISTEN_JOB=20261208-reconcile-01
+# OMP_LISTEN_JOB=20261208-reconcile-02
 # OMP_LISTEN_ACTION=reconcile
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -4071,24 +4071,56 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
 })
 OMP_TX_JS
 IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
-((marker)=>{
+((marker,history=false)=>{
   const started=performance.now();
-  const clean=s=>(s||'').replace(/[\u200b-\u200f\uFEFF]/g,'').replace(/\s+/g,' ').trim();
-  const all=[...document.querySelectorAll('[data-message-author-role="user"],[data-message-author-role="assistant"],[data-turn="user"],[data-turn="assistant"]')].filter(e=>!e.closest('form,[contenteditable=true],nav,aside,[role=dialog]'));
-  const recent=all.slice(-48);
-  const turns=recent.filter(e=>!recent.some(x=>x!==e&&x.contains(e))).slice(-24);
-  let user=null,ack=null;
-  for(const e of turns){
-    const role=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
-    const raw=clean(e.textContent);
-    if(role==='user'&&raw.includes(marker+' - ')&&raw.includes('OMP_ACK: '+marker)){user=e;ack=null;}
-    if(user&&role==='assistant'&&((e.textContent||'').split(/\r?\n/).some(line=>clean(line)==='OMP_ACK: '+marker)||[...e.querySelectorAll('p')].some(p=>clean(p.textContent)==='OMP_ACK: '+marker)))ack=e;
+  const clean=s=>(s||'').replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
+  const flat=s=>clean(s).replace(/\s+/g,' ');
+  const excluded=e=>!!e.closest('form,[contenteditable=true],nav,aside,[role=dialog],[aria-hidden=true],#prompt-textarea');
+  const selector='[data-message-author-role="user"],[data-message-author-role="assistant"],[data-turn="user"],[data-turn="assistant"],[data-testid="user-message"],[data-testid="assistant-message"],main [data-testid^="conversation-turn-"]';
+  const raw=[...document.querySelectorAll(selector)].filter(e=>!excluded(e));
+  const role=e=>{
+    const explicit=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
+    if(explicit==='user'||explicit==='assistant')return explicit;
+    const test=e.getAttribute('data-testid');
+    if(test==='user-message'||test==='conversation-turn-user')return 'user';
+    if(test==='assistant-message'||test==='conversation-turn-assistant')return 'assistant';
+    if(e.querySelector('[data-message-author-role],[data-turn="user"],[data-turn="assistant"],[data-testid="user-message"],[data-testid="assistant-message"]'))return '';
+    const heading=flat(e.querySelector('h2,h3,h4,h5,h6,[role=heading]')?.textContent).toLowerCase();
+    if(/^(you (said|say)|bạn (đã nói|nói))[:.]?$/.test(heading))return 'user';
+    if(/^(chatgpt (said|says|đã nói|nói)|chatgpt)[:.]?$/.test(heading))return 'assistant';
+    return '';
+  };
+  const recent=history?raw.slice(-600):raw.slice(-72);
+  const typed=recent.map(e=>({e,r:role(e)})).filter(x=>x.r);
+  const turns=typed.filter(x=>!typed.some(y=>y!==x&&y.r===x.r&&x.e.contains(y.e)));
+  let user=null,ack=null,users=0,assistants=0,matches=0;
+  const ackLine='OMP_ACK: '+marker;
+  const prompt=t=>{
+    const s=flat(t),i=s.indexOf(marker+' - ');
+    if(i<0)return false;
+    const instruction=s.slice(i+marker.length+3);
+    return /^(ONE-TIME DELIVERY TEST ONLY|Analyze this OMP Self Optimize (FULL UI )?benchmark)/.test(instruction)&&instruction.includes(ackLine);
+  };
+  const exactAck=e=>{
+    const variants=[e.textContent,e.innerText];
+    if(variants.some(t=>clean(t).split(/\r?\n/).some(l=>flat(l)===ackLine)))return true;
+    return [...e.querySelectorAll('p,[role=paragraph]')].some(p=>!p.closest('pre,code,blockquote')&&flat(p.textContent)===ackLine);
+  };
+  for(const {e,r} of turns){
+    if(r==='user'){
+      users++;
+      if(prompt(e.textContent)||prompt(e.innerText)){user=e;ack=null;matches++;}
+    }else{
+      assistants++;
+      if(user&&exactAck(e))ack=e;
+    }
   }
   const id=e=>{const s=e?.getAttribute('data-message-id')||e?.closest('[data-message-id]')?.getAttribute('data-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-'};
-  return (ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-')+'~'+Math.round(performance.now()-started);
+  const state=matches>1?'DUPLICATE~-':ack?'ACK~'+id(ack):user?'USER~'+id(user):'NOT_YET~-';
+  return state+'~'+Math.round(performance.now()-started)+'~u='+users+',a='+assistants+',matches='+matches;
 })
 OMP_TX_RECEIPT_JS
-# V13.94: one transaction directory per immutable compact report.
+# V13.95: one transaction directory per immutable compact report.
 # Never infer a receipt from a generic card, event dispatch, or optimistic banner.
 TX_DIR=""; TX_DIGEST=""
 tx_state(){
@@ -4102,9 +4134,12 @@ tx_receipt(){
   while [ $((SECONDS-start)) -lt 120 ]; do
     i=$((i+1))
     refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || { echo 'OMP_TX_BLOCK route_changed'; return 1; }
-    result=$(chrome_js "$TX_RECEIPT_JS('$marker')" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
-    IFS='~' read -r kind mid ms <<< "$result"
-    echo "OMP_TX_RECEIPT kind=$kind dom_ms=$ms attempt=$i" >> "$DIR/chrome-error.txt"
+    local history=false diag
+    [ "$origin" != external ] || history=true
+    result=$(chrome_js "$TX_RECEIPT_JS('$marker',$history)" 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    IFS='~' read -r kind mid ms diag <<< "$result"
+    echo "OMP_TX_RECEIPT kind=$kind dom_ms=$ms attempt=$i $diag" >> "$DIR/chrome-error.txt"
+    [ "$kind" != DUPLICATE ] || { echo 'OMP_TX_DUPLICATE_DETECTED: retain and stop'; return 1; }
     case "$kind" in
       USER) [ -e "$TX_DIR/user-receipt" ] || { printf '%s\n' "$mid" > "$TX_DIR/user-receipt.tmp.$$" && mv "$TX_DIR/user-receipt.tmp.$$" "$TX_DIR/user-receipt" || return 1; };;
       ACK)
@@ -4380,8 +4415,12 @@ tx_reconcile(){
   # A human may have sent the retained draft while the runner was stopped.
   # Read only; never turn an external ACK into a successful auto-send metric.
   local observed
-  observed=$(chrome_js "$TX_RECEIPT_JS('$marker')" 2>>"$DIR/chrome-error.txt") || observed=UNKNOWN
-  case "$observed" in ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external; return $?;; esac
+  observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || observed=UNKNOWN
+  echo "OMP_TX_RECONCILE_OBSERVED marker=$marker result=$observed" | tee -a "$DIR/chrome-error.txt"
+  case "$observed" in
+    ACK~*|USER~*) DELIVERY_PHASE=submit; tx_receipt "$marker" external; return $?;;
+    DUPLICATE~*) echo 'OMP_TX_DUPLICATE_DETECTED: no further action'; return 1;;
+  esac
   [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab")" ] || { echo 'OMP_TX_RECONCILE original tab required'; return 1; }
   token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [ "$token" = "$(cat "$TX_DIR/document")" ] || { echo 'OMP_TX_RECONCILE document changed; manual review required'; return 1; }
@@ -4781,7 +4820,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.94 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.95 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6605,8 +6644,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.94 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.94 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.95 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.95 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
