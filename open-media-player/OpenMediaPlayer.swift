@@ -7715,6 +7715,7 @@ private final class OMPPiPRoot:NSView{
     private static let edgeHit:CGFloat=16
     private static let cornerHit:CGFloat=30
     var onManualResize:((NSSize)->Void)?
+    var resizeAspect:CGFloat=16.0/9.0
     private var resizeTracking:NSTrackingArea?
     private static func diagonalCursor(rising:Bool)->NSCursor{
         let image=NSImage(size:NSSize(width:24,height:24),flipped:false){_ in
@@ -7827,8 +7828,9 @@ private final class OMPPiPRoot:NSView{
         }else{window.performDrag(with:event)}
     }
     override func mouseDragged(with event:NSEvent){
-        guard let start=resizeStart,let window,let screen=window.screen ?? NSScreen.main,
-              let aspect=OMPPiPGeometry.aspect(window.contentAspectRatio) else{return}
+        guard let start=resizeStart,let window,let screen=window.screen ?? NSScreen.main else{return}
+        let aspect=resizeAspect
+        guard aspect.isFinite,aspect>0 else{return}
         let delta=CGPoint(x:NSEvent.mouseLocation.x-start.mouse.x,y:NSEvent.mouseLocation.y-start.mouse.y)
         let dw=CGFloat(start.x)*delta.x,dh=CGFloat(start.y)*delta.y*aspect
         let change=start.x==0 ? dh:start.y==0 ? dw:abs(dw)>=abs(dh) ? dw:dh
@@ -7885,44 +7887,74 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var lastAspectSample:TimeInterval=0
     private var previousSizing="fit"
     private let sizeKey="media.pipPreferredLongEdge"
+    private var metadataTask:Task<Void,Never>?
+    private var geometryMediaID:String?
+    private var metadataAspect:CGFloat?
+    private var geometryGeneration=UUID()
     var active:Bool{panel != nil}
+    private func updateMediaGeometry(_ state:PlayerState){
+        let item=state.current
+        guard item?.id != geometryMediaID else{return}
+        geometryMediaID=item?.id;metadataAspect=nil
+        metadataTask?.cancel();metadataTask=nil
+        geometryGeneration=UUID()
+        guard let item,item.kind == .video,item.url.isFileURL else{return}
+        let generation=geometryGeneration,url=item.url
+        // Local video rotation and pixel/display dimensions can differ from
+        // libVLC's coded width/height. Resolve asynchronously once per source.
+        metadataTask=Task{[weak self] in
+            let asset=AVURLAsset(url:url)
+            guard let tracks=try? await asset.loadTracks(withMediaType:.video),
+                  let track=tracks.first,
+                  let size=try? await track.load(.naturalSize),
+                  let transform=try? await track.load(.preferredTransform),
+                  !Task.isCancelled else{return}
+            let transformed=CGRect(origin:.zero,size:size).applying(transform).standardized.size
+            guard let ratio=OMPPiPGeometry.aspect(transformed),let self,
+                  self.geometryGeneration==generation,self.panel != nil,
+                  self.state?.current?.id==item.id else{return}
+            self.metadataAspect=ratio
+            self.lastAspectSample=0;self.refreshAspect()
+        }
+    }
     private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
+        if let metadataAspect{return metadataAspect}
         if state.useFrameOutput,state.frameOutput.frameCount>0,let frame=state.frameOutput.snapshotImage(),
            let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
         return OMPPiPGeometry.aspect(host.currentGestureVideoSize()) ?? OMPPiPGeometry.aspect(state.player.videoSize)
     }
     private func configureLimits(_ window:NSPanel,screen:NSRect){
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:screen)
-        window.contentMinSize=NSSize(width:limits.min,height:limits.min/aspect)
-        window.contentMaxSize=NSSize(width:limits.max,height:limits.max/aspect)
-        window.contentAspectRatio=NSSize(width:aspect,height:1)
+        // Custom hit regions own resize; do not ask AppKit's resizable
+        // window chrome to impose its horizontal minimum width on portrait media.
+        window.contentMinSize=NSSize(width:1,height:1)
+        window.contentMaxSize=NSSize(width:max(screen.width,limits.max),height:max(screen.height,limits.max/aspect))
+        (window.contentView as? OMPPiPRoot)?.resizeAspect=aspect
     }
     private func refreshAspect(){
         guard let panel,let state,let root=panel.contentView as? OMPPiPRoot,
               !root.isResizingVideo,!panel.inLiveResize,
               let screen=panel.screen ?? NSScreen.main else{return}
+        updateMediaGeometry(state)
         let now=ProcessInfo.processInfo.systemUptime
         guard now-lastAspectSample>=0.4 else{return};lastAspectSample=now
-        guard state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0),
+        guard metadataAspect != nil || state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0),
               let host,let next=activeAspect(state,host) else{return}
         let old=panel.frame,available=screen.visibleFrame
         let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
         let mismatch=abs(old.width-old.height*next)>1
         guard aspectChanged || mismatch else{return}
         aspect=next
-        // Clear the old aspect/min-max before applying the new orientation.
-        panel.contentAspectRatio=NSSize(width:0,height:0)
-        panel.contentMinSize=NSSize(width:1,height:1)
-        panel.contentMaxSize=NSSize(width:available.width,height:available.height)
+        configureLimits(panel,screen:available)
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
         let longEdge=max(old.width,old.height)
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
         panel.setFrame(target,display:true)
-        configureLimits(panel,screen:available)
         root.syncGeometry()
         host.invalidateSizing()
+        state.debugEvent("PiP geometry aspect="+String(Double(aspect))+" content="+NSStringFromSize(root.bounds.size))
     }
     func windowDidResize(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
@@ -7935,6 +7967,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
               let screen=panel.screen ?? NSScreen.main else{return false}
         let initial=panel.frame
         var ok=root.resizeZonesSmoke()
+        // Validate portrait, landscape, square and rotated coded dimensions.
+        let rotated=CGRect(x:0,y:0,width:1920,height:1080).applying(CGAffineTransform(rotationAngle:.pi/2)).standardized.size
+        for size in [CGSize(width:1080,height:1920),CGSize(width:1920,height:1080),CGSize(width:1080,height:1080),rotated]{
+            guard let ratio=OMPPiPGeometry.aspect(size) else{return false}
+            let test=OMPPiPGeometry.frame(width:280,aspect:ratio,origin:initial.origin,screen:screen.visibleFrame)
+            ok = ok && abs(test.width/test.height-ratio)<0.001
+        }
         for factor:CGFloat in [0.8,1.2,1]{
             let frame=OMPPiPGeometry.frame(width:initial.width*factor,aspect:aspect,origin:initial.origin,screen:screen.visibleFrame)
             panel.setFrame(frame,display:true);root.layoutSubtreeIfNeeded();root.syncGeometry()
@@ -7963,7 +8002,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let width=min(limits.max,max(limits.min,requested))
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
-        let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.resizable,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
+        let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
         floating.title=I18n.text("Picture in picture")
         floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=false
         configureLimits(floating,screen:available)
@@ -7981,6 +8020,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         }
         floating.acceptsMouseMovedEvents=true
         floating.contentView=root
+        root.resizeAspect=aspect
         host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
         host.frame=root.bounds;host.autoresizingMask=[.width,.height]
         root.addSubview(host);root.video=host
@@ -7992,6 +8032,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         root.controls=controls;self.controls=controls;controls.isHidden=true
         root.syncGeometry()
         panel=floating
+        updateMediaGeometry(state)
         returnObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPReturnFromPiP"),object:floating,queue:.main){[weak self] _ in self?.close(returnToMain:true)}
         let hover=Timer(timeInterval:0.15,repeats:true){[weak self] _ in
             guard let self,let panel=self.panel,let controls=self.controls else{return}
@@ -8025,6 +8066,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard !closing,window === panel else{return}
         closing=true
         hoverTimer?.invalidate();hoverTimer=nil
+        metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         let owner=state,video=host
         let originalMain=mainWindow
@@ -9934,7 +9976,131 @@ private struct OMPViewportGrid<Tile:View>:View{
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
     }
 }
+// .144 experiment: retain a fixed AppKit document surface and recycle row
+// hosting views instead of publishing a SwiftUI range for every viewport step.
+// The original native scroll view, scroll memory, tile actions and menus stay intact.
+@available(macOS 13.0,*)
+private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+    let rows:[OMPLibraryGridRow]
+    let contextKey:String
+    let keyboardRow:Int?
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let gap:CGFloat
+    let viewportHeight:CGFloat
+    let tile:(MediaEntry)->Tile
+    var total:CGFloat{rows.isEmpty ? 0:CGFloat(rows.count)*(tileHeight+gap)-gap}
+    final class Surface:NSView{
+        override var isFlipped:Bool{true}
+        private var rowCount=0
+        private var pitch:CGFloat=1
+        private var rowWidth:CGFloat=1
+        private var rowHeight:CGFloat=1
+        private var contextKey=""
+        private var keyboardRow:Int?
+        private var pendingKeyboardRow:Int?
+        private var makeRow:((Int)->AnyView)?
+        private weak var clip:NSClipView?
+        private var active:[Int:NSHostingView<AnyView>]=[:]
+        private var pool:[NSHostingView<AnyView>]=[]
+        private var queued=false
+        private var dirty=true
+        private var lastRange:Range<Int>?
+        override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+        func configure(_ value:OMPRecycledGrid,_ context:Context){
+            let nextPitch=max(1,value.tileHeight+value.gap)
+            if contextKey != value.contextKey{
+                contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
+            }else if keyboardRow != value.keyboardRow{
+                keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
+            }
+            if rowCount != value.rows.count || pitch != nextPitch || rowWidth != value.rowWidth{lastRange=nil}
+            rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight
+            let locale=context.environment.locale,scheme=context.environment.colorScheme
+            let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
+            let font=context.environment.font,control=context.environment.controlSize
+            makeRow={index in
+                let row=value.rows[index]
+                return AnyView(OMPFixedLibraryGridRowLayout(tileWidth:value.tileWidth,tileHeight:value.tileHeight,rowWidth:value.rowWidth,spacing:value.gap){
+                    ForEach(row.entries){item in value.tile(item)}
+                }.frame(width:value.rowWidth,height:value.tileHeight,alignment:.topLeading)
+                    .id(row.id).environment(\.locale,locale).environment(\.colorScheme,scheme)
+                    .environment(\.layoutDirection,direction).environment(\.isEnabled,enabled)
+                    .environment(\.font,font).environment(\.controlSize,control)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
+            }
+            dirty=true;schedule()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window==nil{detach()}else{schedule()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+        override func layout(){super.layout();schedule()}
+        private func detach(){
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil
+        }
+        func stop(){detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()}
+        deinit{NotificationCenter.default.removeObserver(self)}
+        @objc private func clipChanged(_ notification:Notification){schedule()}
+        private func schedule(){
+            guard window != nil,!queued else{return};queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return};self.queued=false;self.refresh()
+            }
+        }
+        private func refresh(){
+            guard window != nil,let scroll=enclosingScrollView,let makeRow,rowCount>0,bounds.width>0,bounds.height>0 else{return}
+            let native=scroll.contentView
+            if clip !== native{
+                detach();clip=native;native.postsBoundsChangedNotifications=true
+                NotificationCenter.default.addObserver(self,selector:#selector(clipChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
+            }
+            if let row=pendingKeyboardRow,row>=0,row<rowCount{
+                pendingKeyboardRow=nil
+                let center=convert(NSPoint(x:0,y:(CGFloat(row)+0.5)*pitch),to:native)
+                var request=native.bounds;request.origin.y=center.y-request.height/2
+                let clamped=native.constrainBoundsRect(request)
+                if clamped.origin != native.bounds.origin{native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)}
+            }
+            let visible=convert(native.bounds,from:native)
+            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
+            let first=Int(max(0,min(CGFloat(rowCount-1),floor(visible.minY/pitch))))
+            let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
+            let range=max(0,first-2)..<min(rowCount,end+2)
+            guard dirty || range != lastRange else{return}
+            let updateExisting=dirty;dirty=false;lastRange=range
+            for index in Array(active.keys) where !range.contains(index){
+                if let host=active.removeValue(forKey:index){
+                    host.removeFromSuperview()
+                    if pool.count<8{pool.append(host)}
+                }
+            }
+            for index in range{
+                let target=NSRect(x:0,y:CGFloat(index)*pitch,width:rowWidth,height:rowHeight)
+                if let host=active[index]{
+                    if updateExisting{host.rootView=makeRow(index)}
+                    if host.frame != target{host.frame=target}
+                }else{
+                    let host:NSHostingView<AnyView>
+                    if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
+                    else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[]}
+                    host.frame=target;addSubview(host);active[index]=host
+                }
+            }
+        }
+    }
+    func makeNSView(context:Context)->Surface{let view=Surface(frame:.zero);view.configure(self,context);return view}
+    func updateNSView(_ view:Surface,context:Context){view.configure(self,context)}
+    static func dismantleNSView(_ view:Surface,coordinator:()){view.stop()}
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:Surface,context:Context)->CGSize?{CGSize(width:rowWidth,height:total)}
+}
 private enum OMPLibraryGridEngine{
+    static var recycledEnabled:Bool{
+        viewportEnabled && ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "viewport" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledGrid")
+    }
     static var viewportEnabled:Bool{
         nativeFixed && ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "columns" &&
         !UserDefaults.standard.bool(forKey:"media.library.useLegacyViewportGrid") &&
@@ -17062,7 +17228,14 @@ struct PlayerView: View {
                 OMPScrollView{
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if virtualGrid{
+                    if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
+                        OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
+                            keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
+                            mediaTile(item,geometry:cellGeometry,style:style)
+                        }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
+                            .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else if virtualGrid{
                         OMPViewportGrid(rows:gridRows,contextKey:scrollKey,
                             keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
                             tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
@@ -19369,7 +19542,7 @@ struct PlayerView: View {
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
-                    "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? (OMPLibraryGridEngine.viewportEnabled ? "fixed_viewport_rows":"lazy_fixed_columns"):"lazy_rows",
+                    "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? (OMPLibraryGridEngine.recycledEnabled ? "appkit_recycled_rows":OMPLibraryGridEngine.viewportEnabled ? "fixed_viewport_rows":"lazy_fixed_columns"):"lazy_rows",
                     "thumbnailLayoutEngine":OMPMediaThumbnail.flatLayers ? "fixed_flat_layers":"legacy_overlays",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
