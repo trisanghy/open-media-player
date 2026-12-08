@@ -5247,6 +5247,14 @@ final class PlayerState: ObservableObject {
         }
         cancelStreamSwitch();loadNow(item)
     }
+    // Benchmark-only preparation: hold one decoded local video frame
+    // for geometry gestures. Never let an 8-second clip auto-advance
+    // while a sequence of independent fullscreen gestures is measured.
+    fileprivate func prepareBenchmarkPausedVideo(_ item:MediaEntry){
+        guard OMPBenchmark.active,item.kind == .video,item.url.isFileURL else{return}
+        cancelTrackTransition()
+        loadNow(item,restartFromBeginning:true,pauseOnOpen:true)
+    }
     private func restartFromBeginning(_ item:MediaEntry){
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
@@ -18171,6 +18179,9 @@ struct PlayerView: View {
         var photoWidthFitChecks:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
+        var cachedSetupFailures:[String]=[]
+        var fixtureFailures:[String]=[]
+        var firstFocusFailure:[String:Any]=[:]
         // Historical PASS is a completed optimization milestone, not fresh
         // regression evidence. The local ledger survives app/runner updates.
         let ledgerURL=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
@@ -18198,7 +18209,12 @@ struct PlayerView: View {
         let recheckGrid=["0.10.2.127","0.10.2.132","0.10.2.133","0.10.2.135"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckSettings=["0.10.2.129","0.10.2.131"].contains(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
         let recheckPhotoWidth=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.136"
+        let recheckVideoGeometry=(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.139"
         let cached=retestAll ? [:]:ledger.filter{
+            // Video gesture geometry is now measured on a verified paused
+            // frame. Remeasure the affected historical gesture cases.
+            if recheckVideoGeometry && $0.key.hasPrefix("video_") &&
+                ($0.key.contains("_trackpad_fullscreen_") || $0.key.contains("_touch_")){return false}
             if recheckPhotoWidth && $0.key.hasPrefix("photos_"){return false}
             if recheckSettings && $0.key.hasPrefix("settings_"){return false}
             if recheckGrid && ($0.key.contains("scroll") || $0.key.hasPrefix("tab_") || $0.key=="grid_mode" || $0.key=="list_mode" || $0.key=="search" || $0.key=="search_clear"){return false}
@@ -18219,7 +18235,15 @@ struct PlayerView: View {
         }
         defer{if let inputMonitor{NSEvent.removeMonitor(inputMonitor)}}
         func focused()->Bool{
-            !externalInput && !Task.isCancelled && NSApp.isActive && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            let cancelled=Task.isCancelled,active=NSApp.isActive,visible=window.isVisible
+            let minimized=window.isMiniaturized,unoccluded=window.occlusionState.contains(.visible)
+            let ok = !externalInput && !cancelled && active && visible && !minimized && unoccluded
+            if !ok && firstFocusFailure.isEmpty{
+                firstFocusFailure=["externalInput":externalInput,"taskCancelled":cancelled,"appActive":active,
+                                   "windowVisible":visible,"windowMinimized":minimized,"windowUnoccluded":unoccluded,
+                                   "lastAction":rows.last?["action"] as? String ?? ""]
+            }
+            return ok
         }
         func p95(_ values:[Double])->Double{
             let sorted=values.sorted()
@@ -18256,7 +18280,15 @@ struct PlayerView: View {
                 }
                 if name=="video_seek_hold"{try? await Task.sleep(nanoseconds:2_200_000_000)}
                 else{try? await Task.sleep(nanoseconds:150_000_000)}
-                if !(await wait(check,limit:3)){interrupted=true}
+                if !(await wait(check,limit:3)){
+                    if focused(){
+                        cachedSetupFailures.append(name)
+                        if let index=rows.indices.last,rows[index]["action"] as? String==name{
+                            rows[index]["cachedSetupMatched"]=false
+                            rows[index]["cachedSetupReason"]="dependent_state_not_restored"
+                        }
+                    }else{interrupted=true}
+                }
                 return
             }
             let fullscreenAction=name.hasSuffix("_fullscreen_enter") || name.hasSuffix("_fullscreen_exit")
@@ -18487,6 +18519,11 @@ struct PlayerView: View {
             try? await Task.sleep(nanoseconds:550_000_000)
             let originalFrame=window.frame
             let originalID=state.current?.id
+            let pausedVideoGeometry=kind == .video
+            func sameGestureMedia()->Bool{
+                state.current?.id==originalID &&
+                    (!pausedVideoGeometry || (state.player.state == .paused && !state.player.isPlaying))
+            }
             // A failed entry/exit must remain a failure, but must not poison
             // the independent gesture pair that follows it. Wait for the actual
             // restored frame, not just the Boolean which flips before animation.
@@ -18524,7 +18561,7 @@ struct PlayerView: View {
                         consumed=coordinator.normalizedDirectSwipe(dx:0,dy:enter ? 90:-90,p:p)
                     }
                 },check:{
-                    guard state.current?.id==originalID else{return false}
+                    guard sameGestureMedia() else{return false}
                     if blocked{return !region && !consumed && anyFullscreen==before}
                     guard region,consumed,anyFullscreen==enter else{return false}
                     if enter{return window.screen.map{sameFrame(window.frame,$0.frame)} ?? false}
@@ -18536,6 +18573,7 @@ struct PlayerView: View {
                     rows[index]["gestureFullscreenBefore"]=before
                     rows[index]["gestureFullscreenAfter"]=anyFullscreen
                     rows[index]["gestureOriginalFrameRestored"]=sameFrame(window.frame,originalFrame)
+                    if pausedVideoGeometry{rows[index]["gestureMediaPolicy"]="paused-local-video-v1"}
                 }
             }
             // Rejected one-finger swipes must leave the current media,
@@ -18555,13 +18593,14 @@ struct PlayerView: View {
                 await measure(label,kind:"normalized_direct_touch_rejection",seconds:0.8,action:{
                     consumed=coordinator.normalizedDirectSwipe(dx:dx,dy:dy,p:p)
                 },check:{
-                    !consumed && anyFullscreen==before && state.current?.id==originalID && sameFrame(window.frame,frameBefore)
+                    !consumed && anyFullscreen==before && sameGestureMedia() && sameFrame(window.frame,frameBefore)
                 })
                 if let index=rows.indices.last,rows[index]["action"] as? String==label,rows[index]["status"] as? String != "PASS_CACHED"{
                     rows[index]["gestureConsumed"]=consumed
                     rows[index]["gestureFullscreenBefore"]=before
                     rows[index]["gestureFullscreenAfter"]=anyFullscreen
                     rows[index]["gestureFrameUnchanged"]=sameFrame(window.frame,frameBefore)
+                    if pausedVideoGeometry{rows[index]["gestureMediaPolicy"]="paused-local-video-v1"}
                 }
             }
             for device in ["trackpad","touch"]{
@@ -18773,6 +18812,22 @@ struct PlayerView: View {
                 if anyFullscreen{await measure(name+"_fullscreen_exit",seconds:1.5,action:{_ = exitFullscreenWithEscape()},check:{!anyFullscreen})}
             }
             if anyFullscreen{_ = exitFullscreenWithEscape();_ = await wait({!anyFullscreen},limit:3)}
+            if kind == .video{
+                // The button fullscreen tests above retain normal playback.
+                // The following geometry-only suite needs the same media ID
+                // and decoded frame throughout; setup is outside scoring.
+                state.prepareBenchmarkPausedVideo(first)
+                revealExternalMedia()
+                let stable=await wait({state.current?.id==first.id && state.duration>0 &&
+                    state.player.state == .paused && !state.player.isPlaying &&
+                    (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                if !stable{
+                    fixtureFailures.append("video_paused_geometry_not_ready")
+                    for label in gestureLabels(name){skip(label,"video_paused_geometry_not_ready")}
+                    if !focused(){interrupted=true}
+                    continue
+                }
+            }
             await fullscreenGestureSuite(kind,name:name)
         }
         // IPTV is deliberately a separate UI test, not a CPU/media audit.
@@ -18784,7 +18839,7 @@ struct PlayerView: View {
             }else{for label in gestureLabels("iptv"){skip(label,"stream_not_ready")}}
             state.stop()
         }else{for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}}
-        let valid = !interrupted && !externalInput && !rows.isEmpty
+        let valid = !interrupted && !externalInput && cachedSetupFailures.isEmpty && fixtureFailures.isEmpty && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
             for row in rows{
                 guard let name=row["action"] as? String,let status=row["status"] as? String else{continue}
@@ -18800,7 +18855,12 @@ struct PlayerView: View {
         let carried=rows.filter{($0["status"] as? String)=="PASS_CACHED"}.count
         let skipped=rows.filter{($0["status"] as? String)=="SKIP"}.count
         let failed=rows.count-passed-carried-skipped
-        return ["fullValid":valid,"fullReason":externalInput ? "user_input_detected":(interrupted ? "focus_lost_or_cancelled":""),"fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
+        let reason=externalInput ? "user_input_detected" : (interrupted ? "focus_lost_or_cancelled" :
+            (!cachedSetupFailures.isEmpty ? "cached_setup_state_failed" : (!fixtureFailures.isEmpty ? "fixture_not_ready" : "")))
+        return ["fullValid":valid,"fullReason":reason,"fullFocusFailure":firstFocusFailure,
+                "fullCachedSetupFailures":cachedSetupFailures,"fullFixtureFailures":fixtureFailures,
+                "videoFullscreenGesturePolicy":"paused-local-video-v1",
+                "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]

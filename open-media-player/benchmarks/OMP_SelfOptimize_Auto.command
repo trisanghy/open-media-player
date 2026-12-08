@@ -3515,6 +3515,9 @@ retry_ui_focus(){
     reason=$(json "$reason_key")
     case "$reason" in
       focus_lost_or_cancelled|window_not_ready|window_or_sheet_not_ready|user_input_detected|'') ;;
+      cached_setup_state_failed|fixture_not_ready)
+        log "UI_SETUP_INVALID action=$action reason=$reason; no focus retry for deterministic setup failure"
+        return 0;;
       *) return 0;;
     esac
     [ "$attempt" -lt 3 ] || return 0
