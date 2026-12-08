@@ -1,10 +1,118 @@
 #!/bin/bash
-# OMP_VIDEO_COLDSTART_PROTOCOL=2
+# OMP_VIDEO_COLDSTART_PROTOCOL=3
 set -eu
 umask 077
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+TOOLS="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/video-tools-v1"
+mkdir -p "$TOOLS"
+# Resolve the exact pair of executables, with full codec coverage where possible.
+# Never install into the app bundle, run sudo, or edit shell startup files.
+tool_pair(){
+  local bin="$1"
+  [ -x "$bin/ffmpeg" ] && [ -x "$bin/ffprobe" ] &&
+    "$bin/ffmpeg" -version >/dev/null 2>&1 && "$bin/ffprobe" -version >/dev/null 2>&1
+}
+missing_encoders(){
+  local bin="$1" enc name
+  enc=$("$bin/ffmpeg" -hide_banner -encoders 2>/dev/null) || return 1
+  for name in libx264 libx265 libvpx-vp9 libaom-av1 mpeg4 mpeg2video wmv2 prores_ks libtheora libopus libvorbis wmav2 libmp3lame mp2 aac; do
+    if ! printf '%s\n' "$enc" | awk -v x="$name" '$2==x{ok=1} END{exit !ok}'; then printf '%s\n' "$name"; fi
+  done
+}
+select_tools(){
+  local bin="$1" missing
+  tool_pair "$bin" || return 1
+  missing=$(missing_encoders "$bin") || return 1
+  if [ -n "$missing" ]; then
+    echo "VIDEO_TOOL_PARTIAL bin=$bin missing=$(printf '%s' "$missing" | tr '\n' ',')" >&2
+    [ -n "${PARTIAL_BIN:-}" ] || PARTIAL_BIN="$bin"
+    return 1
+  fi
+  VIDEO_BIN="$bin"
+}
+prepare_tools(){
+  local VIDEO_BIN="" PARTIAL_BIN="" bin brew="" arch hash release asset installer prefix conda="" envprefix
+  local output="$1" existing=""
+  if [ -s "$TOOLS/active-bin" ]; then existing=$(cat "$TOOLS/active-bin"); fi
+  for bin in "${OMP_VIDEO_TOOL_BIN:-}" "$existing" "$(dirname "$(command -v ffmpeg || echo /nonexistent/ffmpeg)")" /opt/homebrew/opt/ffmpeg-full/bin /usr/local/opt/ffmpeg-full/bin /opt/homebrew/opt/ffmpeg@7/bin /usr/local/opt/ffmpeg@7/bin /opt/homebrew/bin /usr/local/bin; do
+    [ -n "$bin" ] && select_tools "$bin" && break
+  done
+  if [ -z "$VIDEO_BIN" ]; then
+    for bin in /opt/homebrew/bin/brew /usr/local/bin/brew "$(command -v brew || true)"; do
+      if [ -x "$bin" ]; then brew="$bin"; break; fi
+    done
+    if [ -n "$brew" ]; then
+      echo 'OMP_PROGRESS 6 Đang tự cài FFmpeg đầy đủ codec bằng Homebrew'
+      # Use an already installed package manager; no Homebrew bootstrap or sudo.
+      if CI=1 NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1 "$brew" install ffmpeg-full </dev/null; then
+        bin=$("$brew" --prefix ffmpeg-full 2>/dev/null || true)
+        [ -z "$bin" ] || select_tools "$bin/bin" || true
+      fi
+    fi
+  fi
+  if [ -z "$VIDEO_BIN" ]; then
+    # Private fallback: a pinned Miniforge installer with independently
+    # published SHA256, installed in the user cache, no shell integration.
+    echo 'OMP_PROGRESS 6 Đang chuẩn bị FFmpeg riêng cho runner (không sudo)'
+    arch=$(uname -m); release=26.9.4-1
+    case "$arch" in
+      arm64) hash=63f8f5367cd3e52d1dba3e22d8ad91d10ea0e93675ba5b0822312a4342d962e0;;
+      x86_64) hash=66b9e771fa268f30ce97c4f69bbce64a7e610dfd4cb993fb3b424466c3e42b50;;
+      *) echo "VIDEO_BLOCKED unsupported_arch=$arch"; return 2;;
+    esac
+    prefix="$TOOLS/miniforge-$release-$arch"
+    if [ -x "$prefix/bin/conda" ]; then conda="$prefix/bin/conda"; else
+      # Never overwrite a partial installation or relocate a Conda prefix.
+      [ ! -e "$prefix" ] || prefix="$prefix-$(date +%s)-$"
+      asset="Miniforge3-$release-MacOSX-$arch.sh"
+      installer="$TOOLS/$asset"
+      if [ ! -f "$installer" ] || [ "$(shasum -a 256 "$installer" | awk '{print $1}')" != "$hash" ]; then
+        if /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 600 "https://github.com/conda-forge/miniforge/releases/download/$release/$asset" -o "$installer.tmp.$" &&
+           [ "$(shasum -a 256 "$installer.tmp.$" | awk '{print $1}')" = "$hash" ]; then
+          mv "$installer.tmp.$" "$installer"
+        else
+          rm -f "$installer.tmp.$"
+          echo 'VIDEO_TOOL_SETUP_FAILED miniforge_download_or_checksum'
+        fi
+      fi
+      if [ -f "$installer" ] && [ "$(shasum -a 256 "$installer" | awk '{print $1}')" = "$hash" ] &&
+         /bin/bash "$installer" -b -p "$prefix" </dev/null; then
+        conda="$prefix/bin/conda"
+      fi
+    fi
+    if [ -x "$conda" ]; then
+      envprefix="$TOOLS/ffmpeg8-$arch"
+      if ! select_tools "$envprefix/bin"; then
+        echo 'OMP_PROGRESS 7 Đang cài bộ FFmpeg riêng và các codec'
+        CONDA_PKGS_DIRS="$TOOLS/pkgs" CONDA_ALWAYS_YES=true "$conda" create -y -p "$envprefix" --override-channels -c conda-forge --strict-channel-priority 'ffmpeg=8.*=gpl*' </dev/null || true
+        select_tools "$envprefix/bin" || true
+      fi
+    fi
+  fi
+  if [ -z "$VIDEO_BIN" ] && [ -n "$PARTIAL_BIN" ]; then
+    VIDEO_BIN="$PARTIAL_BIN"; echo 'VIDEO_WARNING partial_encoder_coverage; unsupported fixtures must be SKIP'
+  fi
+  if [ -z "$VIDEO_BIN" ]; then echo 'VIDEO_BLOCKED no_working_ffmpeg_ffprobe_after_auto_setup'; return 2; fi
+  printf '%s\n' "$VIDEO_BIN" > "$output"
+  printf '%s\n' "$VIDEO_BIN" > "$TOOLS/active-bin"
+  echo "VIDEO_TOOL_READY $("$VIDEO_BIN/ffmpeg" -version | head -1)"
+  echo "VIDEO_TOOL_MISSING_ENCODERS $(missing_encoders "$VIDEO_BIN" | tr '\n' ',')"
+}
+if [ "${1:-}" = --prepare-tools ]; then
+  [ "$#" = 2 ] || exit 2
+  command -v python3 >/dev/null || { echo 'VIDEO_BLOCKED missing=python3'; exit 2; }
+  prepare_tools "$2"
+  exit $?
+fi
+if [ -n "${OMP_VIDEO_TOOL_BIN:-}" ]; then
+  export PATH="$OMP_VIDEO_TOOL_BIN:$PATH"
+else
+  tool_file=$(mktemp "$TOOLS/tool-path.XXXXXX")
+  if ! prepare_tools "$tool_file"; then rm -f "$tool_file"; exit 2; fi
+  export PATH="$(cat "$tool_file"):$PATH"; rm -f "$tool_file"
+fi
 for x in python3 ffmpeg ffprobe; do
-  command -v "$x" >/dev/null || { echo "VIDEO_BLOCKED missing=$x (Homebrew: brew install python ffmpeg)"; exit 2; }
+  command -v "$x" >/dev/null || { echo "VIDEO_BLOCKED missing=$x"; exit 2; }
 done
 exec python3 - "$@" <<'PY'
 import collections, json, os, pathlib, signal, statistics, subprocess as s, sys, tempfile, time
@@ -83,7 +191,7 @@ for i,(name,ext,codec,pix) in enumerate(formats):
  if ext=='m4v':cmd+=['-f','mp4']
  try:
   r=run(cmd+[f],capture_output=True,timeout=180)
-  if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed')
+  if r.returncode or not f.is_file() or not f.stat().st_size:raise ValueError('encoding_failed: '+r.stderr.decode(errors='replace')[-400:])
   if name.startswith('rotated-'):
    rotated=root/'rotate-temp.mov'
    run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',f,'-c','copy','-metadata:s:v:0','rotate=90',rotated],check=True,timeout=45);rotated.replace(f)
