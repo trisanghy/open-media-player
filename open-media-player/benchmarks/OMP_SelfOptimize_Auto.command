@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.72: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.73: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 set -u
@@ -810,7 +810,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.72: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.73: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -876,7 +876,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.72: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.73: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -942,7 +942,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.72: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.73: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -1630,7 +1630,7 @@ write_handoff(){
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
-Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định, manifest SHA256 và metadata, công cụ probe theo toolchain, Git objects, log gốc theo SHA; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. OGV/Theora dùng mẫu tổng hợp nhúng đã xác minh SHA256, ghép Vorbis bằng stream-copy nếu thiếu libtheora; không bỏ qua OGV chỉ vì thiếu encoder. Nếu tất cả mục đã PASS, báo rõ không có phép đo mới, không tự tăng version vô hạn. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên lúc chụp xong ảnh đã xác minh, không gồm phân tích pixel; cận dưới là lúc bắt đầu mẫu âm tính gần nhất (hoặc 0), không phải lúc bắt đầu mẫu dương tính. Ghi riêng độ trễ phân tích pixel và threshold_boundary_uncertain; giữ PASS chỉ khi cận trên <=1 giây, không hạ chuẩn. So sánh số liệu V13.72 trở đi với cùng phương pháp đo; không quy chênh lệch phép đo thành tăng tốc app. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
+Yêu cầu của Sang: CHỈ kiểm thử và sửa lỗi phát video, ưu tiên mở app lạnh rồi mở video đầu tiên bị đen màn vài giây. Không chạy 118 mục giao diện. Tự đóng hẳn tiến trình và mở lại nhiều lần; dùng video tổng hợp 22 nhóm codec/container (16 ngang, 5 dọc native, 1 MOV có rotation metadata 90°), Cache video mẫu cố định, manifest SHA256 và metadata, công cụ probe theo toolchain, Git objects, log gốc theo SHA; vòng nhanh chỉ chạy mục chưa PASS (cold-start và PiP lưu riêng); PASS kế thừa ghi VIDEO_HISTORICAL_PASS với SHA thực đo, không phải PASS mới. Nếu PiP còn lỗi thì mở app lạnh làm điều kiện kiểm thử; không chạy lại PiP đã PASS. Tối đa một lượt app_then_file mỗi nhóm còn thiếu, không chạy cold_document. OMP_VIDEO_RETEST_ALL=1 dành cho xác nhận toàn diện. OGV/Theora dùng mẫu tổng hợp nhúng đã xác minh SHA256, ghép Vorbis bằng stream-copy nếu thiếu libtheora; không bỏ qua OGV chỉ vì thiếu encoder. Nếu VIDEO_SUMMARY coverage_complete=true và completion_state=COMPLETE hoặc COMPLETE_CACHED, xác nhận hoàn thành vòng nhanh, không sửa mã app hay tăng version tiếp chỉ vì runner yêu cầu vòng mới. Giữ trạng thái chờ HEAD mới sau xác nhận gửi, không chạy lại hay gửi lại báo cáo đã xác nhận. Phân biệt pending_profiles_at_start với pending_profiles còn lại và passes_on_installed_sha; lịch sử không thay thế xác nhận toàn diện. Khi cần xác nhận ổn định toàn diện thì dùng bộ kiểm thử riêng. Ưu tiên crash PiP video dọc: với 6 profile dọc/xoay và MP4 H.264 ngang đối chứng, thử một chu kỳ mở PiP → xác minh hình thật → trở về cửa sổ chính → xác minh hình/clock mỗi lượt, tối đa 7 chu kỳ, nếu crash dừng trial hiện tại rồi khởi động mới. Phân tích riêng VIDEO_PIP, phase, CRASH, PIP_TIMEOUT, PIP_BLACK, MAIN_BLACK, PLAYBACK_STALLED. Không coi thiếu quyền hoặc IPC là PASS. Đo thời gian từ yêu cầu mở file đến khung hình màu thực tế, thời gian player báo playing/vout, playback clock, renderer, recovery, frame counters và tình trạng đen trở lại. Mốc tham chiếu 1 giây; sau khung hình màu đầu tiên chỉ quan sát thêm 1 giây rồi kết thúc lượt mở video (riêng PiP vẫn đo đầy đủ); dữ liệu thiếu quyền chụp, thiếu fixture, thiếu IPC hoặc không xác minh được tiến trình là INCONCLUSIVE/SKIP, không phải PASS. Thời gian khung hình là giới hạn trên lúc chụp xong ảnh đã xác minh, không gồm phân tích pixel; cận dưới là lúc bắt đầu mẫu âm tính gần nhất (hoặc 0), không phải lúc bắt đầu mẫu dương tính. Ghi riêng độ trễ phân tích pixel và threshold_boundary_uncertain; giữ PASS chỉ khi cận trên <=1 giây, không hạ chuẩn. So sánh số liệu V13.72 trở đi với cùng phương pháp đo; không quy chênh lệch phép đo thành tăng tốc app. Không thay chất lượng/codec, không dùng hình giả để che lỗi. Phân tích bằng chứng và tự sửa source chỉ trên experiment/open-media-player-self-optimize, tăng version.sh mỗi lượt đổi mã app, commit fast-forward, không main/lab, không force-push, không release Stable. Khi có SHA mới tự build, kiểm thử lại và so sánh từng codec/scenario với baseline; rollback bằng commit mới nếu hồi quy. Có thể thay đổi pipeline/drawable/decoder/renderer hoặc thử engine khác nếu có căn cứ; bảo toàn PiP/Cast/phụ đề, quyền, bundle ID và chữ ký. Giữ log và kết quả cũ; không lặp benchmark cùng SHA chỉ vì lỗi gửi. Chỉ xác nhận cải thiện khi có số liệu thật. Nếu log thiếu bằng chứng, cải thiện phép đo trước khi sửa app. Trả lời tiếng Việt và ACK chính xác; chỉ sửa nhánh thử nghiệm.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
     return 0
@@ -4018,7 +4018,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.72 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.73 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -4366,7 +4366,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -5643,7 +5643,18 @@ try:
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
  summary={'expected':len(formats),'planned_available':total,'matrix_policy':'incremental22-v3-fast','measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':['app_then_file'],'excluded_scenarios':['cold_document'],'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles,'pip_expected_max':sum(pip_cycles for name,*_ in formats if priority(name)),'pip_planned_available':sum(pip_cycles for name,f in files if priority(name)),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
- print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);(root/'summary.json').write_text(json.dumps(summary,indent=2))
+ # Distinguish scheduled work from remaining work after the ledger update.
+ cold_names=[name for name,*_ in formats]
+ pip_names=[name for name in cold_names if priority(name)]
+ cold_pending=[name for name in cold_names if ledger['cold'].get(name,{}).get('result')!='PASS']
+ pip_pending=[name for name in pip_names if ledger['pip'].get(name,{}).get('result')!='PASS']
+ remaining=sorted(set(cold_pending+pip_pending))
+ current_sha_pass=sum(ledger[category].get(name,{}).get('result')=='PASS' and ledger[category].get(name,{}).get('measured_sha')==installed_sha for category,names in [('cold',cold_names),('pip',pip_names)] for name in names)
+ summary.update(pending_profiles_at_start=summary['pending_profiles'],pending_profiles=len(remaining),remaining_cold=cold_pending,remaining_pip=pip_pending,cumulative_cold_pass=len(cold_names)-len(cold_pending),cumulative_pip_pass=len(pip_names)-len(pip_pending),passes_on_installed_sha=current_sha_pass,coverage_complete=not remaining,no_new_measurements=not rows and not piprows,completion_state=('COMPLETE_CACHED' if not remaining and not rows and not piprows else 'COMPLETE' if not remaining else 'PENDING'))
+ print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);atomic_json(root/'summary.json',summary)
+ if not remaining:
+  atomic_json(state_dir/'last-complete.json',{'installed_sha':installed_sha,'runner_sha':target_sha,'evidence':str(root/'summary.json'),'summary':summary})
+  print('VIDEO_COMPLETE cumulative_cold=%d/%d cumulative_pip=%d/%d new_measurements=%d current_sha_pass=%d; no further optimization required by this fast matrix'%(len(cold_names),len(cold_names),len(pip_names),len(pip_names),len(rows)+len(piprows),current_sha_pass),flush=True)
  if not rows and not historical:sys.exit(2)
 finally:
  if files:quit_all()
@@ -5704,8 +5715,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.72 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.72 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.73 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.73 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
