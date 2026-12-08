@@ -7908,6 +7908,58 @@ private struct OMPScrollView<Content:View>:View{
         }
     }
 }
+// Fixed-size AppKit hosting boundary for the library. The parent controls
+// the viewport; do not ask the media tree for ideal/min/max dimensions during
+// each outer layout transaction. Keep the existing SwiftUI content, scroll
+// identity, menus and action bindings. No duplicated media cache.
+private struct OMPFixedLibraryHost:NSViewRepresentable{
+    static let enabled=ProcessInfo.processInfo.environment["OMP_LIBRARY_ENGINE"] != "swiftui" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyHosting")
+    let content:AnyView
+    final class Container:NSView{
+        let host:NSHostingView<AnyView>
+        init(root:AnyView){
+            host=NSHostingView(rootView:root)
+            super.init(frame:.zero)
+            if #available(macOS 13.0,*){host.sizingOptions=[]}
+            host.autoresizingMask=[.width,.height]
+            host.frame=bounds
+            addSubview(host)
+        }
+        required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
+        override var intrinsicContentSize:NSSize{
+            NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)
+        }
+        override func layout(){
+            super.layout()
+            // SwiftUI owns this representable's frame; only size our child.
+            if host.frame != bounds{host.frame=bounds}
+        }
+    }
+    private func root(_ context:Context)->AnyView{
+        AnyView(content
+            .environment(\.locale,context.environment.locale)
+            .environment(\.layoutDirection,context.environment.layoutDirection)
+            .environment(\.colorScheme,context.environment.colorScheme)
+            .environment(\.isEnabled,context.environment.isEnabled)
+            .environment(\.controlSize,context.environment.controlSize)
+            .environment(\.font,context.environment.font)
+            .frame(maxWidth:.infinity,maxHeight:.infinity))
+    }
+    func makeNSView(context:Context)->Container{Container(root:root(context))}
+    func updateNSView(_ view:Container,context:Context){view.host.rootView=root(context)}
+    @available(macOS 13.0,*)
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:Container,context:Context)->CGSize?{
+        guard let w=proposal.width,let h=proposal.height,w.isFinite,h.isFinite else{return nil}
+        return CGSize(width:max(0,w),height:max(0,h))
+    }
+    static func visible(in view:NSView)->Bool{
+        if let host=view as? Container{
+            return host.window != nil && !host.isHiddenOrHasHiddenAncestor && host.bounds.width>1 && host.bounds.height>1
+        }
+        return view.subviews.contains{visible(in:$0)}
+    }
+}
 // Persist the native viewport for each library context.
 private struct OMPLibraryScrollMemory:NSViewRepresentable{
     let key:String
@@ -11121,6 +11173,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                     if #available(macOS 13.0,*){host.sizingOptions=[]}
                     let panel=makePanel()
                     panel.contentViewController=host
+                    preparePanelGeometry(panel)
                     controller=host;window=panel
                 }
                 if let window,let parent,parent.attachedSheet === window{
@@ -11148,6 +11201,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 return
             }
             sheetObserver=nil
+            // Repair geometry while the retained host is empty, before
+            // installing a live settings tree. Never resize the active graph
+            // using a titlebar-derived rect in a full-size content window.
+            if usePanel,let window{preparePanelGeometry(window)}
             let rootPhase=OMPSettingsNativePhases.clock()
             let root=content(binding(model))
             OMPSettingsNativePhases.mark("makeRoot",rootPhase)
@@ -11168,13 +11225,14 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 modal.titlebarAppearsTransparent=true
                 modal.isReleasedWhenClosed=false
                 modal.contentViewController=host
+                if usePanel{preparePanelGeometry(modal)}
                 controller=host;window=modal
                 OMPSettingsNativePhases.mark("createHostingWindow",phase)
             }
             // A retained window already has the fixed content geometry.
             // Avoid asking AppKit to negotiate it again on every reopen.
             let targetSize=NSSize(width:760,height:500)
-            if modal.contentRect(forFrameRect:modal.frame).size != targetSize{
+            if !usePanel && modal.contentRect(forFrameRect:modal.frame).size != targetSize{
                 let phase=OMPSettingsNativePhases.clock()
                 modal.setContentSize(targetSize)
                 OMPSettingsNativePhases.mark("contentSize",phase)
@@ -11200,6 +11258,19 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             OMPSettingsNativePhases.mark("beginSheet",attachPhase)
             onOpen?()
+        }
+        private func preparePanelGeometry(_ panel:NSWindow){
+            // fullSizeContentView extends through the title bar, so compare
+            // actual host bounds, not the decorated-window content rect.
+            let target=NSSize(width:760,height:500)
+            let actual=panel.contentView?.bounds.size ?? panel.frame.size
+            guard abs(actual.width-target.width)>0.5 || abs(actual.height-target.height)>0.5 else{return}
+            let phase=OMPSettingsNativePhases.clock()
+            var frame=panel.frame
+            frame.size.width=max(1,frame.width+target.width-actual.width)
+            frame.size.height=max(1,frame.height+target.height-actual.height)
+            panel.setFrame(frame,display:false,animate:false)
+            OMPSettingsNativePhases.mark("preparePanelGeometry",phase)
         }
         private func makePanel()->NSPanel{
             let panel=OMPSettingsPanelWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
@@ -17037,7 +17108,12 @@ struct PlayerView: View {
             if showLibrary{
                 if selectedSection=="playlists"{collectionManager}
                 else if selectedSection=="streams"{listManager}
-                else{homePanel}
+                else{
+                    if OMPFixedLibraryHost.enabled{
+                        OMPFixedLibraryHost(content:AnyView(homePanel))
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }else{homePanel}
+                }
             }
         }
         let canvas = AnyView(Group{
@@ -17620,7 +17696,9 @@ struct PlayerView: View {
                 gaps.append((now-last)*1000);last=now
             }
             samples.append(contentsOf:gaps)
-            let matched=step=="settings_open" ? (showMetadata && window.ompModalChild != nil) : (step=="settings_close" ? (!showMetadata && window.ompModalChild == nil) : section==step)
+            let needsHost=OMPFixedLibraryHost.enabled && ["home","music","video","photos","favorites","recent"].contains(step)
+            let hostVisible=window.contentView.map{OMPFixedLibraryHost.visible(in:$0)} ?? false
+            let matched=step=="settings_open" ? (showMetadata && window.ompModalChild != nil) : (step=="settings_close" ? (!showMetadata && window.ompModalChild == nil) : section==step && (!needsHost || hostVisible))
             var row:[String:Any]=["action":step,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":gaps.max() ?? 0,"samples":gaps.count,"stateMatched":matched]
             // Keep the original scoring window, but distinguish a requested
@@ -17631,6 +17709,7 @@ struct PlayerView: View {
                 row["settingsEngine"]=window.ompSettingsPanel != nil ? "child_panel":(window.attachedSheet != nil ? "sheet":"closed")
                 row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()
             }
+            row["libraryHostVisible"]=hostVisible
             row["firstMainGapMs"]=gaps.first ?? 0
             rows.append(row)
         }
@@ -17688,7 +17767,12 @@ struct PlayerView: View {
         }else{
             for name in ["music_list_scroll_top","music_pause_initial","music_play","music_pause","music_seek","music_trackpad_lyrics_block_enter","music_trackpad_lyrics_block_exit","music_touch_reject_short_up","music_touch_reject_diagonal_up","music_touch_lyrics_block_enter","music_touch_reject_short_down","music_touch_reject_diagonal_down","music_touch_lyrics_block_exit","photos_pinch_zoom","photos_pan","photos_swipe_next","photos_swipe_previous","photos_next_button","photos_touch_reject_short_up","photos_touch_reject_diagonal_up","photos_touch_reject_short_down","photos_touch_reject_diagonal_down","video_pause_initial","video_play","video_pause","video_seek","video_seek_hold","video_seek_resume_native","video_volume_keyboard","video_pan","video_rotate","video_previous_button","video_touch_reject_diagonal_up","video_touch_reject_short_down","video_touch_reject_diagonal_down","iptv_touch_reject_short_up","iptv_touch_reject_diagonal_up","iptv_touch_reject_short_down","iptv_touch_reject_diagonal_down"]{ledger[name]="2cc803d119ae326f807ad7af12d42475ffa8797e"}
         }
-        let cached=retestAll ? [:]:ledger
+        // The new hosting boundary changes native scroll identity. Re-measure
+        // all twelve edge traversals for this candidate even if historically
+        // passed; retain other historical rows and unchanged scoring.
+        let libraryHostCandidate=OMPFixedLibraryHost.enabled &&
+            (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)=="0.10.2.123"
+        let cached=retestAll ? [:]:ledger.filter{!libraryHostCandidate || !$0.key.contains("_scroll_")}
         func cachedRow(_ name:String)->Bool{
             guard let sha=cached[name] else{return false}
             rows.append(["action":name,"status":"PASS_CACHED","sourceSHA":sha,"measuredThisRound":false])
@@ -18326,6 +18410,7 @@ struct PlayerView: View {
                 let size=video ? state.player.videoSize:.zero
                 var payload:[String:Any]=[
                     "command":command,"result":result,"selected":selectedKind,
+                    "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
