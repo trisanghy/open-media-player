@@ -4249,8 +4249,19 @@ final class PlayerState: ObservableObject {
     fileprivate private(set) var debugPiPReturnStage="idle"
     private var pipReturnPlayback:UUID?
     private var pipReturnReady=false
+    // Preserve the selected ES while VLC releases its previous native vout.
+    // Complete a pending restoration before another window transfer begins.
+    private var pendingPiPTrackRestore:(()->Void)?
+    private var pipTransferTeardown:UUID?
+    fileprivate func finishPendingPiPTransfer(){
+        let restore=pendingPiPTrackRestore
+        pendingPiPTrackRestore=nil
+        restore?()
+    }
     fileprivate func beginPiPReturn(){
         guard current?.kind == .video,current?.url.isFileURL == true,!casting,!useFrameOutput else{return}
+        // Restore the selected track before invalidating the old transfer.
+        finishPendingPiPTransfer()
         // Invalidate queued native vout resets from the PiP entry before
         // SwiftUI publishes the main presentation and reparents the host.
         videoSurfaceGeneration=UUID()
@@ -4274,6 +4285,7 @@ final class PlayerState: ObservableObject {
             return pipReturnReady && !videoHostAway && !(window is NSPanel)
         }
         if connectedVideoWindow !== window || connectedVideoParent !== parent || nativeDrawable !== host.native{return true}
+        if pipTransferTeardown==videoSurfaceGeneration{return false}
         if pendingVideo || (localVideoDemand && suspendedVideo != nil){return true}
         return !useFrameOutput && (player.drawable as? NSView) !== host.native
     }
@@ -4288,6 +4300,8 @@ final class PlayerState: ObservableObject {
         let isPiPReturn=returningFromPiP || queuedReturn
         if queuedReturn{pipReturnPlayback=nil;pipReturnReady=false}
         let moved=afterWindowMove || isPiPReturn || connectedVideoWindow !== window || connectedVideoParent !== parent
+        if !moved,pipTransferTeardown==videoSurfaceGeneration{return}
+        if moved{finishPendingPiPTransfer()}
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
         connectedVideoWindow=window;connectedVideoParent=parent
         nativeDrawable=host.native
@@ -4301,24 +4315,25 @@ final class PlayerState: ObservableObject {
             if moved{host.invalidateSizing()}
             startVideoIfReady();return
         }
-        if moved,isPiPReturn,current?.kind == .video,current?.url.isFileURL == true{
-            // Returning from PiP must not unconditionally destroy a working
-            // native output. The old same-tick disable/enable can race VLC's
-            // asynchronous vout teardown while the main NSView is reattached.
+        if moved,(isPiPReturn || videoHostInPiP),current?.kind == .video,current?.url.isFileURL == true{
+            // Both directions can retain a vout bound to the former window.
+            // Serialize native track teardown and restoration across transfers.
+            let enteringPiP=videoHostInPiP
             let generation=UUID();videoSurfaceGeneration=generation
             let playback=playbackGeneration,engine=player
             let savedTrack=engine.currentVideoTrackIndex
             let savedSubtitle=engine.currentVideoSubTitleIndex
-            debugPiPReturnStage="rebind"
+            debugPiPReturnStage=enteringPiP ? "enter-rebind":"rebind"
             engine.drawable=host.native
             host.invalidateSizing()
             if engine.isPlaying{videoOutputDeadline=Date().addingTimeInterval(5)}
             startVideoIfReady()
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.25){[weak self,weak host] in
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.12){[weak self,weak host] in
                 guard let self,let host,self.videoSurfaceGeneration==generation,
                       self.playbackGeneration==playback,self.player === engine,
                       self.videoHost === host,host.window === self.connectedVideoWindow,
-                      host.superview === self.connectedVideoParent,!self.videoHostAway,
+                      host.superview === self.connectedVideoParent,
+                      self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,
                       !self.casting,!self.useFrameOutput else{return}
                 // Native hasVideoOut alone can refer to the previous
                 // window. Recreate the local video ES once after ownership
@@ -4328,18 +4343,21 @@ final class PlayerState: ObservableObject {
                     self.debugPiPReturnStage="deferred"
                     return
                 }
-                self.debugPiPReturnStage="teardown"
-                self.debugEvent("PiP return: native vout missing; staged track restoration")
+                self.debugPiPReturnStage=enteringPiP ? "enter-teardown":"teardown"
+                self.debugEvent("PiP transfer: staged native track restoration")
+                self.pipTransferTeardown=generation
                 // Save audio/session/track selection. Give libVLC a separate
                 // run-loop interval to release its old native video output.
                 engine.currentVideoTrackIndex = -1
                 engine.drawable=nil
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.25){[weak self] in
-                    guard let self,self.playbackGeneration==playback,
+                self.pendingPiPTrackRestore={[weak self] in
+                    guard let self else{return}
+                    if self.pipTransferTeardown==generation{self.pipTransferTeardown=nil}
+                    guard self.playbackGeneration==playback,
                           self.player === engine,!self.casting,!self.useFrameOutput,
                           self.suspendedVideo==nil else{return}
-                    // If the user moved the host again during the short
-                    // teardown, restore the track against its current target.
+                    // Restore to the current target before another move, or
+                    // after the asynchronous VLC release interval.
                     if let activeHost=self.videoHost,activeHost.window != nil{
                         self.nativeDrawable=activeHost.native
                         engine.drawable=nil
@@ -4350,13 +4368,13 @@ final class PlayerState: ObservableObject {
                     if savedSubtitle>=0,engine.currentVideoSubTitleIndex<0{
                         engine.currentVideoSubTitleIndex=savedSubtitle
                     }
-                    self.debugPiPReturnStage="track-restored"
+                    self.debugPiPReturnStage=enteringPiP ? "enter-track-restored":"track-restored"
                     self.videoOutputDeadline=Date().addingTimeInterval(5)
                     self.startVideoIfReady()
-                    DispatchQueue.main.asyncAfter(deadline:.now()+1.4){[weak self] in
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.75){[weak self] in
                         guard let self,self.playbackGeneration==playback,
                               self.videoSurfaceGeneration==generation,self.player === engine,
-                              !self.videoHostAway,!self.casting,!self.useFrameOutput else{return}
+                              self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,!self.casting,!self.useFrameOutput else{return}
                         if engine.hasVideoOut{
                             self.debugPiPReturnStage="vout-restored"
                             self.debugEvent("PiP return: vout restored")
@@ -4383,11 +4401,15 @@ final class PlayerState: ObservableObject {
                         DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
                             guard let self,self.playbackGeneration==playback,
                                   self.videoSurfaceGeneration==generation,self.player === engine,
-                                  !self.videoHostAway,!self.casting,!self.useFrameOutput else{return}
+                                  self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,!self.casting,!self.useFrameOutput else{return}
                             self.debugPiPReturnStage=engine.hasVideoOut ? "reseek-vout-restored":"reseek-vout-missing"
                             self.debugEvent("PiP return: "+self.debugPiPReturnStage)
                         }
                     }
+                }
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self] in
+                    guard let self,self.videoSurfaceGeneration==generation,self.pipTransferTeardown==generation else{return}
+                    self.finishPendingPiPTransfer()
                 }
             }
             return
@@ -8113,6 +8135,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         self.parent=parent;self.host=host;self.onClose=onClose
         self.state=state;self.mainWindow=main;closing=false
         state.debugEvent("PiP open")
+        state.finishPendingPiPTransfer()
         state.videoHostInPiP=true
         previousSizing=host.sizingMode;host.sizingMode="fit"
         host.setViewportTransform(OMPViewportTransform())

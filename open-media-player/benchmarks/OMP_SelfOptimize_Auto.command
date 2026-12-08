@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.75: controller and runner embedded in the same pinned file.
+# Unified supervisor V13.76: controller and runner embedded in the same pinned file.
 # OMP_UNIFIED_PROTOCOL=1
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -811,7 +811,7 @@ typing_delivery_test_v1346(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.75: gửi log cũ một lần, không giữ phím, không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.76: gửi log cũ một lần, không giữ phím, không benchmark'
   OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -877,7 +877,7 @@ typing_delivery_test_v1350(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.75: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
+  echo 'OMP_PROGRESS 95 TEST V13.76: gửi log cũ trong Chrome nền; có thể gõ phím; không benchmark'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -943,7 +943,7 @@ typing_delivery_test_v1351(){
   esac
   prepared="$dest/test-$current.txt"
   awk -v current="$current" '!done && /^Target commit: /{print "Target commit: "current;done=1;next}{print}' "$dest/report-sanitized.txt" > "$prepared.tmp.$$" && mv "$prepared.tmp.$$" "$prepared" || return 0
-  echo 'OMP_PROGRESS 95 TEST V13.75: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
+  echo 'OMP_PROGRESS 95 TEST V13.76: tự mở Chrome, giữ một tab ChatGPT, gửi log cũ'
   OMP_BACKGROUND_DELIVERY_TEST=1 OMP_USER_REQUESTED_APPEND_RETRY=1 OMP_RESUME_INLINE_MARKER="$marker" OMP_DELIVERY_TEST_ONLY=1 OMP_DELIVERY_TEST_RECOVERY=1 OMP_CACHE_RESEND_STATUS="$statusfile" OMP_AUTO_REPORT_SHA="$current" /bin/bash "$OMP_EMBEDDED_RUNNER" --resend "$prepared"
   rc=$?
   case "$rc" in 130|143) exit 130;; esac
@@ -4019,7 +4019,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.75 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.76 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -5324,6 +5324,8 @@ def passed(category,name):
  if full:return False
  record=ledger[category].get(name,{})
  if record.get('result')!='PASS':return False
+ # The earlier VP9 PASS included a transient missing native output.
+ if category=='pip' and name=='portrait-webm-vp9' and record.get('runner_sha')=='efbf85bfbfcf954b33769e6d5f21c4d89f2657cb':return False
  if recent_failure.get((category,name),(0,''))[0]>record.get('verified_at',0):
   # A prior full/quick failure may already have been superseded by a
   # verified adaptive run. Only later failures invalidate that evidence.
@@ -5522,10 +5524,20 @@ def pip_test(d,td,pid,name,mode,rep):
    row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state')}
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix,exit_request_to_main_frame_s=time.monotonic()-t if back else None)
-   post=request_action('status');row['clock_after']=post.get('elapsed')
+   post=request_action('status')
+   # A single colored screenshot may precede deferred vout teardown.
+   # Require a second real frame after terminal native output is ready.
+   if back and ok:
+    settle=time.monotonic()+1.8
+    while time.monotonic()<settle and (not post.get('nativeVideoOutput') or not post.get('videoOutput') or post.get('pipReturnStage') in ('waiting-main','rebind','teardown','enter-teardown')):
+     post=request_action('status')
+    stable,stable_delay,stable_pix=visible('window',cycle)
+    row.update(main_stable_visible=stable,main_stable_pixels=stable_pix)
+    post=request_action('status')
+   row['clock_after']=post.get('elapsed')
    row['post_state']={k:post.get(k) for k in ('pipReturnStage','pip','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height')}
    advance=float(post.get('elapsed') or 0)-float(pre.get('elapsed') or 0);row['clock_advance_s']=advance
-   row['result']='INCONCLUSIVE' if not permission or not pip_samples or not pix else 'PIP_BLACK' if not ok else 'MAIN_BLACK' if not back else 'PLAYBACK_STALLED' if advance<.25 or not post.get('playing') else 'PASS'
+   row['result']='INCONCLUSIVE' if not permission or not pip_samples or not pix else 'PIP_BLACK' if not ok else 'MAIN_BLACK' if not back or not row.get('main_stable_visible') or not post.get('nativeVideoOutput') or not post.get('videoOutput') else 'PLAYBACK_STALLED' if advance<.25 or not post.get('playing') else 'PASS'
    row['phase']='done'
   except Exception as e:
    row['error']=str(e)[:160]
@@ -5796,8 +5808,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.75 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.75 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.76 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.76 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   exec /bin/bash "$AUTO" "$@"
 fi
