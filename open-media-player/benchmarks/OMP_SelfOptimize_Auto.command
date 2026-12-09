@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.197: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.198: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6696,7 +6696,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.197 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.198 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9013,6 +9013,12 @@ class StartupOutputTrace:
  def summary(self):
   return {'policy':'startup-output-transitions-v1','diagnostic_only':True,'transition_count':self.count,'truncated':self.count>len(self.transitions),'transitions':self.transitions,'pre_visible_capture_counts':self.capture_counts,'first_capture_by_result':self.first_capture,'last_capture_by_result':self.last_capture}
 
+def startup_profile_target(rows,files):
+ # One fresh, verified slow trial only; never use a cached result or an error.
+ available={name for name,_ in files}
+ eligible=[x for x in rows if x.get('format') in available and x.get('scenario')=='cold_document' and x.get('result')=='SLOW' and x.get('synthetic_source_verified') is True and x.get('process_stopped') is True and x.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' and type(x.get('open_to_visible_s')) in (int,float) and math.isfinite(x['open_to_visible_s']) and x['open_to_visible_s']>1]
+ return max(eligible,key=lambda x:x['open_to_visible_s'])['format'] if eligible else None
+
 def trial(name,f,mode,rep,startup_ab=None):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
@@ -9038,8 +9044,9 @@ def trial(name,f,mode,rep,startup_ab=None):
     opened=t0
     launch_args=['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d]
     if startup_ab is not None:
-     if startup_ab not in ('early','late','profile'):raise ValueError('invalid_startup_ab_variant')
-     launch_args+=['-media.startup.legacyEagerTransport','NO','-media.layout.useLegacyShell','NO','-media.startup.legacyWindowAppearAttachment','YES' if startup_ab=='late' else 'NO']
+     if startup_ab not in ('early','late','profile','profile_current'):raise ValueError('invalid_startup_ab_variant')
+     if startup_ab!='profile_current':
+      launch_args+=['-media.startup.legacyEagerTransport','NO','-media.layout.useLegacyShell','NO','-media.startup.legacyWindowAppearAttachment','YES' if startup_ab=='late' else 'NO']
     startup_timed('launch_command',run,launch_args,check=True,timeout=10)
    else:
     with (td/'stdout.log').open('wb') as stream:proc=startup_timed('launch_command',s.Popen,[str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
@@ -9056,7 +9063,7 @@ def trial(name,f,mode,rep,startup_ab=None):
      if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
      if not combined_observer:observed_path=startup_timed('path_probe',out,[helper,'path',pid])
      if observed_path!=str(app):raise RuntimeError('unexpected_app')
-     if startup_ab=='profile' and not profile_attempted and time.monotonic()-t0>=.25:
+     if startup_ab in ('profile','profile_current') and not profile_attempted and time.monotonic()-t0>=.25:
       profile_attempted=True;profile_data={'status':'sampling','start_s':time.monotonic()-t0,'window_observed_at_start':bool(win)}
       try:
        profile_dir=tempfile.TemporaryDirectory(prefix='OMP-StartupProfile-');profile_path=P(profile_dir.name)
@@ -9193,7 +9200,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
  if mode=='cold_document' and (result!='PASS' or last.get('recoveryCount') in (1,2)):row['startup_output_trace']=output_trace.summary()
- if startup_ab=='profile':row['startup_main_profile']=profile_data
+ if startup_ab in ('profile','profile_current'):row['startup_main_profile']=profile_data
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  if startup_ab is not None:
   engine=last.get('playerShellEngine')
@@ -9999,15 +10006,24 @@ try:
   prior_profile=json.loads(prior_profile_stamp.read_text())
   prior_profile_retry=bool(isinstance(prior_profile,dict) and prior_profile.get('installed_sha')==profile_sha and prior_profile.get('state')=='INCONCLUSIVE' and prior_profile.get('process_stopped') is True and prior_profile.get('quit_result')=='GRACEFUL' and prior_profile.get('diagnostic',{}).get('status')=='sample_unavailable')
  except (OSError,ValueError,AttributeError):pass
- if (prior_profile_retry and installed_sha==profile_sha and not full and not synthetic_blocked and not real_blocked and permission
+ profile_variant='profile'
+ profile_current=installed_sha=='8a44e0462694387bc45662763253f21318105619'
+ if profile_current:
+  profile_variant='profile_current'
+  profile_stamp=state_dir/('startup-main-profile-v3-'+installed_sha+'.json')
+  profile_name=startup_profile_target(rows,files)
+ if ((profile_current or (prior_profile_retry and installed_sha==profile_sha and 'AC Power' in out(['pmset','-g','batt']))) and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
-     and not profile_stamp.exists() and 'AC Power' in out(['pmset','-g','batt'])
+     and not profile_stamp.exists() and profile_name is not None
      and any(n==profile_name for n,_ in files)):
   check()
   profile={'policy':'startup-main-profile-v2','prior_failure':'sample_unavailable','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5,'earliest_attach_s':.25}
+  if profile_current:
+   power=out(['pmset','-g','batt'])
+   profile.update(policy='startup-main-profile-v3',prior_failure=None,trigger='fresh_slow_trial_current_app',launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
   atomic_json(profile_stamp,profile)
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
-  row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab='profile')
+  row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab=profile_variant)
   profile.update(state='COMPLETE' if row.get('startup_main_profile',{}).get('status')=='collected' and row.get('synthetic_source_verified') and row.get('process_stopped') and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' else 'INCONCLUSIVE',diagnostic=row.get('startup_main_profile',{}),result=row.get('result'),source_verified=bool(row.get('synthetic_source_verified')),process_stopped=bool(row.get('process_stopped')),quit_result=row.get('quit_diagnostic',{}).get('quit_result'),launch_to_window_s=row.get('launch_to_window_s'),open_to_visible_s=row.get('open_to_visible_s'),app_startup_phases_ms=row.get('app_startup_phases_ms',{}))
   profile['quit_diagnostic']=startup_quit_fields(row.get('quit_diagnostic',{}))
   if not row['process_stopped']:real_blocked=True
@@ -10157,8 +10173,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.197 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.197 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.198 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.198 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
