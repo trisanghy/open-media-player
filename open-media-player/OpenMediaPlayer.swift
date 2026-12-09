@@ -3146,10 +3146,11 @@ final class PlayerState: ObservableObject {
         enqueue(selected);load(first)
         externalOpenRevision &+= 1
         externalFolderScan=Task{@MainActor [weak self] in
-            let urls=await Task.detached(priority:.utility){OMPExternalOpen.siblings(files)}.value
+            let rows=await Task.detached(priority:.utility){
+                OMPExternalOpen.siblings(files).map{MediaEntry(url:$0)}
+            }.value
             guard !Task.isCancelled,let self,
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
-            let rows=urls.map{MediaEntry(url:$0)}
             guard !rows.isEmpty else{return}
             self.applyExternalFolder(rows,current:current)
         }
@@ -4984,16 +4985,11 @@ final class PlayerState: ObservableObject {
         let generation=UUID(); scanGeneration=generation; scanning=true
         let roots=folderPaths.map{URL(fileURLWithPath:$0,isDirectory:true)}
         let excluded=hiddenFolders
-        var rememberedRows:[MediaEntry]=library
-        rememberedRows.append(contentsOf:items)
-        rememberedRows.append(contentsOf:playbackList)
-        rememberedRows.append(contentsOf:history)
-        rememberedRows.append(contentsOf:savedHistory)
-        for playlist in savedPlaylists{rememberedRows.append(contentsOf:playlist.entries)}
-        if let current{rememberedRows.append(current)}
-        if let startupVideo{rememberedRows.append(startupVideo)}
-        let remembered:[MediaEntry]=OMPPlaylistTools.unique(rememberedRows)
+        // Capture copy-on-write snapshots on the main thread. Flatten and
+        // deduplicate the potentially large library/playlist union off-main.
+        let rememberedLists:[[MediaEntry]] = [library,items,playbackList,history,savedHistory]+savedPlaylists.map(\.entries)+[[current,startupVideo].compactMap{$0}]
         DispatchQueue.global(qos:.utility).async { [weak self] in
+            let remembered=OMPPlaylistTools.unique(rememberedLists.flatMap{$0})
             let found=LibraryTools.scan(roots,excluding:excluded)
             let foundIDs=Set(found.map(\.id))
             let missingRows:[MediaEntry]=remembered.filter{row in
@@ -5008,7 +5004,14 @@ final class PlayerState: ObservableObject {
                     guard await OMPScrollActivity.idle(),let self,self.scanGeneration==generation else{return}
                     let changed=self.library != found || self.indexedFacts != facts
                     if changed{
-                        for (id,old) in self.indexedFacts where facts[id] != old{OMPMediaThumbnail.invalidate(id);self.bumpArtworkRevision(id)}
+                        // This entire batch publishes the new library below.
+                        // One broad notification is sufficient; retain every
+                        // per-ID thumbnail invalidation and revision increment.
+                        self.objectWillChange.send()
+                        for (id,old) in self.indexedFacts where facts[id] != old{
+                            OMPMediaThumbnail.invalidate(id)
+                            self.artRevisions[id,default:0]+=1
+                        }
                         self.indexedFacts=facts;self.library=found
                     }
                     self.pruneMissingLocal(missing)
