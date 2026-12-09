@@ -13439,6 +13439,22 @@ private struct OMPGestureGuide:View{
 }
 
 struct PlayerView: View {
+    // Cold launch need not build inactive native sheet/alert modifier graphs.
+    // Keep mounted hosts stable once requested or after the bounded idle wait.
+    @OMPState private var startupModalHostsReady=false
+    private static let legacyEagerStartupModalHosts=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerModalHosts")
+    static func shouldMountStartupModalHosts(ready:Bool,requested:Bool,legacy:Bool,ci:Bool)->Bool {
+        ready || requested || legacy || ci
+    }
+    private var startupModalRequested:Bool {
+        showAirPlayGuide || airPlayOpenFailed || defaultPrompt || showDefaultResult ||
+        showLyricTypography || showSlideshow || showListEditor || confirmListDelete ||
+        showEditMedia || showAdvancedPhotoMetadata || showFolders || showSubtitles ||
+        showStreamSources || showURL || (installed && !defaultPromptShown)
+    }
+    private var startupModalHostsActive:Bool {
+        Self.shouldMountStartupModalHosts(ready:startupModalHostsReady,requested:startupModalRequested,legacy:Self.legacyEagerStartupModalHosts,ci:OMPLaunchFlags.ci)
+    }
     @OMPState private var localVisualsVisible=true
     // Only suspend the main window. External media surfaces are independent.
     private func refreshLocalVisualVisibility(_ candidate:NSWindow?=nil){
@@ -18910,6 +18926,7 @@ struct PlayerView: View {
         if window.backgroundColor != background{window.backgroundColor=background}
     }
     private var playerLayout: AnyView {
+        let _=state.recordStartupElapsed("startup_player_first_layout_elapsed_ms")
         // Capture geometry inputs once per body evaluation. GeometryReader may
         // be evaluated repeatedly during AppKit's layout/animation transaction;
         // don't re-read AppStorage or recalculate hidden transport metrics there.
@@ -19274,6 +19291,10 @@ struct PlayerView: View {
     private var playerContentLifecycle: AnyView {
         AnyView(playerWindowLifecycle
         .background(alignment:.topLeading){playerContentObservers}
+        .onChange(of:state.slideshowRunning){running in
+            if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
+        }
+        .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
         .task { await restoreStartupContent() }
         .task { await smokeVideoSurfaceRoundTrip() }
         .task { await visualThemeAudit() })
@@ -19452,10 +19473,6 @@ struct PlayerView: View {
         } message: { Text(I18n.message(defaultResult)) }
         .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompDismissibleSheet($showLyricTypography)}
         .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompDismissibleSheet($showSlideshow)}
-        .onChange(of:state.slideshowRunning){running in
-            if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
-        }
-        .onChange(of:slideshowPairPortraits){enabled in state.setSlideshowPairing(enabled)}
         .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
@@ -19487,7 +19504,14 @@ struct PlayerView: View {
     }
     private var playerPrimaryPresentation: AnyView {
         AnyView(playerContentLifecycle
-            .background(alignment:.topLeading){playerPrimaryPresentationAnchor}
+            .background(alignment:.topLeading){
+                if startupModalHostsActive{
+                    playerPrimaryPresentationAnchor.onAppear{
+                        startupModalHostsReady=true
+                        state.recordStartupElapsed("startup_modal_hosts_appear_elapsed_ms")
+                    }
+                }
+            }
             .allowsHitTesting(!showEditMetadata)
             .overlay{songEditorOverlay})
     }
@@ -20465,6 +20489,7 @@ struct PlayerView: View {
         .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
     }
     var body: some View {
+        let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
         AnyView(playerPrimaryPresentation
         // Start a process-owned IPC session, not a task that SwiftUI may
         // cancel when the presentation subtree is replaced or hidden.
@@ -20477,7 +20502,17 @@ struct PlayerView: View {
             // Idempotent fallback if this scene's appearance is delayed.
             await OMPBenchmark.start{await runLocalBenchmark()}
         }
-        .background(alignment:.topLeading){secondaryPresentationAnchor}
+        .task{
+            guard !startupModalHostsReady,!Self.legacyEagerStartupModalHosts,!OMPLaunchFlags.ci else{return}
+            // No dialog request waits for this timer; demand mounts immediately.
+            // Keep the inactive graph off the initial window and decoder path.
+            do{try await Task.sleep(nanoseconds:1_200_000_000)}catch{return}
+            guard !Task.isCancelled else{return}
+            startupModalHostsReady=true
+        }
+        .background(alignment:.topLeading){
+            if startupModalHostsActive{secondaryPresentationAnchor}
+        }
         .modifier(OMPSettingsSheetHost(presentation:settingsPresentation,onOpen:{refreshLoginItem()}){presented in
             // Bound the generic sheet graph at the presentation boundary.
             // This leaves the native sheet and all live bindings intact.
