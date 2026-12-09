@@ -2647,18 +2647,27 @@ final class PlayerState: ObservableObject {
     }
     // A stopped libVLC player can retain a vout or its old callback opaque.
     // Do not register a new frame generation against that reused native session.
-    private func resetPlaybackEngine(replace:Bool){
+    // The process-lifetime player starts without media. Its first local-video
+    // load needs no native stop, detach or replacement. Once any reset occurs,
+    // retain the existing fresh-session policy for all subsequent loads.
+    private var initialPlaybackEngineUnused=true
+    private func resetPlaybackEngine(replace:Bool,reusePristineLocalVideo:Bool=false){
         var phase=OMPVideoSwipePhases.clock()
         resetEndDetection()
         clearBackgroundVideoState()
         OMPVideoSwipePhases.mark("engineResetState",&phase)
         let old=player
-        old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
+        let reuseInitial=initialPlaybackEngineUnused && reusePristineLocalVideo && replace && current==nil && old.media==nil && !useFrameOutput && !casting
+        initialPlaybackEngineUnused=false
+        if !reuseInitial{
+            old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
+        }
         OMPVideoSwipePhases.mark("engineStopDetach",&phase)
-        if replace{
+        if replace && !reuseInitial{
             player=Self.makePlaybackPlayer()
             debugEvent("fresh VLC playback session")
         }
+        if reuseInitial{debugEvent("reuse pristine VLC playback session")}
         OMPVideoSwipePhases.mark("engineCreate",&phase)
         if let host=videoHost{host.sizingPlayer=player;host.invalidateSizing()}
         OMPVideoSwipePhases.mark("engineHost",&phase)
@@ -5624,7 +5633,7 @@ final class PlayerState: ObservableObject {
         if item.kind == .streams && !casting{lastStreamOpenAt=ProcessInfo.processInfo.systemUptime}
         OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
-        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
+        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,reusePristineLocalVideo:localVideoSession)
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
