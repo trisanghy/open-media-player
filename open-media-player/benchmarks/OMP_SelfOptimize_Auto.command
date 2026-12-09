@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.226: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.227: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -3766,6 +3766,12 @@ ensure_project_chat(){
 # Sang requested a dedicated Chrome tab: close all other Chrome tabs/windows
 # only after verifying the exact OMP destination. Never clear history or data.
 chrome_close_other_tabs(){
+  if [ "${OMP_ALLSELF_WEB_V420:-0}" = 1 ]; then
+    # Web app owns one verified target; never close unrelated browser windows.
+    refresh_bound_route || return 1
+    echo "OMP_WEB420_PINNED_ONLY: no unrelated tab closure"
+    return 0
+  fi
   local result
   check_superseded
   refresh_bound_route || return 1
@@ -4584,9 +4590,42 @@ return_and_send_once(){
   [ -s "$DIR/report-sanitized.txt" ] || return 1
   # Reopen the locally verified OMP project chat if necessary; freeze route for this send.
   echo 'OMP_PROGRESS 95 Đang kiểm tra cuộc trò chuyện và phiên khôi phục'
-  if ! chrome_prepare_single_tab; then
-    echo 'OMP_DELIVERY_BLOCKED: cannot restore verified single tab; report retained'
-    return 1
+  OMP_ALLSELF_FRESH_COMPOSER=0
+  if [ "${OMP_ALLSELF_WEB_V420:-0}" = 1 ] && [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] &&
+     [ -z "${OMP_EXPECT_CHAT_URL:-}${OMP_ACK_REPLAY_MARKER:-}${OMP_RESUME_INLINE_MARKER:-}${OMP_RECOVERY_THREAD_FULL_MARKER:-}" ]; then
+    local previous state pending=0 fresh_tab digest
+    digest=$(/usr/bin/shasum -a 256 "$DIR/report-delivery.txt" | awk '{print $1}') || return 1
+    for previous in "$STATE_DIR"/delivery-tx-v1/*; do
+      [ -d "$previous" ] || continue
+      state=$(cat "$previous/state" 2>/dev/null) || state=UNKNOWN
+      case "$state" in ACK|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED|RECEIVED_EXTERNAL) ;; *) pending=1;; esac
+    done
+    if [ "$pending" = 1 ]; then
+      echo 'OMP_WEB420_PENDING: reconcile original transaction before opening new chat'
+      return 1
+    fi
+    if [ -d "$STATE_DIR/delivery-tx-v1/$digest" ]; then
+      if [ "$(cat "$STATE_DIR/delivery-tx-v1/$digest/state" 2>/dev/null)" = ACK ]; then
+        DELIVERY_PHASE=confirmed; echo 'OMP_WEB420_ALREADY_ACK: no duplicate send'; return 0
+      fi
+      echo 'OMP_WEB420_EXISTING_TRANSACTION: report retained'; return 1
+    fi
+    [ -f "${OMP_ALLSELF_WEB_HELPER:-}" ] || { echo 'OMP_WEB420_HELPER_MISSING'; return 1; }
+    echo 'OMP_PROGRESS 95 Mở chat mới trong OMP · Profile 6'
+    fresh_tab=$(bounded 240 python3 "${OMP_ALLSELF_WEB_HELPER}" prepare) || return 1
+    [[ "$fresh_tab" =~ ^[0-9]+$ ]] || return 1
+    chrome_bind || return 1
+    local project='https://chatgpt.com/g/g-p-6b15f324f4d4819182a08de6551c88f2-omp/project'
+    [ "$CHROME_TAB" = "$fresh_tab" ] && [ "$CHROME_URL" = "$project" ] || return 1
+    save_private_route "$PROJECT_URL_FILE" "$project" || return 1
+    ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM=""
+    OMP_ALLSELF_FRESH_COMPOSER=1; export OMP_GENERATED_REPORT=1
+    AUTO_SEND=1; BROWSER_PASTE=1
+  else
+    if ! chrome_prepare_single_tab; then
+      echo 'OMP_DELIVERY_BLOCKED: cannot restore verified single tab; report retained'
+      return 1
+    fi
   fi
   OMP_ORIGINAL_CHAT="$CHROME_URL"; export OMP_ORIGINAL_CHAT
   local rc
@@ -6235,6 +6274,10 @@ tx_prepare(){
   if [[ "$created" =~ ^[0-9]+$ ]]; then
     printf '%s\n' "$created" > "$TX_DIR/report-created-epoch" || return 1
   fi
+  if [ "${OMP_ALLSELF_WEB_V420:-0}" = 1 ] && [ "${OMP_ALLSELF_FRESH_COMPOSER:-0}" = 1 ]; then
+    project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" || return 1
+    printf '%s\n' V420 > "$TX_DIR/allself-web-owned" || return 1
+  fi
   tx_state PREPARED
 }
 tx_bridge(){
@@ -7176,7 +7219,10 @@ send_report_once(){
       READY|DRAFT_EXISTS)
         CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN="JS_ERROR"
         if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
-          if [ "$result" = DRAFT_EXISTS ]; then echo 'OMP_DRAFT_REPLACE_PENDING: existing text will be replaced at verified staging'; fi
+          if [ "$result" = DRAFT_EXISTS ]; then
+            if [ "${OMP_ALLSELF_WEB_V420:-0}" = 1 ]; then echo 'OMP_WEB420_DRAFT_BLOCK: preserve existing draft'; return 1; fi
+            echo 'OMP_DRAFT_REPLACE_PENDING: existing text will be replaced at verified staging'
+          fi
           result=READY
           break
         fi
@@ -7202,7 +7248,7 @@ send_report_once(){
     echo "OMP_TEST_COMPOSER_PREFLIGHT $empty" | tee -a "$DIR/chrome-error.txt"
     case "$empty" in
       EMPTY) ;;
-      DRAFT_PRESENT_*) [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || { echo "OMP_TEST_BLOCK: $empty; composer untouched"; return 1; };;
+      DRAFT_PRESENT_*) [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] && [ "${OMP_ALLSELF_WEB_V420:-0}" != 1 ] || { echo "OMP_TEST_BLOCK: $empty; composer untouched"; return 1; };;
       *) echo "OMP_TEST_BLOCK: $empty; composer untouched" | tee -a "$DIR/chrome-error.txt"; return 1;;
     esac
   fi
