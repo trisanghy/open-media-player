@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.171: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.172: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6288,7 +6288,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.171 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.172 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8080,9 +8080,11 @@ for _,_,directory in sorted(recent_directories,reverse=True)[:12]:
     name=row.get('format')
     if name not in {x[0] for x in formats}:continue
     result=row.get('result')
+    # A stopped-process failure is a risk signal, not a fabricated crash.
+    if category=='cold' and row.get('process_stopped') is False:result='QUIT_UNVERIFIED'
     if category=='cold' and row.get('scenario')=='app_then_file' and result!='PASS':
      recent_warm_failure[name]=max(stamp,recent_warm_failure.get(name,0))
-    if result in ('CRASH','MAIN_BLACK','PIP_BLACK','PIP_TIMEOUT','PIP_ENTER_FAILED','PIP_EXIT_FAILED','PLAYBACK_STALLED','NO_FRAME','PLAYBACK_UNSTABLE','SLOW'):
+    if result in ('CRASH','MAIN_BLACK','PIP_BLACK','PIP_TIMEOUT','PIP_ENTER_FAILED','PIP_EXIT_FAILED','PLAYBACK_STALLED','NO_FRAME','PLAYBACK_UNSTABLE','SLOW','QUIT_UNVERIFIED'):
      key=(category,name)
      if stamp>recent_failure.get(key,(0,''))[0]:recent_failure[key]=(stamp,result)
   except (OSError,ValueError,TypeError,AttributeError):continue
@@ -8595,6 +8597,16 @@ def trial(name,f,mode,rep):
   finally:
    (td/'samples.json').write_text(json.dumps(samples))
    stopped=quit_all()
+   # A local synthetic-only stack sample can distinguish teardown stalls
+   # from a failed termination request; never send raw sample text.
+   quit_sample='not_requested'
+   if not stopped and pid:
+    quit_sample='unavailable'
+    try:
+     if pid in pids() and out([helper,'path',pid])==str(app):
+      sample_run=run(['/usr/bin/sample',str(pid),'2','10','-file',str(td/'quit-sample.txt')],stdout=s.DEVNULL,stderr=s.DEVNULL,timeout=8)
+      quit_sample='collected_local' if sample_run.returncode==0 and (td/'quit-sample.txt').is_file() else 'failed'
+    except (OSError,s.TimeoutExpired):pass
    if proc:
     try:proc.wait(timeout=3)
     except s.TimeoutExpired:pass
@@ -8602,7 +8614,7 @@ def trial(name,f,mode,rep):
    # clock or slow PiP even if screenshot detection itself succeeded.
    clock_suspicious=(len(clock_samples)<2 or clock_samples[-1][1]-clock_samples[0][1]<.05)
    pip_suspicious=any(x['format']==name and x['scenario']==mode and x['repeat']==rep and (x['result']!='PASS' or (x.get('exit_request_to_main_frame_s') or 0)>.5) for x in piprows)
-   if pid and (err or first is None or first>1 or black_count>=2 or not last or clock_suspicious or pip_suspicious):
+   if pid and (not stopped or err or first is None or first>1 or black_count>=2 or not last or clock_suspicious or pip_suspicious):
     try:
      with (td/'unified.log').open('w') as lf:
       log_run=run(['/usr/bin/log','show','--last','2m','--style','compact','--predicate','processID == '+str(pid)],stdout=lf,stderr=s.STDOUT,timeout=12)
@@ -8625,6 +8637,7 @@ def trial(name,f,mode,rep):
  row['synthetic_source_policy']='exact-fixture-external-open-v1'
  row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if result!='PASS' else []
  row['unified_log_status']=log_status
+ row['quit_sample_status']=quit_sample
  (td/'result.json').write_text(json.dumps(row));return row
 
 # Real media suite: separate IPC-only evidence, never use synthetic color
@@ -9086,6 +9099,7 @@ def prepare_real_plan(phase):
  print('VIDEO_REAL_PLAN '+json.dumps(info,separators=(',',':')),flush=True)
  return selected,info
 real_files=[];real_plan_info=None;real_rows=[]
+synthetic_blocked=False
 
 try:
  files,trial_order_policy=adaptive_cold_order(files,plan,ledger,cached_cold_rows,installed_sha,full,observer_policy)
@@ -9126,10 +9140,13 @@ try:
    row.update(trial_order=len(rows)+1,trial_order_policy=trial_order_policy,load_average_before_trial=load_before,real_plan_before_trial=False)
    rows.append(row);remember('cold',row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
    atomic_json(root/'results.json',rows)
-   if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
+   if not row['process_stopped']:
+    synthetic_blocked=True;break
+  if synthetic_blocked:break
  if plan:
   # Never let a later PASS overwrite an earlier failure or missing cycle.
-  # Commit aggregate results only after the whole matrix has been attempted.
+  # Commit complete measured profiles and incomplete attempted profiles;
+  # an abort must not erase completed independent measurements.
   atomic_json(root/'previous-ledger.json',ledger)
   profile_stats=[]
   for category,records in [('cold',rows),('pip',piprows)]:
@@ -9137,6 +9154,9 @@ try:
     if name not in plan or (category=='pip' and not plan[name]['pip_required']):continue
     expected=len(plan[name]['modes'])*(plan[name]['pip_cycles'] if category=='pip' else 1)
     subset=[x for x in records if x['format']==name]
+    # Preserve the prior ledger for profiles never attempted in this abort.
+    # Attempted incomplete profiles retain the ordinary missing/FAIL rules.
+    if synthetic_blocked and not subset:continue
     measured_keys={(x['scenario'],x['repeat'],x.get('cycle',0)) for x in subset}
     counts=dict(collections.Counter(x['result'] for x in subset))
     actual=len(subset)
@@ -9232,10 +9252,19 @@ try:
  remaining=sorted(set(cold_pending+pip_pending))
  current_sha_pass=sum(ledger[category].get(name,{}).get('result')=='PASS' and ledger[category].get(name,{}).get('measured_sha')==installed_sha for category,names in [('cold',cold_names),('pip',pip_names)] for name in names)
  summary.update(full_matrix_required=full,full_matrix_pass=full and not remaining and len(rows)==summary['expected'] and len(piprows)==summary['pip_expected_max'],pending_profiles_at_start=summary['pending_profiles'],pending_profiles=len(remaining),remaining_cold=cold_pending,remaining_pip=pip_pending,cumulative_cold_pass=len(cold_names)-len(cold_pending),cumulative_pip_pass=len(pip_names)-len(pip_pending),passes_on_installed_sha=current_sha_pass,coverage_complete=not remaining,no_new_measurements=not rows and not piprows,completion_state=('COMPLETE_CACHED' if not remaining and not rows and not piprows else 'COMPLETE' if not remaining else 'PENDING'))
+ if synthetic_blocked:
+  summary.update(completion_state='BLOCKED_QUIT',coverage_complete=False,full_matrix_pass=False,synthetic_missing=max(0,summary['expected']-len(rows)),pip_missing=max(0,summary['pip_expected_max']-len(piprows)))
  print('VIDEO_SUMMARY '+json.dumps(summary),flush=True);atomic_json(root/'summary.json',summary)
- if not remaining:
+ if not remaining and not synthetic_blocked:
   atomic_json(state_dir/'last-complete.json',{'installed_sha':installed_sha,'runner_sha':target_sha,'evidence':str(root/'summary.json'),'summary':summary})
   print('VIDEO_COMPLETE cumulative_cold=%d/%d cumulative_pip=%d/%d new_measurements=%d current_sha_pass=%d; matrix functional coverage complete; evaluate latency separately'%(len(cold_names),len(cold_names),len(pip_names),len(pip_names),len(rows)+len(piprows),current_sha_pass),flush=True)
+ if synthetic_blocked:
+  # Stop safely: no real-file discovery, no next launch, no extra quit.
+  gate={'policy':'video-ui-v1','ready':False,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':['synthetic_quit_unverified','synthetic_pending_or_missing','real_ipc_not_run'],'real_visual_verified':False,'full_matrix_current_verified':False}
+  print('VIDEO_PHASE_GATE '+json.dumps(gate,separators=(',',':')),flush=True);atomic_json(root/'phase-gate.json',gate)
+  real_summary={'planned':None,'measured':0,'counts':{},'pip_counts':{},'visual_verified':False,'missing':None,'quit_counts':{},'completion_state':'NOT_RUN_SYNTHETIC_BLOCKED','synthetic_ledger_unchanged_by_real_results':True}
+  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True);atomic_json(root/'real-ipc-summary.json',real_summary)
+  sys.exit(1)
  # Persist the synthetic result first; do not run metadata probes between
  # synthetic trials. Empty synthetic batches already planned above.
  if real_plan_info is None:
@@ -9321,8 +9350,8 @@ try:
  if real_blocked:sys.exit(1)
  if not rows and not historical and not real_rows:sys.exit(2)
 finally:
- # No additional quit for a known stuck real-video process.
- if (files or real_files) and not locals().get('real_blocked',False):quit_all()
+ # No additional quit for a known stuck synthetic or real-video process.
+ if (files or real_files) and not synthetic_blocked and not locals().get('real_blocked',False):quit_all()
 PY
 OMP_UNIFIED_VIDEO_PAYLOAD_20261208
 }
@@ -9389,8 +9418,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.171 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.171 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.172 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.172 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
