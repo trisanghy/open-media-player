@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.154: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.155: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -2753,9 +2753,8 @@ chrome_prepare_single_tab(){
     { same_chat_route "$CHROME_URL" "$wanted" || [ "$CHROME_URL" = "$wanted" ]; } || return 1
   fi
   refresh_bound_route || return 1
-  # Closing other tabs is explicitly requested; no history or site data is erased.
-  # Keep unrelated Chrome tabs and their drafts intact; the tab ID is pinned.
-  refresh_bound_route || return 1
+  # Tab cleanup is enforced by the transaction immediately before paste/send.
+  # Keep the verified tab ID and route pinned here.
   if [ -n "$routefile" ] && chat_route_key "$CHROME_URL" >/dev/null; then
     save_private_route "$routefile" "${CHROME_URL%%\?*}" || return 1
   fi
@@ -3018,6 +3017,7 @@ ensure_project_chat(){
 chrome_close_other_tabs(){
   local result
   check_superseded
+  refresh_bound_route || return 1
   # Dedicated automation mode: always enforce the user-requested single tab.
   result=$(bounded 25 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
 -- Locate the pinned destination by stable ID after every close. Chrome can
@@ -3045,12 +3045,19 @@ on run argv
   set wantedTab to item 2 of argv
   tell application "Google Chrome"
     if (count of windows) is 0 then error "No Chrome window"
-    set keepWindow to id of front window
-    set keepTab to active tab of front window
-    if ((id of keepTab) as text) is not wantedTab then error "Chrome tab changed"
-    considering case
-      if ((URL of keepTab) as text) is not wantedURL then error "Conversation URL changed"
-    end considering
+    set keepWindow to missing value
+    repeat with wi from 1 to count of windows
+      repeat with ti from 1 to count of tabs of window wi
+        set t to tab ti of window wi
+        if ((id of t) as text) is wantedTab then
+          set keepWindow to id of window wi
+          exit repeat
+        end if
+      end repeat
+      if keepWindow is not missing value then exit repeat
+    end repeat
+    if keepWindow is missing value then error "Pinned Chrome tab not found"
+    my pinTarget(keepWindow, wantedTab, wantedURL)
     if (count of windows) is 1 and (count of tabs of front window) is 1 then return "CHROME_SINGLE_TAB closed=0"
     set closedCount to 0
     repeat 2 times
@@ -3079,8 +3086,15 @@ on run argv
 end run
 APPLE
   ) || return 1
+  [[ "$result" =~ ^CHROME_SINGLE_TAB\ closed=[0-9]+$ ]] || return 1
   printf '%s\n' "$result" >> "$DIR/chrome-error.txt"
   echo "$result"
+}
+omp_require_single_tab(){
+  if ! chrome_close_other_tabs; then
+    echo 'OMP_PREFLIGHT_SINGLE_TAB_BLOCK: report retained; no new paste or submit' | tee -a "$DIR/chrome-error.txt"
+    return 1
+  fi
 }
 # Sang explicitly prioritizes reports over unsent drafts. Clear the
 # pinned current composer only before the first possible report paste.
@@ -5382,6 +5396,7 @@ tx_bridge(){
 }
 tx_stage(){
   local marker="$1" mode="${2:-stage}" chunk result actual
+  omp_require_single_tab || return 1
   actual=$(/usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')
   [ "$actual" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   python3 - "$TX_DIR/payload.txt" > "$DIR/tx-chunks" <<'PY'
@@ -5457,6 +5472,8 @@ APPLE
 # and never accesses the report, DOM verification, or ACK scanner.
 omp_send_mouse_point(){
   local point
+  # Close other tabs before measuring the send coordinates, including fallback.
+  omp_require_single_tab >>"$DIR/chrome-error.txt" || return 1
   IFS= read -r -d '' point <<'JS' || true
 (()=>{
   const e=document.querySelector('#prompt-textarea,.ProseMirror');
@@ -5577,6 +5594,8 @@ tx_verify_submit(){
     local stage_start=$SECONDS
     while [ $((SECONDS-stage_start)) -lt 120 ]; do
       check_superseded
+      # Enforce the dedicated OMP tab before every possible browser dispatch.
+      omp_require_single_tab || return 1
       # Record intent before the browser click, retaining the same payload.
       if [ ! -e "$TX_DIR/submit-intent" ]; then
         (set -C; printf '%s\n' "$marker" > "$TX_DIR/submit-intent") || return 1
@@ -6256,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.154 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.155 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9050,8 +9069,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.154 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.154 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.155 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.155 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
