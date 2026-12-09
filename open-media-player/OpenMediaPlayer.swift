@@ -20301,6 +20301,11 @@ struct PlayerView: View {
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
                 payload.merge(uiReport){_,new in new}
+                // Only the private synthetic benchmark requests fixture identity.
+                // Never return the filename or path; only the match boolean.
+                if let expected=OMPBenchmark.expectedSyntheticVideo{
+                    payload["benchmarkSyntheticSourceMatches"]=state.externalOpenRevision != 0 && state.current?.url.resolvingSymlinksInPath().standardizedFileURL == expected
+                }
                 payload["benchmarkIPCPolicy"]="poll-50ms-v2"
                 payload["benchmarkCommandHandlerMs"]=(ProcessInfo.processInfo.systemUptime-benchmarkCommandStarted)*1000
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
@@ -20368,6 +20373,11 @@ private enum OMPBenchmark{
         guard let directory,FileManager.default.fileExists(atPath:directory.path) else{return false}
         return !FileManager.default.fileExists(atPath:directory.appendingPathComponent("finished").path)
     }
+    static let expectedSyntheticVideo:URL?={
+        guard let directory,let path=try? String(contentsOf:directory.appendingPathComponent("expected-synthetic-video"),encoding:.utf8),
+              !path.isEmpty,path.hasPrefix("/") else{return nil}
+        return URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
+    }()
     static let directory:URL?={
         let args=ProcessInfo.processInfo.arguments
         guard let i=args.firstIndex(of:"--omp-benchmark-dir"),i+1<args.count else{return nil}

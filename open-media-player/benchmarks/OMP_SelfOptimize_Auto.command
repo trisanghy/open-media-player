@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.155: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.156: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.155 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.156 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8368,14 +8368,19 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
+def synthetic_source_matches(st,extension):
+ return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
 def trial(name,f,mode,rep):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
  td=root/('%s-%s-%02d'%(name,mode,rep));td.mkdir()
  first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];clock_samples=[];pid=None;proc=None;err=None
  last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
+ source_verified=False;source_mismatch_samples=0
  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
-  d=P(raw);os.chmod(d,0o700);t0=time.monotonic()
+  d=P(raw);os.chmod(d,0o700)
+  (d/'expected-synthetic-video').write_text(str(f.absolute()),encoding='utf-8')
+  t0=time.monotonic()
   try:
    if mode=='cold_document':
     opened=t0
@@ -8395,15 +8400,19 @@ def trial(name,f,mode,rep):
     if win and first_window is None:first_window=time.monotonic()-t0
     if win and opened is None:
      opened=time.monotonic();run(['/usr/bin/open','-a',app,f],check=True,timeout=10)
-    st=status(d)
-    if st and opened is not None and st.get('extension','').lower()==f.suffix[1:].lower():
+    st=status(d) if opened is not None else None
+    if st and not synthetic_source_matches(st,f.suffix[1:].lower()):
+     source_mismatch_samples+=1
+     if source_verified:raise RuntimeError('synthetic_source_changed_after_match')
+    if synthetic_source_matches(st,f.suffix[1:].lower()):
+     source_verified=True
      last=st;elapsed=time.monotonic()-opened
      if st.get('playing'):
       clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
       clock_samples.append((elapsed,clock))
       if first_play is None:first_play=elapsed
      if st.get('videoOutput') and first_vout is None:first_vout=elapsed
-    if opened is not None and win:
+    if opened is not None and win and source_verified and (first is not None or last.get('videoOutput')):
      png=td/'sample.png';before=time.monotonic()-opened;pair=None;capture_done=None
      try:
       png.unlink(missing_ok=True)
@@ -8443,7 +8452,11 @@ def trial(name,f,mode,rep):
      check()
      if pid not in pids():raise RuntimeError('process_exited')
      st=status(d)
-     if st and st.get('extension','').lower()==f.suffix[1:].lower():
+     if st and not synthetic_source_matches(st,f.suffix[1:].lower()):
+      source_mismatch_samples+=1
+      if source_verified:raise RuntimeError('synthetic_source_changed_after_match')
+     if synthetic_source_matches(st,f.suffix[1:].lower()):
+      source_verified=True
       last=st
       if st.get('playing'):
        clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
@@ -8477,6 +8490,9 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ row['synthetic_source_verified']=source_verified
+ row['synthetic_source_mismatch_samples']=source_mismatch_samples
+ row['synthetic_source_policy']='exact-fixture-external-open-v1'
  row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if result!='PASS' else []
  row['unified_log_status']=log_status
  (td/'result.json').write_text(json.dumps(row));return row
@@ -9069,8 +9085,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.155 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.155 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.156 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.156 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
