@@ -7664,9 +7664,6 @@ final class OMPVideoHost: NSView {
     weak var sizingPlayer:VLCMediaPlayer?{
         didSet{if oldValue !== sizingPlayer{resetViewportGeometry();lastSizing=nil;viewportKey=nil}}
     }
-    // Only true while the PiP outer frame is interpolating. Never change
-    // the persistent sizing preference or crop the settled picture.
-    fileprivate var pipTransitionFill=false
     private var sampledMedia:ObjectIdentifier?
     private var sampledVout:Bool?
     private var geometrySampleTime:TimeInterval=0
@@ -7788,7 +7785,12 @@ final class OMPVideoHost: NSView {
         // Do not invoke VLCMedia.description or allocate a formatted key
         // during repeated AppKit/SwiftUI layout. A new media/player and every
         // explicit invalidation still force sizing, as do geometry/vout changes.
-        let key=SizingKey(mode:sizingMode,width:Int(bounds.width),height:Int(bounds.height),
+        // Native fit does not use the viewport aspect/crop dimensions.
+        // A PiP animation must not write libVLC aspect, crop and scale on
+        // each intermediate frame: that can distort rotated video and stall vout.
+        // Still apply when the player/media/vout changes or sizing is invalidated.
+        let stablePiPFit=nativeOutput && sizingMode=="fit" && superview is OMPPiPRoot
+        let key=SizingKey(mode:sizingMode,width:stablePiPFit ? 0:Int(bounds.width),height:stablePiPFit ? 0:Int(bounds.height),
             native:nativeOutput,hasVideoOut:player.hasVideoOut,media:player.media.map{ObjectIdentifier($0)})
         guard key != lastSizing else{return};lastSizing=key
         frames.applySizing(sizingMode,player:player,width:Double(bounds.width),height:Double(bounds.height),native:nativeOutput)
@@ -7926,7 +7928,7 @@ struct NativeVideo: NSViewRepresentable {
         // library/settings invalidations. Keep sizing and reconnect checks below.
         // PiP has its own aspect-matched viewport. A hidden main view
         // must not overwrite it with the main player crop/zoom settings.
-        let targetSizing=state.videoHostInPiP ? (host.pipTransitionFill ? "fill":"fit"):sizingMode
+        let targetSizing=state.videoHostInPiP ? "fit":sizingMode
         if host.sizingMode != targetSizing{host.sizingMode=targetSizing}
         if host.sizingPlayer !== state.player{host.sizingPlayer=state.player}
         if host.nativeOutput != !state.useFrameOutput{host.nativeOutput = !state.useFrameOutput}
@@ -8345,25 +8347,23 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             }
         }
     }
-    private func setTransitionFill(_ enabled:Bool){
-        guard let host else{return}
-        if host.pipTransitionFill != enabled || host.sizingMode != (enabled ? "fill":"fit"){
-            host.pipTransitionFill=enabled;host.sizingMode=enabled ? "fill":"fit"
-            host.invalidateSizing()
-        }
-    }
     private func prepareIncoming(_ item:MediaEntry){
         guard !closing,panel != nil else{return}
         aspectTimer?.invalidate();aspectTimer=nil
-        setTransitionFill(false)
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
         geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0
         guard item.kind == .video,item.url.isFileURL,let ratio=ratioCache[item.id] else{return}
         geometryMediaID=item.id;metadataAspect=ratio
-        // The actual selected destination is known before engine reset.
-        // Compute the new frame from cached display geometry, not old vout.
-        refreshAspect(preparedRatio:ratio)
+        // Queue the prepared geometry for the next main-run-loop turn.
+        // The synchronous load must first replace the old playback engine.
+        // Never resize/reconfigure the outgoing video's native drawable.
+        let generation=geometryGeneration
+        DispatchQueue.main.async{[weak self] in
+            guard let self,self.geometryGeneration==generation,self.panel != nil,
+                  self.state?.current?.id==item.id else{return}
+            self.refreshAspect(preparedRatio:ratio)
+        }
         state?.debugEvent("PiP geometry prewarm hit")
     }
     private func updateMediaGeometry(_ state:PlayerState){
@@ -8389,9 +8389,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         }
     }
     private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
+        // Actual CPU callback dimensions are stronger evidence than a
+        // predicted asset transform. For native video retain display-oriented
+        // metadata (VLC videoSize may describe the unrotated coded raster).
+        if host.sizingPlayer === state.player,state.useFrameOutput,state.frameOutput.frameCount>0,
+           let frame=state.frameOutput.snapshotImage(),let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
         if let metadataAspect{return metadataAspect}
-        if state.useFrameOutput,state.frameOutput.frameCount>0,let frame=state.frameOutput.snapshotImage(),
-           let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
+        guard host.sizingPlayer === state.player else{return nil}
         return OMPPiPGeometry.aspect(host.currentGestureVideoSize()) ?? OMPPiPGeometry.aspect(state.player.videoSize)
     }
     private func configureLimits(_ window:NSPanel,screen:NSRect){
@@ -8430,18 +8434,17 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
-            panel.setFrame(target,display:true);setTransitionFill(false);root.syncGeometry();host.invalidateSizing()
+            panel.setFrame(target,display:true);root.syncGeometry()
         }else{
-            // Crop only during the short interpolation so an incoming
-            // portrait frame cannot letterbox in the old landscape window.
-            // The final exact-aspect frame always returns to fit.
-            setTransitionFill(true)
+            // Animate the panel only, preserving the original video aspect.
+            // Do not change decoder crop/aspect to fill intermediate geometry.
+            // A brief fit margin is preferable to a stretched or cropped frame.
             let start=ProcessInfo.processInfo.systemUptime
             let generation=geometryGeneration
             let timer=Timer(timeInterval:1.0/60.0,repeats:true){[weak self,weak panel,weak root,weak host] timer in
                 guard let self,let panel,let root,let host,self.panel === panel,!self.closing,
                       self.geometryGeneration==generation,!root.isResizingVideo,!panel.inLiveResize else{
-                    timer.invalidate();self?.aspectTimer=nil;self?.setTransitionFill(false);return
+                    timer.invalidate();self?.aspectTimer=nil;return
                 }
                 let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.24))
                 let eased=t*t*(3-2*t)
@@ -8451,7 +8454,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                                  height:old.height+(target.height-old.height)*eased)
                 panel.setFrame(t>=1 ? target:frame,display:true)
                 root.syncGeometry()
-                if t>=1{timer.invalidate();self.aspectTimer=nil;self.setTransitionFill(false);host.invalidateSizing()}
+                if t>=1{timer.invalidate();self.aspectTimer=nil}
             }
             aspectTimer=timer;RunLoop.main.add(timer,forMode:.common)
         }
@@ -8497,7 +8500,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         state.debugEvent("PiP open")
         state.finishPendingPiPTransfer()
         state.videoHostInPiP=true
-        previousSizing=host.sizingMode;host.pipTransitionFill=false;host.sizingMode="fit"
+        previousSizing=host.sizingMode;host.sizingMode="fit"
         host.setViewportTransform(OMPViewportTransform())
         aspect=activeAspect(state,host) ?? 16.0/9.0
         lastAspectSample=0
@@ -8592,7 +8595,6 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         hoverTimer?.invalidate();hoverTimer=nil
         if let gestureMonitor{NSEvent.removeMonitor(gestureMonitor);self.gestureMonitor=nil}
         aspectTimer?.invalidate();aspectTimer=nil
-        setTransitionFill(false)
         neighborTask?.cancel();neighborTask=nil;neighborMediaID=nil
         state?.pipPrepareIncoming=nil
         ratioCache.removeAll();ratioOrder.removeAll()
