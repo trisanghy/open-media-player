@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.196: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.197: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6696,7 +6696,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.196 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.197 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8980,6 +8980,39 @@ def startup_profile_summary(raw):
  groups={'swiftui_graph':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','synchronization':r'pthread|os_unfair_lock|__psynch|semaphore_wait'}
  return {'status':'collected','main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()}}
 
+# Only fixed fields from verified synthetic fixture status; do not report paths,
+# raw state/log data, or every poll. Keep the first 15 transitions and latest.
+class StartupOutputTrace:
+ def __init__(self):
+  self.transitions=[];self.count=0;self.last=None
+  self.capture_counts={'positive':0,'negative':0,'unavailable':0}
+  self.first_capture={};self.last_capture={}
+ def observe(self,elapsed,st):
+  phase=st.get('startupZeroClockStatus')
+  if phase not in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session'):phase='unavailable'
+  recovery=st.get('recoveryCount')
+  recovery=recovery if type(recovery) is int and 0<=recovery<=2 else None
+  clock=st.get('elapsed')
+  moving=clock>0 if type(clock) in (int,float) and math.isfinite(clock) and clock>=0 else None
+  frames=st.get('renderedFrameCount')
+  frame_ready=frames>=2 if type(frames) is int and frames>=0 else None
+  def flag(k):
+   v=st.get(k)
+   return v if type(v) is bool else None
+  state={'playing':flag('playing'),'output':flag('videoOutput'),'native_output':flag('nativeVideoOutput'),'cpu_output':flag('cpuFrameOutput'),'cpu_frames_ready':frame_ready,'clock_nonzero':moving,'recovery_count':recovery,'watchdog':phase}
+  if state==self.last:return
+  self.last=state;self.count+=1
+  item={'t_s':round(elapsed,6),**state}
+  if len(self.transitions)<16:self.transitions.append(item)
+  else:self.transitions[-1]=item
+ def capture(self,start,done,pair):
+  kind='unavailable' if pair is None else ('positive' if pair[0]>.045 and pair[1]>.045 else 'negative')
+  self.capture_counts[kind]+=1
+  item={'start_s':round(start,6),'complete_s':round(done,6) if done is not None else None}
+  self.first_capture.setdefault(kind,item);self.last_capture[kind]=item
+ def summary(self):
+  return {'policy':'startup-output-transitions-v1','diagnostic_only':True,'transition_count':self.count,'truncated':self.count>len(self.transitions),'transitions':self.transitions,'pre_visible_capture_counts':self.capture_counts,'first_capture_by_result':self.first_capture,'last_capture_by_result':self.last_capture}
+
 def trial(name,f,mode,rep,startup_ab=None):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
@@ -8987,7 +9020,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];clock_samples=[];pid=None;proc=None;err=None
  last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
  source_verified=False;source_mismatch_samples=0
- runner_startup={}
+ runner_startup={};output_trace=StartupOutputTrace()
  profile_proc=None;profile_dir=None;profile_attempted=False;profile_data={'status':'not_started'}
  def startup_timed(key,fn,*args,**kwargs):
   if first is not None:return fn(*args,**kwargs)
@@ -9045,7 +9078,9 @@ def trial(name,f,mode,rep,startup_ab=None):
     if synthetic_source_matches(st,f.suffix[1:].lower()):
      source_verified=True
      last=st;elapsed=time.monotonic()-opened
-     if first is None:runner_startup.setdefault('first_matching_status_s',elapsed)
+     if first is None:
+      output_trace.observe(elapsed,st)
+      runner_startup.setdefault('first_matching_status_s',elapsed)
      if st.get('playing'):
       clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
       clock_samples.append((elapsed,clock))
@@ -9063,6 +9098,7 @@ def trial(name,f,mode,rep,startup_ab=None):
        if len(values)==2:pair=tuple(map(float,values))
      except (ValueError,OSError,s.TimeoutExpired):pass
      after=time.monotonic()-opened
+     if first is None:output_trace.capture(before,capture_done,pair)
      if pair is not None:
       pixel_count+=1;visible=pair[0]>.045 and pair[1]>.045
       if first is not None:
@@ -9156,6 +9192,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  row['startup_zero_clock_status']=watchdog if watchdog in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session') else 'unavailable'
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
+ if mode=='cold_document' and (result!='PASS' or last.get('recoveryCount') in (1,2)):row['startup_output_trace']=output_trace.summary()
  if startup_ab=='profile':row['startup_main_profile']=profile_data
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  if startup_ab is not None:
@@ -10120,8 +10157,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.196 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.196 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.197 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.197 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
