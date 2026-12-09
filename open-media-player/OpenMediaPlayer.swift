@@ -7944,6 +7944,11 @@ private final class OMPPiPRoot:NSView{
     private var resizeStart:(frame:NSRect,mouse:NSPoint,x:Int,y:Int)?
     private var moveStart:(origin:NSPoint,mouse:NSPoint)?
     private var pinchAnchor:CGPoint?
+    private var swipeActive=false
+    private var swipeAxis=0
+    private var swipeDelta=CGPoint.zero
+    private var suppressSwipeMomentum=false
+    var onVerticalSwipe:((Bool)->Void)?
     var isResizingVideo:Bool{resizeStart != nil || moveStart != nil || pinchAnchor != nil}
     private static let edgeHit:CGFloat=16
     private static let cornerHit:CGFloat=30
@@ -8098,6 +8103,7 @@ private final class OMPPiPRoot:NSView{
     // the entire video. Anchor the resize at the initial trackpad pointer.
     func handlePinch(_ event:NSEvent)->Bool{
         guard let window,resizeStart==nil,moveStart==nil else{return false}
+        swipeActive=false;swipeAxis=0;swipeDelta = .zero
         let ended=event.phase.contains(.ended) || event.phase.contains(.cancelled)
         if ended{
             guard pinchAnchor != nil else{return false}
@@ -8122,6 +8128,46 @@ private final class OMPPiPRoot:NSView{
     }
     override func magnify(with event:NSEvent){
         if !handlePinch(event){super.magnify(with:event)}
+    }
+    private func swipeRegion(_ point:NSPoint)->Bool{
+        let edge=edges(point)
+        guard bounds.contains(point),edge.0==0,edge.1==0 else{return false}
+        if let controls,!controls.isHidden,controls.frame.contains(point){return false}
+        return true
+    }
+    func handleVerticalScroll(_ event:NSEvent)->Bool{
+        guard event.hasPreciseScrollingDeltas,let window else{return false}
+        if !event.momentumPhase.isEmpty{return suppressSwipeMomentum}
+        let phase=event.phase
+        if phase.contains(.mayBegin){
+            swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
+            return false
+        }
+        if phase.contains(.began){
+            swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
+            let point=convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)
+            guard resizeStart==nil,moveStart==nil,pinchAnchor==nil,swipeRegion(point) else{return false}
+            swipeActive=true
+        }
+        guard swipeActive else{return false}
+        if phase.contains(.ended) || phase.contains(.cancelled){
+            let consumed=swipeAxis==1
+            swipeActive=false;suppressSwipeMomentum=consumed
+            if consumed,!phase.contains(.cancelled),
+               let up=OMPDirectFullscreenSwipe.direction(dx:swipeDelta.x,dy:swipeDelta.y){
+                onVerticalSwipe?(up)
+            }
+            swipeAxis=0;swipeDelta = .zero
+            return consumed
+        }
+        guard phase.contains(.began) || phase.contains(.changed),swipeAxis != -1 else{return false}
+        let sign:CGFloat=event.isDirectionInvertedFromDevice ? -1:1
+        swipeDelta.x+=event.scrollingDeltaX*sign;swipeDelta.y+=event.scrollingDeltaY*sign
+        if swipeAxis==0{
+            if abs(swipeDelta.y)>=12,abs(swipeDelta.y)>abs(swipeDelta.x)*1.5{swipeAxis=1}
+            else if abs(swipeDelta.x)>=12,abs(swipeDelta.x)>=abs(swipeDelta.y){swipeAxis = -1}
+        }
+        return swipeAxis==1
     }
 }
 private struct OMPPiPControls:View{
@@ -8154,7 +8200,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var closing=false
     private var onClose:(()->Void)?
     private var hoverTimer:Timer?
-    private var pinchMonitor:Any?
+    private var gestureMonitor:Any?
+    private var aspectTimer:Timer?
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
     private var aspect:CGFloat=16.0/9.0
@@ -8213,7 +8260,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             DispatchQueue.main.async{[weak self] in self?.refreshAspect()}
             return
         }
-        guard !closing,!applyingAspect,let panel,panel.isVisible,let state,let root=panel.contentView as? OMPPiPRoot,
+        guard !closing,!applyingAspect,aspectTimer==nil,let panel,panel.isVisible,let state,let root=panel.contentView as? OMPPiPRoot,
               !root.isResizingVideo,!panel.inLiveResize,
               let screen=panel.screen ?? NSScreen.main else{return}
         updateMediaGeometry(state)
@@ -8234,10 +8281,31 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
-        panel.setFrame(target,display:true)
-        root.syncGeometry()
-        host.invalidateSizing()
-        state.debugEvent("PiP geometry aspect="+String(Double(aspect))+" content="+NSStringFromSize(root.bounds.size))
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
+            panel.setFrame(target,display:true);root.syncGeometry();host.invalidateSizing()
+        }else{
+            // Interpolate the outer frame, not the video transform. The
+            // fit drawable stays synchronized on every resize; no rebind.
+            let start=ProcessInfo.processInfo.systemUptime
+            let generation=geometryGeneration
+            let timer=Timer(timeInterval:1.0/60.0,repeats:true){[weak self,weak panel,weak root,weak host] timer in
+                guard let self,let panel,let root,let host,self.panel === panel,!self.closing,
+                      self.geometryGeneration==generation,!root.isResizingVideo,!panel.inLiveResize else{
+                    timer.invalidate();self?.aspectTimer=nil;return
+                }
+                let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.24))
+                let eased=t*t*(3-2*t)
+                let frame=NSRect(x:old.minX+(target.minX-old.minX)*eased,
+                                 y:old.minY+(target.minY-old.minY)*eased,
+                                 width:old.width+(target.width-old.width)*eased,
+                                 height:old.height+(target.height-old.height)*eased)
+                panel.setFrame(t>=1 ? target:frame,display:true)
+                root.syncGeometry()
+                if t>=1{timer.invalidate();self.aspectTimer=nil;host.invalidateSizing()}
+            }
+            aspectTimer=timer;RunLoop.main.add(timer,forMode:.common)
+        }
+        state.debugEvent("PiP geometry aspect="+String(Double(aspect))+" target="+NSStringFromRect(target))
     }
     func windowDidResize(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
@@ -8265,7 +8333,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         }
         return ok
     }
-    func open(state:PlayerState,window:NSWindow?,onClose:@escaping()->Void)->Bool{
+    func open(state:PlayerState,window:NSWindow?,onSwipe:@escaping(Bool)->Void,onClose:@escaping()->Void)->Bool{
         guard panel==nil,!closing,!state.videoHostAway,let host=state.videoHost,let parent=host.superview,
               let main=host.window,!(main is NSPanel),window==nil || window === main,
               let screen=main.screen ?? NSScreen.main else{return false}
@@ -8305,6 +8373,12 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         floating.acceptsMouseMovedEvents=true
         floating.contentView=root
         root.resizeAspect=aspect
+        root.onVerticalSwipe={[weak self,weak floating] up in
+            DispatchQueue.main.async{[weak self,weak floating] in
+                guard let self,let floating,self.panel === floating,!self.closing else{return}
+                onSwipe(up)
+            }
+        }
         host.removeFromSuperview();host.translatesAutoresizingMaskIntoConstraints=true
         host.frame=root.bounds;host.autoresizingMask=[.width,.height]
         root.addSubview(host);root.video=host
@@ -8318,10 +8392,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         panel=floating
         // Route trackpad magnification even when the nonactivating PiP panel
         // is not key. Do not consume gestures targeting another window.
-        pinchMonitor=NSEvent.addLocalMonitorForEvents(matching:.magnify){[weak root,weak floating] event in
+        gestureMonitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.scrollWheel]){[weak root,weak floating] event in
             guard let root,let floating,floating.isVisible,NSApp.modalWindow==nil,
                   event.window === floating || (event.window==nil && floating.frame.contains(NSEvent.mouseLocation)) else{return event}
-            return root.handlePinch(event) ? nil:event
+            if event.type == .magnify{return root.handlePinch(event) ? nil:event}
+            return root.handleVerticalScroll(event) ? nil:event
         }
         updateMediaGeometry(state)
         returnObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPReturnFromPiP"),object:floating,queue:.main){[weak self] _ in self?.close(returnToMain:true)}
@@ -8357,7 +8432,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard !closing,window === panel else{return}
         closing=true
         hoverTimer?.invalidate();hoverTimer=nil
-        if let pinchMonitor{NSEvent.removeMonitor(pinchMonitor);self.pinchMonitor=nil}
+        if let gestureMonitor{NSEvent.removeMonitor(gestureMonitor);self.gestureMonitor=nil}
+        aspectTimer?.invalidate();aspectTimer=nil
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         let owner=state,video=host
@@ -13708,11 +13784,24 @@ struct PlayerView: View {
     @OMPState private var pipActive=false
     @OMPState private var pipAutomatic=false
     @OMPState private var pipClosedAt=Date.distantPast
+    @OMPState private var pipSwipeHidden=false
     private func enterPiP(automatic:Bool=false){
         guard isVideo,!state.casting,!pipActive,!pipController.active,!state.videoHostAway,!contentFullscreen,state.videoHost?.window != nil else{return}
+        if automatic && pipSwipeHidden{return}
+        if !automatic{pipSwipeHidden=false}
         cancelMediaSwipe()
         state.videoHost?.setViewportTransform(OMPViewportTransform())
-        let started=pipController.open(state:state,window:playerHostWindow,onClose:{
+        let started=pipController.open(state:state,window:playerHostWindow,onSwipe:{up in
+            guard pipActive else{return}
+            if up{
+                pipSwipeHidden=false
+                pipController.close(returnToMain:true)
+                changeSection("queue")
+            }else{
+                pipSwipeHidden=true
+                pipController.close(returnToMain:false)
+            }
+        },onClose:{
             pipClosedAt=Date();pipActive=false;pipAutomatic=false
             if isVideo{expandedPlayer=true}
             applyAlwaysOnTop()
@@ -13725,12 +13814,12 @@ struct PlayerView: View {
     private func togglePiP(){if pipActive{pipController.close(returnToMain:true)}else{enterPiP()}}
     private func maybeAutoPiP(){
         guard !OMPBenchmark.active else{return}
-        guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
+        guard autoPiP,!pipSwipeHidden,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
               let window=playerHostWindow,window.ompModalChild==nil,NSApp.modalWindow==nil,
               !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor else{return}
         // A menu or sheet can temporarily resign key without switching apps.
         DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
-            guard autoPiP,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
+            guard autoPiP,!pipSwipeHidden,isVideo,state.playing,!state.casting,!pipActive,!contentFullscreen,Date().timeIntervalSince(pipClosedAt)>1.5,
                   window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !showSleepTimer,!showCastPicker,!showTransportCC,!showTransportOptions,!showVideoSizing,!showMetadata,!showSubtitles,!showURL,!showFolders,!showStreamSources,!showSavedFilePicker,!showListEditor,
                   !NSApp.isActive || window.isMiniaturized else{return}
@@ -18785,6 +18874,7 @@ struct PlayerView: View {
             }
         case NSWindow.didBecomeKeyNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
+                pipSwipeHidden=false
                 refreshLocalVisualVisibility(window)
                 if pipActive{pipController.close()}
                 if musicFullscreen{wakeMusicControls()}
