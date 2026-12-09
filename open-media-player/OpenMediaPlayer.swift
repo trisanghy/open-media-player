@@ -8018,11 +8018,19 @@ private final class OMPPiPRoot:NSView{
         }
         return true
     }
+    private func controlsFrame()->NSRect{
+        // Keep the interactive bar outside the edge/corner resize hit zones.
+        let inset=min(Self.edgeHit,bounds.width/3,bounds.height/3)
+        let corner=min(Self.cornerHit,bounds.width/3,bounds.height/3)
+        let height=min(38,max(0,bounds.height-2*inset))
+        let y=min(corner,max(inset,bounds.height-inset-height))
+        return NSRect(x:bounds.minX+inset,y:bounds.minY+y,width:max(0,bounds.width-2*inset),height:height)
+    }
     func syncGeometry(){
         guard let video,video.superview === self else{return}
         if video.frame != bounds{video.frame=bounds}
         if let controls,controls.superview === self{
-            let bar=NSRect(x:bounds.minX,y:bounds.minY+Self.edgeHit,width:bounds.width,height:38)
+            let bar=controlsFrame()
             if controls.frame != bar{controls.frame=bar}
         }
         video.syncVideoSurface()
@@ -8174,21 +8182,57 @@ private struct OMPPiPControls:View{
     @ObservedObject var state:PlayerState
     let dismiss:()->Void
     let restore:()->Void
+    private func control(_ symbol:String,width:CGFloat,action:@escaping()->Void)->some View{
+        Button(action:action){
+            Image(systemName:symbol)
+                .frame(width:width,height:30)
+                .contentShape(Rectangle())
+        }
+    }
     var body:some View{
-        HStack(spacing:9){
-            Button(action:dismiss){Image(systemName:"xmark")}.help(I18n.text("Close"))
-            Button{state.previous()}label:{Image(systemName:"backward.end.fill")}
-            Button{state.toggle()}label:{Image(systemName:state.playing ? "pause.fill":"play.fill")}
-            Button{state.next()}label:{Image(systemName:"forward.end.fill")}
-            if state.canSeek{
-                Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration))
-            }else{Spacer(minLength:2)}
-            OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,_ in
-                Button{state.volume=state.volume==0 ? 0.8:0}label:{Image(systemName:value==0 ? "speaker.slash":"speaker.wave.2")}
+        GeometryReader{geometry in
+            let width=geometry.size.width
+            let buttonWidth:CGFloat=width<116 ? 20:26
+            let spacing:CGFloat=width<116 ? 2:4
+            // Close and restore are mandatory. Seek receives the remaining
+            // width first; secondary buttons return only when they fit.
+            let showPlay = !state.canSeek || width>=144
+            let showSkip = width>=224
+            let showVolume = width>=278
+            HStack(spacing:spacing){
+                control("xmark",width:buttonWidth,action:dismiss)
+                    .help(I18n.text("Close")).accessibilityLabel(I18n.text("Close"))
+                if showSkip{
+                    control("backward.end.fill",width:buttonWidth,action:{state.previous()})
+                }
+                if showPlay{
+                    control(state.playing ? "pause.fill":"play.fill",width:buttonWidth,action:{state.toggle()})
+                }
+                if showSkip{
+                    control("forward.end.fill",width:buttonWidth,action:{state.next()})
+                }
+                if state.canSeek{
+                    Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration))
+                        .controlSize(width<224 ? .mini:.small)
+                        .frame(minWidth:0,maxWidth:.infinity)
+                        .layoutPriority(1)
+                }else{Spacer(minLength:0)}
+                if showVolume{
+                    OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,_ in
+                        control(value==0 ? "speaker.slash":"speaker.wave.2",width:buttonWidth,action:{state.volume=state.volume==0 ? 0.8:0})
+                    }
+                }
+                control("pip.exit",width:buttonWidth,action:restore)
+                    .help(I18n.text("Return to player")).accessibilityLabel(I18n.text("Return to player"))
             }
-            Button(action:restore){Image(systemName:"pip.exit")}.help(I18n.text("Return to player"))
-        }.buttonStyle(.borderless).font(.system(size:17,weight:.medium)).foregroundStyle(.white).padding(.horizontal,10)
-            .frame(height:38).background(Color.black.opacity(0.72))
+            .buttonStyle(.borderless)
+            .font(.system(size:width<224 ? 13:16,weight:.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal,width<116 ? 2:4)
+            .frame(width:width,height:geometry.size.height)
+        }
+        .background(Color.black.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius:7))
     }
 }
 private final class OMPPiPController:NSObject,NSWindowDelegate{
@@ -8330,6 +8374,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             panel.setFrame(frame,display:true);root.layoutSubtreeIfNeeded();root.syncGeometry()
             ok = ok && abs(panel.frame.width/panel.frame.height-aspect)<0.015 &&
                 host.frame==root.bounds && host.native.frame==host.bounds && host.frames.frame==host.bounds
+            if let controls=root.controls{
+                let bar=controls.frame
+                ok = ok && root.bounds.contains(bar) && bar.minX>=root.bounds.minX &&
+                    bar.maxX<=root.bounds.maxX && bar.width>0 && bar.height>0
+            }else{ok=false}
         }
         return ok
     }
@@ -8385,7 +8434,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let controls=NSHostingView(rootView:OMPPiPControls(state:state,dismiss:{[weak self] in self?.close(returnToMain:false)},restore:{[weak self] in self?.close(returnToMain:true)}))
         if #available(macOS 13.0,*){controls.sizingOptions=[]}
         controls.translatesAutoresizingMaskIntoConstraints=true
-        controls.frame=NSRect(x:0,y:16,width:root.bounds.width,height:38)
+        // The root computes the exact safe bar frame after insertion.
+        controls.frame = .zero
         controls.autoresizingMask=[.width,.maxYMargin];root.addSubview(controls)
         root.controls=controls;self.controls=controls;controls.isHidden=true
         root.syncGeometry()
