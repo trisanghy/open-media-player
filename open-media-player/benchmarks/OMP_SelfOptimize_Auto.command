@@ -1,11 +1,11 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.217: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.218: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_TRANSPORT_ONLY_BASE=1c777ac0873ad0503be114e1ed78702217442b84
-# OMP_TRANSPORT_ONLY_FINGERPRINT=7b3704c3cbd538e993151b1813d0124d6e1b71e51443195ac0424b159ad2711e
+# OMP_TRANSPORT_ONLY_FINGERPRINT=f165768f5047f10e58e07426789dd2efa4e81f3bc44e6c8e617f700842cbabd1
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -1650,7 +1650,9 @@ omp_adopt_pending_remote_ack(){
   local d="$1" head="$2" line="$3" marker source pending evidence route tab root="$STATE_DIR/execution-v1" prior
   marker=$(cat "$d/marker") && source=$(cat "$d/source") || return 1
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]] || return 1
-  [ "$d" = "$STATE_DIR/delivery-tx-v1/$marker" ] || return 1
+  local payload_digest
+  payload_digest=$(cat "$d/payload-sha256") || return 1
+  [[ "$payload_digest" =~ ^[0-9a-f]{64}$ ]] && [ "$d" = "$STATE_DIR/delivery-tx-v1/$payload_digest" ] || return 1
   [ "$(omp_report_ack_line "$d")" = "$line" ] || return 1
   omp_ack_in_loaded "$line" "$head" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" || return 1
   [ -s "$OMP_PENDING_REPORT_FILE" ] && [ ! -L "$OMP_PENDING_REPORT_FILE" ] || return 1
