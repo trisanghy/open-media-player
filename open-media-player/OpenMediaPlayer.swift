@@ -8192,31 +8192,25 @@ private struct OMPPiPControls:View{
     var body:some View{
         GeometryReader{geometry in
             let width=geometry.size.width
-            let buttonWidth:CGFloat=width<116 ? 20:26
-            let spacing:CGFloat=width<116 ? 2:4
-            // Close and restore are mandatory. Seek receives the remaining
-            // width first; secondary buttons return only when they fit.
-            let showPlay = !state.canSeek || width>=144
-            let showSkip = width>=224
-            let showVolume = width>=278
+            let spacing:CGFloat=width<164 ? 2:4
+            let padding:CGFloat=width<164 ? 3:4
+            // Five transport buttons are mandatory, even at minimum width.
+            // Give seek a usable track or hide it entirely; volume is last.
+            let buttonWidth=min(width<116 ? 20:26,max(0,(width-2*padding-4*spacing)/5))
+            let showSeek=state.canSeek && width>=224
+            let showVolume=width>=278
             HStack(spacing:spacing){
                 control("xmark",width:buttonWidth,action:dismiss)
                     .help(I18n.text("Close")).accessibilityLabel(I18n.text("Close"))
-                if showSkip{
-                    control("backward.end.fill",width:buttonWidth,action:{state.previous()})
-                }
-                if showPlay{
-                    control(state.playing ? "pause.fill":"play.fill",width:buttonWidth,action:{state.toggle()})
-                }
-                if showSkip{
-                    control("forward.end.fill",width:buttonWidth,action:{state.next()})
-                }
-                if state.canSeek{
+                control("backward.end.fill",width:buttonWidth,action:{state.previous()})
+                control(state.playing ? "pause.fill":"play.fill",width:buttonWidth,action:{state.toggle()})
+                control("forward.end.fill",width:buttonWidth,action:{state.next()})
+                if showSeek{
                     Slider(value:Binding(get:{min(state.elapsed,max(1,state.duration))},set:{state.seek($0)}),in:0...max(1,state.duration))
                         .controlSize(width<224 ? .mini:.small)
                         .frame(minWidth:0,maxWidth:.infinity)
                         .layoutPriority(1)
-                }else{Spacer(minLength:0)}
+                }else if width>=164{Spacer(minLength:0)}
                 if showVolume{
                     OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,_ in
                         control(value==0 ? "speaker.slash":"speaker.wave.2",width:buttonWidth,action:{state.volume=state.volume==0 ? 0.8:0})
@@ -8226,9 +8220,9 @@ private struct OMPPiPControls:View{
                     .help(I18n.text("Return to player")).accessibilityLabel(I18n.text("Return to player"))
             }
             .buttonStyle(.borderless)
-            .font(.system(size:width<224 ? 13:16,weight:.medium))
+            .font(.system(size:min(width<224 ? 13:16,max(1,buttonWidth*0.7)),weight:.medium))
             .foregroundStyle(.white)
-            .padding(.horizontal,width<116 ? 2:4)
+            .padding(.horizontal,padding)
             .frame(width:width,height:geometry.size.height)
         }
         .background(Color.black.opacity(0.72))
