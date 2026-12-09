@@ -8116,6 +8116,8 @@ else
     function progress(n,m){if(n>p){p=n;printf "\nOMP_BUILD_STAGE %d %s\n",p,m;fflush()}}
     /^OMP_BUILD_STAGE [0-9]+ /{n=$2+0;if(n>=p){p=n;print;fflush()}next}
     /^BUILD_TIMING /{print;fflush();next}
+    /^OMP_VLC_STAGE /{print;fflush();next}
+    /^CACHE HIT:.*VLCKit|^CACHE MISS:.*VLCKit|^Saved verified VLCKit|^VLCKit SHA-256/{print;fflush();next}
     /swift-driver.*(Compiling|Scheduling)|^remark:.*Compiling/{if(p>=65&&p<80){print "OMP_BUILD_STAGE 65 Biên dịch Swift incremental";fflush()}}
     /Using developer tools:/{progress(20,"Kiểm tra SDK")}
     /Fetching latest experimental source/{progress(30,"Đồng bộ mã nguồn")}
