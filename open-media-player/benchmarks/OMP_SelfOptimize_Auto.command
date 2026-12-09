@@ -1,13 +1,11 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.206: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.207: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
-# OMP_TRANSPORT_ONLY_BASE=86c3aaf33aa7d1d999c188125630d0494adc31c3
-# OMP_TRANSPORT_ONLY_FINGERPRINT=a96193669a50e4c48ed5acea73a965a2057d5396fcc7cfd9528fba2870999cf9
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -8653,6 +8651,12 @@ case "path":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),let u=x.bundleURL {print(u.resolvingSymlinksInPath().path)}
 case "quit":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p){_=x.terminate()}
+case "launchage":
+ // Diagnostic only: recheck the replacement identity, never terminate it.
+ guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3],let d=x.launchDate else{exit(4)}
+ let age=Date().timeIntervalSince(d)
+ guard age.isFinite,age>=0 else{exit(4)}
+ print(age)
 case "quitchecked":
  // Recheck identity immediately before requesting termination.
  guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3] else{exit(4)}
@@ -9203,9 +9207,11 @@ def startup_quit_fields(proof):
  if not isinstance(proof,dict):return {}
  out={}
  enums={'quit_changed_stage':('before_request','initial_wait','before_sample','secondary_wait','final_check'),'quit_replacement_kind':('same_app_path','different_app_path','path_unavailable','multiple_or_unknown'),'quit_request_status':('not_sent','accepted','rejected','identity_unavailable','helper_failed','helper_timeout','helper_unavailable')}
+ enums['quit_replacement_launch_relation']=('before_request','after_request','near_request_or_probe_overlap','unavailable')
+ enums['quit_original_pid_os_state']=('present','absent','unavailable')
  for k,values in enums.items():
   if proof.get(k) in values:out[k]=proof[k]
- for k in ('quit_changed_s','quit_s'):
+ for k in ('quit_changed_s','quit_s','quit_replacement_age_s'):
   v=proof.get(k)
   if type(v) in (int,float) and math.isfinite(v) and v>=0:out[k]=v
  v=proof.get('quit_bundle_pid_count')
@@ -9924,9 +9930,15 @@ def real_action(d,pid,action,timeout=5):
 def real_output(v):
  return bool(v.get('playing') and v.get('videoOutput') and (v.get('nativeVideoOutput') or (v.get('cpuFrameOutput') and v.get('renderedFrameCount',0)>=2)) and v.get('width',0)>0 and v.get('height',0)>0)
 # Collect only fixed stack-category flags, never private sample text.
+def quit_launch_relation(age,before,after):
+ import math
+ if not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (age,before,after)) or after<before:return 'unavailable'
+ if age>after+.1:return 'before_request'
+ if age<before-.1:return 'after_request'
+ return 'near_request_or_probe_overlap'
 def real_quit(pid):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
- live=[]
+ live=[];quit_request_mono=None
  def checked_pids():
   nonlocal live
   live=checked_quit_pids()
@@ -9942,6 +9954,26 @@ def real_quit(pid):
     q=run([helper,'path',live[0]],capture_output=True,text=True,timeout=4)
     kind=('same_app_path' if q.stdout.strip()==str(app) else 'different_app_path') if q.returncode==0 and q.stdout.strip() else 'path_unavailable'
    except (OSError,s.SubprocessError):kind='path_unavailable'
+  proof['quit_original_pid_os_state']='unavailable'
+  if pid is not None:
+   try:
+    import os
+    os.kill(pid,0) # Existence probe only; no termination signal.
+    proof['quit_original_pid_os_state']='present'
+   except ProcessLookupError:proof['quit_original_pid_os_state']='absent'
+   except OSError:pass
+  proof['quit_replacement_launch_relation']='unavailable'
+  if kind=='same_app_path' and quit_request_mono is not None:
+   try:
+    import math
+    before=time.monotonic()-quit_request_mono
+    q=run([helper,'launchage',live[0],app],capture_output=True,text=True,timeout=2)
+    after=time.monotonic()-quit_request_mono
+    age=float(q.stdout.strip()) if q.returncode==0 else -1
+    if math.isfinite(age) and age>=0:
+     proof['quit_replacement_age_s']=age
+     proof['quit_replacement_launch_relation']=quit_launch_relation(age,before,after)
+   except (OSError,ValueError,s.SubprocessError):pass
   proof.update(quit_replacement_kind=kind,quit_s=time.monotonic()-begin)
   return proof
  def identity():
@@ -9973,6 +10005,7 @@ def real_quit(pid):
   if first!='verified':
    proof['quit_identity_after_timeout']=first;proof['quit_s']=time.monotonic()-begin;return proof
   try:
+   quit_request_mono=time.monotonic()
    q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
    proof['quit_request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
   except s.TimeoutExpired:proof['quit_request_status']='helper_timeout'
