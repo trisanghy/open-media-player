@@ -13438,6 +13438,16 @@ private struct OMPGestureGuide:View{
     }
 }
 
+private struct OMPPlayerDeferredRegion:View{
+    private let prepared:AnyView?
+    private let build:()->AnyView
+    init(eager:Bool,build:@escaping()->AnyView){
+        self.build=build
+        prepared=eager ? build():nil
+    }
+    var body:some View{prepared ?? build()}
+}
+
 struct PlayerView: View {
     // Cold launch need not build inactive native sheet/alert modifier graphs.
     // Keep mounted hosts stable once requested or after the bounded idle wait.
@@ -18045,89 +18055,6 @@ struct PlayerView: View {
         }.padding(22).frame(width:440)
     }
     @Environment(\.layoutDirection) private var libraryLayoutDirection
-    // Isolate the five heavy collection types from the initial window's
-    // generic view graph. Empty libraries need no tile/row construction.
-    // The enclosing scroll view, toolbar, scroll memory and gestures stay mounted.
-    private static let legacyEagerLibraryRoster=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRoster")
-    @ViewBuilder private func legacyLibraryRosterContent(rows:[MediaEntry],grid:Bool,nativeFixedGrid:Bool,virtualGrid:Bool,gridRows:[OMPLibraryGridRow],scrollKey:String,width:CGFloat,gap:CGFloat,columns:Int,rowWidth:CGFloat,cellGeometry:LibraryGridGeometry,style:LibraryCellStyle,viewportHeight:CGFloat)->some View {
-        if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
-            OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
-                keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
-                tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:viewportHeight){item in
-                mediaTile(item,geometry:cellGeometry,style:style)
-            }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
-                .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
-        }else if virtualGrid{
-            OMPViewportGrid(rows:gridRows,contextKey:scrollKey,
-                keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
-                tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:viewportHeight){item in
-                mediaTile(item,geometry:cellGeometry,style:style)
-            }.padding(.horizontal,12).padding(.vertical,8)
-        }else if grid && nativeFixedGrid{
-            // A single lazy collection retains per-item identity,
-            // fixed tile dimensions, spacing and native scrolling.
-            LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns),
-                      alignment:.leading,spacing:gap){
-                ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}
-            }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
-        }else if grid{
-            LazyVStack(spacing:gap){
-                ForEach(gridRows){row in
-                    if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
-                        OMPFixedLibraryGridRowLayout(tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,spacing:gap){
-                            ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
-                        }
-                    }else{
-                        HStack(spacing:gap){
-                            ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
-                        }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
-                    }
-                }
-            }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
-        }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
-    }
-    private func libraryRosterContent(rows:[MediaEntry],grid:Bool,nativeFixedGrid:Bool,virtualGrid:Bool,gridRows:[OMPLibraryGridRow],scrollKey:String,width:CGFloat,gap:CGFloat,columns:Int,rowWidth:CGFloat,cellGeometry:LibraryGridGeometry,style:LibraryCellStyle,viewportHeight:CGFloat)->AnyView {
-        state.recordStartupElapsed("startup_library_roster_elapsed_ms")
-        if Self.legacyEagerLibraryRoster || OMPLaunchFlags.ci{
-            return AnyView(legacyLibraryRosterContent(rows:rows,grid:grid,nativeFixedGrid:nativeFixedGrid,virtualGrid:virtualGrid,gridRows:gridRows,scrollKey:scrollKey,width:width,gap:gap,columns:columns,rowWidth:rowWidth,cellGeometry:cellGeometry,style:style,viewportHeight:viewportHeight))
-        }
-        if rows.isEmpty{return AnyView(EmptyView())}
-        if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
-            return AnyView(OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
-                keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
-                tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:viewportHeight){item in
-                mediaTile(item,geometry:cellGeometry,style:style)
-            }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
-                .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8))
-        }else if virtualGrid{
-            return AnyView(OMPViewportGrid(rows:gridRows,contextKey:scrollKey,
-                keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
-                tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:viewportHeight){item in
-                mediaTile(item,geometry:cellGeometry,style:style)
-            }.padding(.horizontal,12).padding(.vertical,8))
-        }else if grid && nativeFixedGrid{
-            return AnyView(LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns),
-                alignment:.leading,spacing:gap){
-                ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}
-            }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8))
-        }else if grid{
-            return AnyView(LazyVStack(spacing:gap){
-                ForEach(gridRows){row in
-                    if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
-                        OMPFixedLibraryGridRowLayout(tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,spacing:gap){
-                            ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
-                        }
-                    }else{
-                        HStack(spacing:gap){
-                            ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
-                        }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
-                    }
-                }
-            }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8))
-        }else{
-            return AnyView(LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8))
-        }
-    }
     private var homePanel:some View {
         let _=state.recordStartupElapsed("startup_library_panel_elapsed_ms")
         let rows=visible
@@ -18164,9 +18091,44 @@ struct PlayerView: View {
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
+                    let _=state.recordStartupElapsed("startup_library_roster_elapsed_ms")
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    libraryRosterContent(rows:rows,grid:grid,nativeFixedGrid:nativeFixedGrid,virtualGrid:virtualGrid,gridRows:gridRows,scrollKey:scrollKey,width:width,gap:gap,columns:columns,rowWidth:rowWidth,cellGeometry:cellGeometry,style:style,viewportHeight:geo.size.height)
+                    if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
+                        OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
+                            keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
+                            mediaTile(item,geometry:cellGeometry,style:style)
+                        }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
+                            .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else if virtualGrid{
+                        OMPViewportGrid(rows:gridRows,contextKey:scrollKey,
+                            keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
+                            mediaTile(item,geometry:cellGeometry,style:style)
+                        }.padding(.horizontal,12).padding(.vertical,8)
+                    }else if grid && nativeFixedGrid{
+                        // A single lazy collection retains per-item identity,
+                        // fixed tile dimensions, spacing and native scrolling.
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns),
+                                  alignment:.leading,spacing:gap){
+                            ForEach(rows){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                        }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else if grid{
+                        LazyVStack(spacing:gap){
+                            ForEach(gridRows){row in
+                                if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
+                                    OMPFixedLibraryGridRowLayout(tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,spacing:gap){
+                                        ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                    }
+                                }else{
+                                    HStack(spacing:gap){
+                                        ForEach(row.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                    }.frame(width:rowWidth,height:cellGeometry.tileHeight,alignment:.leading)
+                                }
+                            }
+                        }.frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else{LazyVStack(spacing:style.dense ? 2:5){ForEach(rows){item in browserRow(item,style:style)}}.padding(.horizontal,12).padding(.vertical,8)}
                     if rows.isEmpty{Text(emptyTitle).foregroundStyle(.secondary).padding(30)}
                     Color.clear.frame(height:0)
                         .background(OMPLibraryScrollMemory(key:scrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
@@ -18978,6 +18940,25 @@ struct PlayerView: View {
         let background=NSColor(dark)
         if window.backgroundColor != background{window.backgroundColor=background}
     }
+    // Resolve the chosen region only when SwiftUI lays it out. In particular,
+    // Home must not require the generic types of the IPTV/playlist managers.
+    // Stable region boundaries preserve the scroll and native video hierarchy.
+    private static let legacyEagerPlayerRegions=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerPlayerRegions")
+    private func makePlayerSidebarRegion()->AnyView{
+        let begin=ProcessInfo.processInfo.systemUptime
+        defer{state.recordStartupDuration("startup_sidebar_region_build_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)}
+        return AnyView(librarySidebar)
+    }
+    private func makePlayerLibraryRegion(_ selectedSection:String)->AnyView{
+        let begin=ProcessInfo.processInfo.systemUptime
+        defer{state.recordStartupDuration("startup_library_region_build_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)}
+        if selectedSection=="playlists"{return AnyView(collectionManager)}
+        if selectedSection=="streams"{return AnyView(listManager)}
+        if OMPFixedLibraryHost.enabled{
+            return AnyView(OMPFixedLibraryHost(content:AnyView(homePanel)).frame(maxWidth:.infinity,maxHeight:.infinity))
+        }
+        return AnyView(homePanel)
+    }
     private var playerLayout: AnyView {
         let _=state.recordStartupElapsed("startup_player_first_layout_elapsed_ms")
         // Capture geometry inputs once per body evaluation. GeometryReader may
@@ -19000,25 +18981,15 @@ struct PlayerView: View {
         let baseHeight=fullscreen ? CGFloat(0):OMPMusicLayoutMetrics.transportBaseHeight(windowTransportHeightScale)
         let buttonPreference=fullscreen ? 1.0:windowTransportButtonScale
         let tvShortcut=fullscreen ? false:hasTVShortcut
-        // The roster and sidebar do not depend on the outer viewport size.
-        // Resolve their view values once per player update rather than on
-        // every geometry evaluation during AppKit layout. Keep the original
-        // structural branches, scroll identity and live action bindings.
-        let sidebarContent=Group{
-            if showSidebar{librarySidebar}
-        }
-        let libraryContent=Group{
-            if showLibrary{
-                if selectedSection=="playlists"{collectionManager}
-                else if selectedSection=="streams"{listManager}
-                else{
-                    if OMPFixedLibraryHost.enabled{
-                        OMPFixedLibraryHost(content:AnyView(homePanel))
-                            .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    }else{homePanel}
-                }
-            }
-        }
+        // Separate the library and sidebar from the outer geometry graph.
+        // Only mounted regions resolve their view values in normal operation.
+        let eagerRegions=Self.legacyEagerPlayerRegions || OMPLaunchFlags.ci
+        let sidebarContent=OMPPlayerDeferredRegion(eager:eagerRegions && showSidebar,build:{
+            makePlayerSidebarRegion()
+        })
+        let libraryContent=OMPPlayerDeferredRegion(eager:eagerRegions && showLibrary,build:{
+            makePlayerLibraryRegion(selectedSection)
+        })
         let canvas = AnyView(Group{
           if localVisible || video{
            GeometryReader { viewport in

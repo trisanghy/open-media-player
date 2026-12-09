@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.175: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.176: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6288,7 +6288,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.175 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.176 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8474,7 +8474,7 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
-STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms')
+STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms')
 def startup_phase_metrics(v):
  import math
  raw=v.get('benchmarkStartupPhasesMs')
@@ -9418,8 +9418,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.175 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.175 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.176 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.176 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
