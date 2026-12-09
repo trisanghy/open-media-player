@@ -1,0 +1,8 @@
+{
+  "schema": "omp-local-task-v1",
+  "id": "connect-001",
+  "branch": "experiment/omp-local-agent",
+  "base": "b6f1593fb1a03a0352cf2d145b0ad5924705cf03",
+  "kind": "probe",
+  "edits": []
+}

@@ -25,7 +25,20 @@ def status(phase,detail="",task=""):
 def api(endpoint,data=None,timeout=600):
     req=urllib.request.Request("http://127.0.0.1:11434/api/"+endpoint,data=None if data is None else json.dumps(data).encode(),headers={"Content-Type":"application/json"})
     with urllib.request.urlopen(req,timeout=timeout) as f: return json.load(f)
+def ensure_server():
+    try: api("tags",timeout=3); return
+    except Exception: pass
+    for p in (pathlib.Path.home()/"Applications/Ollama.app/Contents/Resources/ollama", pathlib.Path("/Applications/Ollama.app/Contents/Resources/ollama"),pathlib.Path("/opt/homebrew/bin/ollama"),pathlib.Path("/usr/local/bin/ollama")):
+        if p.is_file() and os.access(p,os.X_OK):
+            with (ROOT/"ollama.log").open("a") as out:
+                subprocess.Popen([str(p),"serve"],env=dict(ENV,OLLAMA_HOST="127.0.0.1:11434",OLLAMA_MAX_LOADED_MODELS="1",OLLAMA_NUM_PARALLEL="1",OLLAMA_KEEP_ALIVE="0"),stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+            for _ in range(45):
+                try: api("tags",timeout=3); return
+                except Exception: time.sleep(1)
+            break
+    raise RuntimeError("Ollama localhost unavailable")
 def ensure_model():
+    ensure_server()
     models=api("tags",timeout=10).get("models",[])
     if not any(m.get("name")==MODEL for m in models):
         status("SETUP","Đang tải model Qwen3 4B")
@@ -56,7 +69,9 @@ def sync():
         # Never overwrite unpublished work, including a commit whose push failed.
         try: git("merge-base","--is-ancestor",remote,local)
         except RuntimeError: git("merge","--ff-only",remote)
-        else: git("push","origin","HEAD:refs/heads/"+BRANCH)
+        else:
+            if not git("log","-1","--format=%s").startswith("Local AI result "): raise RuntimeError("unpublished commit requires review")
+            git("push","origin","HEAD:refs/heads/"+BRANCH)
     verify_repo()
 def edit(e):
     f=target(e["path"]); old=e["anchor"]
@@ -77,46 +92,81 @@ def restore(base,paths):
         if git("rev-parse","HEAD^")!=base: raise RuntimeError("unexpected local commit; manual recovery required")
         git("reset","--soft",base)
     if paths: git("restore","--source",base,"--staged","--worktree","--",*sorted(paths))
+JOURNAL=ROOT/"active.json"
+def recover():
+    if not JOURNAL.exists(): return
+    j=json.loads(JOURNAL.read_text())
+    if git("remote","get-url","origin")!=REMOTE or git("branch","--show-current")!=BRANCH: raise RuntimeError("wrong recovery checkout")
+    task=j["id"]; base=j["base"]; paths=set(j["paths"])
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",task) or not re.fullmatch(r"[a-f0-9]{40}",base): raise RuntimeError("invalid journal")
+    for p in paths:
+        if p!=VERSION: target(p)
+    rp=RESULT+"/"+task+".json"
+    if git("log","-1","--format=%s").startswith("Local AI result "+task+" "):
+        git("cat-file","-e","HEAD:"+rp)
+        JOURNAL.unlink()
+        return
+    changed=set(git("diff","--name-only",base).splitlines()) | set(git("diff","--cached","--name-only",base).splitlines())
+    if changed-(paths|{rp}): raise RuntimeError("unrelated changes during recovery")
+    if rp in changed: git("restore","--staged","--",rp)
+    result=REPO/rp
+    if result.exists(): result.unlink()
+    restore(base,paths)
+    JOURNAL.unlink()
 def report(task,base,outcome,detail,source=None):
     p=REPO/RESULT/(task+".json"); p.parent.mkdir(parents=True,exist_ok=True)
     write_json(p,{"schema":"omp-local-result-v1","id":task,"base":base,"status":outcome,"detail":detail,"source_commit":source,"model":MODEL,"checks":{"macos_build":outcome=="BUILD_PASS","runtime_ui":False,"benchmark":False},"time":int(time.time())})
     git("add","--",str(p.relative_to(REPO)))
     git("commit","-m","Local AI result "+task+" "+outcome)
+    if JOURNAL.exists(): JOURNAL.unlink()
     git("push","origin","HEAD:refs/heads/"+BRANCH)
 def execute(p):
     task=p.stem
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",task): return
+    if p.is_symlink() or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",task): return
     if (REPO/RESULT/(task+".json")).exists(): return
     base=git("rev-parse","HEAD"); paths=set(); candidate=None
     status("EDITING","Đang xử lý yêu cầu",task)
+    write_json(JOURNAL,{"id":task,"base":base,"paths":[]})
     try:
         t=json.loads(p.read_text())
         if t.get("schema")!="omp-local-task-v1" or t.get("id")!=task or t.get("branch")!=BRANCH: raise ValueError("invalid task schema")
         if t.get("base")!=git("rev-parse",base+":open-media-player"): raise ValueError("source tree changed; submit refreshed task")
-        edits=t.get("edits")
-        if not isinstance(edits,list) or not 1<=len(edits)<=8: raise ValueError("expected 1-8 bounded edits")
-        if any("replacement" not in e for e in edits): ensure_model()
-        for e in edits:
-            target(e["path"]); paths.add(e["path"]); edit(e)
-        git("diff","--check")
-        v=REPO/VERSION
-        content=v.read_text()
-        match=re.search(r"(?m)^release_version=(\d+\.\d+\.\d+)\.(\d+)$",content)
-        if not match: raise ValueError("version format")
-        paths.add(VERSION)
-        v.write_text(content[:match.start()]+f"release_version={match[1]}.{int(match[2])+1}"+content[match.end():])
-        git("add","--",*sorted(paths))
-        git("commit","-m","Local AI candidate "+task)
-        candidate=git("rev-parse","HEAD")
-        # Release AI memory before compiling. Never unload unrelated models.
-        if any("replacement" not in e for e in edits): unload()
-        status("BUILDING","Đã tạo bản vá; đang build macOS",task)
-        log=ROOT/"build.log"
-        with log.open("w") as out:
-            pbuild=subprocess.run(["/bin/bash","./build.sh"],cwd=REPO/"open-media-player",env=ENV,stdout=out,stderr=subprocess.STDOUT,timeout=1800)
-        if pbuild.returncode: raise RuntimeError("macOS build failed; local build.log")
-        app=REPO/"open-media-player/dist/Open Media Player.app"
-        run(["/usr/bin/codesign","--verify","--strict",str(app)])
+        if t.get("kind")=="probe":
+            ensure_model()
+            response=api("chat",{"model":MODEL,"stream":False,"think":False,"keep_alive":0,"options":{"num_ctx":2048,"num_predict":32,"temperature":0},"messages":[{"role":"user","content":"Reply with the single word OK."}]})
+            if "OK" not in response.get("message",{}).get("content","").upper(): raise RuntimeError("model probe not confirmed")
+            unload()
+            outcome="CONNECTED"
+        else:
+            outcome="BUILD_PASS"
+        edits=t.get("edits",[])
+        if not isinstance(edits,list) or (outcome=="BUILD_PASS" and not 1<=len(edits)<=8) or (outcome=="CONNECTED" and edits): raise ValueError("invalid edit count")
+        if outcome=="BUILD_PASS":
+            for e in edits:
+                target(e["path"]); paths.add(e["path"])
+            paths.add(VERSION)
+            write_json(JOURNAL,{"id":task,"base":base,"paths":sorted(paths)})
+            if any("replacement" not in e for e in edits): ensure_model()
+            for e in edits: edit(e)
+            git("diff","--check")
+            v=REPO/VERSION
+            content=v.read_text()
+            match=re.search(r"(?m)^release_version=(\d+\.\d+\.\d+)\.(\d+)$",content)
+            if not match: raise ValueError("version format")
+            paths.add(VERSION)
+            v.write_text(content[:match.start()]+f"release_version={match[1]}.{int(match[2])+1}"+content[match.end():])
+            git("add","--",*sorted(paths))
+            git("commit","-m","Local AI candidate "+task)
+            candidate=git("rev-parse","HEAD")
+            # Release AI memory before compiling. Never unload unrelated models.
+            if any("replacement" not in e for e in edits): unload()
+            status("BUILDING","Đã tạo bản vá; đang build macOS",task)
+            log=ROOT/"build.log"
+            with log.open("w") as out:
+                pbuild=subprocess.run(["/bin/bash","./build.sh"],cwd=REPO/"open-media-player",env=ENV,stdout=out,stderr=subprocess.STDOUT,timeout=1800)
+            if pbuild.returncode: raise RuntimeError("macOS build failed; local build.log")
+            app=REPO/"open-media-player/dist/Open Media Player.app"
+            run(["/usr/bin/codesign","--verify","--strict",str(app)])
     except Exception as e:
         restore(base,paths)
         # Do not publish raw compiler logs, source snippets, private paths or media.
@@ -124,8 +174,12 @@ def execute(p):
         report(task,base,"BLOCKED",detail[:240])
         status("BLOCKED",detail[:240],task)
         return
-    report(task,base,"BUILD_PASS","Native compile and signature verified; UI/runtime not tested",candidate)
-    status("BUILD_PASS","Build đạt; chưa xác minh giao diện thực tế",task)
+    if outcome=="CONNECTED":
+        report(task,base,outcome,"Local model inference and GitHub roundtrip; no app build")
+        status(outcome,"Đã xác minh model local và kết nối GitHub",task)
+    else:
+        report(task,base,outcome,"Native compile and signature verified; UI/runtime not tested",candidate)
+        status(outcome,"Build đạt; chưa xác minh giao diện thực tế",task)
 def main():
     with (ROOT/"worker.lock").open("a") as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -133,6 +187,7 @@ def main():
         while True:
             if (ROOT/"paused").exists(): status("PAUSED","Tạm dừng"); time.sleep(3); continue
             try:
+                recover()
                 sync()
                 status("READY","Đã kết nối GitHub; chờ yêu cầu")
                 for p in sorted((REPO/QUEUE).glob("*.json")):

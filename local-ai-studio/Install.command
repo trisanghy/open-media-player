@@ -13,12 +13,17 @@ python3 -c 'import fcntl, urllib.request'
 if [[ ! -d "$REPO/.git" ]]; then git clone --single-branch --branch "$BRANCH" --filter=blob:none "$REMOTE" "$REPO"; fi
 [[ "$(git -C "$REPO" remote get-url origin)" == "$REMOTE" && "$(git -C "$REPO" branch --show-current)" == "$BRANCH" ]]
 git -C "$REPO" pull --ff-only origin "$BRANCH"
+if ! command -v gh >/dev/null && command -v brew >/dev/null; then brew install gh; fi
 if command -v gh >/dev/null; then
   if ! gh auth status --hostname github.com; then gh auth login --hostname github.com --git-protocol https --web; fi
   gh auth setup-git --hostname github.com
+  if ! git -C "$REPO" config user.name >/dev/null; then git -C "$REPO" config user.name "$(gh api user --jq .login)"; fi
+  if ! git -C "$REPO" config user.email >/dev/null; then git -C "$REPO" config user.email "$(gh api user --jq '(.id|tostring)+"+"+.login+"@users.noreply.github.com"')"; fi
 else
   echo "Dùng thông tin xác thực Git hiện có; nếu chưa có, cần đăng nhập GitHub CLI."
 fi
+git -C "$REPO" config user.name >/dev/null || { echo "Cần cấu hình git user.name"; exit 1; }
+git -C "$REPO" config user.email >/dev/null || { echo "Cần cấu hình git user.email"; exit 1; }
 if ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null; then
   OLLAMA=""
   for p in "$HOME/Applications/Ollama.app/Contents/Resources/ollama" /Applications/Ollama.app/Contents/Resources/ollama /opt/homebrew/bin/ollama /usr/local/bin/ollama; do
