@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.165: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.166: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.165 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.166 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6686,7 +6686,7 @@ def read_round(path):
     return dict(key=match(r'^VIDEO_EVIDENCE_DIR=(.+)$'),sha=match(r'^Installed source: ([0-9a-f]{40})$')[:8],version=match(r'^(\d+\.\d+\.\d+\.\d+)$'),policy=policy,
         warm=ms(s,'cold_scenario_diagnostic','app_then_file','open_to_visible','median_s'),cold=ms(s,'cold_scenario_diagnostic','cold_document','open_to_visible','median_s'),p95=ms(s,'p95_s'),
         visual_pip=visual_pip,real=ms(r,'ipc_latency_by_scenario','cold_document','p95_s'),pip=ms(r,'pip_ipc_latency','p95_s'),
-        observer=s.get('observer_policy','legacy-three-probes-v1'),synthetic=ratio(pass_count(s),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
+        observer=s.get('observer_policy','legacy-three-probes-v1'),power=match(r"^Now drawing from '(AC Power|Battery Power)'"),synthetic=ratio(pass_count(s),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
 rows=[];seen=set()
 for path in [current]+sorted(outbox.glob('round-*/report-sanitized.txt'),reverse=True):
     try:
@@ -6700,7 +6700,7 @@ rows.reverse()
 print('===== OMP TREND LAST 10 VIDEO ROUNDS =====')
 print('Actual retained rounds: %d/10; oldest -> newest. N/A = missing; adaptive roster may differ.'%len(rows))
 for i,row in enumerate(rows,1):
-    print('%02d app=%s sha=%s capture=%s observer=%s synthetic_PASS=%s real_coverage=%s graceful=%s gap_pending=%s gate=%s'%(i,row['version'],row['sha'],row['policy'],row['observer'],row['synthetic'],row['coverage'],row['quit'],row['gap'] if row['gap'] is not None else 'N/A',row['gate'] if row['gate'] is not None else 'N/A'))
+    print('%02d app=%s sha=%s capture=%s observer=%s power=%s synthetic_PASS=%s real_coverage=%s graceful=%s gap_pending=%s gate=%s'%(i,row['version'],row['sha'],row['policy'],row['observer'],row['power'].replace(' ','_'),row['synthetic'],row['coverage'],row['quit'],row['gap'] if row['gap'] is not None else 'N/A',row['gate'] if row['gate'] is not None else 'N/A'))
 for key,label,target in [('warm','Synthetic warm median',1000),('cold','Synthetic cold-document median',1000),('p95','Synthetic startup P95 aspiration',500),('visual_pip','Synthetic PiP exit visual P95',500),('real','Real cold-document IPC P95 (not visual)',1000),('pip','Real PiP exit IPC P95 (not visual)',500)]:
     print('%s | target <= %d ms | #=100ms, |=target, +=above chart range'%(label,target))
     for i,row in enumerate(rows,1):
@@ -8676,6 +8676,17 @@ def real_profile_defer(record,profile,covered,pending):
  if profile in covered:return 'stable'
  if profile in pending:return 'pending'
  return None
+def cached_real_ineligible(record,obj):
+ # Only unseen files with cached metadata that already fails the existing
+ # eligibility predicate may be excluded before the bounded probe roster.
+ # Do not suppress known failures, missing metadata or pending confirmations.
+ if record or not isinstance(obj,dict):return False
+ try:
+  v=next(x for x in obj['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
+  w,h=int(v['width']),int(v['height']);duration=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
+  return not (w>0 and h>0 and 8<=duration<1e9)
+ except (ValueError,TypeError,KeyError,StopIteration,AttributeError,OverflowError):return False
+
 def real_plan():
  try:limit=max(0,min(16,int(os.environ.get('OMP_REAL_VIDEO_COUNT','16'))))
  except ValueError:limit=16
@@ -8732,7 +8743,10 @@ def real_plan():
   profile=real_profile_key(f,probe_cache.get(key,{}))
   if profile is not None:pending.add(profile)
  candidate_count=len(candidates)
+ cached_ineligible=0
  for key,(f,record) in list(candidates.items()):
+  if tool and cached_real_ineligible(record,probe_cache.get(key)):
+   cached_ineligible+=1;del candidates[key];continue
   reason=real_profile_defer(record,real_profile_key(f,probe_cache.get(key,{})),covered,pending)
   if reason:deferred_counts[reason]+=1;del candidates[key]
  # Diverse extension buckets, with previously failing files ahead of new.
@@ -8819,7 +8833,7 @@ def real_plan():
   if risk:new_risk_profiles.add(profile)
   pip=bool(risk or (failed and record.get('pip_result')!='NOT_PLANNED') or len(planned)<6)
   planned.append((key,f,m,mode,pip))
- return planned,{'enabled':True,'requested':limit,'planned':len(planned),'deferred_new_duplicate_risk':deferred_new_risk,'stable_skipped':stable_skipped,'stable_profile_deferred':deferred_counts['stable'],'pending_profile_deferred':deferred_counts['pending'],'same_batch_profile_deferred':deferred_counts['same_batch'],'cached_current_ipc_files':current_stable,'cached_current_risk_files':current_stable_risk,'candidates':candidate_count,'candidates_after_profile_filter':len(candidates),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1','source_policy':REAL_SOURCE_POLICY}
+ return planned,{'enabled':True,'requested':limit,'planned':len(planned),'deferred_new_duplicate_risk':deferred_new_risk,'stable_skipped':stable_skipped,'stable_profile_deferred':deferred_counts['stable'],'pending_profile_deferred':deferred_counts['pending'],'same_batch_profile_deferred':deferred_counts['same_batch'],'cached_current_ipc_files':current_stable,'cached_current_risk_files':current_stable_risk,'candidates':candidate_count,'candidates_after_profile_filter':len(candidates),'cached_ineligible_skipped':cached_ineligible,'unexamined_candidates':max(0,len(candidates)-len(order)),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1','source_policy':REAL_SOURCE_POLICY}
 def real_source_matches(v):
  # Reuse the existing app IPC boolean; path remains only in private temporary directory.
  return isinstance(v,dict) and v.get('benchmarkSyntheticSourceMatches') is True
@@ -9315,8 +9329,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.165 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.165 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.166 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.166 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
