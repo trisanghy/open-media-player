@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.233: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.234: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -9834,6 +9834,33 @@ def startup_weighted_frames(lines,root_count):
    if re.search(p,m.group(2),re.I):maxima[k]=max(maxima[k],count)
  return {'weighted_frame_policy':'inclusive-frame-max-v1','weighted_frame_status':'collected' if matched and not invalid else 'inconclusive','weighted_frame_root_samples':root_count,'weighted_frame_rows':matched,'weighted_frame_invalid_rows':invalid,'weighted_frame_max_samples':maxima if matched and not invalid else {}}
 
+def startup_terminal_frames(lines,root_count):
+ import re
+ rules={'dyld_loader':r'\bdyld\b|dyld4::','swiftui_layout':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','omp_app':r'OpenMediaPlayer|PlayerView|PlayerState|OMPFileOpenDelegate'}
+ counts={k:0 for k in (*rules,'unclassified','ambiguous')};stack=[];roots=0;matched=0
+ def fail():return {'terminal_frame_policy':'tree-residual-v1','terminal_frame_status':'inconclusive','terminal_frame_rows':matched}
+ def finish():
+  depth,n,children,frame=stack.pop()
+  if children>n:return False
+  tags=[k for k,p in rules.items() if re.search(p,frame,re.I)]
+  counts[tags[0] if len(tags)==1 else 'ambiguous' if tags else 'unclassified']+=n-children
+  return True
+ for line in lines:
+  if not line.strip():continue
+  m=re.match(r'^([ \t+!|:\x60\-│├└─]*)(\d+)[ \t]+(\S.*)$',line)
+  if not m:return fail()
+  depth=len(m.group(1).expandtabs(8));n=int(m.group(2));matched+=1
+  if not 0<n<=root_count:return fail()
+  while stack and stack[-1][0]>=depth:
+   if not finish():return fail()
+  if stack:stack[-1][2]+=n
+  else:roots+=n
+  stack.append([depth,n,0,m.group(3)])
+ while stack:
+  if not finish():return fail()
+ if roots!=root_count or sum(counts.values())!=root_count:return fail()
+ return {'terminal_frame_policy':'tree-residual-v1','terminal_frame_status':'collected','terminal_frame_rows':matched,'terminal_frame_root_samples':root_count,'terminal_frame_samples':counts}
+
 def startup_profile_summary(raw):
  import re
  graph=raw.split('Call graph:',1)
@@ -9850,7 +9877,7 @@ def startup_profile_summary(raw):
  lines=[x for x in block.splitlines() if x.strip()]
  if not lines or int(h.group(1))<=0:return {'status':'main_thread_unavailable',**shape}
  groups={'swiftui_graph':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','synchronization':r'pthread|os_unfair_lock|__psynch|semaphore_wait'}
- return {'status':'collected',**shape,'main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()},**startup_weighted_frames(lines,int(h.group(1)))}
+ return {'status':'collected',**shape,'main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()},**startup_weighted_frames(lines,int(h.group(1))),**startup_terminal_frames(lines,int(h.group(1)))}
 
 # Only fixed fields from verified synthetic fixture status; do not report paths,
 # raw state/log data, or every poll. Keep the first 15 transitions and latest.
@@ -9926,8 +9953,8 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
     opened=t0
     launch_args=['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d]
     if startup_ab is not None:
-     if startup_ab not in ('early','late','profile','profile_current'):raise ValueError('invalid_startup_ab_variant')
-     if startup_ab!='profile_current':
+     if startup_ab not in ('early','late','profile','profile_current','profile_early'):raise ValueError('invalid_startup_ab_variant')
+     if startup_ab not in ('profile_current','profile_early'):
       launch_args+=['-media.startup.legacyEagerTransport','NO','-media.layout.useLegacyShell','NO','-media.startup.legacyWindowAppearAttachment','YES' if startup_ab=='late' else 'NO']
     if startup_variant is not None:
      if startup_ab is not None:raise ValueError('mixed_experiment_modes')
@@ -9949,7 +9976,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
      if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
      if not combined_observer:observed_path=startup_timed('path_probe',out,[helper,'path',pid])
      if observed_path!=str(app):raise RuntimeError('unexpected_app')
-     if startup_ab in ('profile','profile_current') and not profile_attempted and time.monotonic()-t0>=.25:
+     if startup_ab in ('profile','profile_current','profile_early') and not profile_attempted and time.monotonic()-t0>=(.05 if startup_ab=='profile_early' else .25):
       profile_attempted=True;profile_data={'status':'sampling','start_s':time.monotonic()-t0,'window_observed_at_start':bool(win)}
       try:
        profile_dir=tempfile.TemporaryDirectory(prefix='OMP-StartupProfile-');profile_path=P(profile_dir.name)
@@ -10087,7 +10114,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
  if mode=='cold_document' and (result!='PASS' or last.get('recoveryCount') in (1,2)):row['startup_output_trace']=output_trace.summary()
- if startup_ab in ('profile','profile_current'):row['startup_main_profile']=profile_data
+ if startup_ab in ('profile','profile_current','profile_early'):row['startup_main_profile']=profile_data
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  if startup_ab is not None:
   engine=last.get('playerShellEngine')
@@ -11234,6 +11261,7 @@ try:
  profile_variant='profile'
  profile_parse_retry=False
  profile_weighted_followup=False
+ profile_terminal_followup=False
  profile_current=bool(re.fullmatch(r'[0-9a-f]{40}',installed_sha)) and installed_sha!=profile_sha
  if profile_current:
   profile_variant='profile_current'
@@ -11249,6 +11277,14 @@ try:
    profile_weighted_followup=bool(prior.get('installed_sha')==installed_sha and prior.get('state')=='COMPLETE' and prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL' and d.get('status')=='collected' and not d.get('weighted_frame_policy'))
   except (OSError,ValueError,AttributeError,TypeError):pass
   if profile_weighted_followup:profile_stamp=state_dir/('startup-main-profile-v5-'+installed_sha+'.json')
+  # Distinct early attach and terminal-frame diagnostic, once per app SHA.
+  try:
+   prior=json.loads(profile_stamp.read_text());d=prior.get('diagnostic',{})
+   profile_terminal_followup=bool(prior.get('installed_sha')==installed_sha and prior.get('state')=='COMPLETE' and prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL' and d.get('status')=='collected' and d.get('weighted_frame_status')=='collected' and not d.get('terminal_frame_policy'))
+  except (OSError,ValueError,AttributeError,TypeError):pass
+  if profile_terminal_followup:
+   profile_stamp=state_dir/('startup-main-profile-v6-'+installed_sha+'.json')
+   profile_variant='profile_early'
   profile_name=startup_profile_target(rows,files)
  if ((profile_current or (prior_profile_retry and installed_sha==profile_sha)) and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
@@ -11260,10 +11296,12 @@ try:
   if profile_current:
    power=out(['pmset','-g','batt'])
    profile.update(policy='startup-main-profile-v5' if profile_weighted_followup else ('startup-main-profile-v4' if profile_parse_retry else 'startup-main-profile-v3'),prior_failure='main_thread_unavailable' if profile_parse_retry and not profile_weighted_followup else None,trigger='weighted_frame_followup' if profile_weighted_followup else ('bounded_parser_retry' if profile_parse_retry else 'fresh_slow_trial_current_app'),launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
+  if profile_terminal_followup:profile.update(policy='startup-main-profile-v6',trigger='early_terminal_frame_followup',earliest_attach_s=.05,prior_failure=None)
   atomic_json(profile_stamp,profile)
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
   row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab=profile_variant)
   profile.update(state='COMPLETE' if row.get('startup_main_profile',{}).get('status')=='collected' and row.get('synthetic_source_verified') and row.get('process_stopped') and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' else 'INCONCLUSIVE',diagnostic=row.get('startup_main_profile',{}),result=row.get('result'),source_verified=bool(row.get('synthetic_source_verified')),process_stopped=bool(row.get('process_stopped')),quit_result=row.get('quit_diagnostic',{}).get('quit_result'),launch_to_window_s=row.get('launch_to_window_s'),open_to_visible_s=row.get('open_to_visible_s'),app_startup_phases_ms=row.get('app_startup_phases_ms',{}))
+  if profile_terminal_followup and profile.get('diagnostic',{}).get('terminal_frame_status')!='collected':profile['state']='INCONCLUSIVE'
   profile['quit_diagnostic']=startup_quit_fields(row.get('quit_diagnostic',{}))
   if not row['process_stopped']:real_blocked=True
   atomic_json(profile_stamp,profile);atomic_json(root/'startup-main-profile.json',profile)
@@ -11581,10 +11619,10 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796845609-86736 42ff5ad655c979bd584f0ea7f10725606722339fdb4e7dab9df8d9d72f22a2f6
 # OMP_REPORT_ACK OMP-SELFOPT3-1796848671-29362 05dc04991fc93904c143473820da4a4f35e9955f4dd2c776d6c92f228eac392c
 # OMP_REPORT_ACK OMP-SELFOPT3-1796849413-51666 ec9f078dbd6008da709342ba9617d6983564951223868b20f002027ac67adfdd
 # OMP_REPORT_ACK OMP-SELFOPT3-1796849697-64850 12b3f4b1272499e3ac42607bb9681d92e646d0453424d0ea67e73be44a2e2458
 # OMP_REPORT_ACK OMP-SELFOPT3-1796850294-80597 742e9a77414b09fc5a9515e5c004087aacb8cb75c8c4e0f05d2f90bddf75e057
+# OMP_REPORT_ACK OMP-SELFOPT3-1796850541-91962 a9c127e4150c2536876e853e672311cd08bce9d34e46e830db6301ea59f089c6
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796849413-51666 ec9f078dbd6008da709342ba9617d6983564951223868b20f002027ac67adfdd NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796850294-80597 742e9a77414b09fc5a9515e5c004087aacb8cb75c8c4e0f05d2f90bddf75e057 NO_CHANGE
