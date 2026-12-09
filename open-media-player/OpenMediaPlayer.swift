@@ -2495,6 +2495,15 @@ final class PlayerState: ObservableObject {
     private let benchmarkStartupPropertiesBegin=ProcessInfo.processInfo.systemUptime
     private(set) var benchmarkStartupPhases:[String:Double]=[:]
     private var benchmarkExternalOpenStart:TimeInterval?
+    // Monotonic milestones relative to PlayerState construction, not process launch.
+    // Only opt-in benchmark IPC reads these non-published values.
+    func recordStartupElapsed(_ key:String){
+        recordStartupDuration(key,(ProcessInfo.processInfo.systemUptime-benchmarkStartupPropertiesBegin)*1000)
+    }
+    func recordStartupDuration(_ key:String,_ milliseconds:Double){
+        guard OMPBenchmark.directory != nil,benchmarkStartupPhases[key]==nil,milliseconds.isFinite,milliseconds>=0 else{return}
+        benchmarkStartupPhases[key]=milliseconds
+    }
     fileprivate let viewportState=OMPMediaViewportState()
     fileprivate var sharedMediaViewport:OMPSharedMediaViewport{viewportState.value}
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
@@ -3151,6 +3160,7 @@ final class PlayerState: ObservableObject {
     @MainActor func openExternalFiles(_ urls:[URL]){
         defer{startupLibraryExternalPending=false}
         let openBegin=ProcessInfo.processInfo.systemUptime
+        recordStartupElapsed("startup_external_open_elapsed_ms")
         let files=OMPExternalOpen.files(urls)
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
@@ -4625,6 +4635,7 @@ final class PlayerState: ObservableObject {
         }
         configurePlaybackTimer()
         mark("startup_timers_ms")
+        recordStartupElapsed("startup_player_init_elapsed_ms")
         if !OMPLaunchFlags.ci {
             if legacyEagerSystemControls{syncSystemControls(forceStartup:true)}
             else{
@@ -5864,6 +5875,7 @@ final class PlayerState: ObservableObject {
         armEndDetection();applyVolume()
         if let opened=benchmarkExternalOpenStart,benchmarkStartupPhases["external_to_play_call_ms"]==nil,current?.kind == .video{
             let start=ProcessInfo.processInfo.systemUptime
+            recordStartupElapsed("startup_play_call_elapsed_ms")
             benchmarkStartupPhases["external_to_play_call_ms"]=(start-opened)*1000
             player.play()
             benchmarkStartupPhases["play_call_ms"]=(ProcessInfo.processInfo.systemUptime-start)*1000
@@ -20516,14 +20528,22 @@ private enum OMPBenchmark{
 final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     private weak var player:PlayerState?
     private var pending:[URL]=[]
+    private var firstPendingUptime:TimeInterval?
     private var flushScheduled=false
+    private let legacyWindowAppearAttachment=UserDefaults.standard.bool(forKey:"media.startup.legacyWindowAppearAttachment")
+    func attachBeforeWindow(_ state:PlayerState){
+        guard !legacyWindowAppearAttachment else{return}
+        attach(state)
+    }
     func attach(_ state:PlayerState){
         player=state
+        state.recordStartupElapsed("startup_delegate_attach_elapsed_ms")
         scheduleFlush()
     }
     private func recordIncoming(_ urls:[URL]){
         // Main-thread reservation changes only private state, not published UI.
         // Explicit Finder opens must win over automatic session restoration.
+        if pending.isEmpty{firstPendingUptime=ProcessInfo.processInfo.systemUptime}
         pending.append(contentsOf:urls)
         player?.reserveExternalOpen()
         scheduleFlush()
@@ -20547,6 +20567,11 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
             self.flushScheduled=false
             guard let player=self.player,!self.pending.isEmpty else{return}
             let urls=self.pending;self.pending=[]
+            if let received=self.firstPendingUptime{
+                player.recordStartupDuration("startup_document_event_to_flush_ms",(ProcessInfo.processInfo.systemUptime-received)*1000)
+            }
+            self.firstPendingUptime=nil
+            player.recordStartupElapsed("startup_delegate_flush_elapsed_ms")
             player.openExternalFiles(urls)
         }
     }
@@ -20580,7 +20605,18 @@ private final class OMPAppPlayerOwner:ObservableObject{
     var body: some Scene {
         let player=playerOwner.player
         let _=menuLanguage
-        Window("Open Media Player",id:"omp-main") { PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{fileOpenDelegate.attach(player)}.task {
+        let _=player.recordStartupElapsed("startup_scene_body_elapsed_ms")
+        // Reserve pending Finder documents before building the first full view.
+        // The delegate only mutates private state here; published playback is
+        // still flushed asynchronously on the main queue. Native drawable
+        // visibility remains the unchanged prerequisite for video playback.
+        let _=fileOpenDelegate.attachBeforeWindow(player)
+        Window("Open Media Player",id:"omp-main") {
+            let _=player.recordStartupElapsed("startup_window_content_elapsed_ms")
+            PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{
+                player.recordStartupElapsed("startup_window_appear_elapsed_ms")
+                fileOpenDelegate.attach(player)
+            }.task {
             // DJ artwork is used only by the music long-press reveal.
             // Do not decode or draw it on the video cold-document path.
             if OMPLaunchFlags.ci,let folder=ProcessInfo.processInfo.environment["OMP_LIBRARY_FIXTURE"]{
