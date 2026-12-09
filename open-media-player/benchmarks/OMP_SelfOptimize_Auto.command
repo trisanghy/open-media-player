@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.193: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.194: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6669,7 +6669,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.193 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.194 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8872,6 +8872,34 @@ def startup_phase_metrics(v):
  return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
+def startup_sample_failure(stderr):
+ text=stderr.lower()
+ if any(x in text for x in ('permission denied','operation not permitted','not authorized','task_for_pid','could not obtain task','unable to get task')):return 'access_or_attach_denied'
+ if any(x in text for x in ('no such process','process not found','process exited','invalid pid')):return 'process_unavailable'
+ if any(x in text for x in ('usage:','invalid option','illegal option')):return 'invalid_invocation'
+ return 'other_sampler_failure'
+
+def startup_sample_artifact(directory,rc):
+ def bounded(path,limit):
+  if not path.is_file():return None
+  with path.open('rb') as stream:return stream.read(limit)
+ stderr=bounded(directory/'stderr.txt',65536) or b''
+ result={'sampler_returncode':rc,'sampler_error_category':startup_sample_failure(stderr.decode(errors='replace')) if rc else 'none'}
+ if rc:result['status']='sampler_failed';return result,None
+ oversized=False
+ for name,source in (('sample.txt','file'),('stdout.txt','stdout')):
+  path=directory/name
+  if not path.is_file():continue
+  size=path.stat().st_size
+  if size>16_000_000:oversized=True;continue
+  raw=bounded(path,16_000_001)
+  if raw is None or len(raw)>16_000_000:oversized=True;continue
+  text=raw.decode(errors='replace')
+  if 'Call graph:' in text:
+   result.update(sample_source=source,sample_bytes=len(raw));return result,text
+ result['status']='sample_too_large' if oversized else 'sample_missing_or_no_graph'
+ return result,None
+
 def startup_profile_summary(raw):
  import re
  graph=raw.split('Call graph:',1)
@@ -8893,7 +8921,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
  source_verified=False;source_mismatch_samples=0
  runner_startup={}
- profile_proc=None;profile_attempted=False;profile_data={'status':'not_started'}
+ profile_proc=None;profile_dir=None;profile_attempted=False;profile_data={'status':'not_started'}
  def startup_timed(key,fn,*args,**kwargs):
   if first is not None:return fn(*args,**kwargs)
   begin=time.monotonic()
@@ -8928,9 +8956,12 @@ def trial(name,f,mode,rep,startup_ab=None):
      if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
      if not combined_observer:observed_path=startup_timed('path_probe',out,[helper,'path',pid])
      if observed_path!=str(app):raise RuntimeError('unexpected_app')
-     if startup_ab=='profile' and not profile_attempted:
-      profile_attempted=True;profile_data={'status':'sampling','start_s':time.monotonic()-t0}
-      try:profile_proc=s.Popen(['/usr/bin/sample',str(pid),'1','5','-file',str(d/'startup-sample.txt')],stdout=s.DEVNULL,stderr=s.DEVNULL)
+     if startup_ab=='profile' and not profile_attempted and time.monotonic()-t0>=.25:
+      profile_attempted=True;profile_data={'status':'sampling','start_s':time.monotonic()-t0,'window_observed_at_start':bool(win)}
+      try:
+       profile_dir=tempfile.TemporaryDirectory(prefix='OMP-StartupProfile-');profile_path=P(profile_dir.name)
+       with (profile_path/'stdout.txt').open('wb') as stdout,(profile_path/'stderr.txt').open('wb') as stderr:
+        profile_proc=s.Popen(['/usr/bin/sample',str(pid),'1','5','-file',str(profile_path/'sample.txt')],stdout=stdout,stderr=stderr)
       except OSError:profile_data['status']='sampler_unavailable'
     elif pid is not None:raise RuntimeError('process_exited')
     elif proc is not None and proc.poll() is not None:
@@ -9007,19 +9038,22 @@ def trial(name,f,mode,rep,startup_ab=None):
     pip_test(d,td,pid,name,mode,rep)
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
   finally:
-   if profile_proc is not None:
+   if profile_dir is not None:
     try:
-     rc=profile_proc.wait(timeout=3)
-     src=d/'startup-sample.txt'
-     if rc==0 and src.is_file() and src.stat().st_size<=4_000_000:
-      profile_data.update(startup_profile_summary(src.read_text(errors='replace')))
-     else:profile_data['status']='sample_unavailable'
+     if profile_proc is not None:
+      rc=profile_proc.wait(timeout=3)
+      artifact,raw_sample=startup_sample_artifact(P(profile_dir.name),rc)
+      profile_data.update(artifact)
+      if raw_sample is not None:profile_data.update(startup_profile_summary(raw_sample))
     except s.TimeoutExpired:
-     profile_proc.kill();profile_proc.wait(timeout=2);profile_data['status']='sampler_timeout'
-    except (OSError,ValueError):profile_data['status']='sample_unavailable'
+     profile_data['status']='sampler_timeout'
+     try:profile_proc.kill();profile_proc.wait(timeout=2)
+     except (OSError,s.SubprocessError):profile_data['sampler_cleanup']='unverified'
+    except (OSError,ValueError):profile_data['status']='sample_read_failed'
     finally:
      profile_data['completion_observed_s']=time.monotonic()-t0
-     (d/'startup-sample.txt').unlink(missing_ok=True)
+     try:profile_dir.cleanup()
+     except OSError:profile_data['sampler_cleanup']='unverified'
    (td/'samples.json').write_text(json.dumps(samples))
    # Share the checked termination protocol with real-media trials.
    quit_proof=real_quit(pid)
@@ -9853,13 +9887,19 @@ try:
  # separate instrumented cold launch, never score it as matrix evidence.
  profile_sha='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
  profile_name='portrait-mp4-h264'
- profile_stamp=state_dir/('startup-main-profile-v1-'+profile_sha+'.json')
- if (installed_sha==profile_sha and not full and not synthetic_blocked and not real_blocked and permission
+ prior_profile_stamp=state_dir/('startup-main-profile-v1-'+profile_sha+'.json')
+ profile_stamp=state_dir/('startup-main-profile-v2-'+profile_sha+'.json')
+ prior_profile_retry=False
+ try:
+  prior_profile=json.loads(prior_profile_stamp.read_text())
+  prior_profile_retry=bool(isinstance(prior_profile,dict) and prior_profile.get('installed_sha')==profile_sha and prior_profile.get('state')=='INCONCLUSIVE' and prior_profile.get('process_stopped') is True and prior_profile.get('quit_result')=='GRACEFUL' and prior_profile.get('diagnostic',{}).get('status')=='sample_unavailable')
+ except (OSError,ValueError,AttributeError):pass
+ if (prior_profile_retry and installed_sha==profile_sha and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
      and not profile_stamp.exists() and 'AC Power' in out(['pmset','-g','batt'])
      and any(n==profile_name for n,_ in files)):
   check()
-  profile={'policy':'startup-main-profile-v1','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5}
+  profile={'policy':'startup-main-profile-v2','prior_failure':'sample_unavailable','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5,'earliest_attach_s':.25}
   atomic_json(profile_stamp,profile)
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
   row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab='profile')
@@ -10003,8 +10043,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.193 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.193 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.194 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.194 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
