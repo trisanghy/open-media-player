@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.161: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.162: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.161 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.162 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8590,6 +8590,27 @@ def load_real_probe_cache():
   obj=json.loads(real_probe_path.read_text()) if real_probe_path.exists() else {}
   return tool,obj.get('entries',{}) if obj.get('tool')==tool and isinstance(obj.get('entries'),dict) else {}
  except (OSError,ValueError,TypeError,AttributeError):return None,{}
+def real_profile_key(f,obj):
+ # Exact technical shape only; no identity/path is emitted. Unknown metadata
+ # cannot suppress a candidate. Include audio codec layout to retain silent clips.
+ try:
+  streams=obj['streams']
+  v=next(x for x in streams if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
+  w,h=int(v['width']),int(v['height']);duration=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
+  codec,pix=v['codec_name'],v['pix_fmt']
+  audio=tuple(sorted(x['codec_name'] for x in streams if x.get('codec_type')=='audio'))
+  if not (w>0 and h>0 and 8<=duration<1e9 and codec not in ('','unknown') and pix not in ('','unknown') and all(x not in ('','unknown') for x in audio)):return None
+  rotation=next((int(x.get('rotation',0)) for x in v.get('side_data_list',[]) if 'rotation' in x),0)%360
+  return (f.suffix.lower(),codec,w,h,pix,rotation,audio)
+ except (ValueError,TypeError,KeyError,StopIteration,AttributeError,OverflowError):return None
+
+def real_profile_defer(record,profile,covered,pending):
+ # Only NEW candidates may be deferred. Never discard known-file failures,
+ # risk confirmations or a changed source policy because a peer passed.
+ if record or profile is None:return None
+ if profile in covered:return 'stable'
+ if profile in pending:return 'pending'
+ return None
 def real_plan():
  try:limit=max(0,min(16,int(os.environ.get('OMP_REAL_VIDEO_COUNT','16'))))
  except ValueError:limit=16
@@ -8598,7 +8619,7 @@ def real_plan():
  override=os.environ.get('OMP_REAL_VIDEO_ROOTS','')
  roots=[P(x).expanduser() for x in override.split(':') if x] if override else [home/x for x in ('Movies','Downloads','Desktop','Documents')]
  exts={'.'+x[1] for x in formats}|{'.mts','.mpeg','.mpe','.vob','.asf','.rm','.rmvb','.divx','.f4v','.mxf','.webm','.ogv','.mkv'}
- candidates={};visited=0;stable_skipped=0
+ candidates={};visited=0;stable_skipped=0;stable_records={}
  # Bound both directory enumeration and metadata probing. Never follow links,
  # cloud placeholders or other mounted filesystems under the chosen roots.
  for raw in roots:
@@ -8621,13 +8642,34 @@ def real_plan():
       # File identity remains local only; never emit the hash or path.
       key=hashlib.sha256(os.fsencode(str(f))+str((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)).encode()).hexdigest()
       record=real_ledger.get(key,{})
-      if real_stable(record,f):stable_skipped+=1;continue
+      if real_stable(record,f):
+       stable_skipped+=1;stable_records[key]=(f,record);continue
       candidates[key]=(f,record)
      except (OSError,ValueError):continue
      if len(candidates)>=3000:break
     if visited>12000 or len(candidates)>=3000:break
   except OSError:continue
   if visited>12000 or len(candidates)>=3000:break
+ # Reuse verified current-app technical coverage before spending probe slots.
+ # Exact-file ledger skipping stays unchanged; peer coverage only defers new files.
+ tool,probe_cache=load_real_probe_cache()
+ covered=set();pending=set();deferred_counts=collections.Counter()
+ current_stable=0;current_stable_risk=0
+ for key,(f,record) in stable_records.items():
+  if record.get('sha')!=installed_sha:continue
+  current_stable+=1
+  if real_required(record,f)>1:current_stable_risk+=1
+  profile=real_profile_key(f,probe_cache.get(key,{}))
+  if profile is not None:covered.add(profile)
+ for key,(f,record) in candidates.items():
+  if record.get('sha')!=installed_sha or record.get('source_policy')!=REAL_SOURCE_POLICY or real_failed(record) or record.get('gap_pending'):continue
+  if record.get('result')!='IPC_OK_VISUAL_UNVERIFIED' or record.get('pip_result')!='IPC_OK_VISUAL_UNVERIFIED' or record.get('process_stopped') is not True or record.get('quit_result')!='GRACEFUL' or record.get('risk_confirmations',0)<1:continue
+  profile=real_profile_key(f,probe_cache.get(key,{}))
+  if profile is not None:pending.add(profile)
+ candidate_count=len(candidates)
+ for key,(f,record) in list(candidates.items()):
+  reason=real_profile_defer(record,real_profile_key(f,probe_cache.get(key,{})),covered,pending)
+  if reason:deferred_counts[reason]+=1;del candidates[key]
  # Diverse extension buckets, with previously failing files ahead of new.
  buckets=collections.defaultdict(list)
  for key,(f,record) in candidates.items():
@@ -8646,8 +8688,7 @@ def real_plan():
    if not buckets[ext]:del buckets[ext]
    if len(order)>=max(32,limit*4):break
   check()
- eligible=[];probe_failed=0;short=0;probe_hits=0;probe_runs=0
- tool,probe_cache=load_real_probe_cache()
+ eligible=[];probe_failed=0;short=0;probe_hits=0;probe_runs=0;new_profiles=set()
  for key,f,record in order:
   check()
   cached=probe_cache.get(key) if tool else None
@@ -8670,6 +8711,12 @@ def real_plan():
    rotation=next((int(x.get('rotation',0)) for x in v.get('side_data_list',[]) if 'rotation' in x),0)%360
    orientation='portrait' if (w>h if rotation in (90,270) else h>w) else 'landscape'
    meta={'container':f.suffix.lower()[1:],'codec':codec,'width':w,'height':h,'pixel_format':pix,'orientation':orientation,'rotation':rotation}
+   profile=real_profile_key(f,obj)
+   reason=real_profile_defer(record,profile,covered,pending)
+   if reason:deferred_counts[reason]+=1;continue
+   if not record and profile is not None:
+    if profile in new_profiles:deferred_counts['same_batch']+=1;continue
+    new_profiles.add(profile)
    failed=bool(record) and not real_stable(record,f) and real_risk(record,f)<3
    eligible.append((key,f,meta,failed,record))
   except (ValueError,TypeError,KeyError,StopIteration,AttributeError,OverflowError):probe_failed+=1
@@ -8707,7 +8754,7 @@ def real_plan():
   if risk:new_risk_profiles.add(profile)
   pip=bool(risk or (failed and record.get('pip_result')!='NOT_PLANNED') or len(planned)<6)
   planned.append((key,f,m,mode,pip))
- return planned,{'enabled':True,'requested':limit,'planned':len(planned),'deferred_new_duplicate_risk':deferred_new_risk,'stable_skipped':stable_skipped,'candidates':len(candidates),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1','source_policy':REAL_SOURCE_POLICY}
+ return planned,{'enabled':True,'requested':limit,'planned':len(planned),'deferred_new_duplicate_risk':deferred_new_risk,'stable_skipped':stable_skipped,'stable_profile_deferred':deferred_counts['stable'],'pending_profile_deferred':deferred_counts['pending'],'same_batch_profile_deferred':deferred_counts['same_batch'],'cached_current_ipc_files':current_stable,'cached_current_risk_files':current_stable_risk,'candidates':candidate_count,'candidates_after_profile_filter':len(candidates),'probed':len(order),'probe_cache_hits':probe_hits,'probe_runs':probe_runs,'probe_failed':probe_failed,'short_or_invalid':short,'pip_planned':sum(x[4] for x in planned),'visual_verification':False,'policy':'local-ipc-v1','source_policy':REAL_SOURCE_POLICY}
 def real_source_matches(v):
  # Reuse the existing app IPC boolean; path remains only in private temporary directory.
  return isinstance(v,dict) and v.get('benchmarkSyntheticSourceMatches') is True
@@ -9087,7 +9134,8 @@ try:
  # Gate is deliberately separate from functional PASS and IPC timing.
  # Historical stable cold coverage is permitted for the adaptive handoff,
  # but current-SHA risk PiP evidence and real-file confirmation are required.
- # Neither an empty batch nor disabled real tests can certify readiness.
+ # An empty batch is not a fresh pass; only explicit, current-app stable
+ # ledger evidence may replace repeat IPC work. Disabled real tests cannot.
  gate_reasons=[]
  if remaining or skipped or len(rows)!=summary['expected'] or len(piprows)!=summary['pip_expected_max']:gate_reasons.append('synthetic_pending_or_missing')
  if not permission:gate_reasons.append('screen_capture_unavailable')
@@ -9097,7 +9145,11 @@ try:
  pixel_evidence={name:pip_visual_evidence(record) if record.get('measured_sha')==installed_sha else 'pending' for name,record in zip(pip_names,risk_pip)}
  if any(v=='pending' for v in pixel_evidence.values()):gate_reasons.append('synthetic_pip_pixel_evidence_pending')
  if any(v=='gap' for v in pixel_evidence.values()):gate_reasons.append('synthetic_pip_sampled_gap_observed')
- if not real_rows or real_blocked or real_summary['missing'] or real_summary['pip_failed'] or any(x['result']!='IPC_OK_VISUAL_UNVERIFIED' or x.get('quit_result')!='GRACEFUL' for x in real_rows):gate_reasons.append('real_ipc_pending_or_missing')
+ cached_real_ready=bool(real_plan_info.get('enabled') and not real_files and real_plan_info.get('cached_current_ipc_files',0)>0 and real_plan_info.get('cached_current_risk_files',0)>0)
+ real_summary['cached_current_ipc_files']=real_plan_info.get('cached_current_ipc_files',0)
+ real_summary['cached_current_risk_files']=real_plan_info.get('cached_current_risk_files',0)
+ real_summary['cached_real_ready']=cached_real_ready
+ if (not real_rows and not cached_real_ready) or real_blocked or real_summary['missing'] or real_summary['pip_failed'] or any(x['result']!='IPC_OK_VISUAL_UNVERIFIED' or x.get('quit_result')!='GRACEFUL' for x in real_rows):gate_reasons.append('real_ipc_pending_or_missing')
  # Check the complete local candidate ledger, not just this batch's count.
  pending_known=sum(1 for x in real_ledger.values() if isinstance(x,dict) and (real_failed(x) or (int(x.get('risk_required',1))>1 and (x.get('sha')!=installed_sha or x.get('source_policy')!=REAL_SOURCE_POLICY or x.get('risk_confirmations',0)<int(x.get('risk_required',1))))))
  if pending_known:gate_reasons.append('known_real_risk_pending')
@@ -9179,8 +9231,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.161 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.161 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.162 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.162 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
