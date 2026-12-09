@@ -4259,6 +4259,9 @@ final class PlayerState: ObservableObject {
     var videoHost:OMPVideoHost?
     weak var mainVideoContainer:OMPVideoContainer?
     var videoHostInPiP=false
+    // Notify the PiP geometry owner of the actual selected item before the
+    // existing playback engine is reset, including auto-next and shuffle.
+    fileprivate var pipPrepareIncoming:((MediaEntry)->Void)?
     @Published fileprivate var videoHostOnTV=false
     fileprivate var videoHostAway:Bool{videoHostInPiP || videoHostOnTV}
     fileprivate weak var tvVideoContainer:OMPVideoContainer?
@@ -5662,6 +5665,7 @@ final class PlayerState: ObservableObject {
         if item.kind == .streams && !casting{lastStreamOpenAt=ProcessInfo.processInfo.systemUptime}
         OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
+        if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,reusePristineLocalVideo:localVideoSession)
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
@@ -6199,6 +6203,26 @@ final class PlayerState: ObservableObject {
         if list.indices.contains(i){return list[i]}
         if repeatMode == .all,list.count>1{return direction<0 ? list.last:list.first}
         return nil
+    }
+    // Prewarm a bounded deterministic set without consuming shuffle history
+    // or choosing a random next item prematurely.
+    fileprivate func pipGeometryCandidates()->[MediaEntry]{
+        guard let current else{return []}
+        var candidates=[current]
+        if shuffle{
+            if let prior=playedBack.last{candidates.append(prior)}
+            if let forward=playedForward.last{candidates.append(forward)}
+        }
+        let list=navigationList(current)
+        if let index=list.firstIndex(where:{$0.id==current.id}){
+            for step in [1,-1,2,-2]{
+                let target=index+step
+                if list.indices.contains(target){candidates.append(list[target])}
+                else if repeatMode == .all,list.count>1{candidates.append(list[(target % list.count + list.count) % list.count])}
+            }
+        }
+        var seen=Set<String>()
+        return Array(candidates.filter{$0.kind == .video && $0.url.isFileURL && seen.insert($0.id).inserted}.prefix(7))
     }
     func musicSwipeWarmupCandidates()->[MediaEntry]{
         guard let current,current.kind == .music else{return []}
@@ -7640,6 +7664,9 @@ final class OMPVideoHost: NSView {
     weak var sizingPlayer:VLCMediaPlayer?{
         didSet{if oldValue !== sizingPlayer{resetViewportGeometry();lastSizing=nil;viewportKey=nil}}
     }
+    // Only true while the PiP outer frame is interpolating. Never change
+    // the persistent sizing preference or crop the settled picture.
+    fileprivate var pipTransitionFill=false
     private var sampledMedia:ObjectIdentifier?
     private var sampledVout:Bool?
     private var geometrySampleTime:TimeInterval=0
@@ -7899,7 +7926,7 @@ struct NativeVideo: NSViewRepresentable {
         // library/settings invalidations. Keep sizing and reconnect checks below.
         // PiP has its own aspect-matched viewport. A hidden main view
         // must not overwrite it with the main player crop/zoom settings.
-        let targetSizing=state.videoHostInPiP ? "fit":sizingMode
+        let targetSizing=state.videoHostInPiP ? (host.pipTransitionFill ? "fill":"fit"):sizingMode
         if host.sizingMode != targetSizing{host.sizingMode=targetSizing}
         if host.sizingPlayer !== state.player{host.sizingPlayer=state.player}
         if host.nativeOutput != !state.useFrameOutput{host.nativeOutput = !state.useFrameOutput}
@@ -8276,11 +8303,69 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var previousSizing="fit"
     private let sizeKey="media.pipPreferredLongEdge"
     private var metadataTask:Task<Void,Never>?
+    private var neighborTask:Task<Void,Never>?
+    private var neighborMediaID:String?
+    private var ratioCache:[String:CGFloat]=[:]
+    private var ratioOrder:[String]=[]
     private var geometryMediaID:String?
     private var metadataAspect:CGFloat?
     private var geometryGeneration=UUID()
     private var applyingAspect=false
     var active:Bool{panel != nil}
+    private static func readDisplayAspect(_ url:URL) async -> CGFloat?{
+        let asset=AVURLAsset(url:url)
+        guard let tracks=try? await asset.loadTracks(withMediaType:.video),
+              let track=tracks.first,
+              let size=try? await track.load(.naturalSize),
+              let transform=try? await track.load(.preferredTransform),
+              !Task.isCancelled else{return nil}
+        return OMPPiPGeometry.aspect(CGRect(origin:.zero,size:size).applying(transform).standardized.size)
+    }
+    private func cacheRatio(_ ratio:CGFloat,id:String){
+        ratioOrder.removeAll{$0==id};ratioOrder.append(id);ratioCache[id]=ratio
+        while ratioOrder.count>16{ratioCache.removeValue(forKey:ratioOrder.removeFirst())}
+    }
+    private func warmNeighbors(_ state:PlayerState){
+        guard neighborMediaID != state.current?.id else{return}
+        neighborMediaID=state.current?.id
+        neighborTask?.cancel()
+        let candidates=state.pipGeometryCandidates().filter{ratioCache[$0.id]==nil}
+        // One metadata reader at a time; no extra playback session, decoding
+        // or network access. Canceled work cannot publish into a closed PiP.
+        neighborTask=Task{ @MainActor [weak self] in
+            for item in candidates{
+                guard !Task.isCancelled,let self,self.panel != nil else{return}
+                if self.ratioCache[item.id] != nil{continue}
+                if let ratio=await Self.readDisplayAspect(item.url),!Task.isCancelled,self.panel != nil{
+                    self.cacheRatio(ratio,id:item.id)
+                    if self.geometryMediaID==item.id,self.state?.current?.id==item.id{
+                        self.metadataAspect=ratio;self.lastAspectSample=0
+                    }
+                }
+            }
+        }
+    }
+    private func setTransitionFill(_ enabled:Bool){
+        guard let host else{return}
+        if host.pipTransitionFill != enabled || host.sizingMode != (enabled ? "fill":"fit"){
+            host.pipTransitionFill=enabled;host.sizingMode=enabled ? "fill":"fit"
+            host.invalidateSizing()
+        }
+    }
+    private func prepareIncoming(_ item:MediaEntry){
+        guard !closing,panel != nil else{return}
+        aspectTimer?.invalidate();aspectTimer=nil
+        setTransitionFill(false)
+        metadataTask?.cancel();metadataTask=nil
+        geometryGeneration=UUID()
+        geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0
+        guard item.kind == .video,item.url.isFileURL,let ratio=ratioCache[item.id] else{return}
+        geometryMediaID=item.id;metadataAspect=ratio
+        // The actual selected destination is known before engine reset.
+        // Compute the new frame from cached display geometry, not old vout.
+        refreshAspect(preparedRatio:ratio)
+        state?.debugEvent("PiP geometry prewarm hit")
+    }
     private func updateMediaGeometry(_ state:PlayerState){
         let item=state.current
         guard item?.id != geometryMediaID else{return}
@@ -8288,22 +8373,17 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
         guard let item,item.kind == .video,item.url.isFileURL else{return}
+        if let ratio=ratioCache[item.id]{metadataAspect=ratio;lastAspectSample=0;return}
         let generation=geometryGeneration,url=item.url
         // Local video rotation and pixel/display dimensions can differ from
         // libVLC's coded width/height. Resolve asynchronously once per source.
         metadataTask=Task{ @MainActor [weak self] in
-            let asset=AVURLAsset(url:url)
-            guard let tracks=try? await asset.loadTracks(withMediaType:.video),
-                  let track=tracks.first,
-                  let size=try? await track.load(.naturalSize),
-                  let transform=try? await track.load(.preferredTransform),
-                  !Task.isCancelled else{return}
-            let transformed=CGRect(origin:.zero,size:size).applying(transform).standardized.size
-            guard let ratio=OMPPiPGeometry.aspect(transformed),let self,
+            guard let ratio=await Self.readDisplayAspect(url),!Task.isCancelled,let self,
                   self.geometryGeneration==generation,self.panel != nil,
                   self.state?.current?.id==item.id else{return}
             // Publish metadata on MainActor only. The main-run-loop timer
             // owns NSWindow frame changes, not the async AVAsset completion.
+            self.cacheRatio(ratio,id:item.id)
             self.metadataAspect=ratio
             self.lastAspectSample=0
         }
@@ -8322,19 +8402,20 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         window.contentMaxSize=NSSize(width:max(screen.width,limits.max),height:max(screen.height,limits.max/aspect))
         (window.contentView as? OMPPiPRoot)?.resizeAspect=aspect
     }
-    private func refreshAspect(){
+    private func refreshAspect(preparedRatio:CGFloat?=nil){
         guard Thread.isMainThread else{
-            DispatchQueue.main.async{[weak self] in self?.refreshAspect()}
+            DispatchQueue.main.async{[weak self] in self?.refreshAspect(preparedRatio:preparedRatio)}
             return
         }
         guard !closing,!applyingAspect,aspectTimer==nil,let panel,panel.isVisible,let state,let root=panel.contentView as? OMPPiPRoot,
               !root.isResizingVideo,!panel.inLiveResize,
               let screen=panel.screen ?? NSScreen.main else{return}
-        updateMediaGeometry(state)
+        if preparedRatio==nil{updateMediaGeometry(state);warmNeighbors(state)}
         let now=ProcessInfo.processInfo.systemUptime
-        guard now-lastAspectSample>=0.4 else{return};lastAspectSample=now
-        guard metadataAspect != nil || state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0),
-              let host,let next=activeAspect(state,host) else{return}
+        guard preparedRatio != nil || now-lastAspectSample>=0.15 else{return};lastAspectSample=now
+        guard let host,preparedRatio != nil || metadataAspect != nil ||
+              (host.sizingPlayer === state.player && (state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0))),
+              let next=preparedRatio ?? activeAspect(state,host) else{return}
         let old=panel.frame,available=screen.visibleFrame
         let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
         let mismatch=abs(old.width-old.height*next)>1
@@ -8349,16 +8430,18 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
-            panel.setFrame(target,display:true);root.syncGeometry();host.invalidateSizing()
+            panel.setFrame(target,display:true);setTransitionFill(false);root.syncGeometry();host.invalidateSizing()
         }else{
-            // Interpolate the outer frame, not the video transform. The
-            // fit drawable stays synchronized on every resize; no rebind.
+            // Crop only during the short interpolation so an incoming
+            // portrait frame cannot letterbox in the old landscape window.
+            // The final exact-aspect frame always returns to fit.
+            setTransitionFill(true)
             let start=ProcessInfo.processInfo.systemUptime
             let generation=geometryGeneration
             let timer=Timer(timeInterval:1.0/60.0,repeats:true){[weak self,weak panel,weak root,weak host] timer in
                 guard let self,let panel,let root,let host,self.panel === panel,!self.closing,
                       self.geometryGeneration==generation,!root.isResizingVideo,!panel.inLiveResize else{
-                    timer.invalidate();self?.aspectTimer=nil;return
+                    timer.invalidate();self?.aspectTimer=nil;self?.setTransitionFill(false);return
                 }
                 let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.24))
                 let eased=t*t*(3-2*t)
@@ -8368,7 +8451,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                                  height:old.height+(target.height-old.height)*eased)
                 panel.setFrame(t>=1 ? target:frame,display:true)
                 root.syncGeometry()
-                if t>=1{timer.invalidate();self.aspectTimer=nil;host.invalidateSizing()}
+                if t>=1{timer.invalidate();self.aspectTimer=nil;self.setTransitionFill(false);host.invalidateSizing()}
             }
             aspectTimer=timer;RunLoop.main.add(timer,forMode:.common)
         }
@@ -8414,7 +8497,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         state.debugEvent("PiP open")
         state.finishPendingPiPTransfer()
         state.videoHostInPiP=true
-        previousSizing=host.sizingMode;host.sizingMode="fit"
+        previousSizing=host.sizingMode;host.pipTransitionFill=false;host.sizingMode="fit"
         host.setViewportTransform(OMPViewportTransform())
         aspect=activeAspect(state,host) ?? 16.0/9.0
         lastAspectSample=0
@@ -8463,6 +8546,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         root.controls=controls;self.controls=controls;controls.isHidden=true
         root.syncGeometry()
         panel=floating
+        state.pipPrepareIncoming={[weak self] item in self?.prepareIncoming(item)}
+        warmNeighbors(state)
         // Route trackpad magnification even when the nonactivating PiP panel
         // is not key. Do not consume gestures targeting another window.
         gestureMonitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.scrollWheel]){[weak root,weak floating] event in
@@ -8507,6 +8592,10 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         hoverTimer?.invalidate();hoverTimer=nil
         if let gestureMonitor{NSEvent.removeMonitor(gestureMonitor);self.gestureMonitor=nil}
         aspectTimer?.invalidate();aspectTimer=nil
+        setTransitionFill(false)
+        neighborTask?.cancel();neighborTask=nil;neighborMediaID=nil
+        state?.pipPrepareIncoming=nil
+        ratioCache.removeAll();ratioOrder.removeAll()
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         let owner=state,video=host
