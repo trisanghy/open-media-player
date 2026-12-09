@@ -13622,8 +13622,8 @@ private struct OMPPlayerDeferredRegion:View{
 // behavior change; the original timing arms remain readable for diagnostics.
 private enum OMPStartupVariant {
     static let timing:[String:Int] = {
-        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200,"controlsClockGate":0,"scanClockGate":0,"transportClockGate":0,"displayDelayMs":0,"lanDelayMs":0,"headerDelayMs":0]
-        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600],"controlsClockGate":[0,1],"scanClockGate":[0,1],"transportClockGate":[0,1],"displayDelayMs":[0,300],"lanDelayMs":[0,300],"headerDelayMs":[0,180,360]]
+        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200,"controlsClockGate":0,"scanClockGate":0,"transportClockGate":0,"displayDelayMs":0,"lanDelayMs":0,"headerDelayMs":0,"shellColumnStack":0,"shellRowStack":0]
+        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600],"controlsClockGate":[0,1],"scanClockGate":[0,1],"transportClockGate":[0,1],"displayDelayMs":[0,300],"lanDelayMs":[0,300],"headerDelayMs":[0,180,360],"shellColumnStack":[0,1],"shellRowStack":[0,1]]
         let args=ProcessInfo.processInfo.arguments
         guard args.contains("--omp-benchmark-dir") else{return defaults}
         var timing=defaults
@@ -13634,6 +13634,9 @@ private enum OMPStartupVariant {
         return timing
     }()
     static func enabled(_ key:String)->Bool{timing[key]==1}
+    static func shellModes(fixed:Bool,width:CGFloat,columnStack:Bool,rowStack:Bool)->(column:Bool,row:Bool){
+        (fixed && !columnStack,fixed && width>=240 && !rowStack)
+    }
 }
 
 struct PlayerView: View {
@@ -19212,6 +19215,14 @@ struct PlayerView: View {
         }
         return AnyView(homePanel)
     }
+    // Record actual geometry branch selection, not just requested flags.
+    // Legacy shell/RTL or narrow proposals are not comparable V4 trials.
+    private func recordStartupShellModes(fixed:Bool,width:CGFloat,column:Bool,row:Bool){
+        guard OMPBenchmark.directory != nil else{return}
+        guard fixed,width>=240 else{state.recordStartupElapsed("startup_shell_fallback_elapsed_ms");return}
+        state.recordStartupElapsed(column ? "startup_shell_column_fixed_elapsed_ms":"startup_shell_column_stack_elapsed_ms")
+        state.recordStartupElapsed(row ? "startup_shell_row_fixed_elapsed_ms":"startup_shell_row_stack_elapsed_ms")
+    }
     private var playerLayout: AnyView {
         let startup=state.startupBuildBegin("startup_graph_layout_build_ms")
         defer{state.startupBuildEnd("startup_graph_layout_build_ms",startup)}
@@ -19225,6 +19236,8 @@ struct PlayerView: View {
         let libraryVisible=browsing
         let selectedSection=section
         let useFixedShell=OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight
+        let columnStack=OMPStartupVariant.enabled("shellColumnStack")
+        let rowStack=OMPStartupVariant.enabled("shellRowStack")
         let showSidebar=sidebar && !fullscreen && localVisible
         let showDisplay=state.current != nil && (video || (localVisible && !libraryVisible))
         let showLibrary=libraryVisible && localVisible
@@ -19262,8 +19275,10 @@ struct PlayerView: View {
             let controlScale=tvShortcut ? min(rawScale,max(0.1,width/826)):rawScale
             let transportHeight:CGFloat=fullscreen ? 0:baseHeight*controlScale
             let contentHeight=max(0,height-headerHeight-transportHeight)
-            let columnLayout=useFixedShell ? AnyLayout(OMPPlayerColumnLayout(width:width,height:height,headerHeight:headerHeight,centerHeight:contentHeight,transportHeight:transportHeight)):AnyLayout(VStackLayout(spacing:0))
-            let rowLayout=useFixedShell && width>=240 ? AnyLayout(OMPPlayerRowLayout(width:width,height:contentHeight)):AnyLayout(HStackLayout(spacing:0))
+            let shell=OMPStartupVariant.shellModes(fixed:useFixedShell,width:width,columnStack:columnStack,rowStack:rowStack)
+            let columnLayout=shell.column ? AnyLayout(OMPPlayerColumnLayout(width:width,height:height,headerHeight:headerHeight,centerHeight:contentHeight,transportHeight:transportHeight)):AnyLayout(VStackLayout(spacing:0))
+            let rowLayout=shell.row ? AnyLayout(OMPPlayerRowLayout(width:width,height:contentHeight)):AnyLayout(HStackLayout(spacing:0))
+            let _=recordStartupShellModes(fixed:useFixedShell,width:width,column:shell.column,row:shell.row)
             let _=state.recordStartupElapsed("startup_geometry_proposals_ready_elapsed_ms")
             columnLayout {
                 Group{
