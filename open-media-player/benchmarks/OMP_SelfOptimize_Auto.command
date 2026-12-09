@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.145: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.146: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1608,8 +1608,8 @@ omp_migrate_report_epoch(){
     [ ! -e "$d/report-created-epoch" ] || exit 0
     omp_report_ack_line "$d" >/dev/null || exit 1
     case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) exit 1;; esac
-    printf '%s\n' "$created" > "$d/report-created-epoch.tmp.$" &&
-      mv "$d/report-created-epoch.tmp.$" "$d/report-created-epoch" || exit 1
+    printf '%s\n' "$created" > "$d/report-created-epoch.tmp.$$" &&
+      mv "$d/report-created-epoch.tmp.$$" "$d/report-created-epoch" || exit 1
     echo "OMP_LEGACY_REPORT_MIGRATED marker=$marker created=$created; original payload retained"
   )
 }
@@ -5377,7 +5377,11 @@ PY
       # These returns occur before any composer mutation in TX_JS. Keep payload,
       # and do not make the global pending barrier permanent for a rejected edit.
       printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" || return 1
-      tx_state ABORTED_PREMUTATION || return 1
+      if [ "${OMP_RETRY_AFTER_360:-0}" = 1 ]; then
+        tx_state STAGED_OR_UNCERTAIN || return 1
+      else
+        tx_state ABORTED_PREMUTATION || return 1
+      fi
       echo "OMP_TX_STAGE_REJECTED $result; no composer mutation; payload retained"; return 1;;
     *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;;
   esac
@@ -5643,40 +5647,74 @@ tx_retry_after_360(){
   [ "$(shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   oldtab=$(cat "$TX_DIR/tab") || return 1
   CHROME_TAB="$oldtab"; CHROME_URL="$oldroute"
-  refresh_bound_route || { echo 'OMP_RETRY_360_BLOCK old tab not verifiable'; return 1; }
-  observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
-  case "$observed" in
-    ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) tx_receipt "$marker" external; return $?;;
-    NOT_YET~*|USER~*) ;;
-    *) echo 'OMP_RETRY_360_BLOCK ambiguous receipt'; return 1;;
-  esac
-  ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-  case "$ui" in
-    QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
-    READY|DRAFT_EXISTS|THREAD_FULL|CHAT_ARCHIVED) ;;
-    *) echo "OMP_RETRY_360_BLOCK ui=$ui"; return 1;;
-  esac
-  # Do not interrupt or duplicate an actively generating assistant.
-  [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
+  if refresh_bound_route; then
+    observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$observed" in
+      ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) tx_receipt "$marker" external; return $?;;
+      NOT_YET~*|USER~*) ;;
+      *) echo "OMP_RETRY_360_BLOCK ambiguous receipt"; return 1;;
+    esac
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$ui" in
+      QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
+      READY|DRAFT_EXISTS|THREAD_FULL|CHAT_ARCHIVED) ;;
+      *) echo "OMP_RETRY_360_BLOCK ui=$ui"; return 1;;
+    esac
+    [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
+  else
+    # The old tab may have been closed after a recorded full-thread rejection.
+    # Only this durable production rotation proof permits a retry without it.
+    [ "$(cat "$TX_DIR/state" 2>/dev/null)" = ROTATION_INTENT ] &&
+      [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] &&
+      [ ! -e "$TX_DIR/rejected-submit-intent" ] &&
+      same_chat_route "$(cat "$TX_DIR/rotation-intent" 2>/dev/null)" "$oldroute" &&
+      grep -Fxq "===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====" "$TX_DIR/payload.txt" || { echo "OMP_RETRY_360_BLOCK old tab not verifiable"; return 1; }
+    echo "OMP_RETRY_360_LEGACY_ROTATION_PROOF: old tab closed; no reload"
+  fi
   project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
   if [[ "$oldroute" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then project="${BASH_REMATCH[1]}/project"; fi
-  destination='https://chatgpt.com/'
+  destination="https://chatgpt.com/"
   if project_url_valid "$project" && project_chat_scope_ok "$oldroute" "$project"; then destination="$project"; fi
-  # One attempt per 360-second cycle, journaled before opening a new Profile 6 window.
+  # One attempt per cycle. Prefer the active, verified conversation and never
+  # reload the original. Do not overwrite another draft or evade a quota.
   cycle="$OMP_RETRY_CYCLE_EPOCH"
   (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
-  echo 'OMP_PROGRESS 95 Hết 6 phút chưa ACK; mở Chrome Profile 6, không tải lại chat cũ'
-  omp_profile_open "$destination" --new-window || return 1
-  for i in $(seq 1 45); do
-    check_superseded
-    if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; }; then
-      ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
-      [ "$ui" != QUOTA_OR_RATE_LIMIT ] || { touch "$TX_DIR/quota-observed"; return 1; }
-      if [ "$ui" = READY ]; then break; fi
-    fi
-    sleep 1
-  done
-  [ "$i" -lt 45 ] && [ "$ui" = READY ] && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; } || return 1
+  fresh=1
+  if chrome_bind; then
+    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$ui" in
+      QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
+      THREAD_FULL|CHAT_ARCHIVED) ;;
+      READY)
+        if chat_route_key "$CHROME_URL" >/dev/null &&
+           { ! project_url_valid "$project" || project_chat_scope_ok "$CHROME_URL" "$project"; }; then
+          observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
+          case "$observed" in
+            ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || return 1; tx_receipt "$marker" external; return $?;;
+            NOT_YET~*) fresh=0;;
+            *) echo "OMP_RETRY_360_BLOCK active receipt=$observed"; return 1;;
+          esac
+          echo "OMP_RETRY_360_ACTIVE_CHAT: no reload"
+        elif project_composer_url_ok "$CHROME_URL" "$destination" || [ "$CHROME_URL" = "$destination" ]; then fresh=0;
+        else echo "OMP_RETRY_360_BLOCK active conversation outside verified scope"; return 1; fi;;
+      *) echo "OMP_RETRY_360_BLOCK active ui=$ui; preserve draft"; return 1;;
+    esac
+  fi
+  if [ "$fresh" = 1 ]; then
+    echo "OMP_PROGRESS 95 Hết 6 phút chưa ACK; mở Chrome Profile 6, không tải lại chat cũ"
+    omp_profile_open "$destination" --new-window || return 1
+    for i in $(seq 1 45); do
+      check_superseded
+      if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; }; then
+        ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
+        [ "$ui" != QUOTA_OR_RATE_LIMIT ] || { touch "$TX_DIR/quota-observed"; return 1; }
+        if [ "$ui" = READY ]; then break; fi
+      fi
+      sleep 1
+    done
+    [ "$i" -lt 45 ] && [ "$ui" = READY ] && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; } || return 1
+  fi
+  [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
   # Recheck latest ACK after opening, before any paste.
   ack_rc=0; omp_ack_on_latest "$TX_DIR" "$REV" || ack_rc=$?
   case "$ack_rc" in 0) tx_state RECEIVED_EXTERNAL; return $?;; 1) ;; *) return 1;; esac
@@ -5685,6 +5723,9 @@ tx_retry_after_360(){
   ROTATED_CHAT=1; ROTATED_PROJECT="$destination"; ROTATED_FROM="$oldroute"
   CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
+  local preflight
+  preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || return 1
+  [ "${preflight%%~*}" = EMPTY ] || { echo "OMP_RETRY_360_BLOCK composer not empty; original journal retained"; return 1; }
   for fresh in submit-intent user-receipt chrome-first-attempt; do
     if [ -e "$TX_DIR/$fresh" ]; then mv "$TX_DIR/$fresh" "$TX_DIR/retry-360-old-$fresh.$cycle" || return 1; fi
   done
@@ -6179,7 +6220,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.145 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.146 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8820,8 +8861,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.145 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.145 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.146 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.146 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
