@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.215: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.216: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -1686,11 +1686,16 @@ omp_rejected_rotation_ready(){
   same_chat_route "$previous" "$(cat "$d/route" 2>/dev/null)"
 }
 omp_report_due(){
-  local d="$1" created now
-  created=$(cat "$d/ack-cycle-epoch" 2>/dev/null || cat "$d/report-created-epoch" 2>/dev/null) || return 1
+  local d="$1" created now delay=600
+  if [ "$(cat "$d/state" 2>/dev/null)" = PICKER_WAIT ] && [ ! -e "$d/submit-intent" ] && [ ! -e "$d/user-receipt" ]; then
+    created=$(cat "$d/picker-retry-epoch" 2>/dev/null) || return 1
+    delay=60
+  else
+    created=$(cat "$d/ack-cycle-epoch" 2>/dev/null || cat "$d/report-created-epoch" 2>/dev/null) || return 1
+  fi
   [[ "$created" =~ ^[0-9]{1,12}$ ]] || return 1
   now=$(date +%s)
-  [ "$now" -ge "$created" ] && [ "$((now-created))" -ge 600 ]
+  [ "$now" -ge "$created" ] && [ "$((now-created))" -ge "$delay" ]
 }
 # Receipt-only changes are not a new benchmark. Compare actual changed paths
 # and the full launcher text after removing only exact receipt-comment lines.
@@ -2161,6 +2166,38 @@ if [ "${1:-}" = "--loop" ]; then
           esac;;
       esac
     fi
+    # Recover only the exact V13.215 picker rejection tied to the queued
+    # evidence hash; never replay an ambiguous submission.
+    if [ -s "$OMP_PENDING_REPORT_FILE" ]; then
+      (
+        pending=$(cat "$OMP_PENDING_REPORT_FILE") || exit 1
+        case "$pending" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) exit 1;; esac
+        [ -f "$pending" ] && [ -O "$pending" ] && [ ! -L "$pending" ] || exit 1
+        evidence=$(shasum -a 256 "$pending" | awk '{print $1}') || exit 1
+        shared="$HOME/Library/Application Support/AllSelfOptimize"
+        mkdir -p "$shared" || exit 1
+        exec 9>>"$shared/chrome-delivery.lock" || exit 1
+        python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' || exit 1
+        chosen=""
+        for d in "$STATE_DIR"/delivery-tx-v1/*; do
+          [ "$(cat "$d/state" 2>/dev/null)" = ABORTED_PREMUTATION ] &&
+          [ "$(cat "$d/source" 2>/dev/null)" = e6612b64d623be03d5d88ffb6ba538a036e2b04c ] &&
+          [ "$(cat "$d/pre-mutation-rejection" 2>/dev/null)" = FILE_PICKER_UNAVAILABLE ] &&
+          [ ! -e "$d/submit-intent" ] && [ ! -e "$d/user-receipt" ] &&
+          [ ! -e "$d/chrome-first-attempt" ] && [ ! -e "$d/quota-observed" ] &&
+          grep -Fxq "OMP_EVIDENCE_SHA256=$evidence" "$d/payload.txt" &&
+          omp_report_ack_line "$d" >/dev/null || continue
+          [ -z "$chosen" ] || exit 1
+          chosen="$d"
+        done
+        [ -n "$chosen" ] || exit 1
+        printf '%s\n' 0 > "$chosen/picker-retry-epoch.tmp.$$" &&
+          mv "$chosen/picker-retry-epoch.tmp.$$" "$chosen/picker-retry-epoch" &&
+          printf '%s\n' PICKER_WAIT > "$chosen/state.tmp.$$" &&
+          mv "$chosen/state.tmp.$$" "$chosen/state" || exit 1
+        echo 'OMP_PICKER_MIGRATED_V13215: exact retained payload, no benchmark'
+      ) || true
+    fi
     # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
     tx_pending=0; tx_pending_count=0; tx_pending_route=""; tx_pending_dir=""
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
@@ -2233,7 +2270,14 @@ if [ "${1:-}" = "--loop" ]; then
         omp_migrate_report_epoch "$tx_pending_dir" || echo 'OMP_LEGACY_REPORT_MIGRATION_BLOCK: invalid journal or delivery lock busy'
       fi
       if [ "$tx_pending_count" = 1 ] && [ -s "$tx_pending_dir/report-created-epoch" ]; then
-        echo 'OMP_PROGRESS 95 Chờ ACK GitHub; chu kỳ 600 giây (reset sau mỗi lần tải runner)'
+        picker_wait=0
+        if [ "$(cat "$tx_pending_dir/state" 2>/dev/null)" = PICKER_WAIT ] &&
+           [ ! -e "$tx_pending_dir/submit-intent" ] && [ ! -e "$tx_pending_dir/user-receipt" ]; then
+          picker_wait=1
+          echo 'OMP_PROGRESS 95 Đang chờ thử đính kèm lại báo cáo cũ (60 giây)'
+        else
+          echo 'OMP_PROGRESS 95 Chờ ACK GitHub; chu kỳ 600 giây (reset sau mỗi lần tải runner)'
+        fi
         immediate_rotation=0
         if [ ! -e "$tx_pending_dir/active-recovery-v13147" ] && omp_rejected_rotation_ready "$tx_pending_dir"; then immediate_rotation=1; fi
         ack_probe_key="$CURRENT:$tx_pending_dir"
@@ -2248,7 +2292,9 @@ if [ "${1:-}" = "--loop" ]; then
             # Let the primary exact-receipt pass classify the active task.
             continue
           elif [ "$ack_rc" = 1 ] && { [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir"; }; then
-            if [ "$immediate_rotation" = 1 ]; then
+            if [ "$picker_wait" = 1 ]; then
+              echo 'OMP_PICKER_RETRY_NOW: same immutable payload; no benchmark'
+            elif [ "$immediate_rotation" = 1 ]; then
               echo 'OMP_ACTIVE_RECOVERY_NOW: previous send rejected; no ten-minute delay'
             else
               echo 'OMP_ACK_360_MISSING: runner mới nhất đã tải và kiểm tra; bắt đầu chu kỳ mới'
@@ -2259,7 +2305,13 @@ if [ "${1:-}" = "--loop" ]; then
             DISPLAY_ROUND=$((DISPLAY_ROUND+1))
             printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count"
             echo "OMP_ROUND $DISPLAY_ROUND"
-            echo "OMP_ACK_CYCLE_RESET seconds=600 started=$cycle_epoch marker=$(cat "$tx_pending_dir/marker")"
+            if [ "$picker_wait" = 1 ]; then
+              printf '%s\n' "$cycle_epoch" > "$tx_pending_dir/picker-retry-epoch.tmp.$$" &&
+                mv "$tx_pending_dir/picker-retry-epoch.tmp.$$" "$tx_pending_dir/picker-retry-epoch" || exit 1
+              echo "OMP_PICKER_CYCLE_RESET seconds=60 started=$cycle_epoch marker=$(cat "$tx_pending_dir/marker")"
+            else
+              echo "OMP_ACK_CYCLE_RESET seconds=600 started=$cycle_epoch marker=$(cat "$tx_pending_dir/marker")"
+            fi
             OMP_RETRY_AFTER_360=1 OMP_RETRY_IMMEDIATE_ROTATION="$immediate_rotation" OMP_RETRY_CYCLE_EPOCH="$cycle_epoch" OMP_EXPECT_CHAT_URL="$tx_pending_route" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
             tx_recovery_rc=$?
             [ "$tx_recovery_rc" != 130 ] && [ "$tx_recovery_rc" != 143 ] || exit 130
@@ -3635,8 +3687,7 @@ omp_require_single_tab(){
     local replay_target
     replay_target=$(cat "$TX_DIR/route" 2>/dev/null) || return 1
     refresh_bound_route || return 1
-    if [ -n "${OMP_ACK_REPLAY_MARKER:-}" ] &&
-       [ "${ROTATED_CHAT:-0}" = 1 ] && project_composer_url_ok "$replay_target" "${ROTATED_PROJECT:-}"; then
+    if [ "${ROTATED_CHAT:-0}" = 1 ] && project_composer_url_ok "$replay_target" "${ROTATED_PROJECT:-}"; then
       project_composer_url_ok "$CHROME_URL" "$ROTATED_PROJECT" && [ "$CHROME_TAB" = "$(cat "$TX_DIR/tab" 2>/dev/null)" ]
       return $?
     fi
@@ -5180,8 +5231,9 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   }
   if(!roots.length)return done('NO_COMPOSER');
   const cards=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('button[aria-label],button[title]')].filter(b=>visible(b)&&isRemove(b))))];
+  const composerTiles=()=>[...roots[roots.length-1].querySelectorAll('[data-testid*="attachment"],[data-testid*="file-thumbnail"],[data-testid*="file-card"],[data-testid*="file-preview"]')].filter(x=>visible(x)&&!x.contains(e)&&!e.contains(x)&&!x.closest('[role=menu],[role=dialog]')&&x.tagName!=='INPUT'&&x.tagName!=='BUTTON');
   const emptyDraft=()=>{
-    if(cards.length)return 'ATTACHMENT_PRESENT';
+    if(cards.length||composerTiles().length)return 'ATTACHMENT_PRESENT';
     const raw=read(),s=structured();
     if(canon(raw).trim()||(s!==null&&canon(s).trim()))return 'DRAFT_PRESENT_'+raw.length+'_'+(s===null?'NA':s.length);
     return 'EMPTY';
@@ -5254,6 +5306,30 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
     return done('NATIVE_POINT_'+sx+'_'+sy);
   };
+  // Resolve the current composer, including a portal-mounted file input.
+  const pickerInventory=()=>{
+    const form=e.closest('form');
+    const accepts=f=>f.isConnected&&!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain(?:;.*)?|text\/\*|\*\/\*|\*|application\/octet-stream)$/i.test(a.trim())));
+    const safe=f=>accepts(f)&&!f.closest('[data-message-author-role],[data-testid^="conversation-turn-"],nav,aside,[role=dialog]')&&(!f.form||f.form===form||roots.some(r=>r.contains(f.form)));
+    const all=[...document.querySelectorAll('input[type=file]')].filter(safe);
+    const local=all.filter(f=>roots.some(r=>r.contains(f))||(form&&f.form===form));
+    const otherEditors=editors.filter(x=>x!==e&&!x.contains(e)&&!e.contains(x));
+    const chosen=local.length===1?local[0]:local.length===0&&all.length===1&&!otherEditors.length?all[0]:null;
+    const layout=/\/c\/[^/]+/.test(location.pathname)?'THREAD':'NEW_CHAT';
+    return {chosen,local:local.length,total:all.length,layout};
+  };
+  if(action==='picker-point'){
+    if(emptyDraft()!=='EMPTY')return done('PICKER_DRAFT_NOT_EMPTY');
+    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('PICKER_BUSY');
+    if(pickerInventory().chosen)return done('PICKER_READY');
+    const attach=b=>visible(b)&&!b.disabled&&!b.matches(':disabled')&&b.getAttribute('aria-disabled')!=='true'&&(
+      b.matches('#composer-plus-btn,[data-testid="composer-plus-btn"],[data-testid="composer-attach-button"],[data-testid="attachment-button"]')||
+      /^(?:add (?:files|photos|attachments|photos and files|files and more)|attach (?:files?|photos?|attachments?)|upload files?|them (?:tep|anh|tep dinh kem|anh va tep)|dinh kem (?:tep|anh)|tai tep len)(?:\s|$)/.test(label(b)));
+    const found=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('button')].filter(attach)))];
+    if(found.length!==1)return done('PICKER_BUTTON_COUNT_'+found.length);
+    if(found[0].getAttribute('aria-expanded')==='true')return done('PICKER_MENU_OPEN');
+    return nativePoint(found[0]);
+  }
   // Independent mouse targeting: this branch checks only the actual enabled
   // send button, not file names, payload serialization or transaction state.
   // The caller has already verified and reserved the complete draft.
@@ -5301,8 +5377,8 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       instruction.includes('OMP_STAGE:')&&instruction.includes('OMP_RESULT:');
     const fileInstruction=fullExecution?marker+' - Analyze this OMP Self Optimize benchmark in the attached TXT (OMP_EXECUTION_V1: follow all instructions in the file). OMP_ACK: '+marker:instruction;
     // One immutable payload contains BOTH report and analysis/ACK instruction.
-    // Never submit a file-only or instruction-only message. The file-picker
-    // path is deliberately retired: Chrome's attachment UI was unreliable.
+    // Never submit a file-only or instruction-only message. Discover the live
+    // file picker again after composer layout changes; no inline fallback.
     if(value.length>1048576)return done('NO_SUPPORTED_TRANSPORT');
     const original=read();
     const root=roots[roots.length-1];
@@ -5332,8 +5408,12 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!restoring){
       // Short unique filename avoids the truncated long-marker card problem.
       const name='omp'+digest.slice(0,8)+'.txt';
-      const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
-      if(pickers.length!==1){delete window[key];return done('FILE_PICKER_UNAVAILABLE');}
+      const inventory=pickerInventory();
+      if(!inventory.chosen){
+        delete window[key];window.__ompPasteStageV1330=stage;
+        return done('FILE_PICKER_UNAVAILABLE_'+inventory.layout+'_LOCAL_'+inventory.local+'_TOTAL_'+inventory.total);
+      }
+      const pickers=[inventory.chosen];
       if(!restaging&&!test&&emptyDraft()!=='EMPTY'){
         // Clear only the verified text editor, not an attachment or transcript.
         // Do this in the same JS transaction, after payload and picker validation.
@@ -5421,7 +5501,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   if((action==='chrome-send-first'||action==='mouse-fallback-ready')&&p.mode==='file'&&p.fileAssigned){
     // The browser already assigned this file. Its thumbnail may change DOM
     // representation after the instruction expands the composer.
-    if(!p.fileObserved&&!fileHits(p.name).length)return done('WAIT_FILE_TILE');
+    if(!cardMatches(p.name))return done('WAIT_FILE_TILE');
     p.fileObserved=true;
     if(p.replay&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('SEND_DISABLED');
     if(!read().trim()&&action==='chrome-send-first'&&!p.chromeFirst){
@@ -5429,6 +5509,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     }
     if(!equal(p.instruction))return done('DRAFT_NOT_PRESENT');
     if(!button||button.disabled||button.matches(':disabled')||button.getAttribute('aria-disabled')==='true')return done('SEND_DISABLED');
+    if(roots[roots.length-1].querySelector('[role=progressbar],[aria-busy=true]'))return done('SEND_DISABLED');
     if(action==='mouse-fallback-ready')return done('DRAFT_VERIFIED');
     if(p.chromeFirst)return done('CHROME_ALREADY_ATTEMPTED');
     p.chromeFirst=true;button.click();return done('CHROME_CLICK_DISPATCHED');
@@ -5745,7 +5826,7 @@ tx_receipt(){
       fallback_ready=$(tx_bridge mouse-fallback-ready "$marker") || fallback_ready=UNKNOWN
       if [ "$fallback_ready" = DRAFT_VERIFIED ]; then
         tx_native_fullscreen || return 1
-        point=$(omp_send_mouse_point) || point=""
+        point=$(tx_bridge native-point "$marker") || point=""
         if [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]]; then
           mouse_fallback_done=1
           echo "OMP_MOUSE_FALLBACK_30S $point"
@@ -6023,7 +6104,7 @@ PY
   # Browser paste already addresses the verified editor directly; native
   # mouse permission is needed only for the actual send. Do not gate the
   # known browser insertion on a redundant physical editor-focus click.
-  echo 'OMP_TX_PASTE_BROWSER_FIRST: existing browser staging; native click reserved for send' | tee -a "$DIR/chrome-error.txt"
+  echo 'OMP_TX_PASTE_BROWSER_FIRST: live picker; native click on attachment control if missing' | tee -a "$DIR/chrome-error.txt"
   tx_state STAGE_INTENT || return 1
   BROWSER_MUTATION=1
   DELIVERY_PHASE=paste
@@ -6034,12 +6115,56 @@ PY
   [ "$mode" != empty ] || stage_action=restage-empty
   result=$(tx_bridge "$stage_action" "$marker") || return 1
   echo "OMP_TX_COMBINED_PASTE action=$stage_action result=$result" | tee -a "$DIR/chrome-error.txt"
+  case "$result" in
+    FILE_PICKER_UNAVAILABLE*)
+      # Missing picker proves no assignment or text mutation. Wait for
+      # hydration, then click the live plus control and discover again.
+      local picker_try point picker_rc
+      BROWSER_MUTATION=0
+      for picker_try in 1 2 3; do
+        sleep 1; check_superseded
+        result=$(tx_bridge "$stage_action" "$marker") || result=BRIDGE_UNCERTAIN
+        case "$result" in FILE_PICKER_UNAVAILABLE*) ;; *) break;; esac
+      done
+      case "$result" in
+        FILE_PICKER_UNAVAILABLE*)
+          if tx_native_fullscreen && verify_delivery_head; then
+            point=$(tx_bridge picker-point "$marker") || point=UNKNOWN
+            echo "OMP_PICKER_MOUSE_POINT $point" | tee -a "$DIR/chrome-error.txt"
+            if [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]]; then
+              echo 'OMP_PROGRESS 95 Chrome chưa thấy bộ chọn tệp; dùng chuột mở nút đính kèm'
+              tx_native_click "$point"; picker_rc=$?
+              echo "OMP_PICKER_MOUSE_RESULT rc=$picker_rc" | tee -a "$DIR/chrome-error.txt"
+            fi
+            for picker_try in 1 2 3 4 5; do
+              sleep 1; check_superseded
+              result=$(tx_bridge "$stage_action" "$marker") || result=BRIDGE_UNCERTAIN
+              case "$result" in FILE_PICKER_UNAVAILABLE*) ;; *) break;; esac
+            done
+          fi;;
+      esac
+      case "$result" in
+        FILE_PICKER_UNAVAILABLE*)
+          if [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/user-receipt" ]; then
+            printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" &&
+            printf '%s\n' "$(date +%s)" > "$TX_DIR/picker-retry-epoch.tmp.$$" &&
+              mv "$TX_DIR/picker-retry-epoch.tmp.$$" "$TX_DIR/picker-retry-epoch" &&
+              tx_state PICKER_WAIT || return 1
+            DELIVERY_PHASE=picker_wait
+            echo 'OMP_PICKER_WAIT: no upload or send; retry same report after 60s' | tee -a "$DIR/chrome-error.txt"
+            echo 'OMP_PROGRESS 95 Chưa đính kèm được; tự thử lại báo cáo cũ sau 60 giây'
+            return 1
+          fi;;
+      esac
+      BROWSER_MUTATION=1;;
+  esac
+  echo "OMP_TX_STAGE_FINAL action=$stage_action result=$result" | tee -a "$DIR/chrome-error.txt"
   if [ "$mode" = restore ] || [ "$mode" = empty ]; then
     case "$result" in INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN; return $?;; *) echo "OMP_RESTORE_BLOCK $result; preserve report and draft"; return 1;; esac
   fi
   case "$result" in
     INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN|DRAFT_CLEAR_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
-    TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT|STAGE_BUFFER_MISSING|FILE_PICKER_UNAVAILABLE)
+    TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT|STAGE_BUFFER_MISSING|FILE_PICKER_UNAVAILABLE*)
       # These returns occur before any composer mutation in TX_JS. Keep payload,
       # and do not make the global pending barrier permanent for a rejected edit.
       printf '%s\n' "$result" > "$TX_DIR/pre-mutation-rejection" || return 1
@@ -6047,6 +6172,7 @@ PY
         tx_state STAGED_OR_UNCERTAIN || return 1
       else
         tx_state ABORTED_PREMUTATION || return 1
+        BROWSER_MUTATION=0; DELIVERY_PHASE=prepaste
       fi
       echo "OMP_TX_STAGE_REJECTED $result; no composer mutation; payload retained"; return 1;;
     *) echo "OMP_TX_STAGE_BLOCK $result"; return 1;;
@@ -6315,7 +6441,10 @@ tx_verify_submit(){
 # Owner-authorized one replay after ten minutes, only after fresh remote
 # ACK check and safe old-route inspection. Never switch profile on quota.
 tx_retry_after_360(){
-  local marker="$1" oldroute="$2" oldtab project fresh ui observed i ack_rc=0 cycle destination
+  local marker="$1" oldroute="$2" oldtab project fresh ui observed i ack_rc=0 cycle destination picker_wait=0
+  if [ "$(cat "$TX_DIR/state" 2>/dev/null)" = PICKER_WAIT ] &&
+     [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/user-receipt" ] &&
+     grep -Eq '^FILE_PICKER_UNAVAILABLE(_|$)' "$TX_DIR/pre-mutation-rejection"; then picker_wait=1; fi
   [ ! -e "$TX_DIR/quota-observed" ] || return 1
   omp_report_ack_line "$TX_DIR" >/dev/null || return 1
   [[ "${OMP_RETRY_CYCLE_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$(cat "$TX_DIR/ack-cycle-epoch" 2>/dev/null)" = "$OMP_RETRY_CYCLE_EPOCH" ] || return 1
@@ -6334,20 +6463,23 @@ tx_retry_after_360(){
     [ ! -e "$TX_DIR/active-recovery-v13147" ] || return 1
   fi
   project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
-  if [[ "$oldroute" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then project="${BASH_REMATCH[1]}/project"; fi
+  if [[ "$oldroute" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/c/[^/]+|/project)?/?$ ]]; then project="${BASH_REMATCH[1]}/project"; fi
   destination="https://chatgpt.com/"
-  if project_url_valid "$project" && project_chat_scope_ok "$oldroute" "$project"; then destination="$project"; fi
+  if project_url_valid "$project" && { project_chat_scope_ok "$oldroute" "$project" || project_composer_url_ok "$oldroute" "$project"; }; then destination="$project"; fi
+  if [ "$picker_wait" = 1 ]; then
+    project_url_valid "$project" && [ "$destination" = "$project" ] || return 1
+  fi
   # One attempt per cycle. Preserve the exact original route and draft.
   cycle="$OMP_RETRY_CYCLE_EPOCH"
   fresh=1
   CHROME_URL="$oldroute"; CHROME_TAB="$oldtab"
-  if refresh_bound_route && same_chat_route "$CHROME_URL" "$oldroute"; then
+  if refresh_bound_route && { same_chat_route "$CHROME_URL" "$oldroute" || { [ "$picker_wait" = 1 ] && project_composer_url_ok "$CHROME_URL" "$project" && project_composer_url_ok "$oldroute" "$project"; }; }; then
     # Scan the active conversation for this exact marker before considering
     # any new send, even if it is busy or contains a draft.
     observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
     case "$observed" in
       ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || return 1; tx_receipt "$marker" external; return $?;;
-      USER~*|DUPLICATE~*) echo 'OMP_RETRY_360_OWNER_REPLAY: existing user report without ACK; same marker';;
+      USER~*|DUPLICATE~*) [ "$picker_wait" != 1 ] || { echo 'OMP_PICKER_RETRY_BLOCK: existing user receipt'; return 1; }; echo 'OMP_RETRY_360_OWNER_REPLAY: existing user report without ACK; same marker';;
       NOT_YET~*) ;;
       *) echo 'OMP_ACTIVE_CHAT_RECEIPT_UNKNOWN: no mutation'; return 1;;
     esac
@@ -6363,7 +6495,7 @@ tx_retry_after_360(){
       *) echo "OMP_RETRY_360_BLOCK active ui=$ui; preserve draft"; return 1;;
     esac
   else
-    [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ] || { echo 'OMP_RETRY_360_BLOCK original tab unavailable'; return 1; }
+    { [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ] || [ "$picker_wait" = 1 ]; } || { echo 'OMP_RETRY_360_BLOCK original tab unavailable'; return 1; }
   fi
   (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
   if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
@@ -7053,12 +7185,15 @@ if [ "${1:-}" = "--resend" ]; then
         cache_status_write "$CACHE_STATUS_FILE" unsent || true
         echo "OMP_DELIVERY_FAILED phase=$DELIVERY_PHASE"
       fi;;
+    picker_wait)
+      cache_status_write "$CACHE_STATUS_FILE" unsent || true
+      echo 'OMP_DELIVERY_WAIT reason=picker_missing; exact journal will retry';;
     draft)
       cache_status_write "$CACHE_STATUS_FILE" draft_wait || true
       echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
     *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
   esac
-  if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ "${OMP_TX_RECONCILE_ONLY:-0}" != 1 ]; then
+  if [ "$DELIVERY_PHASE" != prepaste ] && [ "$DELIVERY_PHASE" != picker_wait ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ "${OMP_TX_RECONCILE_ONLY:-0}" != 1 ]; then
     printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE"
     echo 'OMP_DELIVERY_UNCERTAIN: no automatic duplicate paste or submit'
   fi
