@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.168: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.169: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.168 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.169 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8129,8 +8129,18 @@ def pip_visual_evidence(record):
 # without repeatedly rerunning known gaps merely to seek a better score.
 stale_pip_candidates=[name for name,*_ in formats if priority(name) and passed('pip',name) and (ledger['pip'][name].get('measured_sha')!=installed_sha or pip_visual_evidence(ledger['pip'][name])=='pending')]
 # Close the remaining current-app PiP evidence in one bounded batch.
-# If more than two profiles are stale, preserve the usual one-extra schedule.
-stale_pip_probes=set(stale_pip_candidates[:2] if len(stale_pip_candidates)==2 else stale_pip_candidates[:1])
+# Three stale historical passes may be grouped only when every other
+# priority profile is already verified clean on this exact app SHA.
+# Otherwise preserve the existing one/two-extra schedule.
+def stale_pip_batch(candidates,other_ready,full):
+ if full:return set()
+ limit=3 if len(candidates)==3 and other_ready else 2 if len(candidates)==2 else 1
+ return set(candidates[:limit])
+def current_pip_clean(record,sha):
+ p=record.get('p95_s')
+ return record.get('measured_sha')==sha and pip_visual_evidence(record)=='clear' and type(p) in (float,int) and math.isfinite(p) and 0<=p<=.5
+other_pip_ready=all(passed('pip',name) and current_pip_clean(ledger['pip'].get(name,{}),installed_sha) for name,*_ in formats if priority(name) and name not in stale_pip_candidates)
+stale_pip_probes=stale_pip_batch(stale_pip_candidates,other_pip_ready,full)
 # Confirm the mixed AV1 timing result on the same app build before
 # changing recovery again. One targeted extra probe per app SHA.
 av1_record=ledger['pip'].get('portrait-mkv-av1',{})
@@ -9366,8 +9376,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.168 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.168 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.169 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.169 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
