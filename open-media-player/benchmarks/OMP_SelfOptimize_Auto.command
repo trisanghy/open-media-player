@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.167: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.168: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.167 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.168 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9037,6 +9037,22 @@ def real_trial(f,m,mode,want_pip):
    try:proc.wait(timeout=2)
    except s.TimeoutExpired:pass
  return row
+def adaptive_cold_order(files,plan,ledger,cached_rows,installed_sha,full,observer_policy):
+ # Rotate only a complete, same-app, cold-only latency diagnostic roster.
+ # Risk/PiP, mixed scenarios, and full matrix retain their original order.
+ names=[name for name,_ in files]
+ if full or len(names)<2 or len(set(names))!=len(names):return files,'fixed-risk-order-v1'
+ if any(plan[name].get('modes')!=[('cold_document',1)] or plan[name].get('pip_cycles') or plan[name].get('pip_required') for name in names):return files,'fixed-risk-order-v1'
+ for evidence,batch in cached_rows.items():
+  if len(batch)!=len(names) or any(not isinstance(r,dict) for r in batch):continue
+  previous=[r.get('format') for r in batch]
+  if any(not isinstance(n,str) for n in previous) or len(set(previous))!=len(names) or set(previous)!=set(names):continue
+  if any(r.get('scenario')!='cold_document' or r.get('repeat')!=1 or r.get('result')!='SLOW' or r.get('process_stopped') is not True or r.get('synthetic_source_verified') is not True or r.get('measurement_policy')!='capture-completion-v2' or r.get('observer_policy')!=observer_policy for r in batch):continue
+  if any(ledger.get('cold',{}).get(n,{}).get('measured_sha')!=installed_sha or ledger['cold'][n].get('evidence')!=evidence for n in names):continue
+  shift=(names.index(previous[0])+1)%len(names)
+  return files[shift:]+files[:shift],'rotate-cold-latency-v1'
+ return files,'fixed-risk-order-v1'
+
 def prepare_real_plan(phase):
  # Metadata enumeration and ffprobe may compete with cold app launch.
  # Keep discovery out of the synthetic measurement phase when it exists.
@@ -9049,6 +9065,7 @@ def prepare_real_plan(phase):
 real_files=[];real_plan_info=None;real_rows=[]
 
 try:
+ files,trial_order_policy=adaptive_cold_order(files,plan,ledger,cached_cold_rows,installed_sha,full,observer_policy)
  total=sum(len(plan[name]['modes']) for name,f in files)
  if not files:
   real_files,real_plan_info=prepare_real_plan('no_synthetic_trials')
@@ -9083,7 +9100,7 @@ try:
    try:load_before=list(os.getloadavg())
    except (OSError,AttributeError):load_before=None
    row=trial(name,f,mode,rep)
-   row.update(trial_order=len(rows)+1,load_average_before_trial=load_before,real_plan_before_trial=False)
+   row.update(trial_order=len(rows)+1,trial_order_policy=trial_order_policy,load_average_before_trial=load_before,real_plan_before_trial=False)
    rows.append(row);remember('cold',row);print('VIDEO_TRIAL '+json.dumps(row,ensure_ascii=False),flush=True)
    atomic_json(root/'results.json',rows)
    if not row['process_stopped']:raise RuntimeError('OMP did not terminate; stop safely')
@@ -9177,6 +9194,8 @@ try:
   return result
  summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
  summary['real_discovery_schedule']='after_synthetic_trials' if files else 'no_synthetic_trials'
+ summary['trial_order_policy']=trial_order_policy
+ summary['first_trial_format']=rows[0]['format'] if rows else None
  summary['warm_scenario_cached_skips']=sum(bool(x.get('warm_cached_skip')) for x in plan.values())
  summary['fixture_profiles_skipped_without_io']=len(formats)-len(plan)
  # Distinguish observed low-signal synthetic captures from final PASS.
@@ -9347,8 +9366,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.167 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.167 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.168 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.168 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
