@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.144: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.145: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1561,7 +1561,17 @@ omp_report_ack_line(){
   [ "$(shasum -a 256 "$d/payload.txt" | awk '{print $1}')" = "$(cat "$d/payload-sha256" 2>/dev/null)" ] || return 1
   marker=$(cat "$d/marker" 2>/dev/null) || return 1
   digest=$(sed -n 's/^OMP_EVIDENCE_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$d/payload.txt" | head -1)
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] && [ "$(head -1 "$d/payload.txt")" = "$marker" ] || return 1
+  if [ -z "$digest" ]; then
+    # Legacy production payloads predate launcher-v1. Prefer their embedded
+    # raw evidence digest; otherwise bind to immutable payload bytes.
+    # Never apply this fallback to a synthetic delivery test.
+    grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$d/payload.txt" &&
+      grep -Eq '^AUDIT_SCOPE=' "$d/payload.txt" || return 1
+    digest=$(sed -n 's/^OMP_DELIVERY_COMPACT raw_sha256=\([0-9a-f]\{64\}\) .*/\1/p' "$d/payload.txt" | head -1)
+    [ -n "$digest" ] || digest=$(cat "$d/payload-sha256")
+  fi
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
   printf '# OMP_REPORT_ACK %s %s\n' "$marker" "$digest"
 }
 omp_ack_on_latest(){
@@ -1574,6 +1584,34 @@ omp_ack_on_latest(){
      [ "$(latest_head)" != "$sha" ]; then rm -f "$tmp"; return 2; fi
   if grep -Fxq "$line" "$tmp"; then rm -f "$tmp"; return 0; fi
   rm -f "$tmp"; return 1
+}
+# Migrate intact legacy production journals without changing payload bytes,
+# route, submit intent or receipt. The marker encodes report creation time.
+# Never fabricate an ACK or infer receipt from an unrelated new HEAD.
+omp_migrate_report_epoch(){
+  local d="$1" marker created now embedded shared
+  [ ! -e "$d/report-created-epoch" ] || return 0
+  omp_report_ack_line "$d" >/dev/null || return 1
+  grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$d/payload.txt" || return 1
+  marker=$(cat "$d/marker") || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-([0-9]{10})-[0-9]+$ ]] || return 1
+  created=$(printf '%s\n' "$marker" | cut -d- -f3)
+  embedded=$(sed -n 's/^OMP_REPORT_CREATED_EPOCH=\([0-9][0-9]*\)$/\1/p' "$d/payload.txt" | head -1)
+  [ -z "$embedded" ] || created="$embedded"
+  now=$(date +%s)
+  [[ "$created" =~ ^[1-9][0-9]{9}$ ]] && [ "$created" -le "$now" ] || return 1
+  shared="$HOME/Library/Application Support/AllSelfOptimize"
+  mkdir -p "$shared" || return 1
+  (
+    exec 9>>"$shared/chrome-delivery.lock" || exit 1
+    python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' || exit 1
+    [ ! -e "$d/report-created-epoch" ] || exit 0
+    omp_report_ack_line "$d" >/dev/null || exit 1
+    case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) exit 1;; esac
+    printf '%s\n' "$created" > "$d/report-created-epoch.tmp.$" &&
+      mv "$d/report-created-epoch.tmp.$" "$d/report-created-epoch" || exit 1
+    echo "OMP_LEGACY_REPORT_MIGRATED marker=$marker created=$created; original payload retained"
+  )
 }
 omp_report_due(){
   local d="$1" created now
@@ -1785,6 +1823,9 @@ if [ "${1:-}" = "--loop" ]; then
     if [ "$tx_pending" = 1 ]; then
       # First wait starts at log creation; each verified retry reload starts a new 360s cycle.
       # The same immutable payload is retained.
+      if [ "$tx_pending_count" = 1 ] && [ ! -e "$tx_pending_dir/report-created-epoch" ]; then
+        omp_migrate_report_epoch "$tx_pending_dir" || echo 'OMP_LEGACY_REPORT_MIGRATION_BLOCK: invalid journal or delivery lock busy'
+      fi
       if [ "$tx_pending_count" = 1 ] && [ -s "$tx_pending_dir/report-created-epoch" ]; then
         echo 'OMP_PROGRESS 95 Chờ ACK GitHub; chu kỳ 360 giây (reset sau mỗi lần tải runner)'
         if omp_report_due "$tx_pending_dir" && [ ! -e "$tx_pending_dir/quota-observed" ]; then
@@ -5622,7 +5663,7 @@ tx_retry_after_360(){
   destination='https://chatgpt.com/'
   if project_url_valid "$project" && project_chat_scope_ok "$oldroute" "$project"; then destination="$project"; fi
   # One attempt per 360-second cycle, journaled before opening a new Profile 6 window.
-  cycle="$OMP_RETRY_CYCLE_EPOCH-$$"
+  cycle="$OMP_RETRY_CYCLE_EPOCH"
   (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
   echo 'OMP_PROGRESS 95 Hết 6 phút chưa ACK; mở Chrome Profile 6, không tải lại chat cũ'
   omp_profile_open "$destination" --new-window || return 1
@@ -6138,7 +6179,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.144 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.145 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6164,7 +6205,7 @@ if [ "${1:-}" = "--resend" ]; then
       echo 'OMP_DELIVERY_WAIT reason=draft; no duplicate paste or submit';;
     *) echo 'OMP_DELIVERY_WAIT reason=uncertain; no duplicate action';;
   esac
-  if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ]; then
+  if [ "$DELIVERY_PHASE" != prepaste ] && [ -n "${OMP_HOLD_SHA_FILE:-}" ] && [ "${OMP_TX_RECONCILE_ONLY:-0}" != 1 ]; then
     printf '%s\n' "$REV" > "$OMP_HOLD_SHA_FILE.tmp.$$" && mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE"
     echo 'OMP_DELIVERY_UNCERTAIN: no automatic duplicate paste or submit'
   fi
@@ -8779,8 +8820,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.144 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.144 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.145 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.145 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
