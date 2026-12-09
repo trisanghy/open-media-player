@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.184: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.185: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1643,22 +1643,32 @@ omp_report_due(){
 # Receipt-only changes are not a new benchmark. Compare actual changed paths
 # and the full launcher text after removing only exact receipt-comment lines.
 omp_ack_only_commit(){
-  local base="$1" head="$2" tmp a b
-  [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]] && [ "$base" != "$head" ] || return 1
-  tmp=$(mktemp -d /tmp/OMP-ack-diff-XXXXXX) || return 1
+  # 0 ACK-only, 1 proven non-ACK change, 2 unavailable/invalid evidence.
+  local base="$1" head="$2" tmp a rc
+  [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]] || return 2
+  [ "$base" != "$head" ] || return 1
+  tmp=$(mktemp -d /tmp/OMP-ack-diff-XXXXXX) || return 2
   (
     trap 'rm -rf "$tmp"' EXIT
-    /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 "https://api.github.com/repos/trisanghy/open-media-player/compare/$base...$head" -o "$tmp/compare" || exit 1
+    /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 "https://api.github.com/repos/trisanghy/open-media-player/compare/$base...$head" -o "$tmp/compare" || exit 2
     python3 - "$tmp/compare" "$base" <<'OMP_ACK_COMPARE_PY'
 import json,sys
-d=json.load(open(sys.argv[1]))
-f=d.get("files",[])
-sys.exit(not (d.get("status")=="ahead" and d.get("merge_base_commit",{}).get("sha")==sys.argv[2] and len(f)==1 and f[0].get("filename")=="open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" and f[0].get("status")=="modified"))
+try:
+    d=json.load(open(sys.argv[1]))
+    f=d.get("files")
+    if d.get("status")!="ahead" or d.get("merge_base_commit",{}).get("sha")!=sys.argv[2] or not isinstance(f,list) or not f or len(f)>=300:
+        sys.exit(2)
+    if not all(isinstance(x,dict) and isinstance(x.get("filename"),str) and isinstance(x.get("status"),str) for x in f):
+        sys.exit(2)
+    sys.exit(0 if len(f)==1 and f[0]["filename"]=="open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" and f[0]["status"]=="modified" else 1)
+except (OSError,ValueError,TypeError,AttributeError):
+    sys.exit(2)
 OMP_ACK_COMPARE_PY
-    [ "$?" = 0 ] || exit 1
+    rc=$?
+    case "$rc" in 0) ;; 1) exit 1;; *) exit 2;; esac
     for a in "$base" "$head"; do
-      /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$a/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$tmp/$a" || exit 1
-      sed -E '/^# OMP_REPORT_ACK OMP-SELFOPT3-[0-9]+-[0-9]+ [0-9a-f]{64}$/d' "$tmp/$a" > "$tmp/$a.clean"
+      /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$a/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$tmp/$a" || exit 2
+      sed -E '/^# OMP_REPORT_ACK OMP-SELFOPT3-[0-9]+-[0-9]+ [0-9a-f]{64}$/d' "$tmp/$a" > "$tmp/$a.clean" || exit 2
     done
     cmp -s "$tmp/$base.clean" "$tmp/$head.clean"
   )
@@ -1681,8 +1691,11 @@ omp_ack_followup_plan(){
       d="$active"
     done
   fi
-  [ -n "$d" ] && [ "$(cat "$d/source" 2>/dev/null)" = "$source" ] &&
-    [ "$(cat "$d/remote-ack-head" 2>/dev/null)" = "$head" ] || return 1
+  [ -n "$d" ] && [ "$(cat "$d/source" 2>/dev/null)" = "$source" ] || return 1
+  local receipt_head
+  receipt_head=$(cat "$d/remote-ack-head" 2>/dev/null) || return 1
+  [[ "$receipt_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "${ACK_CLASSIFIED_KEY:-}" = "$head:$marker:$source:0" ] || return 1
   case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) return 1;; esac
   ack=$(omp_report_ack_line "$d") || return 1
   [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] && grep -Fxq "$ack" "$OMP_MOUSE_AGENT_LAUNCHER" || return 1
@@ -1751,14 +1764,31 @@ omp_park_completed_round(){
     *) echo 'OMP_PROGRESS 100 Đã kết thúc vòng — thiếu điều kiện tiếp tục; chờ HEAD mới';;
   esac
   # Only HEAD polling: no Chrome, mouse agent, report parser or outbox scan.
+  local failed=0
   while :; do
     /bin/sleep 10
-    next=$(latest_head 2>/dev/null) || continue
+    if ! next=$(latest_head 2>/dev/null); then
+      failed=$((failed+1))
+      if [ "$failed" = 3 ]; then
+        echo "OMP_HEAD_LOOKUP_UNAVAILABLE head=$head; retrying"
+        echo 'OMP_PROGRESS 95 Tạm dừng vòng — mất kết nối GitHub; đang tự kết nối lại'
+      fi
+      continue
+    fi
     if [ "$next" != "$head" ]; then
       rm -f "$file"
       echo "OMP_ROUND_RESUME old=$head head=$next"
       return 0
     fi
+    if [ "$failed" -ge 3 ]; then
+      echo "OMP_HEAD_LOOKUP_RESTORED head=$head"
+      if [ "$reason" = RECEIPT_UNVERIFIED ]; then
+        echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh ACK GitHub; giữ báo cáo'
+      else
+        echo "OMP_PROGRESS 100 Đã kết thúc vòng — GitHub đã kết nối; chờ HEAD mới ($reason)"
+      fi
+    fi
+    failed=0
   done
 }
 # A browser-visible send is not a remote ACK. Bound this separate wait and
@@ -1863,14 +1893,19 @@ if [ "${1:-}" = "--loop" ]; then
     # Polling HEAD is not a new benchmark. Preserve 95/100% while a cached
     # result is pending; emit 0% only when an actual new round begins.
     CURRENT=$(latest_head) || { echo 'Không lấy được phiên bản mới nhất; thử lại sau 10 giây.'; sleep 10; continue; }
-    if [ -s "$STATE_DIR/execution-v1/active" ] && [ "$(sed -n '2p' "$STATE_DIR/execution-v1/active")" != "$CURRENT" ]; then
-      omp_execution_poll "$CURRENT"
+    # Reload takes precedence over browser telemetry or old delivery work.
+    if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ] && [ "$CURRENT" != "$OMP_ONECLICK_GENERATION_SHA" ]; then
+      echo "OMP_HEAD_RELOAD old=$OMP_ONECLICK_GENERATION_SHA head=$CURRENT"
+      exit 46
     fi
     # Refresh the controller itself, not just the test child, on new HEAD.
     # The local supervisor keeps the route, queue and lock across this exit.
     if [ -n "${OMP_SUPERVISOR_DIR:-}" ] && [ -n "${OMP_RUNNER_SHA:-}" ] && [ "$CURRENT" != "$OMP_RUNNER_SHA" ]; then
       echo 'HEAD changed; reload controller and runner from GitHub.'
       exit 46
+    fi
+    if [ -s "$STATE_DIR/execution-v1/active" ] && [ "$(sed -n '2p' "$STATE_DIR/execution-v1/active")" != "$CURRENT" ]; then
+      omp_execution_poll "$CURRENT"
     fi
     # Reuse a running agent; start the windowless service when absent.
     if [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
@@ -1879,27 +1914,61 @@ if [ "${1:-}" = "--loop" ]; then
     # Exact remote receipt closes only its own report, not the AI task.
     # Check the verified launcher already loaded at CURRENT; at deadline the
     # coordinator fetches a fresh pinned copy again before any retry.
+    active_marker=$(sed -n '1p' "$STATE_DIR/execution-v1/active" 2>/dev/null) || active_marker=""
+    active_source=$(sed -n '2p' "$STATE_DIR/execution-v1/active" 2>/dev/null) || active_source=""
+    active_ack_dir=""; ack_state_error=0; ACKED_MARKERS=""
     for ack_dir in "$STATE_DIR"/delivery-tx-v1/*; do
       [ -d "$ack_dir" ] && [ -O "$ack_dir" ] && [ ! -L "$ack_dir" ] || continue
       ack_line=$(omp_report_ack_line "$ack_dir") || continue
       [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] && grep -Fxq "$ack_line" "$OMP_MOUSE_AGENT_LAUNCHER" || continue
       ack_base=$(cat "$ack_dir/source" 2>/dev/null) || continue
+      ack_marker=$(cat "$ack_dir/marker" 2>/dev/null) || continue
+      ACKED_MARKERS="$ACKED_MARKERS $ack_marker "
+      # Reconcile interrupted writes; preserve the first receipt time.
+      case "$(cat "$ack_dir/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *)
+        if ! { printf '%s\n' RECEIVED_EXTERNAL > "$ack_dir/state.tmp.$$" && mv "$ack_dir/state.tmp.$$" "$ack_dir/state"; }; then ack_state_error=1; continue; fi;;
+      esac
       if [ ! -s "$ack_dir/remote-ack-head" ]; then
-        printf '%s\n' "$CURRENT" > "$ack_dir/remote-ack-head.tmp.$$" &&
-          mv "$ack_dir/remote-ack-head.tmp.$$" "$ack_dir/remote-ack-head" || continue
-        if [ "$(cat "$ack_dir/state" 2>/dev/null)" != ACK ]; then
-          printf '%s\n' RECEIVED_EXTERNAL > "$ack_dir/state.tmp.$$" &&
-            mv "$ack_dir/state.tmp.$$" "$ack_dir/state" || continue
-        fi
-        echo "OMP_REMOTE_ACK_MATCH marker=$(cat "$ack_dir/marker") head=$CURRENT; no resend"
-        if omp_ack_only_commit "$ack_base" "$CURRENT"; then
-          printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
-          printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
-          echo 'OMP_REMOTE_ACK_WAIT: receipt recorded; adaptive continuation evaluated separately'
-          WAIT_DISPLAY_KEY=""
-        fi
+        if ! { printf '%s\n' "$CURRENT" > "$ack_dir/remote-ack-head.tmp.$$" && mv "$ack_dir/remote-ack-head.tmp.$$" "$ack_dir/remote-ack-head"; }; then ack_state_error=1; continue; fi
+        echo "OMP_REMOTE_ACK_MATCH marker=$ack_marker head=$CURRENT; no resend"
+      fi
+      if [ "$ack_marker" = "$active_marker" ] && [ "$ack_base" = "$active_source" ]; then
+        if [ -n "$active_ack_dir" ]; then ack_state_error=1; else active_ack_dir="$ack_dir"; fi
       fi
     done
+    if [ "$ack_state_error" = 1 ]; then
+      if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:ack-journal-error" ]; then
+        echo 'OMP_PROGRESS 95 Tạm dừng vòng — lỗi lưu ACK cục bộ; giữ báo cáo, đang thử lại'
+        WAIT_DISPLAY_KEY="$CURRENT:ack-journal-error"
+      fi
+      wait_for_head_or_timeout "$CURRENT" 10; continue
+    fi
+    if [ -n "$active_ack_dir" ]; then
+      ack_key="$CURRENT:$active_marker:$active_source"
+      case "${ACK_CLASSIFIED_KEY:-}" in
+        "$ack_key:0"|"$ack_key:1") ;;
+        *)
+          ack_kind=0; omp_ack_only_commit "$active_source" "$CURRENT" || ack_kind=$?
+          case "$ack_kind" in
+            0)
+              if ! { printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE.tmp.$$" &&
+                mv "$OMP_HOLD_SHA_FILE.tmp.$$" "$OMP_HOLD_SHA_FILE" &&
+                printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE.tmp.$$" &&
+                mv "$OMP_CONFIRMED_SHA_FILE.tmp.$$" "$OMP_CONFIRMED_SHA_FILE"; }; then
+                echo 'OMP_PROGRESS 95 Tạm dừng vòng — không lưu được ACK; thử lại'
+                wait_for_head_or_timeout "$CURRENT" 10; continue
+              fi
+              ACK_CLASSIFIED_KEY="$ack_key:0"
+              echo 'OMP_REMOTE_ACK_WAIT: active receipt verified';;
+            1) ACK_CLASSIFIED_KEY="$ack_key:1";;
+            *) if [ "$WAIT_DISPLAY_KEY" != "$ack_key:compare-unavailable" ]; then
+                 echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh được loại commit GitHub; không đo lặp'
+                 WAIT_DISPLAY_KEY="$ack_key:compare-unavailable"
+               fi
+               wait_for_head_or_timeout "$CURRENT" 10; continue;;
+          esac;;
+      esac
+    fi
     # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
     tx_pending=0; tx_pending_count=0; tx_pending_route=""; tx_pending_dir=""
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
@@ -1962,6 +2031,10 @@ if [ "${1:-}" = "--loop" ]; then
       echo "OMP_TX_PENDING state=$tx_old_state marker=$(cat "$tx_candidate/marker" 2>/dev/null)"
     done
     if [ "$tx_pending" = 1 ]; then
+      if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:pending-delivery:$tx_pending_count" ]; then
+        echo "OMP_HEAD_BLOCKED_PENDING_DELIVERY head=$CURRENT count=$tx_pending_count; unresolved submission; no duplicate send"
+        WAIT_DISPLAY_KEY="$CURRENT:pending-delivery:$tx_pending_count"
+      fi
       # First wait starts at log creation; each verified retry reload starts a new 360s cycle.
       # The same immutable payload is retained.
       if [ "$tx_pending_count" = 1 ] && [ ! -e "$tx_pending_dir/report-created-epoch" ]; then
@@ -1980,10 +2053,7 @@ if [ "${1:-}" = "--loop" ]; then
             echo 'OMP_REMOTE_ACK_MATCH: đã nhận, không gửi lại'
             printf '%s\n' RECEIVED_EXTERNAL > "$tx_pending_dir/state.tmp.$$" &&
               mv "$tx_pending_dir/state.tmp.$$" "$tx_pending_dir/state" || exit 1
-            if omp_ack_only_commit "$(cat "$tx_pending_dir/source")" "$CURRENT"; then
-              printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
-              printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
-            fi
+            # Let the primary exact-receipt pass classify the active task.
             continue
           elif [ "$ack_rc" = 1 ] && { [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir"; }; then
             if [ "$immediate_rotation" = 1 ]; then
@@ -2137,6 +2207,7 @@ if [ "${1:-}" = "--loop" ]; then
       grep -q '^VIDEO_SUMMARY ' "$candidate" || continue
       grep -Eq 'OMP_DELIVERY_ATTEMPT .*phase=submit|Report submitted; checking chat delivery|Delivery not confirmed; report retained' "$parent/chrome-error.txt" 2>/dev/null || continue
       [ ! -e "$STATE_DIR/delivery-receipts/$marker.receipt" ] || continue
+      case "$ACKED_MARKERS" in *" $marker "*) continue;; esac
       if [ "$CARD_ALLOWED" = 1 ] && [ "$marker" = "$CARD_MARKER" ]; then
         card_tab=542518260
       else
@@ -6522,7 +6593,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.184 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.185 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9732,8 +9803,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.184 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.184 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.185 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.185 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
