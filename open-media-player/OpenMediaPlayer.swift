@@ -4347,17 +4347,46 @@ final class PlayerState: ObservableObject {
             let videoOnly=engine.currentAudioTrackIndex<0
             let wasPlaying=engine.isPlaying && !userPausedPlayback
             debugPiPReturnStage=enteringPiP ? "enter-rebind":"rebind"
+            // The very same NSView has moved to another NSWindow. Explicitly
+            // detach/attach once now rather than scheduling an unconditional
+            // ES reset after the new destination may already show live video.
+            engine.drawable=nil
             engine.drawable=host.native
             host.invalidateSizing()
             if engine.isPlaying{videoOutputDeadline=Date().addingTimeInterval(5)}
             startVideoIfReady()
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.12){[weak self,weak host] in
+            let rebindHadOutput=engine.hasVideoOut
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.24){[weak self,weak host] in
                 guard let self,let host,self.videoSurfaceGeneration==generation,
                       self.playbackGeneration==playback,self.player === engine,
                       self.videoHost === host,host.window === self.connectedVideoWindow,
                       host.superview === self.connectedVideoParent,
                       self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,
                       !self.casting,!self.useFrameOutput else{return}
+                // An output flag is only a recovery hint, not pixel proof.
+                // If the rebound drawable reports output, avoid deliberately
+                // blacking out a working surface. The visual benchmark must
+                // still verify both destinations; the existing watchdog
+                // remains armed for a later missing-output condition.
+                if engine.hasVideoOut,(engine.drawable as? NSView) === host.native{
+                    self.debugPiPReturnStage="vout-restored"
+                    self.debugEvent("PiP transfer: rebind output observed; prior="+String(rebindHadOutput)+"; no ES reset")
+                    if wasPlaying,!self.userPausedPlayback,self.suspendedVideo==nil,self.localVideoDemand{
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.55){[weak self,weak host] in
+                            guard let self,let host,self.videoSurfaceGeneration==generation,
+                                  self.playbackGeneration==playback,self.player === engine,
+                                  self.videoHost === host,host.window === self.connectedVideoWindow,
+                                  host.superview === self.connectedVideoParent,self.videoHostInPiP==enteringPiP,
+                                  !self.videoHostOnTV,!self.casting,!self.useFrameOutput,!self.userPausedPlayback,
+                                  self.suspendedVideo==nil,self.localVideoDemand,self.videoSurfaceVisible else{return}
+                            if !engine.hasVideoOut{
+                                self.debugPiPReturnStage="vout-missing"
+                                self.videoOutputDeadline=Date().addingTimeInterval(2)
+                            }
+                        }
+                    }
+                    return
+                }
                 if videoOnly,savedTrack>=0 {
                     // Rebind the same drawable without disabling the only
                     // active elementary stream. This also covers an explicitly
@@ -4390,9 +4419,9 @@ final class PlayerState: ObservableObject {
                     }
                     return
                 }
-                // Native hasVideoOut alone can refer to the previous
-                // window. Recreate the local video ES once after ownership
-                // changes; the audio decoder and current media remain live.
+                // Missing output after the explicit rebind: retain the
+                // bounded native ES recovery and release interval. Keep audio
+                // and current media live; never reset a healthy ES by default.
                 guard savedTrack>=0,engine.isPlaying,!self.userPausedPlayback,
                       self.suspendedVideo==nil,self.localVideoDemand else{
                     self.debugPiPReturnStage="deferred"
