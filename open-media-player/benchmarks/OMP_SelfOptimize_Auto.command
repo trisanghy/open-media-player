@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.211: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.212: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -9214,6 +9214,8 @@ def startup_quit_fields(proof):
  for k in ('quit_replacement_os_state','quit_replacement_os_state_after'):enums[k]=('present','absent','unavailable')
  enums['quit_replacement_age_probe']=('not_requested','measured','invalid_age','app_unavailable','path_unverified','date_unavailable','helper_failed','helper_timeout','helper_unavailable')
  enums['quit_replacement_ps_relation']=enums['quit_replacement_launch_relation']
+ enums['quit_replacement_kernel_relation']=enums['quit_replacement_launch_relation']
+ enums['quit_replacement_kernel_probe']=('unavailable','identity_changed','verified')
  enums['quit_replacement_session_hint']=('unavailable','marker_not_seen','same_marker_observed','other_marker_observed')
  enums['quit_replacement_bundle_recheck']=('same_pid','empty','different_set','unavailable')
  for k,values in enums.items():
@@ -9988,9 +9990,33 @@ def quit_os_presence(pid):
   return 'present'
  except ProcessLookupError:return 'absent'
  except OSError:return 'unavailable'
+def quit_kernel_birth(pid):
+ # Read-only Darwin PROC_PIDTBSDINFO; never emit PID, PPID or absolute time.
+ if sys.platform!='darwin' or type(pid) is not int or pid<=0:return None
+ try:
+  import ctypes as C
+  class BSDInfo(C.Structure):
+   _fields_=[('prefix',C.c_uint32*12),('comm',C.c_char*16),('name',C.c_char*32),('tail',C.c_uint32*6),('sec',C.c_uint64),('usec',C.c_uint64)]
+  if C.sizeof(BSDInfo)!=136 or BSDInfo.sec.offset!=120:return None
+  proc=C.CDLL('/usr/lib/libproc.dylib').proc_pidinfo
+  proc.argtypes=[C.c_int,C.c_int,C.c_uint64,C.c_void_p,C.c_int];proc.restype=C.c_int
+  info=BSDInfo()
+  if proc(pid,3,0,C.byref(info),C.sizeof(info))!=C.sizeof(info) or info.prefix[3]!=pid or not info.sec or info.usec>=1000000:return None
+  return (int(info.sec),int(info.usec),int(info.prefix[4]))
+ except (OSError,AttributeError,ValueError,TypeError,OverflowError):return None
+def quit_kernel_relation(first,last,request,observed):
+ # Wall clock is needed for kernel birth time; reject discontinuity against monotonic.
+ if first is None or last is None or request is None:return 'unavailable'
+ if first[:2]!=last[:2]:return 'unavailable'
+ wall,mono=request;now_wall,now_mono=observed
+ if now_mono<mono or abs((now_wall-wall)-(now_mono-mono))>.05:return 'unavailable'
+ birth=first[0]+first[1]/1000000
+ if birth>now_wall+.05:return 'unavailable'
+ delta=birth-wall
+ return 'before_request' if delta<-.05 else 'after_request' if delta>.05 else 'near_request_or_probe_overlap'
 def real_quit(pid,expected_dir=None):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
- live=[];quit_request_mono=None
+ live=[];quit_request_mono=None;quit_request_clock=None
  def checked_pids():
   nonlocal live
   live=checked_quit_pids()
@@ -10017,6 +10043,7 @@ def real_quit(pid,expected_dir=None):
   proof['quit_replacement_launch_relation']='unavailable'
   if kind=='same_app_path':
    replacement=live[0]
+   kernel_first=quit_kernel_birth(replacement)
    proof['quit_replacement_os_state']=quit_os_presence(replacement)
    proof['quit_replacement_age_probe']='not_requested'
    if quit_request_mono is not None:
@@ -10053,6 +10080,11 @@ def real_quit(pid,expected_dir=None):
     again=checked_quit_pids()
     proof['quit_replacement_bundle_recheck']='same_pid' if again==[replacement] else 'empty' if not again else 'different_set'
    except (OSError,RuntimeError,s.SubprocessError):proof['quit_replacement_bundle_recheck']='unavailable'
+   kernel_last=quit_kernel_birth(replacement)
+   same_kernel=kernel_first is not None and kernel_last is not None and kernel_first[:2]==kernel_last[:2]
+   kernel_verified=same_kernel and proof['quit_replacement_os_state_after']=='present' and proof['quit_replacement_bundle_recheck']=='same_pid'
+   proof['quit_replacement_kernel_probe']='verified' if kernel_verified else 'identity_changed' if kernel_first is not None and kernel_last is not None and not same_kernel else 'unavailable'
+   proof['quit_replacement_kernel_relation']=quit_kernel_relation(kernel_first,kernel_last,quit_request_clock,(time.time(),time.monotonic())) if kernel_verified else 'unavailable'
    # Never turn a changed PID set into a graceful quit, even if it disappears.
    # Discard process-table launch/session hints if the PID vanished mid-probe.
    if proof['quit_replacement_os_state_after']!='present':
@@ -10091,6 +10123,7 @@ def real_quit(pid,expected_dir=None):
    proof['quit_identity_after_timeout']=first;proof['quit_s']=time.monotonic()-begin;return proof
   try:
    quit_request_mono=time.monotonic()
+   quit_request_clock=(time.time(),quit_request_mono)
    q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
    proof['quit_request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
   except s.TimeoutExpired:proof['quit_request_status']='helper_timeout'
