@@ -4403,16 +4403,21 @@ final class PlayerState: ObservableObject {
                           self.suspendedVideo==nil else{return}
                     // Restore to the current target before another move, or
                     // after the asynchronous VLC release interval.
-                    if let activeHost=self.videoHost,activeHost.window != nil{
+                    // During the release interval the drawable is already nil.
+                    // Avoid a duplicate detach unless another path attached it.
+                    // Sizing queries can touch libVLC's vout: restore the ES
+                    // before synchronous sizing instead of querying a torn-down ES.
+                    let activeHost=self.videoHost.flatMap{$0.window != nil ? $0:nil}
+                    if let activeHost{
                         self.nativeDrawable=activeHost.native
-                        engine.drawable=nil
+                        if engine.drawable != nil{engine.drawable=nil}
                         engine.drawable=activeHost.native
-                        activeHost.invalidateSizing()
                     }
                     if engine.currentVideoTrackIndex<0{engine.currentVideoTrackIndex=savedTrack}
                     if savedSubtitle>=0,engine.currentVideoSubTitleIndex<0{
                         engine.currentVideoSubTitleIndex=savedSubtitle
                     }
+                    activeHost?.invalidateSizing()
                     self.debugPiPReturnStage=enteringPiP ? "enter-track-restored":"track-restored"
                     self.videoOutputDeadline=Date().addingTimeInterval(5)
                     self.startVideoIfReady()
