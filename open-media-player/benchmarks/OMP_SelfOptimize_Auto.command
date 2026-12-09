@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.157: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.158: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.157 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.158 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8105,6 +8105,18 @@ rotated_record=ledger['pip'].get('rotated-mov-hevc10-fhd',{})
 rotated_confirmation=(not full and rotated_record.get('measured_sha')==installed_sha
  and rotated_record.get('result')=='PASS' and isinstance(rotated_record.get('p95_s'),(int,float))
  and rotated_record['p95_s']>0.5 and rotated_record.get('rotated_confirmation_v13148')!=installed_sha)
+# A portrait H264 first return exceeded 500ms and the pre-PiP clock
+# stalled. Confirm the latency on the same binary before changing renderer.
+def h264_confirmation_needed(record,sha,full):
+ import math
+ p=record.get('p95_s')
+ return (not full and record.get('measured_sha')==sha and record.get('result')=='PASS'
+         and type(p) in (int,float) and math.isfinite(p) and p>0.5
+         and record.get('h264_confirmation_v13158')!=sha)
+h264_record=ledger['pip'].get('portrait-mp4-h264',{})
+h264_confirmation=h264_confirmation_needed(h264_record,installed_sha,full)
+def cold_clock_retest_needed(record,recent):
+ return recent in ('PLAYBACK_UNSTABLE','PLAYBACK_STALLED') or any(record.get('counts',{}).get(key,0)>0 for key in ('PLAYBACK_UNSTABLE','PLAYBACK_STALLED'))
 plan={}
 for name,*_ in formats:
  if full:
@@ -8126,7 +8138,7 @@ for name,*_ in formats:
  hevc_visual_probe=(name=='portrait-mp4-hevc10' and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
     and ledger['pip'].get(name,{}).get('hevc_visual_probe_v13135')!=installed_sha
     and passed('pip',name))
- current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation) or (name=='rotated-mov-hevc10-fhd' and rotated_confirmation)
+ current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation) or (name=='rotated-mov-hevc10-fhd' and rotated_confirmation) or (name=='portrait-mp4-h264' and h264_confirmation)
  if latency_probe or hevc_visual_probe or current_pip_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
@@ -8136,9 +8148,10 @@ for name,*_ in formats:
  # The aggregate ledger also protects failures after evidence ages out.
  cold_failed=cold_needed and (bool(cold_failure) or cold_record.get('result') in ('FAIL','INCONCLUSIVE'))
  cold_crashed=cold_needed and (cold_failure=='CRASH' or cold_counts.get('CRASH',0)>0)
- count=max(2 if latency_probe or hevc_visual_probe or current_pip_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_crashed else 2 if cold_failed else 1)
+ cold_unstable=cold_needed and cold_clock_retest_needed(cold_record,cold_failure)
+ count=max(2 if latency_probe or hevc_visual_probe or current_pip_probe else 1,risk.get(name,1) if pip_needed else 1,3 if cold_crashed or cold_unstable or (name=='portrait-mp4-h264' and h264_confirmation) else 2 if cold_failed else 1)
  modes=[('app_then_file' if i%2==0 else 'cold_document',i//2+1) for i in range(count)]
- plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe}
+ plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable}
 print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
  return # aggregate all planned attempts atomically; never last-result-wins
@@ -8904,6 +8917,14 @@ try:
      stat['recovery_confirmation_v13141']=installed_sha
     elif category=='pip' and name=='portrait-mkv-av1' and ledger['pip'].get(name,{}).get('recovery_confirmation_v13141')==installed_sha:
      stat['recovery_confirmation_v13141']=installed_sha
+    if category=='pip' and name=='portrait-mp4-h264':
+     # Preserve prior same-app outlier evidence; never rewrite the sealed run.
+     if plan[name].get('h264_confirmation_v13158'):
+      stat['h264_confirmation_v13158']=installed_sha
+      stat['h264_prior_same_app']={k:h264_record.get(k) for k in ('measured_sha','runner_sha','expected','measured','counts','p95_s','max_s','exit_under_500ms','evidence')}
+     elif h264_record.get('h264_confirmation_v13158')==installed_sha:
+      stat['h264_confirmation_v13158']=installed_sha
+      stat['h264_prior_same_app']=h264_record.get('h264_prior_same_app')
     if category=='pip':
      # Report both directions independently without changing the existing
      # capture policy, functional verdict, or latency thresholds.
@@ -9100,8 +9121,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.157 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.157 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.158 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.158 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
