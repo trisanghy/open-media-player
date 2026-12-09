@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.227: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.228: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -4616,7 +4616,8 @@ return_and_send_once(){
     [[ "$fresh_tab" =~ ^[0-9]+$ ]] || return 1
     chrome_bind || return 1
     local project='https://chatgpt.com/g/g-p-6b15f324f4d4819182a08de6551c88f2-omp/project'
-    [ "$CHROME_TAB" = "$fresh_tab" ] && [ "$CHROME_URL" = "$project" ] || return 1
+    [ "$CHROME_TAB" = "$fresh_tab" ] && project_composer_url_ok "$CHROME_URL" "$project" || { echo 'OMP_WEB420_PIN_MISMATCH: preserved browser and report'; return 1; }
+    echo "OMP_WEB420_PIN_VERIFIED tab=$CHROME_TAB; canonical project composer"
     save_private_route "$PROJECT_URL_FILE" "$project" || return 1
     ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM=""
     OMP_ALLSELF_FRESH_COMPOSER=1; export OMP_GENERATED_REPORT=1
