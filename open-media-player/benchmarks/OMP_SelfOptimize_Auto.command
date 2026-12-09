@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.214: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.215: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -9663,7 +9663,34 @@ def mv_sample(row,arm,block,phase,config):
         row.get('result') in ('PASS','SLOW') and row.get('synthetic_source_verified') is True and
         row.get('process_stopped') is True and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' and
         row.get('post_black_samples')==0 and type(val) in (int,float) and math.isfinite(val) and val>0)
- return {'arm':arm,'block':block,'phase':phase,'requested':config,'observed':row.get('startup_variant_observed'),'ready':row.get('startup_variant_ready'),'effect_evidence':effect_evidence,'effects_confirmed':effects_confirmed,'valid':bool(valid),'seconds':val,'result':row.get('result'),'source_verified':bool(row.get('synthetic_source_verified')),'post_black_samples':row.get('post_black_samples'),'quit':row.get('quit_diagnostic',{}).get('quit_result'),'stopped':bool(row.get('process_stopped')),'measurement_policy':row.get('measurement_policy'),'observer_policy':row.get('observer_policy'),'app_startup_phases_ms':row.get('app_startup_phases_ms',{})}
+ return {'arm':arm,'block':block,'phase':phase,'requested':config,'observed':row.get('startup_variant_observed'),'ready':row.get('startup_variant_ready'),'effect_evidence':effect_evidence,'effects_confirmed':effects_confirmed,'valid':bool(valid),'seconds':val,'result':row.get('result'),'source_verified':bool(row.get('synthetic_source_verified')),'post_black_samples':row.get('post_black_samples'),'quit':row.get('quit_diagnostic',{}).get('quit_result'),'quit_diagnostic':startup_quit_fields(row.get('quit_diagnostic')) if row.get('process_stopped') is not True else {},'stopped':bool(row.get('process_stopped')),'measurement_policy':row.get('measurement_policy'),'observer_policy':row.get('observer_policy'),'app_startup_phases_ms':row.get('app_startup_phases_ms',{})}
+def mv_prior_quit(stamp,fixtures,registry):
+ # Recover only an exact persisted suite/row, not a new measurement.
+ import re
+ out={'status':'unavailable','new_measurement':False}
+ try:
+  if stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size>4_000_000:return out
+  prior=json.loads(stamp.read_text())
+  if not isinstance(prior,dict) or prior.get('installed_sha')!=installed_sha or prior.get('registry')!=registry or prior.get('state')!='INCONCLUSIVE' or prior.get('reason')!='quit_or_process_unverified':return out
+  runner=prior.get('runner_sha');name=prior.get('format');samples=prior.get('samples')
+  if not isinstance(runner,str) or not re.fullmatch('[0-9a-f]{40}',runner) or not isinstance(name,str) or name not in fixtures or not re.fullmatch('[a-z0-9-]+',name) or prior.get('scenario')!='cold_document' or not isinstance(samples,list) or not 1<=len(samples)<=27:return out
+  sample=samples[-1];rep=199+len(samples)
+  if not isinstance(sample,dict) or sample.get('stopped') is not False or sample.get('quit')!='QUIT_PID_SET_CHANGED':return out
+  for _,dirname,directory in sorted(recent_directories,reverse=True)[:12]:
+   if not dirname.startswith(runner+'-') or directory.is_symlink():continue
+   meta=directory/'startup-multivariant.json'
+   row_path=directory/('%s-cold_document-%02d'%(name,rep))/'result.json'
+   if row_path.parent.is_symlink() or any(p.is_symlink() or not p.is_file() or p.stat().st_size>4_000_000 for p in (meta,row_path)):continue
+   if json.loads(meta.read_text())!=prior:continue
+   row=json.loads(row_path.read_text())
+   if not isinstance(row,dict) or row.get('format')!=name or row.get('scenario')!='cold_document' or row.get('repeat')!=rep or row.get('process_stopped') is not False or row.get('open_to_visible_s')!=sample.get('seconds') or row.get('startup_variant_requested')!=sample.get('requested'):continue
+   proof=row.get('quit_diagnostic')
+   if not isinstance(proof,dict) or proof.get('quit_result')!='QUIT_PID_SET_CHANGED':continue
+   fields=startup_quit_fields(proof)
+   if fields:return dict(out,status='recovered',runner_sha=runner,installed_sha=installed_sha,registry=registry,repeat=rep,quit_result='QUIT_PID_SET_CHANGED',quit_diagnostic=fields)
+ except (OSError,ValueError,TypeError,AttributeError):pass
+ return out
+
 def run_multivariant(rows,files):
  import re
  policy='startup-multivariant-v4-shell-axes'
@@ -9682,7 +9709,9 @@ def run_multivariant(rows,files):
  if not slow:return skip('no_fresh_verified_slow_fixture')
  name='portrait-mp4-h264' if any(x['format']=='portrait-mp4-h264' for x in slow) else max(slow,key=lambda x:x.get('open_to_visible_s') or 0)['format']
  stamp=state_dir/('startup-multi-'+installed_sha+'-'+registry+'.json')
- if stamp.exists():return skip('already_claimed_same_app_registry')
+ if stamp.exists():
+  result['prior_quit_diagnostic']=mv_prior_quit(stamp,fixtures,registry)
+  return skip('already_claimed_same_app_registry')
  result.update(state='STARTED',format=name,scenario='cold_document')
  atomic_json(stamp,result)
  deadline=time.monotonic()+300
@@ -10982,11 +11011,10 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796820680-14024 553e738d6e103caf65eebbc72d361276d57a83e19542203d693995914893d31b
 # OMP_REPORT_ACK OMP-SELFOPT3-1796820837-22126 1bbc29a3beb227d08ee8be1a1e6c8fca72637983b6ca32d6754ae2e3ce282ddd
 # OMP_REPORT_ACK OMP-SELFOPT3-1796821237-36655 cd179dd350bfcf8a65ba1c5cedf5d4ad602034b636a344345db229faa9f069f8
 # OMP_REPORT_ACK OMP-SELFOPT3-1796822199-51360 cf31b5eac1a3e0b74b28897bda8c9c84ca87db31c61a3c90276e26fce94ea841
 # OMP_REPORT_ACK OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c
-# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796820680-14024 553e738d6e103caf65eebbc72d361276d57a83e19542203d693995914893d31b NO_CHANGE
+# OMP_REPORT_ACK OMP-SELFOPT3-1796823122-78767 863cfec743fc5d8921409b8d08c0d2253df33e15b75acc89b27a87c0b302be0e
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796821237-36655 cd179dd350bfcf8a65ba1c5cedf5d4ad602034b636a344345db229faa9f069f8 BLOCKED
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c NO_CHANGE
