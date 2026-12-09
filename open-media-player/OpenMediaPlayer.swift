@@ -2491,6 +2491,24 @@ private struct OMPMetadataStatusLabel:View{
         Text(I18n.message(model.value)).font(.caption).foregroundStyle(.secondary)
     }
 }
+// A separate short-lived observer: a zero clock is not required, but
+// positive clock progress during continuous native output loss is.
+private struct OMPStartupNativeLoss {
+    private var sawOutput=false
+    private var lossSince:Double?
+    private var lossClock:Double=0
+    private var samples=0
+    mutating func observe(now:Double,clock:Double,output:Bool)->Bool{
+        guard now.isFinite,clock.isFinite,clock>=0 else{self=Self();return false}
+        if output{sawOutput=true;lossSince=nil;samples=0;return false}
+        guard sawOutput else{return false}
+        if lossSince==nil || now<(lossSince ?? now) || clock<lossClock{
+            lossSince=now;lossClock=clock;samples=1;return false
+        }
+        samples+=1
+        return now-(lossSince ?? now)>=0.9 && samples>=4 && clock-lossClock>=0.1
+    }
+}
 final class PlayerState: ObservableObject {
     private let benchmarkStartupPropertiesBegin=ProcessInfo.processInfo.systemUptime
     private(set) var benchmarkStartupPhases:[String:Double]=[:]
@@ -3853,6 +3871,7 @@ final class PlayerState: ObservableObject {
     }
     private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
     private func commitSeek(_ target:Double){
+        disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
@@ -4179,6 +4198,7 @@ final class PlayerState: ObservableObject {
     }
     private func recoverLocalVideo(_ item:MediaEntry){
         guard !casting,!userPausedPlayback else{return}
+        disarmStartupNativeLoss()
         guard videoRecoveryAttempts<2 else{
             pendingVideo=false;videoPendingSince=nil;videoOutputDeadline=nil
             videoStartupFailed=true;playing=false
@@ -4644,6 +4664,41 @@ final class PlayerState: ObservableObject {
         disarmStartupZeroClock("recovery_requested")
         return true
     }
+    // Native vout can appear briefly then vanish while the audio clock
+    // advances. The ordinary startup deadline may already have cleared.
+    // Observe only the first native local session; never treat PiP, Cast,
+    // hidden video, track/seek transitions or a recovery session as failure.
+    private var startupNativeLoss=OMPStartupNativeLoss()
+    private var startupNativeLossArmed=false
+    private var startupNativeLossBegin:Double=0
+    private func disarmStartupNativeLoss(){
+        startupNativeLossArmed=false;startupNativeLoss=OMPStartupNativeLoss()
+    }
+    private func startupNativeLossNeedsRecovery(actual:Double,length:Double,running:Bool)->Bool{
+        guard startupNativeLossArmed else{return false}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-startupNativeLossBegin<8,videoRecoveryAttempts==0,
+              let item=current,item.kind == .video,item.url.isFileURL,
+              !useFrameOutput,!casting,!videoHostAway,tvPresentationWindow==nil,
+              !userPausedPlayback,!startupPausePending,pendingResume==nil,
+              seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
+              videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil,
+              suspendedVideo==nil,videoRestoreRetry==nil,now>=videoRestoreGraceUntil,
+              localVideoDemand,videoSurfaceVisible else{
+            disarmStartupNativeLoss();return false
+        }
+        // The running/length/track state may not yet be valid during opening.
+        // Reset continuity rather than attributing buffering to output loss.
+        guard !pendingVideo,running,player.state == .playing,
+              player.currentVideoTrackIndex>=0,actual.isFinite,actual>=0,
+              length.isFinite,length>3,actual<length-1.5 else{
+            startupNativeLoss=OMPStartupNativeLoss();return false
+        }
+        guard startupNativeLoss.observe(now:now,clock:actual,output:player.hasVideoOut) else{return false}
+        disarmStartupNativeLoss()
+        recordStartupElapsed("startup_native_loss_recovery_elapsed_ms")
+        return true
+    }
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
@@ -4873,6 +4928,11 @@ final class PlayerState: ObservableObject {
         if startupZeroClockNeedsRecovery(actual:actual,length:length,running:running),let item=current{
             debugEvent("Local video startup vout ready but native clock remains zero; bounded recovery")
             NSLog("OMP local video startup zero-clock watchdog requested recovery")
+            recoverLocalVideo(item);return
+        }
+        if startupNativeLossNeedsRecovery(actual:actual,length:length,running:running),let item=current{
+            debugEvent("Local video startup native output lost while clock advances; bounded recovery")
+            NSLog("OMP local video startup native-output-loss watchdog requested recovery")
             recoverLocalVideo(item);return
         }
         if let position=castResume,running,player.isSeekable,length>0{
@@ -5853,7 +5913,7 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
-        videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock()
+        videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
         softwareDecode = OMPLaunchFlags.smokeReport != nil
@@ -5954,6 +6014,9 @@ final class PlayerState: ObservableObject {
             !casting && !userPausedPlayback && !startupPausePending && pendingResume==nil &&
             videoRecoveryAttempts==0
         debugStartupZeroClockStatus=startupZeroClockArmed ? "armed" : (videoRecoveryAttempts>0 ? "recovery_session" : "not_armed")
+        disarmStartupNativeLoss()
+        startupNativeLossArmed=startupZeroClockArmed && !useFrameOutput
+        startupNativeLossBegin=ProcessInfo.processInfo.systemUptime
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
         armEndDetection();applyVolume()
@@ -6228,6 +6291,7 @@ final class PlayerState: ObservableObject {
     }
     func attachSubtitle(_ url:URL) {
         guard current?.kind == .video else{return}
+        disarmStartupNativeLoss()
         var target=url
         if url.pathExtension.lowercased()=="srt",let data=try? Data(contentsOf:url),
            let text=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16){
