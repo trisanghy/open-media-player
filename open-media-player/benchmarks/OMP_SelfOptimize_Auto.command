@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.192: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.193: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6669,7 +6669,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.192 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.193 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7474,7 +7474,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -8872,6 +8872,19 @@ def startup_phase_metrics(v):
  return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
+def startup_profile_summary(raw):
+ import re
+ graph=raw.split('Call graph:',1)
+ if len(graph)!=2:return {'status':'call_graph_unavailable'}
+ body=graph[1].split('Total number in stack',1)[0].split('Binary Images:',1)[0]
+ heads=list(re.finditer(r'(?m)^[ \t]*(\d+)[ \t]+Thread_[^\n]*',body))
+ main=[i for i,h in enumerate(heads) if 'com.apple.main-thread' in h.group(0)]
+ if len(main)!=1:return {'status':'main_thread_unavailable'}
+ i=main[0];h=heads[i];block=body[h.end():heads[i+1].start() if i+1<len(heads) else len(body)]
+ lines=[x for x in block.splitlines() if x.strip()]
+ groups={'swiftui_graph':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','synchronization':r'pthread|os_unfair_lock|__psynch|semaphore_wait'}
+ return {'status':'collected','main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()}}
+
 def trial(name,f,mode,rep,startup_ab=None):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
@@ -8880,6 +8893,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
  source_verified=False;source_mismatch_samples=0
  runner_startup={}
+ profile_proc=None;profile_attempted=False;profile_data={'status':'not_started'}
  def startup_timed(key,fn,*args,**kwargs):
   if first is not None:return fn(*args,**kwargs)
   begin=time.monotonic()
@@ -8896,7 +8910,7 @@ def trial(name,f,mode,rep,startup_ab=None):
     opened=t0
     launch_args=['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d]
     if startup_ab is not None:
-     if startup_ab not in ('early','late'):raise ValueError('invalid_startup_ab_variant')
+     if startup_ab not in ('early','late','profile'):raise ValueError('invalid_startup_ab_variant')
      launch_args+=['-media.startup.legacyEagerTransport','NO','-media.layout.useLegacyShell','NO','-media.startup.legacyWindowAppearAttachment','YES' if startup_ab=='late' else 'NO']
     startup_timed('launch_command',run,launch_args,check=True,timeout=10)
    else:
@@ -8914,6 +8928,10 @@ def trial(name,f,mode,rep,startup_ab=None):
      if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
      if not combined_observer:observed_path=startup_timed('path_probe',out,[helper,'path',pid])
      if observed_path!=str(app):raise RuntimeError('unexpected_app')
+     if startup_ab=='profile' and not profile_attempted:
+      profile_attempted=True;profile_data={'status':'sampling','start_s':time.monotonic()-t0}
+      try:profile_proc=s.Popen(['/usr/bin/sample',str(pid),'1','5','-file',str(d/'startup-sample.txt')],stdout=s.DEVNULL,stderr=s.DEVNULL)
+      except OSError:profile_data['status']='sampler_unavailable'
     elif pid is not None:raise RuntimeError('process_exited')
     elif proc is not None and proc.poll() is not None:
      pid=proc.pid;raise RuntimeError('process_exited_before_window')
@@ -8989,6 +9007,19 @@ def trial(name,f,mode,rep,startup_ab=None):
     pip_test(d,td,pid,name,mode,rep)
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
   finally:
+   if profile_proc is not None:
+    try:
+     rc=profile_proc.wait(timeout=3)
+     src=d/'startup-sample.txt'
+     if rc==0 and src.is_file() and src.stat().st_size<=4_000_000:
+      profile_data.update(startup_profile_summary(src.read_text(errors='replace')))
+     else:profile_data['status']='sample_unavailable'
+    except s.TimeoutExpired:
+     profile_proc.kill();profile_proc.wait(timeout=2);profile_data['status']='sampler_timeout'
+    except (OSError,ValueError):profile_data['status']='sample_unavailable'
+    finally:
+     profile_data['completion_observed_s']=time.monotonic()-t0
+     (d/'startup-sample.txt').unlink(missing_ok=True)
    (td/'samples.json').write_text(json.dumps(samples))
    # Share the checked termination protocol with real-media trials.
    quit_proof=real_quit(pid)
@@ -9024,6 +9055,7 @@ def trial(name,f,mode,rep,startup_ab=None):
  row['startup_zero_clock_status']=watchdog if watchdog in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session') else 'unavailable'
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
+ if startup_ab=='profile':row['startup_main_profile']=profile_data
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  if startup_ab is not None:
   engine=last.get('playerShellEngine')
@@ -9817,44 +9849,24 @@ try:
  atomic_json(root/'phase-gate.json',gate)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
  atomic_json(root/'real-ipc-summary.json',real_summary)
- # One bounded, same-binary document delegate attachment A/B after normal evidence is sealed.
- # Prior transport and shell A/B: retain deferred transport and fixed proposal in both arms.
- # Receipt archive addition caused an unnecessary rebuild at 0ad25fc0; the
- # complete comparison contains only launcher and receipt archive changes.
- # Pin the actual installed SHA; do not promote old-SHA measurement evidence.
- ab_sha='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
- ab_name='portrait-mp4-h264'
- ab_stamp=state_dir/('startup-delegate-ab-v1-'+ab_sha+'.json')
- if (installed_sha==ab_sha and not full and not synthetic_blocked and not real_blocked and permission
+ # Prior paired transport, shell and delegate tests are complete. Use a
+ # separate instrumented cold launch, never score it as matrix evidence.
+ profile_sha='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
+ profile_name='portrait-mp4-h264'
+ profile_stamp=state_dir/('startup-main-profile-v1-'+profile_sha+'.json')
+ if (installed_sha==profile_sha and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
-     and not ab_stamp.exists() and 'AC Power' in out(['pmset','-g','batt'])
-     and any(n==ab_name for n,_ in files)):
+     and not profile_stamp.exists() and 'AC Power' in out(['pmset','-g','batt'])
+     and any(n==profile_name for n,_ in files)):
   check()
-  ab_file=next(f for n,f in files if n==ab_name)
-  ab={'policy':'paired-delegate-v1','installed_sha':installed_sha,'runner_sha':target_sha,'format':ab_name,'scenario':'cold_document','measurement_policy':'capture-completion-v2','observer_policy':observer_policy,'state':'STARTED','samples':[],'matrix_unchanged':True}
-  # Claim before launching so superseded or interrupted runs never retry blindly.
-  atomic_json(ab_stamp,ab)
-  for pair,variants in enumerate((('early','late'),('late','early'),('early','late')),1):
-   for variant in variants:
-    check()
-    if 'AC Power' not in out(['pmset','-g','batt']):break
-    print('OMP_PROGRESS 90 Startup delegate A/B %d/3 %s'%(pair,variant),flush=True)
-    try:load_before=list(os.getloadavg())
-    except (OSError,AttributeError):load_before=None
-    row=trial(ab_name,ab_file,'cold_document',100+len(ab['samples']),startup_ab=variant)
-    sample=startup_ab_sample(row,variant);sample.update(pair=pair,load_average_before_trial=load_before)
-    ab['samples'].append(sample);atomic_json(ab_stamp,ab)
-    if not row['process_stopped']:real_blocked=True
-    if not sample['valid']:break
-   if len(ab['samples'])!=pair*2 or not all(x['valid'] for x in ab['samples']):break
-  if len(ab['samples'])==6 and all(x['valid'] for x in ab['samples']):
-   ab['state']='COMPLETE'
-   ab['paired_late_minus_early_s']=[next(x['open_to_visible_s'] for x in ab['samples'] if x['pair']==i and x['variant']=='late')-next(x['open_to_visible_s'] for x in ab['samples'] if x['pair']==i and x['variant']=='early') for i in (1,2,3)]
-   ab['median_paired_delta_s']=statistics.median(ab['paired_late_minus_early_s'])
-   ab['paired_phase_delta_ms']={key:[next(x['app_startup_phases_ms'][key] for x in ab['samples'] if x['pair']==i and x['variant']=='late')-next(x['app_startup_phases_ms'][key] for x in ab['samples'] if x['pair']==i and x['variant']=='early') for i in (1,2,3)] for key in ('startup_window_appear_elapsed_ms','startup_delegate_flush_elapsed_ms','startup_play_call_elapsed_ms')}
-  else:ab['state']='INCONCLUSIVE'
-  atomic_json(ab_stamp,ab);atomic_json(root/'startup-delegate-ab.json',ab)
-  print('VIDEO_STARTUP_AB '+json.dumps(ab,separators=(',',':')),flush=True)
+  profile={'policy':'startup-main-profile-v1','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5}
+  atomic_json(profile_stamp,profile)
+  print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
+  row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab='profile')
+  profile.update(state='COMPLETE' if row.get('startup_main_profile',{}).get('status')=='collected' and row.get('synthetic_source_verified') and row.get('process_stopped') and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' else 'INCONCLUSIVE',diagnostic=row.get('startup_main_profile',{}),result=row.get('result'),source_verified=bool(row.get('synthetic_source_verified')),process_stopped=bool(row.get('process_stopped')),quit_result=row.get('quit_diagnostic',{}).get('quit_result'),launch_to_window_s=row.get('launch_to_window_s'),open_to_visible_s=row.get('open_to_visible_s'),app_startup_phases_ms=row.get('app_startup_phases_ms',{}))
+  if not row['process_stopped']:real_blocked=True
+  atomic_json(profile_stamp,profile);atomic_json(root/'startup-main-profile.json',profile)
+  print('VIDEO_STARTUP_PROFILE '+json.dumps(profile,separators=(',',':')),flush=True)
  if real_blocked:sys.exit(1)
  if not rows and not historical and not real_rows:sys.exit(2)
 finally:
@@ -9991,8 +10003,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.192 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.192 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.193 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.193 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
