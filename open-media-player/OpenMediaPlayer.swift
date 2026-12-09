@@ -3140,8 +3140,12 @@ final class PlayerState: ObservableObject {
         if let current,externalFolderEntries.contains(where:{$0.id==current.id}){return externalFolderEntries}
         return items
     }
-    func reserveExternalOpen(){startupRestored=true}
+    func reserveExternalOpen(){
+        startupRestored=true
+        if startupLibraryRefreshPending{startupLibraryExternalPending=true}
+    }
     @MainActor func openExternalFiles(_ urls:[URL]){
+        defer{startupLibraryExternalPending=false}
         let openBegin=ProcessInfo.processInfo.systemUptime
         let files=OMPExternalOpen.files(urls)
         guard !files.isEmpty else{return}
@@ -4028,6 +4032,9 @@ final class PlayerState: ObservableObject {
     private var tempSubtitles: [URL] = []
     var activeLyric: Int? { EnrichmentTools.activeLine(lyrics,elapsed+lyricOffset) }
     private var scanGeneration = UUID()
+    private var startupLibraryRefreshPending=false
+    private var startupLibraryExternalPending=false
+    private let legacyEagerLibraryRefresh=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRefresh")
     private var remoteTask: Task<Void,Never>?
     @Published var current: MediaEntry?{
         didSet{
@@ -4580,13 +4587,14 @@ final class PlayerState: ObservableObject {
                 folderPaths = Self.defaultMediaFolders()
                 UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders")
             }
-            if !folderPaths.isEmpty {
-                let roots=folderPaths,excluded=hiddenFolders
-                Task { @MainActor [weak self] in
-                    let cached=await Task.detached(priority:.utility){OMPLibrarySnapshot.read(roots:roots,excluded:excluded)}.value
-                    guard let self,self.folderPaths==roots,self.hiddenFolders==excluded else{return}
-                    if let cached,self.library.isEmpty{self.indexedFacts=cached.facts;self.library=cached.entries;self.warmThumbnails()}
-                    self.rescan()
+            startupLibraryRefreshPending=true
+            if legacyEagerLibraryRefresh{startInitialLibraryRefreshIfReady(force:true)}
+            else{
+                // Snapshot decoding, library traversal and thumbnail warming
+                // compete with initial playback. Bound the wait even when
+                // restoration or native video output never becomes ready.
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.5){[weak self] in
+                    self?.startInitialLibraryRefreshIfReady(force:true)
                 }
             }
         }
@@ -4597,7 +4605,6 @@ final class PlayerState: ObservableObject {
         mark("startup_visibility_ms")
         seedStartupStreamQueue()
         mark("startup_stream_queue_ms")
-        if folderPaths.isEmpty && !OMPLaunchFlags.ci{rescan()}
         scanTimer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
             guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,!OMPLaunchFlags.ci else{return}
             self.rescan()
@@ -4688,7 +4695,7 @@ final class PlayerState: ObservableObject {
         timer=playbackTimer;RunLoop.main.add(playbackTimer,forMode:.common)
     }
     private func refresh() {
-        defer{configurePlaybackTimer()}
+        defer{configurePlaybackTimer();startInitialLibraryRefreshIfReady()}
         guard streamSwitchTarget==nil else{return}
         // An existing transport tick also checks an overdue hidden deadline,
         // including after a forward wall-clock change, without publishing UI ticks.
@@ -5071,7 +5078,28 @@ final class PlayerState: ObservableObject {
         }
         status=I18n.text("Removed from playlist")
     }
+    private static func shouldStartInitialLibraryRefresh(force:Bool,restored:Bool,externalPending:Bool,videoLike:Bool,outputReady:Bool)->Bool{
+        force || (restored && !externalPending && (!videoLike || outputReady))
+    }
+    private func startInitialLibraryRefreshIfReady(force:Bool=false){
+        guard startupLibraryRefreshPending,!OMPLaunchFlags.ci else{return}
+        let videoLike=current?.kind == .video || current?.kind == .streams
+        guard Self.shouldStartInitialLibraryRefresh(force:force,restored:startupRestored,externalPending:startupLibraryExternalPending,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
+        startupLibraryRefreshPending=false
+        startupLibraryExternalPending=false
+        guard !folderPaths.isEmpty else{rescan();return}
+        let roots=folderPaths,excluded=hiddenFolders,generation=scanGeneration
+        Task { @MainActor [weak self] in
+            let cached=await Task.detached(priority:.utility){OMPLibrarySnapshot.read(roots:roots,excluded:excluded)}.value
+            // A manual refresh or folder clear supersedes the startup read,
+            // even if the user subsequently restores the same paths.
+            guard let self,self.scanGeneration==generation,self.folderPaths==roots,self.hiddenFolders==excluded else{return}
+            if let cached,self.library.isEmpty{self.indexedFacts=cached.facts;self.library=cached.entries;self.warmThumbnails()}
+            self.rescan()
+        }
+    }
     func rescan() {
+        startupLibraryRefreshPending=false;startupLibraryExternalPending=false
         let generation=UUID(); scanGeneration=generation; scanning=true
         let roots=folderPaths.map{URL(fileURLWithPath:$0,isDirectory:true)}
         let excluded=hiddenFolders
@@ -5128,6 +5156,7 @@ final class PlayerState: ObservableObject {
         }
     }
     func clearFolders() {
+        startupLibraryRefreshPending=false;startupLibraryExternalPending=false
         warmupTask?.cancel();warmupTask=nil;indexedFacts=[:]
         libraryMetadataTask?.cancel()
         scanGeneration=UUID(); scanning=false; folderPaths=[]; library=[]
