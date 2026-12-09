@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.232: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.233: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -10801,8 +10801,18 @@ def real_pip_snapshot(v):
  import re
  if not isinstance(state,str) or not re.fullmatch(r'VLCMediaPlayerState\(rawValue: [0-9]{1,2}\)',state):state='other'
  return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),'ipc_policy':'poll-50ms-v2' if v.get('benchmarkIPCPolicy')=='poll-50ms-v2' else 'legacy_or_unknown','command_handler_ms':v.get('benchmarkCommandHandlerMs') if type(v.get('benchmarkCommandHandlerMs')) in (int,float) else None,'pip_exit_phases_ms':pip_exit_phase_metrics(v),**real_clock_evidence(v)}
+def real_failure_code(e):
+ # Only literal allowlisted codes leave the machine; arbitrary exception text never does.
+ if type(e) is RuntimeError:
+  code=str(e)
+  if code in ('multiple_processes','unexpected_app','process_exited','real_source_changed_or_unverified','pid_probe_failed','observer_snapshot_invalid'):return code
+ if type(e) is TimeoutError:
+  code=str(e)
+  if code in ('ipc_busy','ipc_timeout'):return code
+ return 'unclassified'
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1',source_policy=REAL_SOURCE_POLICY,source_mismatch_samples=0)
+ failure_stage='prepare'
  pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None;first_observation=None;last_observation=None;observations=0
  if not quit_all():row['error']='prior_process_not_stopped';row['process_stopped']=False;row['quit_result']='QUIT_UNVERIFIED';return row
  private_ipc=tempfile.TemporaryDirectory(prefix='OMP-Benchmark-')
@@ -10810,11 +10820,12 @@ def real_trial(f,m,mode,want_pip):
    d=P(private_ipc.name);os.chmod(d,0o700)
    # Never print, hash or persist the expected path in evidence.
    (d/'expected-synthetic-video').write_text(str(f.absolute()),encoding='utf-8')
-   t0=time.monotonic()
+   t0=time.monotonic();failure_stage='launch'
    if mode=='cold_document':
     opened=t0;run(['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d],capture_output=True,check=True,timeout=10)
    else:
     proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=s.DEVNULL,stderr=s.DEVNULL)
+   failure_stage='startup_observe'
    while time.monotonic()-t0<24:
     check();ps=pids()
     if len(ps)>1:raise RuntimeError('multiple_processes')
@@ -10826,7 +10837,9 @@ def real_trial(f,m,mode,want_pip):
     win=out([helper,'window',pid]) if pid else ''
     if win and window_s is None:window_s=time.monotonic()-t0
     if win and opened is None:
+     failure_stage='document_open'
      opened=time.monotonic();run(['/usr/bin/open','-a',app,f],capture_output=True,check=True,timeout=10)
+     failure_stage='startup_observe'
     if opened is not None and pid:
      v=status(d)
      if v and 'launch_to_first_status_s' not in row:row['launch_to_first_status_s']=time.monotonic()-t0
@@ -10866,10 +10879,12 @@ def real_trial(f,m,mode,want_pip):
     row['playback_observation']={'first':first_observation,'last':last_observation,'status_samples':observations,'output_clock_samples':len(clock)}
    if want_pip and row['result']=='IPC_OK_VISUAL_UNVERIFIED':
     row['pip_result']='INCONCLUSIVE'
+    failure_stage='pre_pip_status'
     status_start=time.monotonic();pre=real_action(d,pid,'status');row['pre_pip_status_roundtrip_s']=time.monotonic()-status_start;remaining=float(pre.get('duration') or 0)-float(pre.get('elapsed') or 0)
     row['pre_pip_observation']=real_pip_snapshot(pre)
     if remaining>5:
      try:
+      failure_stage='pip_enter'
       start=time.monotonic();entered=real_action(d,pid,'video_pip_enter');row['pip_enter_ack_s']=time.monotonic()-start;row['pip_enter_ack_state']=real_pip_snapshot(entered)
       if entered.get('result')!='ok' or not entered.get('pip'):row['pip_result']='PIP_ENTER_FAILED'
       else:
@@ -10882,6 +10897,7 @@ def real_trial(f,m,mode,want_pip):
         else:entered_clock=[]
        if len(entered_clock)<2 or entered_clock[-1]-entered_clock[0]<.05:row['pip_result']='PIP_OUTPUT_UNCONFIRMED'
        row['pip_enter_ipc_s']=time.monotonic()-start;row['pip_enter_samples']=enter_samples[:8]
+       failure_stage='pip_exit'
        start=time.monotonic();exited=real_action(d,pid,'video_pip_exit');row['pip_exit_ack_s']=time.monotonic()-start;row['pip_exit_ack_state']=real_pip_snapshot(exited)
        row['pip_exit_runner_ipc_timing']=exited.get('_runner_ipc_timing',{})
        if exited.get('result')!='ok' or exited.get('pip'):row['pip_result']='PIP_EXIT_FAILED'
@@ -10898,12 +10914,13 @@ def real_trial(f,m,mode,want_pip):
            break
          else:after=[]
      except (OSError,ValueError,TimeoutError,RuntimeError,s.SubprocessError) as e:
+      row['pip_error_code']=real_failure_code(e);row['pip_error_stage']=failure_stage
       row['pip_result']='CRASH' if isinstance(e,RuntimeError) and str(e)=='process_exited' else 'INCONCLUSIVE'
       if isinstance(e,RuntimeError) and str(e)=='real_source_changed_or_unverified':row['source_mismatch_samples']+=1;row['source_error']='SOURCE_CHANGED_OR_UNVERIFIED'
     else:row['pip_result']='SKIP_NEAR_END'
  except (OSError,ValueError,TimeoutError,RuntimeError,s.SubprocessError) as e:
   # Error messages can contain a private filename. Emit only a fixed class.
-  row['error']=type(e).__name__
+  row['error']=type(e).__name__;row['error_code']=real_failure_code(e);row['error_stage']=failure_stage
   if isinstance(e,RuntimeError) and str(e)=='real_source_changed_or_unverified':row['source_error']='SOURCE_CHANGED_OR_UNVERIFIED'
   if isinstance(e,RuntimeError) and str(e)=='process_exited':row['result']='CRASH'
  finally:
@@ -11564,9 +11581,9 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796827555-98984 c9a151b460ec0eda721d0015c3aed84cc2667f91bbab94c886641254982c7080
 # OMP_REPORT_ACK OMP-SELFOPT3-1796839916-43148 28c1254cd48a69fe1183b5007d020b04722dd357d6a0b69b7d7a3fd2ca082348
 # OMP_REPORT_ACK OMP-SELFOPT3-1796845609-86736 42ff5ad655c979bd584f0ea7f10725606722339fdb4e7dab9df8d9d72f22a2f6
 # OMP_REPORT_ACK OMP-SELFOPT3-1796848671-29362 05dc04991fc93904c143473820da4a4f35e9955f4dd2c776d6c92f228eac392c
 # OMP_REPORT_ACK OMP-SELFOPT3-1796849413-51666 ec9f078dbd6008da709342ba9617d6983564951223868b20f002027ac67adfdd
+# OMP_REPORT_ACK OMP-SELFOPT3-1796849697-64850 12b3f4b1272499e3ac42607bb9681d92e646d0453424d0ea67e73be44a2e2458
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796849413-51666 ec9f078dbd6008da709342ba9617d6983564951223868b20f002027ac67adfdd NO_CHANGE
