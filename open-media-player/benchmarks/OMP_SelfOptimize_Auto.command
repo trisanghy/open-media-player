@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.190: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.191: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6669,7 +6669,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.190 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.191 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7294,7 +7294,7 @@ runner_only_git_diff(){
   GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" merge-base --is-ancestor "$old" "$target" || return 1
   # Compare complete trees; ignore only known non-runtime files. No API pagination,
   # no reliance on version strings, no mutable working-tree inspection.
-  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
   [ ! -s "$delta" ]
 }
 runner_only_ancestor(){
@@ -9793,8 +9793,10 @@ try:
  atomic_json(root/'real-ipc-summary.json',real_summary)
  # One bounded, same-binary document delegate attachment A/B after normal evidence is sealed.
  # Prior transport and shell A/B: retain deferred transport and fixed proposal in both arms.
- # Only this investigated app SHA; no preference writes, no matrix/ledger changes.
- ab_sha='84553fd9bcf4ae47d65dfd452031dc7fb3665904'
+ # Receipt archive addition caused an unnecessary rebuild at 0ad25fc0; the
+ # complete comparison contains only launcher and receipt archive changes.
+ # Pin the actual installed SHA; do not promote old-SHA measurement evidence.
+ ab_sha='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
  ab_name='portrait-mp4-h264'
  ab_stamp=state_dir/('startup-delegate-ab-v1-'+ab_sha+'.json')
  if (installed_sha==ab_sha and not full and not synthetic_blocked and not real_blocked and permission
@@ -9963,8 +9965,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.190 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.190 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.191 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.191 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
