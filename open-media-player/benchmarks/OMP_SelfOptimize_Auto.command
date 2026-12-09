@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.170: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.171: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -2499,7 +2499,7 @@ rotation_retry_once(){
   CHROME_URL="$actual"
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
   case "$state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
-  if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = DRAFT_EXISTS ]; then return 1; fi
+  if project_composer_url_ok "$actual" "$ROTATED_PROJECT" && [ "$state" = DRAFT_EXISTS ]; then return 0; fi
   until=$(sed -n 's/^recovery-v133-after=//p' "$ROTATION_FILE" | tail -1)
   if ! [[ "$until" =~ ^[0-9]+$ ]]; then
     until=$(($(date +%s)+120))
@@ -2518,7 +2518,7 @@ rotation_retry_once(){
   state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
   case "$state" in QUOTA_OR_RATE_LIMIT|BUSY) return 1;; esac
   if project_composer_url_ok "$actual" "$ROTATED_PROJECT"; then
-    case "$state" in DRAFT_EXISTS) return 1;; READY) return 0;; esac
+    case "$state" in DRAFT_EXISTS|READY) return 0;; esac
   fi
   verify_delivery_head || return 1
   { sed '/^recovery-v133-after=/d' "$ROTATION_FILE"; printf '%s\n' recovery-v133-attempt; } > "$ROTATION_FILE.tmp.$$" &&
@@ -2562,9 +2562,8 @@ rotation_wait(){
         state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
         case "$state" in
           QUOTA_OR_RATE_LIMIT) echo 'QUOTA_OR_RATE_LIMIT: rotation paused' >> "$DIR/chrome-error.txt"; return 1;;
-          DRAFT_EXISTS) echo 'OMP_ROTATION_PENDING: existing draft; no duplicate paste' >> "$DIR/chrome-error.txt"; return 1;;
           CONVERSATION_LOAD_TEMPORARY|CHAT_ARCHIVED|THREAD_FULL) break;;
-          READY)
+          READY|DRAFT_EXISTS)
             token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=""
             if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
               CHROME_DOC_TOKEN="$token"
@@ -3162,12 +3161,9 @@ try_chat_composer(){
     check_superseded
     if chrome_bind; then
       state=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || state=LOADING
-      if [ "$state" = DRAFT_EXISTS ]; then
-        if [ "$BROWSER_PASTE" = 1 ]; then state=READY; fi
-      fi
       if [ "$i" = 1 ] || [ "$i" = 8 ]; then echo "OMP_COMPOSER_PROBE state=$state tab=$CHROME_TAB" | tee -a "$DIR/chrome-error.txt"; fi
       case "$state" in
-        READY)
+        READY|DRAFT_EXISTS)
           token=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || token=''
           if [[ "$token" =~ ^[0-9]{10,}$ ]]; then
             ROTATED_CHAT=0; ROTATED_FROM=''; ROTATED_PROJECT=''
@@ -3180,7 +3176,7 @@ try_chat_composer(){
             echo 'OMP_ACTIVE_COMPOSER_READY: current ChatGPT page accepted' | tee -a "$DIR/chrome-error.txt"
             return 0
           fi;;
-        QUOTA_OR_RATE_LIMIT|DRAFT_EXISTS|BUSY)
+        QUOTA_OR_RATE_LIMIT|BUSY)
           echo "OMP_CHAT_STATE $state: report retained; no navigation" | tee -a "$DIR/chrome-error.txt"
           return 2;;
         THREAD_FULL|CHAT_ARCHIVED) return 1;;
@@ -3521,7 +3517,7 @@ APPLE
     local ui
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=WAIT
     [ "$ui" != QUOTA_OR_RATE_LIMIT ] || return 1
-    if [ "$ui" = READY ]; then
+    if [ "$ui" = READY ] || [ "$ui" = DRAFT_EXISTS ]; then
       tx_native_fullscreen || { echo 'OMP_ROTATE_BLOCK activate_new_tab'; return 1; }
       ensure_high_reasoning || { echo 'OMP_ROTATE_BLOCK select_high'; return 1; }
       CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
@@ -4691,7 +4687,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     return nativePoint(e);
   }
   if(action==='stage'||action==='stage-test'||action==='restore-inline'||action==='restage-empty'){
-    if(action==='stage-test'){const empty=emptyDraft();if(empty!=='EMPTY')return done('TEST_PREMUTATION_'+empty);}
+    if(action==='stage-test'){const empty=emptyDraft();if(empty!=='EMPTY'&&(test||!empty.startsWith('DRAFT_PRESENT_')))return done('TEST_PREMUTATION_'+empty);}
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     const restoring=action==='restore-inline', restaging=action==='restage-empty';
     const previous=window[key];
@@ -4732,7 +4728,9 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       if(previous.original.trim()||![instruction,fileInstruction].includes(previous.instruction))return done('RESTORE_BLOCK_ORIGINAL');
       if(original.trim()&&!equal(previous.instruction))return done('RESTORE_BLOCK_DRAFT');
       if(cards.length||tile.length)return done('RESTORE_BLOCK_ATTACHMENT');
-    }else if(cards.length||tile.length||original.trim())return done('EXISTING_DRAFT');
+    }else if(cards.length||tile.length||(test&&original.trim()))return done('EXISTING_DRAFT');
+    // Owner 2026-12-09: a text-only draft must not block a new OMP report.
+    // Attachments, existing transaction proofs and uncertain submissions remain protected.
     // A fresh synthetic job may reuse an empty composer after a failed
     // synthetic job. Replace only the obsolete in-memory proof, never
     // remove a user draft, attachment, or a persisted receipt.
@@ -4751,6 +4749,26 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       const name='omp'+digest.slice(0,8)+'.txt';
       const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
       if(pickers.length!==1){delete window[key];return done('FILE_PICKER_UNAVAILABLE');}
+      if(!restaging&&!test&&emptyDraft()!=='EMPTY'){
+        // Clear only the verified text editor, not an attachment or transcript.
+        // Do this in the same JS transaction, after payload and picker validation.
+        if(cards.length||tile.length||e.querySelector('img,[contenteditable=false],table,pre'))return done('DRAFT_CLEAR_UNCERTAIN');
+        if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('DRAFT_CLEAR_UNCERTAIN');
+        e.focus();
+        if(document.activeElement!==e&&!e.contains(document.activeElement))return done('DRAFT_CLEAR_UNCERTAIN');
+        if(e.tagName==='TEXTAREA'){
+          const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
+          if(!setter)return done('DRAFT_CLEAR_UNCERTAIN');
+          setter.call(e,'');e.dispatchEvent(new Event('input',{bubbles:true}));
+        }else{
+          const range=document.createRange();range.selectNodeContents(e);
+          const sel=getSelection();if(!sel)return done('DRAFT_CLEAR_UNCERTAIN');
+          sel.removeAllRanges();sel.addRange(range);
+          document.execCommand('delete',false,null);
+        }
+        if(emptyDraft()!=='EMPTY')return done('DRAFT_CLEAR_UNCERTAIN');
+        console.info('OMP_DRAFT_REPLACED: stale text cleared before attaching report');
+      }
       // Attach the entire immutable transaction, including the exact execution
       // request after the evidence end marker. Only the compact marker and
       // file reference go into the visible composer for complete v1 reports.
@@ -5433,7 +5451,7 @@ PY
     case "$result" in INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN; return $?;; *) echo "OMP_RESTORE_BLOCK $result; preserve report and draft"; return 1;; esac
   fi
   case "$result" in
-    INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
+    INLINE_STAGED|FILE_STAGED|INLINE_UNCERTAIN|FILE_ASSIGN_UNCERTAIN|BRIDGE_UNCERTAIN|DRAFT_CLEAR_UNCERTAIN) tx_state STAGED_OR_UNCERTAIN;;
     TEST_PREMUTATION_*|NO_UNIQUE_EDITOR_*|DOCUMENT_CHANGED|NO_COMPOSER|AMBIGUOUS_SEND|INVALID_PAYLOAD|INVALID_INSTRUCTION|EXISTING_DRAFT|STAGE_CONFLICT|STAGE_BUFFER_MISSING|FILE_PICKER_UNAVAILABLE)
       # These returns occur before any composer mutation in TX_JS. Keep payload,
       # and do not make the global pending barrier permanent for a rejected edit.
@@ -5739,8 +5757,8 @@ tx_retry_after_360(){
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$ui" in
       QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
-      THREAD_FULL|CHAT_ARCHIVED|DRAFT_EXISTS) echo "OMP_ACTIVE_CHAT_UNAVAILABLE $ui; preserve existing draft";;
-      READY)
+      THREAD_FULL|CHAT_ARCHIVED) echo "OMP_ACTIVE_CHAT_UNAVAILABLE $ui";;
+      READY|DRAFT_EXISTS)
         if chat_route_key "$CHROME_URL" >/dev/null || [[ "${CHROME_URL%/}" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+(/project)?)?$ ]]; then
           fresh=0
           echo 'OMP_RETRY_ACTIVE_CHAT_FIRST: no old route, no reload'
@@ -5760,11 +5778,11 @@ tx_retry_after_360(){
       if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; }; then
         ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
         [ "$ui" != QUOTA_OR_RATE_LIMIT ] || { touch "$TX_DIR/quota-observed"; return 1; }
-        if [ "$ui" = READY ]; then break; fi
+        if [ "$ui" = READY ] || [ "$ui" = DRAFT_EXISTS ]; then break; fi
       fi
       sleep 1
     done
-    [ "$i" -lt 45 ] && [ "$ui" = READY ] && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; } || return 1
+    [ "$i" -lt 45 ] && { [ "$ui" = READY ] || [ "$ui" = DRAFT_EXISTS ]; } && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; } || return 1
   fi
   [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
   # Recheck latest ACK after opening, before any paste.
@@ -5780,7 +5798,7 @@ tx_retry_after_360(){
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   local preflight
   preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || return 1
-  [ "${preflight%%~*}" = EMPTY ] || { echo "OMP_RETRY_360_BLOCK composer not empty; original journal retained"; return 1; }
+  case "${preflight%%~*}" in EMPTY|DRAFT_PRESENT_*) ;; *) echo "OMP_RETRY_360_BLOCK composer attachment or unknown state; original journal retained"; return 1;; esac
   for fresh in submit-intent user-receipt chrome-first-attempt; do
     if [ -e "$TX_DIR/$fresh" ]; then mv "$TX_DIR/$fresh" "$TX_DIR/retry-360-old-$fresh.$cycle" || return 1; fi
   done
@@ -6016,10 +6034,11 @@ send_report_once(){
       result=JS_LOADING
     fi
     case "$result" in
-      READY)
+      READY|DRAFT_EXISTS)
         CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN="JS_ERROR"
         if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
-          echo "OMP_COMPOSER_TOKEN_READY"
+          if [ "$result" = DRAFT_EXISTS ]; then echo 'OMP_DRAFT_REPLACE_PENDING: existing text will be replaced at verified staging'; fi
+          result=READY
           break
         fi
         result=STABILIZING
@@ -6028,16 +6047,6 @@ send_report_once(){
       THREAD_FULL) echo 'OMP_CHAT_STATE THREAD_FULL' | tee -a "$DIR/chrome-error.txt"; return 17;;
       CHAT_ARCHIVED) echo 'OMP_CHAT_STATE CHAT_ARCHIVED' | tee -a "$DIR/chrome-error.txt"; return 19;;
       CONVERSATION_LOAD_TEMPORARY) echo 'OMP_CHAT_STATE CONVERSATION_LOAD_TEMPORARY' | tee -a "$DIR/chrome-error.txt"; return 20;;
-      DRAFT_EXISTS)
-        if [ "$BROWSER_PASTE" = 1 ]; then
-          CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
-          [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
-          result=READY
-          echo 'OMP_EXISTING_DRAFT: giữ nguyên bản nháp; chưa gửi báo cáo'; return 1
-          break
-        fi
-        BROWSER_PASTE=1
-        continue;;
       BUSY|NO_EDITOR|EDITOR_DISABLED|JS_LOADING)
         if [ "$i" = 1 ] || [ $((i%5)) = 0 ]; then echo "Waiting for ChatGPT composer: $result ($((SECONDS-ready_start))s)"; fi
         sleep 1;;
@@ -6052,7 +6061,11 @@ send_report_once(){
     empty=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || empty=BRIDGE_ERROR
     empty="${empty%%~*}"
     echo "OMP_TEST_COMPOSER_PREFLIGHT $empty" | tee -a "$DIR/chrome-error.txt"
-    [ "$empty" = EMPTY ] || { echo "OMP_TEST_BLOCK: $empty; composer untouched" | tee -a "$DIR/chrome-error.txt"; return 1; }
+    case "$empty" in
+      EMPTY) ;;
+      DRAFT_PRESENT_*) [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || { echo "OMP_TEST_BLOCK: $empty; composer untouched"; return 1; };;
+      *) echo "OMP_TEST_BLOCK: $empty; composer untouched" | tee -a "$DIR/chrome-error.txt"; return 1;;
+    esac
   fi
   echo 'OMP_PROGRESS 95 Đang xác minh mã báo cáo và ô nhập'
   # Put a short explicit request + unique marker in the composer separately so
@@ -6275,7 +6288,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.170 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.171 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9376,8 +9389,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.170 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.170 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.171 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.171 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
