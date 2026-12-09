@@ -1,9 +1,11 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.216: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.217: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
+# OMP_TRANSPORT_ONLY_BASE=1c777ac0873ad0503be114e1ed78702217442b84
+# OMP_TRANSPORT_ONLY_FINGERPRINT=7b3704c3cbd538e993151b1813d0124d6e1b71e51443195ac0424b159ad2711e
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -1642,6 +1644,46 @@ omp_ack_on_latest(){
   rc=0; omp_ack_in_loaded "$line" "$sha" "$tmp" || rc=$?
   rm -f "$tmp"; return "$rc"
 }
+# Recover execution ownership from an exact remote ACK when Chrome never
+# supplied a paired receipt. Match the queued source and immutable evidence.
+omp_adopt_pending_remote_ack(){
+  local d="$1" head="$2" line="$3" marker source pending evidence route tab root="$STATE_DIR/execution-v1" prior
+  marker=$(cat "$d/marker") && source=$(cat "$d/source") || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$d" = "$STATE_DIR/delivery-tx-v1/$marker" ] || return 1
+  [ "$(omp_report_ack_line "$d")" = "$line" ] || return 1
+  omp_ack_in_loaded "$line" "$head" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" || return 1
+  [ -s "$OMP_PENDING_REPORT_FILE" ] && [ ! -L "$OMP_PENDING_REPORT_FILE" ] || return 1
+  pending=$(cat "$OMP_PENDING_REPORT_FILE") || return 1
+  case "$pending" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) return 1;; esac
+  [ -f "$pending" ] && [ -O "$pending" ] && [ ! -L "$pending" ] || return 1
+  grep -Fxq "Target commit: $source" "$pending" || return 1
+  evidence=$(shasum -a 256 "$pending" | awk '{print $1}') || return 1
+  [ "$line" = "# OMP_REPORT_ACK $marker $evidence" ] || return 1
+  grep -Fxq "OMP_EVIDENCE_SHA256=$evidence" "$d/payload.txt" &&
+    grep -Fxq 'OMP_TASK_MODE=execution' "$d/payload.txt" || return 1
+  route=$(cat "$d/route") && tab=$(cat "$d/tab") || return 1
+  [[ "$tab" =~ ^[0-9]+$ ]] || return 1
+  # A project-home route can be stale after submit; never invent a chat ID.
+  # A durable NO_CHANGE needs no replay. Other results require a chat route.
+  if ! chat_route_key "$route" >/dev/null; then
+    [ "$(omp_terminal_in_loaded "$line" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}")" = NO_CHANGE ] &&
+      [[ "$route" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+(/project)?/?$ ]] || return 1
+  fi
+  prior=$(sed -n '1p' "$root/active" 2>/dev/null) || prior=""
+  if [ -n "$prior" ] && [ "$prior" != "$marker" ]; then
+    [[ "$prior" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
+    [ "$(printf '%s\n%s\n' "$prior" "$marker" | sort -t- -k3,3n -k4,4n | tail -1)" = "$marker" ] || return 1
+  fi
+  mkdir -p "$root" || return 1
+  printf '%s\n' "$marker" "$source" "$route" "$tab" > "$root/active.tmp.$$" &&
+    mv "$root/active.tmp.$$" "$root/active" || return 1
+  # Retain the sealed outbox file; clear only its pending pointer after ACK.
+  if [ "$(cat "$OMP_PENDING_REPORT_FILE" 2>/dev/null)" = "$pending" ]; then
+    rm -f "$OMP_PENDING_REPORT_FILE" || return 1
+  fi
+  echo "OMP_REMOTE_EXECUTION_ADOPTED marker=$marker head=$head; no browser or automatic-send credit"
+}
 # Migrate intact legacy production journals without changing payload bytes,
 # route, submit intent or receipt. The marker encodes report creation time.
 # Never fabricate an ACK or infer receipt from an unrelated new HEAD.
@@ -1938,6 +1980,10 @@ omp_park_completed_round(){
     if [ "$next" != "$head" ]; then
       rm -f "$file"
       echo "OMP_ROUND_RESUME old=$head head=$next"
+      if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ]; then
+        echo "OMP_HEAD_RELOAD old=$head head=$next reason=parked_poll"
+        exit 46
+      fi
       return 0
     fi
     if [ "$failed" -ge 3 ]; then
@@ -2019,7 +2065,8 @@ wait_for_head_or_timeout(){
   while [ "$SECONDS" -lt "$deadline" ]; do
     next=$(latest_head 2>/dev/null) || next=""
     if [ -n "$next" ] && [ "$next" != "$old" ]; then
-      echo "HEAD changed during wait: ${old:0:8} -> ${next:0:8}"
+      echo "OMP_HEAD_RELOAD old=$old head=$next reason=continuous_poll"
+      if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ]; then exit 46; fi
       return 0
     fi
     /bin/sleep 2
@@ -2128,6 +2175,10 @@ if [ "${1:-}" = "--loop" ]; then
       if [ ! -s "$ack_dir/remote-ack-head" ]; then
         if ! { printf '%s\n' "$CURRENT" > "$ack_dir/remote-ack-head.tmp.$$" && mv "$ack_dir/remote-ack-head.tmp.$$" "$ack_dir/remote-ack-head"; }; then ack_state_error=1; continue; fi
         echo "OMP_REMOTE_ACK_MATCH marker=$ack_marker head=$CURRENT; no resend"
+      fi
+      if [ "$ack_marker" != "$active_marker" ] &&
+         omp_adopt_pending_remote_ack "$ack_dir" "$CURRENT" "$ack_line"; then
+        active_marker="$ack_marker"; active_source="$ack_base"; active_ack_dir=""
       fi
       if [ "$ack_marker" = "$active_marker" ] && [ "$ack_base" = "$active_source" ]; then
         if [ -n "$active_ack_dir" ]; then ack_state_error=1; else active_ack_dir="$ack_dir"; fi
@@ -2276,7 +2327,7 @@ if [ "${1:-}" = "--loop" ]; then
           picker_wait=1
           echo 'OMP_PROGRESS 95 Đang chờ thử đính kèm lại báo cáo cũ (60 giây)'
         else
-          echo 'OMP_PROGRESS 95 Chờ ACK GitHub; chu kỳ 600 giây (reset sau mỗi lần tải runner)'
+          echo 'OMP_PROGRESS 95 Chờ ACK GitHub; theo dõi HEAD liên tục; hạn 600 giây giữ qua reload'
         fi
         immediate_rotation=0
         if [ ! -e "$tx_pending_dir/active-recovery-v13147" ] && omp_rejected_rotation_ready "$tx_pending_dir"; then immediate_rotation=1; fi
@@ -2302,9 +2353,8 @@ if [ "${1:-}" = "--loop" ]; then
             cycle_epoch=$(date +%s)
             printf '%s\n' "$cycle_epoch" > "$tx_pending_dir/ack-cycle-epoch.tmp.$$" &&
               mv "$tx_pending_dir/ack-cycle-epoch.tmp.$$" "$tx_pending_dir/ack-cycle-epoch" || exit 1
-            DISPLAY_ROUND=$((DISPLAY_ROUND+1))
-            printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count"
-            echo "OMP_ROUND $DISPLAY_ROUND"
+            # Delivery retry is not a benchmark round.
+            echo "OMP_DELIVERY_RETRY round=$DISPLAY_ROUND marker=$(cat "$tx_pending_dir/marker")"
             if [ "$picker_wait" = 1 ]; then
               printf '%s\n' "$cycle_epoch" > "$tx_pending_dir/picker-retry-epoch.tmp.$$" &&
                 mv "$tx_pending_dir/picker-retry-epoch.tmp.$$" "$tx_pending_dir/picker-retry-epoch" || exit 1
@@ -11146,11 +11196,11 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796821237-36655 cd179dd350bfcf8a65ba1c5cedf5d4ad602034b636a344345db229faa9f069f8
 # OMP_REPORT_ACK OMP-SELFOPT3-1796822199-51360 cf31b5eac1a3e0b74b28897bda8c9c84ca87db31c61a3c90276e26fce94ea841
 # OMP_REPORT_ACK OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823122-78767 863cfec743fc5d8921409b8d08c0d2253df33e15b75acc89b27a87c0b302be0e
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7
-# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796821237-36655 cd179dd350bfcf8a65ba1c5cedf5d4ad602034b636a344345db229faa9f069f8 BLOCKED
+# OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7 NO_CHANGE
+# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE
