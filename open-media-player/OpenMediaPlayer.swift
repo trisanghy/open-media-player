@@ -4591,6 +4591,39 @@ final class PlayerState: ObservableObject {
     }
     private var videoOutputDeadline: Date?
     private var videoStartedAt:Date?
+    // Native vout readiness alone is not evidence that playback has started.
+    // Observe only the initial zero-clock interval of an unmodified local
+    // playback session; never manufacture clock progress for the UI or IPC.
+    private var startupZeroClockArmed=false
+    private var startupZeroClockSince:TimeInterval?
+    private var startupZeroClockSamples=0
+    private func disarmStartupZeroClock(){
+        startupZeroClockArmed=false;startupZeroClockSince=nil;startupZeroClockSamples=0
+    }
+    private func startupZeroClockNeedsRecovery(actual:Double,length:Double,running:Bool)->Bool{
+        guard startupZeroClockArmed else{return false}
+        guard let item=current,item.kind == .video,item.url.isFileURL,
+              !casting,!videoHostAway,tvPresentationWindow==nil,!userPausedPlayback,!startupPausePending,
+              pendingResume==nil,seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,
+              castResume==nil,videoOutputRetryPosition==nil,fadePhase==0,
+              !endHandled,Date()>=audioSeekUntil,actual.isFinite,actual==0 else{
+            disarmStartupZeroClock();return false
+        }
+        guard let started=videoStartedAt,Date().timeIntervalSince(started)<8 else{
+            disarmStartupZeroClock();return false
+        }
+        guard !pendingVideo,running,player.state == .playing,videoOutputReady,
+              videoSurfaceVisible,localVideoDemand,suspendedVideo==nil,
+              ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil,length.isFinite,length>3 else{
+            startupZeroClockSince=nil;startupZeroClockSamples=0;return false
+        }
+        let now=ProcessInfo.processInfo.systemUptime
+        if startupZeroClockSince==nil{startupZeroClockSince=now}
+        startupZeroClockSamples+=1
+        guard let since=startupZeroClockSince,now-since>=2.5,startupZeroClockSamples>=4 else{return false}
+        disarmStartupZeroClock()
+        return true
+    }
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
@@ -4805,6 +4838,11 @@ final class PlayerState: ObservableObject {
             saveProgress(periodic:true,sampledTime:sample)
         }
         if pendingVideo { startVideoIfReady() }
+        if startupZeroClockNeedsRecovery(actual:actual,length:length,running:running),let item=current{
+            debugEvent("Local video startup vout ready but native clock remains zero; bounded recovery")
+            NSLog("OMP local video startup zero-clock watchdog requested recovery")
+            recoverLocalVideo(item);return
+        }
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
             if position<length-0.5{commitSeek(position)}
@@ -5774,7 +5812,7 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
-        videoPendingSince=nil;videoRecoveryAttempts=0
+        videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
         softwareDecode = OMPLaunchFlags.smokeReport != nil
@@ -5870,6 +5908,10 @@ final class PlayerState: ObservableObject {
     private func beginPlayback() {
         pendingVideo = false;videoPendingSince=nil
         videoStartedAt=Date()
+        disarmStartupZeroClock()
+        startupZeroClockArmed=current?.kind == .video && current?.url.isFileURL == true &&
+            !casting && !userPausedPlayback && !startupPausePending && pendingResume==nil &&
+            videoRecoveryAttempts==0
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
         armEndDetection();applyVolume()
