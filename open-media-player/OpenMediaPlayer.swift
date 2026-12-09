@@ -4421,21 +4421,22 @@ final class PlayerState: ObservableObject {
                     self.debugPiPReturnStage=enteringPiP ? "enter-track-restored":"track-restored"
                     self.videoOutputDeadline=Date().addingTimeInterval(5)
                     self.startVideoIfReady()
-                    // V13.139: AV1 often waits for the bounded random-access
-                    // recovery after native ES restoration. Check missing vout
-                    // earlier on return only; preserve the entry settling time
-                    // and the separate 200ms native teardown release interval.
-                    let recoveryDelay:Double=enteringPiP ? 0.75:0.45
-                    DispatchQueue.main.asyncAfter(deadline:.now()+recoveryDelay){[weak self] in
+                    // VP9/AV1 entry can remain without a picture after native ES
+                    // restoration. Try the existing guarded random-access recovery
+                    // at 450ms only when output is missing and recovery is eligible.
+                    // Otherwise keep the original 750ms entry check. Never shorten
+                    // the separate 200ms native track release interval.
+                    let checkOutput:(Bool)->Bool = {[weak self] early in
                         guard let self,self.playbackGeneration==playback,
                               self.videoSurfaceGeneration==generation,self.player === engine,
-                              self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,!self.casting,!self.useFrameOutput else{return}
+                              self.videoHostInPiP==enteringPiP,!self.videoHostOnTV,!self.casting,!self.useFrameOutput else{return true}
                         if engine.hasVideoOut{
+                            if early{return false}
                             self.debugPiPReturnStage="vout-restored"
                             self.debugEvent("PiP return: vout restored")
-                            return
+                            return true
                         }
-                        self.debugPiPReturnStage="vout-missing"
+                        if !early{self.debugPiPReturnStage="vout-missing"}
                         // Long-GOP AV1 can have an active audio clock after an
                         // ES restart without receiving a new random-access
                         // picture. Request one bounded native seek at the
@@ -4447,9 +4448,9 @@ final class PlayerState: ObservableObject {
                               !self.userPausedPlayback,self.suspendedVideo==nil,
                               self.localVideoDemand,self.videoSurfaceVisible,
                               self.seekTarget==nil,self.pendingResume==nil,
-                              self.duration>0,engine.currentVideoTrackIndex>=0 else{return}
+                              self.duration>0,engine.currentVideoTrackIndex>=0 else{return !early}
                         let position=Double(engine.time.intValue)/1000
-                        guard position.isFinite,position>=0,position<self.duration-0.5 else{return}
+                        guard position.isFinite,position>=0,position<self.duration-0.5 else{return !early}
                         self.debugPiPReturnStage="native-reseek"
                         self.debugEvent("PiP return: request random-access picture at current clock")
                         engine.position=Float(position/self.duration)
@@ -4460,6 +4461,14 @@ final class PlayerState: ObservableObject {
                             self.debugPiPReturnStage=engine.hasVideoOut ? "reseek-vout-restored":"reseek-vout-missing"
                             self.debugEvent("PiP return: "+self.debugPiPReturnStage)
                         }
+                        return true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.45){
+                        if enteringPiP{
+                            if !checkOutput(true){
+                                DispatchQueue.main.asyncAfter(deadline:.now()+0.30){_ = checkOutput(false)}
+                            }
+                        }else{_ = checkOutput(false)}
                     }
                 }
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self] in
