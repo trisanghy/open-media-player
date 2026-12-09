@@ -4,7 +4,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.148: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.149: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -4723,7 +4723,10 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       const name='omp'+digest.slice(0,8)+'.txt';
       const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
       if(pickers.length!==1){delete window[key];return done('FILE_PICKER_UNAVAILABLE');}
-      const file=new File([value.slice(0,idx+end.length)+'\n'],name,{type:'text/plain'});
+      // Attach the entire immutable transaction, including the exact execution
+      // request after the evidence end marker. The short visible composer
+      // request remains for receipt pairing; the attached log is self-contained.
+      const file=new File([value],name,{type:'text/plain'});
       const dt=new DataTransfer();dt.items.add(file);
       proof.mode='file';proof.name=name;proof.expected=instruction;
       proof.fileSize=file.size;proof.fileAssigned=false;proof.fileObserved=false;
@@ -6239,7 +6242,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.148 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.149 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8741,6 +8744,10 @@ try:
       stat[key+'_diagnostic']={'measured':len(samples),'median_s':statistics.median(samples) if samples else None,'p95_s':samples[math.ceil(.95*len(samples))-1] if samples else None}
      stat['exit_under_500ms']=sum(x.get('exit_request_to_main_frame_s') is not None and x['exit_request_to_main_frame_s']<=.5 for x in subset)
      stat['exit_ack_output_missing']=sum(x.get('exit_state',{}).get('videoOutput') is False for x in subset)
+     # A final visual PASS does not prove there was no transition gap.
+     # Use the existing synthetic capture threshold, without changing verdicts.
+     for field in ('pip_pixels','main_pixels','main_stable_pixels'):
+      stat[field+'_sampled_below_threshold']=sum(any(len(pair)==2 and min(pair)<=.045 for pair in x.get(field,[])) for x in subset)
      if name=='rotated-mov-hevc10-fhd' and rotated_confirmation and verdict=='PASS':
       stat['rotated_confirmation_v13148']=installed_sha
       stat['prior_same_app_p95_s']=rotated_record.get('p95_s')
@@ -8754,6 +8761,9 @@ try:
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
  summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','extra_diagnostic_profiles':[] if full else ['rotated-mov-hevc10-fhd'],'measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ # Distinguish observed low-signal synthetic captures from final PASS.
+ # These counts are sampled evidence, not continuous blackout durations.
+ summary['pip_sampled_below_threshold']={field:sum(any(len(pair)==2 and min(pair)<=.045 for pair in x.get(field,[])) for x in piprows) for field in ('pip_pixels','main_pixels','main_stable_pixels')}
  # Distinguish scheduled work from remaining work after the ledger update.
  cold_names=[name for name,*_ in formats]
  pip_names=[name for name in cold_names if priority(name)]
@@ -8899,8 +8909,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.148 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.148 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.149 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.149 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
