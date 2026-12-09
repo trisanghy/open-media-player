@@ -1,14 +1,14 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.202: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.203: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
 # OMP_RUN_ONCE_JOB=owner-20261209-run-once-01
 # OMP_TRANSPORT_ONLY_BASE=86c3aaf33aa7d1d999c188125630d0494adc31c3
-# OMP_TRANSPORT_ONLY_FINGERPRINT=2e7c693273b77248985e5c3497ab694cc1a466b7dfc2015125f9d4195df7e2fd
+# OMP_TRANSPORT_ONLY_FINGERPRINT=6db9978940be0de5346452f0f8c817bf6b8114c2b1d431ac5497709394e604ef
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -2791,11 +2791,11 @@ try:
             print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
             sys.exit(0)
         if r.get('completion_state')=='BLOCKED_QUIT':
-        if g['ready']:raise ValueError('real_quit_provenance')
-        out.update(app_sha=sha,gate_ready=False,gate_reasons=reasons,action='FIX_FUNCTIONAL',focus='real_quit_unverified')
-        print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
-        sys.exit(0)
-    pixels=g.get('synthetic_pip_pixel_evidence')
+            if g['ready']:raise ValueError('real_quit_provenance')
+            out.update(app_sha=sha,gate_ready=False,gate_reasons=reasons,action='FIX_FUNCTIONAL',focus='real_quit_unverified')
+            print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
+            sys.exit(0)
+        pixels=g.get('synthetic_pip_pixel_evidence')
         risk=g.get('known_real_risk_pending')
         gap=r.get('known_gap_pending',0); latency=r.get('known_pip_latency_pending',0)
         if not isinstance(pixels,dict) or any(type(x) is not int or x<0 for x in (risk,gap,latency)):
