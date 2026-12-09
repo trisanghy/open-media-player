@@ -73,13 +73,58 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # The official archive is verified against the fixed digest recorded by previous CI.
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# Bound each VLC sub-operation and emit progress even while a command is quiet.
+# stdout is inherited: prepare-vlckit stdout remains a single archive path.
+vlc_step(){
+  local limit="$1" label="$2"; shift 2
+  python3 -u - "$limit" "$label" "$@" <<'OMP_VLC_STEP_PY'
+import os, signal, subprocess, sys, time
+limit, label = int(sys.argv[1]), sys.argv[2]
+started = time.monotonic()
+print("OMP_VLC_STAGE " + label, file=sys.stderr, flush=True)
+p = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, start_new_session=True)
+def stop(sig):
+    try:
+        os.killpg(p.pid, sig)
+    except ProcessLookupError:
+        pass
+def terminate(code):
+    stop(signal.SIGTERM)
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        stop(signal.SIGKILL)
+        p.wait()
+    raise SystemExit(code)
+signal.signal(signal.SIGTERM, lambda *_: terminate(143))
+signal.signal(signal.SIGINT, lambda *_: terminate(130))
+while True:
+    elapsed = time.monotonic() - started
+    try:
+        rc = p.wait(timeout=max(0.1, min(15, limit-elapsed)))
+        if rc:
+            print("OMP_VLC_STAGE ERROR %s rc=%s" % (label, rc), file=sys.stderr, flush=True)
+        raise SystemExit(rc if rc >= 0 else 128-rc)
+    except subprocess.TimeoutExpired:
+        elapsed = time.monotonic() - started
+        if elapsed >= limit:
+            print("OMP_VLC_STAGE TIMEOUT %s after %ds" % (label, limit), file=sys.stderr, flush=True)
+            terminate(124)
+        print("OMP_VLC_STAGE %s (%ds / %ds)" % (label, elapsed, limit), file=sys.stderr, flush=True)
+OMP_VLC_STEP_PY
+}
 if [[ "${CI:-false}" == true ]]; then
   cache_dir="$WORK"
+elif [[ -n "$fast" ]]; then
+  # The independent launchd worker should not need protected Downloads access.
+  cache_dir="$fast/archives"
 else
   cache_dir="$HOME/Downloads"
 fi
-ARCHIVE="$(/bin/bash ./prepare-vlckit.sh "$cache_dir")"
-shasum -a 256 "$ARCHIVE" | awk '{print $1}' > dist/VLCKIT-ARCHIVE-SHA256.txt
+mkdir -p "$cache_dir"
+echo "OMP_VLC_STAGE Cache archive: $cache_dir"
+ARCHIVE="$(vlc_step 600 "Chuẩn bị archive VLC" /bin/bash ./prepare-vlckit.sh "$cache_dir")"
+vlc_step 90 "Tính SHA256 archive VLC" shasum -a 256 "$ARCHIVE" | awk '{print $1}' > dist/VLCKIT-ARCHIVE-SHA256.txt
 digest="$(cat dist/VLCKIT-ARCHIVE-SHA256.txt)"
 FRAMEWORK=""
 if [[ -n "$fast" ]]; then
@@ -88,36 +133,36 @@ if [[ -n "$fast" ]]; then
   if [[ -f "$vlc_cache/key" && "$(cat "$vlc_cache/key")" == "$digest:$BUILD_ARCH" ]] &&
      [[ -f "$candidate/Versions/A/VLCKit" ]] &&
      lipo "$candidate/Versions/A/VLCKit" -verify_arch "${TARGET_ARCHS[@]}" &&
-     codesign --verify --deep --strict "$candidate" >/dev/null 2>&1; then
+     vlc_step 180 "Xác minh chữ ký cache VLC" codesign --verify --deep --strict "$candidate" >/dev/null; then
     FRAMEWORK="$candidate"
     echo "CACHE HIT: extracted and verified VLCKit framework"
   fi
 fi
 if [[ -z "$FRAMEWORK" ]]; then
-  tar -xf "$ARCHIVE" -C "$WORK"
+  vlc_step 300 "Giải nén framework VLC" tar -xf "$ARCHIVE" -C "$WORK"
   FRAMEWORK="$(find "$WORK" -type d -name VLCKit.framework -print -quit)"
   test -n "$FRAMEWORK"
   if [[ -n "$fast" ]]; then
     rm -rf "$vlc_cache"
     mkdir -p "$vlc_cache"
-    ditto "$FRAMEWORK" "$candidate"
+    vlc_step 180 "Sao chép framework vào cache" ditto "$FRAMEWORK" "$candidate"
     FRAMEWORK="$candidate"
   fi
   VLCBIN="$FRAMEWORK/Versions/A/VLCKit"
   lipo "$VLCBIN" -verify_arch "${TARGET_ARCHS[@]}"
   if [[ "$BUILD_ARCH" != universal && "$(lipo -archs "$VLCBIN")" != "$BUILD_ARCH" ]]; then
-    lipo "$VLCBIN" -thin "$BUILD_ARCH" -output "$WORK/VLCKit-$BUILD_ARCH"
+    vlc_step 120 "Tách kiến trúc VLC" lipo "$VLCBIN" -thin "$BUILD_ARCH" -output "$WORK/VLCKit-$BUILD_ARCH"
     chmod +x "$WORK/VLCKit-$BUILD_ARCH"
     mv "$WORK/VLCKit-$BUILD_ARCH" "$VLCBIN"
   fi
   if [[ -n "$fast" ]]; then
-    codesign --force --deep --sign - "$FRAMEWORK"
-    codesign --verify --deep --strict "$FRAMEWORK"
+    vlc_step 180 "Ký framework VLC" codesign --force --deep --sign - "$FRAMEWORK"
+    vlc_step 180 "Xác minh framework VLC" codesign --verify --deep --strict "$FRAMEWORK"
     printf '%s\n' "$digest:$BUILD_ARCH" > "$vlc_cache/key"
   fi
 fi
 mkdir -p "$APP/Contents/Frameworks"
-ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
+vlc_step 180 "Sao chép VLC vào app" ditto "$FRAMEWORK" "$APP/Contents/Frameworks/VLCKit.framework"
 rm -rf "$WORK"
 echo "BUILD_TIMING framework_prepare_seconds=$((SECONDS-phase_started))"
 du -sh "$APP"
