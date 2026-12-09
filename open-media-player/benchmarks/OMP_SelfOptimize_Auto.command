@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.158: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.159: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.158 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.159 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8092,7 +8092,9 @@ def pip_visual_evidence(record):
 # transition. Revalidate at most one such historical profile per round,
 # without repeatedly rerunning known gaps merely to seek a better score.
 stale_pip_candidates=[name for name,*_ in formats if priority(name) and passed('pip',name) and (ledger['pip'][name].get('measured_sha')!=installed_sha or pip_visual_evidence(ledger['pip'][name])=='pending')]
-stale_pip_probe=next(iter(stale_pip_candidates),None)
+# Close the remaining current-app PiP evidence in one bounded batch.
+# If more than two profiles are stale, preserve the usual one-extra schedule.
+stale_pip_probes=set(stale_pip_candidates[:2] if len(stale_pip_candidates)==2 else stale_pip_candidates[:1])
 # Confirm the mixed AV1 timing result on the same app build before
 # changing recovery again. One targeted extra probe per app SHA.
 av1_record=ledger['pip'].get('portrait-mkv-av1',{})
@@ -8138,7 +8140,7 @@ for name,*_ in formats:
  hevc_visual_probe=(name=='portrait-mp4-hevc10' and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
     and ledger['pip'].get(name,{}).get('hevc_visual_probe_v13135')!=installed_sha
     and passed('pip',name))
- current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation) or (name=='rotated-mov-hevc10-fhd' and rotated_confirmation) or (name=='portrait-mp4-h264' and h264_confirmation)
+ current_pip_probe=name in stale_pip_probes or (name=='portrait-mkv-av1' and av1_confirmation) or (name=='rotated-mov-hevc10-fhd' and rotated_confirmation) or (name=='portrait-mp4-h264' and h264_confirmation)
  if latency_probe or hevc_visual_probe or current_pip_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
@@ -8281,6 +8283,9 @@ def status(d):
  if not req.exists():
   tmp=d/'request.tmp';tmp.write_text('status\n');tmp.replace(req)
  return r
+def require_synthetic_pip_source(v):
+ if not isinstance(v,dict) or v.get('benchmarkSyntheticSourceMatches') is not True:raise RuntimeError('synthetic_pip_source_changed_or_unverified')
+ return v
 def pip_test(d,td,pid,name,mode,rep):
  def alive():return pid in pids()
  def request_action(action):
@@ -8299,7 +8304,7 @@ def pip_test(d,td,pid,name,mode,rep):
    if f.exists():
     try:
      v=json.loads(f.read_text());f.unlink()
-     if v.get('command')==action:return v
+     if v.get('command')==action:return require_synthetic_pip_source(v)
     except (ValueError,OSError):pass
    time.sleep(.08)
   raise TimeoutError(action+'_timeout')
@@ -8323,7 +8328,7 @@ def pip_test(d,td,pid,name,mode,rep):
    time.sleep(.15)
   return False,None,samples
  for cycle in range(1,plan[name]['pip_cycles']+1):
-  row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE'}
+  row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE','synthetic_source_policy':'exact-fixture-pip-v1','synthetic_source_verified':False}
   try:
    pre=request_action('status');row['clock_before']=pre.get('elapsed')
    row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state','benchmarkIPCPolicy','benchmarkCommandHandlerMs')}
@@ -8342,6 +8347,7 @@ def pip_test(d,td,pid,name,mode,rep):
     stable,stable_delay,stable_pix=visible('window',cycle)
     row.update(main_stable_visible=stable,main_stable_pixels=stable_pix)
     post=request_action('status')
+   row['synthetic_source_verified']=True
    row['clock_after']=post.get('elapsed')
    row['post_state']={k:post.get(k) for k in ('pipReturnStage','pip','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height')}
    advance=float(post.get('elapsed') or 0)-float(pre.get('elapsed') or 0);row['clock_advance_s']=advance
@@ -8963,7 +8969,10 @@ try:
   for mode in ('app_then_file','cold_document'):
    batch=[r for r in records if r.get('scenario')==mode]
    intervals=[v for r in batch if isinstance(v:=r.get('visible_interval_s'),list) and len(v)==2 and all(valid(x) for x in v) and v[0]<=v[1]]
-   result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
+   def stage_delta(r,start,end):
+    a,b=r.get(start),r.get(end)
+    return b-a if valid(a) and valid(b) and b>=a else None
+   result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'open_to_play':metric(r.get('open_to_play_s') for r in batch),'open_to_vout':metric(r.get('open_to_vout_s') for r in batch),'play_to_vout':metric(stage_delta(r,'open_to_play_s','open_to_vout_s') for r in batch),'vout_to_positive_capture_start':metric(stage_delta(r,'open_to_vout_s','first_positive_capture_start_s') for r in batch),'positive_capture_duration':metric(stage_delta(r,'first_positive_capture_start_s','open_to_visible_s') for r in batch),'pixel_analysis_overhead':metric(r.get('first_pixel_analysis_overhead_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
   return result
  summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
  # Distinguish observed low-signal synthetic captures from final PASS.
@@ -9121,8 +9130,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.158 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.158 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.159 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.159 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
