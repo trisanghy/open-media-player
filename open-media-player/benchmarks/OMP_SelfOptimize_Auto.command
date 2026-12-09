@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.208: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.209: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -8653,9 +8653,11 @@ case "quit":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p){_=x.terminate()}
 case "launchage":
  // Diagnostic only: recheck the replacement identity, never terminate it.
- guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3],let d=x.launchDate else{exit(4)}
+ guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated else{exit(4)}
+ guard let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3] else{exit(5)}
+ guard let d=x.launchDate else{exit(6)}
  let age=Date().timeIntervalSince(d)
- guard age.isFinite,age>=0 else{exit(4)}
+ guard age.isFinite,age>=0 else{exit(7)}
  print(age)
 case "quitchecked":
  // Recheck identity immediately before requesting termination.
@@ -9209,9 +9211,14 @@ def startup_quit_fields(proof):
  enums={'quit_changed_stage':('before_request','initial_wait','before_sample','secondary_wait','final_check'),'quit_replacement_kind':('same_app_path','different_app_path','path_unavailable','multiple_or_unknown'),'quit_request_status':('not_sent','accepted','rejected','identity_unavailable','helper_failed','helper_timeout','helper_unavailable')}
  enums['quit_replacement_launch_relation']=('before_request','after_request','near_request_or_probe_overlap','unavailable')
  enums['quit_original_pid_os_state']=('present','absent','unavailable')
+ for k in ('quit_replacement_os_state','quit_replacement_os_state_after'):enums[k]=('present','absent','unavailable')
+ enums['quit_replacement_age_probe']=('not_requested','measured','invalid_age','app_unavailable','path_unverified','date_unavailable','helper_failed','helper_timeout','helper_unavailable')
+ enums['quit_replacement_ps_relation']=enums['quit_replacement_launch_relation']
+ enums['quit_replacement_session_hint']=('unavailable','marker_not_seen','same_marker_observed','other_marker_observed')
+ enums['quit_replacement_bundle_recheck']=('same_pid','empty','different_set','unavailable')
  for k,values in enums.items():
   if proof.get(k) in values:out[k]=proof[k]
- for k in ('quit_changed_s','quit_s','quit_replacement_age_s'):
+ for k in ('quit_changed_s','quit_s','quit_replacement_age_s','quit_replacement_ps_age_s'):
   v=proof.get(k)
   if type(v) in (int,float) and math.isfinite(v) and v>=0:out[k]=v
  v=proof.get('quit_bundle_pid_count')
@@ -9485,7 +9492,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
      except OSError:profile_data['sampler_cleanup']='unverified'
    (td/'samples.json').write_text(json.dumps(samples))
    # Share the checked termination protocol with real-media trials.
-   quit_proof=real_quit(pid)
+   quit_proof=real_quit(pid,d)
    stopped=quit_proof['process_stopped']
    quit_sample=quit_proof['quit_sample_status']
    if proc:
@@ -9945,7 +9952,37 @@ def quit_launch_relation(age,before,after):
  if age>after+.1:return 'before_request'
  if age<before-.1:return 'after_request'
  return 'near_request_or_probe_overlap'
-def real_quit(pid):
+def quit_ps_age(raw):
+ # Darwin ps etime: [[dd-]hh:]mm:ss. Whole seconds only.
+ import re
+ if not isinstance(raw,str):return None
+ m=re.fullmatch(r'(?:(\d+)-)?(?:(\d+):)?(\d{1,2}):(\d{2})',raw.strip())
+ if not m:return None
+ day,hour,minute,second=(int(x or 0) for x in m.groups())
+ if minute>=60 or second>=60 or (m.group(1) is not None and (m.group(2) is None or hour>=24)):return None
+ return day*86400+hour*3600+minute*60+second
+def quit_ps_relation(age,before,after):
+ # Do not infer a subsecond launch ordering from integer-second ps output.
+ if type(age) is not int or age<0 or not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (before,after)) or after<before:return 'unavailable'
+ if age-1>after+.1:return 'before_request'
+ if age+1<before-.1:return 'after_request'
+ return 'near_request_or_probe_overlap'
+def quit_session_hint(raw,expected):
+ # ps flattens argv; this is an advisory marker observation, not identity proof.
+ if not isinstance(raw,str) or not raw.strip():return 'unavailable'
+ tokens=raw.split();flag='--omp-benchmark-dir'
+ if flag not in tokens:return 'marker_not_seen'
+ if tokens.count(flag)!=1 or not expected or any(c.isspace() for c in str(expected)):return 'unavailable'
+ i=tokens.index(flag)
+ if i+1>=len(tokens) or not tokens[i+1].startswith('/'):return 'unavailable'
+ return 'same_marker_observed' if os.path.realpath(tokens[i+1])==os.path.realpath(str(expected)) else 'other_marker_observed'
+def quit_os_presence(pid):
+ try:
+  os.kill(pid,0)
+  return 'present'
+ except ProcessLookupError:return 'absent'
+ except OSError:return 'unavailable'
+def real_quit(pid,expected_dir=None):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
  live=[];quit_request_mono=None
  def checked_pids():
@@ -9972,17 +10009,50 @@ def real_quit(pid):
    except ProcessLookupError:proof['quit_original_pid_os_state']='absent'
    except OSError:pass
   proof['quit_replacement_launch_relation']='unavailable'
-  if kind=='same_app_path' and quit_request_mono is not None:
+  if kind=='same_app_path':
+   replacement=live[0]
+   proof['quit_replacement_os_state']=quit_os_presence(replacement)
+   proof['quit_replacement_age_probe']='not_requested'
+   if quit_request_mono is not None:
+    try:
+     before=time.monotonic()-quit_request_mono
+     q=run([helper,'launchage',replacement,app],capture_output=True,text=True,timeout=2)
+     after=time.monotonic()-quit_request_mono
+     proof['quit_replacement_age_probe']={0:'invalid_age',4:'app_unavailable',5:'path_unverified',6:'date_unavailable',7:'invalid_age'}.get(q.returncode,'helper_failed')
+     age=float(q.stdout.strip()) if q.returncode==0 else -1
+     if math.isfinite(age) and age>=0:
+      proof['quit_replacement_age_probe']='measured'
+      proof['quit_replacement_age_s']=age
+      proof['quit_replacement_launch_relation']=quit_launch_relation(age,before,after)
+    except s.TimeoutExpired:proof['quit_replacement_age_probe']='helper_timeout'
+    except OSError:proof['quit_replacement_age_probe']='helper_unavailable'
+    except ValueError:proof['quit_replacement_age_probe']='invalid_age'
+   # Independent read-only process-table evidence. Never serialize argv or PID.
+   proof['quit_replacement_ps_relation']='unavailable'
+   proof['quit_replacement_session_hint']='unavailable'
+   if proof['quit_replacement_os_state']=='present':
+    try:
+     before=time.monotonic()-quit_request_mono if quit_request_mono is not None else None
+     q=run(['/bin/ps','-p',replacement,'-o','etime='],capture_output=True,text=True,timeout=2)
+     after=time.monotonic()-quit_request_mono if quit_request_mono is not None else None
+     age=quit_ps_age(q.stdout) if q.returncode==0 else None
+     if age is not None:
+      proof['quit_replacement_ps_age_s']=age
+      proof['quit_replacement_ps_relation']=quit_ps_relation(age,before,after)
+     q=run(['/bin/ps','-ww','-p',replacement,'-o','command='],capture_output=True,text=True,timeout=2)
+     if q.returncode==0:proof['quit_replacement_session_hint']=quit_session_hint(q.stdout,expected_dir)
+    except (OSError,ValueError,s.SubprocessError):pass
+   proof['quit_replacement_os_state_after']=quit_os_presence(replacement)
    try:
-    import math
-    before=time.monotonic()-quit_request_mono
-    q=run([helper,'launchage',live[0],app],capture_output=True,text=True,timeout=2)
-    after=time.monotonic()-quit_request_mono
-    age=float(q.stdout.strip()) if q.returncode==0 else -1
-    if math.isfinite(age) and age>=0:
-     proof['quit_replacement_age_s']=age
-     proof['quit_replacement_launch_relation']=quit_launch_relation(age,before,after)
-   except (OSError,ValueError,s.SubprocessError):pass
+    again=checked_quit_pids()
+    proof['quit_replacement_bundle_recheck']='same_pid' if again==[replacement] else 'empty' if not again else 'different_set'
+   except (OSError,RuntimeError,s.SubprocessError):proof['quit_replacement_bundle_recheck']='unavailable'
+   # Never turn a changed PID set into a graceful quit, even if it disappears.
+   # Discard process-table launch/session hints if the PID vanished mid-probe.
+   if proof['quit_replacement_os_state_after']!='present':
+    proof.pop('quit_replacement_ps_age_s',None)
+    proof['quit_replacement_ps_relation']='unavailable'
+    proof['quit_replacement_session_hint']='unavailable'
   proof.update(quit_replacement_kind=kind,quit_s=time.monotonic()-begin)
   return proof
  def identity():
@@ -10181,7 +10251,7 @@ def real_trial(f,m,mode,want_pip):
   if isinstance(e,RuntimeError) and str(e)=='real_source_changed_or_unverified':row['source_error']='SOURCE_CHANGED_OR_UNVERIFIED'
   if isinstance(e,RuntimeError) and str(e)=='process_exited':row['result']='CRASH'
  finally:
-  try:row.update(real_quit(pid))
+  try:row.update(real_quit(pid,private_ipc.name))
   finally:private_ipc.cleanup()
   if proc:
    try:proc.wait(timeout=2)
