@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.182: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.183: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6506,7 +6506,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.182 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.183 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8648,6 +8648,7 @@ def pip_test(d,td,pid,name,mode,rep):
    if v.get('result')!='ok' or not v.get('pip'):row['result']='PIP_ENTER_FAILED';raise ValueError('enter_not_verified')
    row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix);pip_samples=len(pix)
    row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state','benchmarkIPCPolicy','benchmarkCommandHandlerMs')}
+    row['exit_state']['pip_exit_phases_ms']=pip_exit_phase_metrics(v)
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix,exit_request_to_main_frame_s=time.monotonic()-t if back else None)
    post=request_action('status')
@@ -9208,12 +9209,17 @@ def real_clock_evidence(v):
   return float(n) if type(n) in (int,float) and math.isfinite(n) and n>=0 else None
  elapsed=number('elapsed');duration=number('duration')
  return {'duration_s':duration if duration and duration>0 else None,'remaining_s':max(0.,duration-elapsed) if duration and elapsed is not None else None}
+def pip_exit_phase_metrics(v):
+ raw=v.get('benchmarkPiPExitPhasesMs')
+ if not isinstance(raw,dict):return {}
+ keys=('cancel_tasks','clear_ownership','begin_return','restore_sizing','close_callback','restore_host','order_out','release_content','close_window','close_total','verify_wait','status_snapshot')
+ return {k:float(raw[k]) for k in keys if type(raw.get(k)) in (int,float) and math.isfinite(raw[k]) and 0<=raw[k]<=120000}
 def real_pip_snapshot(v):
  state=v.get('state')
  # Fixed VLC enum spelling only; do not emit arbitrary IPC strings.
  import re
  if not isinstance(state,str) or not re.fullmatch(r'VLCMediaPlayerState\(rawValue: [0-9]{1,2}\)',state):state='other'
- return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),'ipc_policy':'poll-50ms-v2' if v.get('benchmarkIPCPolicy')=='poll-50ms-v2' else 'legacy_or_unknown','command_handler_ms':v.get('benchmarkCommandHandlerMs') if type(v.get('benchmarkCommandHandlerMs')) in (int,float) else None,**real_clock_evidence(v)}
+ return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),'ipc_policy':'poll-50ms-v2' if v.get('benchmarkIPCPolicy')=='poll-50ms-v2' else 'legacy_or_unknown','command_handler_ms':v.get('benchmarkCommandHandlerMs') if type(v.get('benchmarkCommandHandlerMs')) in (int,float) else None,'pip_exit_phases_ms':pip_exit_phase_metrics(v),**real_clock_evidence(v)}
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1',source_policy=REAL_SOURCE_POLICY,source_mismatch_samples=0)
  pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None;first_observation=None;last_observation=None;observations=0
@@ -9671,8 +9677,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.182 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.182 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.183 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.183 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.

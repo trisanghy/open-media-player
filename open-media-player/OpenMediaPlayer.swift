@@ -8500,6 +8500,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var geometryGeneration=UUID()
     private var applyingAspect=false
     var active:Bool{panel != nil}
+    // Benchmark-only fixed numeric phase durations; no media identity or paths.
+    fileprivate private(set) var benchmarkClosePhasesMs:[String:Double]=[:]
     private static func readDisplayAspect(_ url:URL) async -> CGFloat?{
         let asset=AVURLAsset(url:url)
         guard let tracks=try? await asset.loadTracks(withMediaType:.video),
@@ -8768,6 +8770,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         return true
     }
     func close(returnToMain:Bool=false){
+        if OMPBenchmark.active{benchmarkClosePhasesMs.removeAll(keepingCapacity:true)}
         guard let panel,!closing else{return}
         finishClose(panel,returnToMain:returnToMain,alreadyClosing:false)
     }
@@ -8778,6 +8781,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private func finishClose(_ window:NSPanel,returnToMain:Bool,alreadyClosing:Bool){
         guard !closing,window === panel else{return}
         closing=true
+        let measure=OMPBenchmark.active
+        var phase=ProcessInfo.processInfo.systemUptime
+        func mark(_ key:String){
+            guard measure else{return}
+            let now=ProcessInfo.processInfo.systemUptime
+            benchmarkClosePhasesMs[key]=(now-phase)*1000;phase=now
+        }
         hoverTimer?.invalidate();hoverTimer=nil
         if let gestureMonitor{NSEvent.removeMonitor(gestureMonitor);self.gestureMonitor=nil}
         aspectTimer?.invalidate();aspectTimer=nil
@@ -8786,6 +8796,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         ratioCache.removeAll();ratioOrder.removeAll()
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
+        mark("cancel_tasks")
         let owner=state,video=host
         let originalMain=mainWindow
         let originalParent=parent
@@ -8793,13 +8804,17 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         // Clear ownership before any focus/window notification can re-enter.
         window.delegate=nil;panel=nil;controls=nil;host=nil;parent=nil;state=nil;mainWindow=nil;onClose=nil
         owner?.debugEvent("PiP close returnToMain="+String(returnToMain))
+        mark("clear_ownership")
         owner?.beginPiPReturn()
+        mark("begin_return")
         owner?.videoHostInPiP=false
         if let video{
             video.sizingMode=UserDefaults.standard.string(forKey:"media.videoSizing") ?? previousSizing
             video.invalidateSizing()
         }
+        mark("restore_sizing")
         callback?()
+        mark("close_callback")
         if let video,owner?.videoHostOnTV != true{
             if let container=owner?.mainVideoContainer{container.restoreHost()}
             else if let originalParent{
@@ -8809,9 +8824,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         }
         // Hide first and release the floating hosting view. Never activate the
         // application with an orphaned PiP panel still acting as its key window.
+        mark("restore_host")
         window.orderOut(nil)
+        mark("order_out")
         window.contentView=nil
+        mark("release_content")
         if !alreadyClosing{window.close()}
+        mark("close_window")
         DispatchQueue.main.async{[weak self,weak owner,weak video,weak originalMain] in
             guard let self else{return}
             defer{self.closing=false}
@@ -20450,6 +20469,9 @@ struct PlayerView: View {
                 let benchmarkCommandStarted=ProcessInfo.processInfo.systemUptime
                 var result="ok"
                 var uiReport:[String:Any]=[:]
+                var pipExitDidClose=false
+                var pipExitCloseMs:Double?
+                var pipExitWaitMs:Double?
                 switch command{
                 case "music","video","video_native","iptv":
                     state.benchmarkPreferNativeVideo=command=="video_native"
@@ -20483,11 +20505,15 @@ struct PlayerView: View {
                         if !pipActive || !state.videoHostInPiP{result="pip_enter_not_verified"}
                     }
                 case "video_pip_exit":
-                    if pipActive{pipController.close(returnToMain:true)}
-                    let deadline=ProcessInfo.processInfo.systemUptime+2
+                    let closeStart=ProcessInfo.processInfo.systemUptime
+                    if pipActive{pipExitDidClose=true;pipController.close(returnToMain:true)}
+                    let waitStart=ProcessInfo.processInfo.systemUptime
+                    pipExitCloseMs=(waitStart-closeStart)*1000
+                    let deadline=waitStart+2
                     while (pipActive || state.videoHostInPiP) && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
                         try? await Task.sleep(nanoseconds:50_000_000)
                     }
+                    pipExitWaitMs=(ProcessInfo.processInfo.systemUptime-waitStart)*1000
                     if pipActive || state.videoHostInPiP{result="pip_exit_not_verified"}
                 case "show":
                     NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
@@ -20540,6 +20566,7 @@ struct PlayerView: View {
                     }
                 default:result="invalid_command"
                 }
+                let snapshotStart=ProcessInfo.processInfo.systemUptime
                 let video=state.current?.kind == .video || state.current?.kind == .streams
                 let w=playerHostWindow
                 let size=video ? state.player.videoSize:.zero
@@ -20590,6 +20617,12 @@ struct PlayerView: View {
                 }
                 payload["benchmarkStartupPhasesMs"]=state.benchmarkStartupPhases
                 payload["benchmarkIPCPolicy"]="poll-50ms-v2"
+                if command=="video_pip_exit",let closeMs=pipExitCloseMs,let waitMs=pipExitWaitMs{
+                    var phases=pipExitDidClose ? pipController.benchmarkClosePhasesMs:[:]
+                    phases["close_total"]=closeMs;phases["verify_wait"]=waitMs
+                    phases["status_snapshot"]=(ProcessInfo.processInfo.systemUptime-snapshotStart)*1000
+                    payload["benchmarkPiPExitPhasesMs"]=phases
+                }
                 payload["benchmarkCommandHandlerMs"]=(ProcessInfo.processInfo.systemUptime-benchmarkCommandStarted)*1000
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
                     try? bytes.write(to:response,options:.atomic)
