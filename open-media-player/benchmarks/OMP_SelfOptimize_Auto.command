@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.220: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.221: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -1922,7 +1922,7 @@ omp_park_completed_round(){
   if [ "$already" = 0 ]; then
     echo "OMP_ROUND_RECOVERING state=$reason head=$head marker=$marker retry_s=180"
   fi
-  local replay_enabled=0 replay_receipt="" replay_delay=180 replay_mode=continuous
+  local replay_enabled=1 replay_receipt="" replay_delay=180 replay_mode=continuous
   # Every unfinished phase remains eligible for repeated delivery.
   if [ "$marker" != none ]; then
     replay_enabled=1
@@ -2013,6 +2013,11 @@ omp_park_completed_round(){
         [ "$(latest_head)" = "$head" ] || { rm -f "$file"; return 0; }
         printf '%s\n' "$replay_now" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
         replay_start="$replay_now"
+        if [ "$marker" = none ]; then
+          rm -f "$file"
+          echo 'OMP_CONTINUOUS_RESCAN: missing active marker; search retained reports'
+          return 0
+        fi
         echo "OMP_TERMINAL_REPLAY_DUE marker=$marker head=$head; same report, no benchmark"
         echo "OMP_PROGRESS 95 Hết $replay_delay giây ($replay_mode); đang thử gửi lại báo cáo đã lưu"
         OMP_ACK_REPLAY_MARKER="$marker" OMP_ACK_REPLAY_EPOCH="$replay_now" OMP_ACK_REPLAY_MODE="$replay_mode" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
@@ -2609,11 +2614,11 @@ if [ "${1:-}" = "--loop" ]; then
           case "$followup" in
             WAIT_REMOTE_ACK) echo 'OMP_PROGRESS 95 Đã gửi; chờ xác minh ACK GitHub tối đa 180 giây';;
             STOP\ WAIT_TERMINAL) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ kết quả tối đa 180 giây, sau đó gửi lại báo cáo';;
-            STOP\ GATE_READY) echo 'OMP_PROGRESS 100 Vòng đo hoàn tất; gate đạt, chờ commit chuyển giai đoạn';;
+            STOP\ GATE_READY) echo 'OMP_PROGRESS 95 Gate giai đoạn đạt; tiếp tục chuyển giai đoạn sau 180 giây';;
             STOP\ BLOCKED) echo 'OMP_PROGRESS 95 AI báo BLOCKED; giữ báo cáo, thử gửi lại sau 180 giây';;
-            STOP\ NEED_OPTIMIZATION) echo 'OMP_PROGRESS 100 Vòng đo đã nhận ACK; còn lỗi hiệu năng cần commit tối ưu, không đo lặp vô ích';;
-            STOP\ FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 100 Đã giới hạn vòng xác nhận cùng app SHA hoặc không ghi được trạng thái; chờ commit tối ưu';;
-            *) echo 'OMP_PROGRESS 100 Báo cáo đã nhận; chưa đủ điều kiện đo tiếp, chờ HEAD mới';;
+            STOP\ NEED_OPTIMIZATION) echo 'OMP_PROGRESS 95 Còn mục tiêu tối ưu; tự gửi lại sau 180 giây';;
+            STOP\ FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án mới; tự khôi phục sau 180 giây';;
+            *) echo 'OMP_PROGRESS 95 Báo cáo đã nhận; tự khôi phục sau 180 giây';;
           esac
           WAIT_DISPLAY_KEY="$CURRENT:$followup"
         fi
@@ -5225,7 +5230,7 @@ print('OMP_DELIVERY_COMPACT bytes='+str(dst.stat().st_size)+' raw_bytes='+str(le
 PY
 }
 IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
-((marker,token,action,digest,test=false)=>{
+((marker,token,action,digest,test=false,continuation=false)=>{
   const started=performance.now(), key=test?'__ompDeliveryTest_'+marker:window.__ompDeliveryTxV1389?.marker===marker?'__ompDeliveryTxV1389':'__ompDeliveryProd_'+marker;
   const done=s=>s+'~'+Math.round(performance.now()-started);
   if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
@@ -5436,7 +5441,8 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       instruction.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')&&
       instruction.includes('OMP_EXECUTION_V1:')&&instruction.includes('# OMP_REPORT_ACK MARKER HASH')&&
       instruction.includes('OMP_STAGE:')&&instruction.includes('OMP_RESULT:');
-    const fileInstruction=fullExecution?marker+' - Analyze this OMP Self Optimize benchmark in the attached TXT (OMP_EXECUTION_V1: follow all instructions in the file). OMP_ACK: '+marker:instruction;
+    const baseFileInstruction=fullExecution?marker+' - Analyze this OMP Self Optimize benchmark in the attached TXT (OMP_EXECUTION_V1: follow all instructions in the file). OMP_ACK: '+marker:instruction;
+    const fileInstruction=continuation&&!test?baseFileInstruction+' — OMP_CONTINUOUS_LOOP_V3 (latest owner instruction): Continue unresolved optimization on the current self-optimize HEAD. ACK/NO_CHANGE is history, not a stop. Advance after a phase gate passes. Implement the next evidence-based fix, experiment or diagnostic; do not repeat completed changes. Recover every 180s until all phases and final regression are verified.':baseFileInstruction;
     // One immutable payload contains BOTH report and analysis/ACK instruction.
     // Never submit a file-only or instruction-only message. Discover the live
     // file picker again after composer layout changes; no inline fallback.
@@ -6134,9 +6140,10 @@ tx_bridge(){
   local action="$1" marker="$2" digest result start=$SECONDS
   digest=$(cat "$TX_DIR/payload-sha256") || return 1
   [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-  local test=false
+  local test=false continuation=false
   [ "${OMP_DELIVERY_TEST_ONLY:-0}" != 1 ] || test=true
-  result=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','$action','$digest',$test)" 2>>"$DIR/chrome-error.txt") || result=BRIDGE_UNCERTAIN
+  [ "${OMP_ACK_REPLAY_MODE:-}" != continuous ] || continuation=true
+  result=$(OMP_CHROME_JS_TIMEOUT=20 chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','$action','$digest',$test,$continuation)" 2>>"$DIR/chrome-error.txt") || result=BRIDGE_UNCERTAIN
   printf 'OMP_TX_BRIDGE action=%s result=%s wall_s=%s\n' "$action" "$result" "$((SECONDS-start))" >> "$DIR/chrome-error.txt"
   printf '%s\n' "${result%%~*}"
 }
@@ -6622,15 +6629,6 @@ tx_replay_acknowledged(){
   esac
   [ "$(sed -n '1p' "$root/active" 2>/dev/null)" = "$marker" ] &&
     [ "$(cat "$epoch_file" 2>/dev/null)" = "$epoch" ] || { omp_replay_fail active_epoch_or_terminal; return 1; }
-  # Never replay an earlier ambiguous submit or a potentially retained draft.
-  for prior in "$root/replay-attempts-v1/$marker"/*; do
-    [ -d "$prior" ] || continue
-    [ -O "$prior" ] && [ ! -L "$prior" ] || { omp_replay_fail unsafe_prior_journal; return 1; }
-    [ -s "$prior/confirmed-route" ] && continue
-    if [ "$(cat "$prior/state" 2>/dev/null)" = PREPARED ] && [ ! -e "$prior/submit-intent" ]; then continue; fi
-    if [ "$(cat "$prior/state" 2>/dev/null)" = ABORTED_PREMUTATION ] && [ ! -e "$prior/submit-intent" ]; then continue; fi
-    omp_replay_fail prior_replay_unresolved; return 1
-  done
   for d in "$STATE_DIR"/delivery-tx-v1/*; do
     [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
     if [ "$(cat "$d/marker" 2>/dev/null)" = "$marker" ]; then
@@ -6681,6 +6679,53 @@ tx_replay_acknowledged(){
     project_chat_scope_ok "$route" "$project" || { omp_replay_fail project_scope; return 1; }
   fi
   project_url_valid "$project" || { omp_replay_fail project_invalid; return 1; }
+  # Recover exact prior replay journals; never repeat an unverified submit.
+  local prior_state prior_saved prior_tab prior_probe earlier
+  for prior in "$root/replay-attempts-v1/$marker"/*; do
+    [ -d "$prior" ] || continue
+    [ -O "$prior" ] && [ ! -L "$prior" ] &&
+      [ "$(cat "$prior/marker" 2>/dev/null)" = "$marker" ] &&
+      [ "$(cat "$prior/source" 2>/dev/null)" = "$(cat "$original/source")" ] &&
+      [ "$(cat "$prior/payload-sha256" 2>/dev/null)" = "$actual" ] &&
+      [ "$(shasum -a 256 "$prior/payload.txt" 2>/dev/null | awk '{print $1}')" = "$actual" ] ||
+        { omp_replay_fail prior_integrity; return 1; }
+    [ ! -s "$prior/confirmed-route" ] || continue
+    prior_state=$(cat "$prior/state" 2>/dev/null) || prior_state=UNKNOWN
+    if [ ! -e "$prior/submit-intent" ] && [ ! -e "$prior/user-receipt" ] && [ ! -e "$prior/chrome-first-attempt" ]; then
+      case "$prior_state" in
+        PREPARED|ABORTED_PREMUTATION) echo "OMP_PRIOR_REPLAY_RETRY_SAFE state=$prior_state"; continue;;
+        PICKER_WAIT)
+          if grep -Eq '^FILE_PICKER_UNAVAILABLE(_|$)' "$prior/pre-mutation-rejection"; then
+            echo 'OMP_PRIOR_REPLAY_RETRY_SAFE state=PICKER_WAIT'; continue
+          fi;;
+      esac
+    fi
+    prior_tab=$(cat "$prior/tab" 2>/dev/null) || prior_tab=""
+    prior_saved=$(cat "$prior/route" 2>/dev/null) || prior_saved=""
+    [[ "$prior_tab" =~ ^[0-9]+$ ]] &&
+      project_composer_url_ok "$prior_saved" "$project" &&
+      chrome_bind && [ "$CHROME_TAB" = "$prior_tab" ] &&
+      project_chat_scope_ok "$CHROME_URL" "$project" &&
+      ! same_chat_route "$CHROME_URL" "$route" ||
+        { omp_replay_fail prior_replay_unresolved; return 1; }
+    for earlier in "$root/replay-attempts-v1/$marker"/*/confirmed-route; do
+      [ -s "$earlier" ] || continue
+      if same_chat_route "$CHROME_URL" "$(cat "$earlier")"; then
+        omp_replay_fail prior_route_already_claimed; return 1
+      fi
+    done
+    prior_probe=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || prior_probe=UNKNOWN
+    case "$prior_probe" in
+      USER~*|ACK~*|BODY_ACK~*|DUPLICATE_ACK~*)
+        printf '%s\n' "$(cat "$original/source")" "$CHROME_TAB" "$CHROME_URL" > "$root/$marker.replay-route-v1.tmp.$$" &&
+          mv "$root/$marker.replay-route-v1.tmp.$$" "$root/$marker.replay-route-v1" &&
+          save_private_route "$prior/confirmed-route" "$CHROME_URL" ||
+            { omp_replay_fail prior_receipt_write; return 1; }
+        echo 'OMP_PRIOR_REPLAY_RECEIPT_RECOVERED: exact user turn; no duplicate click'
+        return 0;;
+      *) omp_replay_fail prior_replay_receipt_unknown; return 1;;
+    esac
+  done
   if chrome_bind; then
     # Do not navigate an unrelated frontmost chat, even if its editor is empty.
     if [ -s "$root/$marker.replay-route-v1" ]; then
