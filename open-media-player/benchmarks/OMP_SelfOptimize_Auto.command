@@ -5,7 +5,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.149: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.150: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6243,7 +6243,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.149 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.150 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7973,7 +7973,22 @@ def cached_pip_latency(name,record):
 # The phase gate needs current-app visual PiP evidence for all priority
 # profiles, not only the three crash-risk profiles. Revalidate one additional
 # stale PASS per round; preserve the existing crash-risk schedule.
-stale_pip_candidates=[name for name,*_ in formats if priority(name) and name not in risk and ledger['pip'].get(name,{}).get('result')=='PASS' and ledger['pip'][name].get('measured_sha')!=installed_sha]
+PIP_PIXEL_FIELDS=('pip_pixels','main_pixels','main_stable_pixels')
+def pip_pixel_cycle_observed(samples):
+ return isinstance(samples,list) and bool(samples) and all(isinstance(pair,list) and len(pair)==2 and all(type(v) in (float,int) and math.isfinite(v) and 0<=v<=1 for v in pair) for pair in samples)
+def pip_visual_evidence(record):
+ expected=record.get('expected')
+ if type(expected) is not int or expected<1 or record.get('measured')!=expected or record.get('missing')!=0 or record.get('result')!='PASS':return 'pending'
+ gap=False
+ for field in PIP_PIXEL_FIELDS:
+  observed=record.get(field+'_sampled_cycles');below=record.get(field+'_sampled_below_threshold')
+  if type(observed) is not int or observed!=expected or type(below) is not int or not 0<=below<=expected:return 'pending'
+  gap=gap or below>0
+ return 'gap' if gap else 'clear'
+# Prior functional PASS without complete pixel observations is not a clean
+# transition. Revalidate at most one such historical profile per round,
+# without repeatedly rerunning known gaps merely to seek a better score.
+stale_pip_candidates=[name for name,*_ in formats if priority(name) and passed('pip',name) and (ledger['pip'][name].get('measured_sha')!=installed_sha or pip_visual_evidence(ledger['pip'][name])=='pending')]
 stale_pip_probe=next(iter(stale_pip_candidates),None)
 # Confirm the mixed AV1 timing result on the same app build before
 # changing recovery again. One targeted extra probe per app SHA.
@@ -8747,8 +8762,10 @@ try:
      stat['exit_ack_output_missing']=sum(x.get('exit_state',{}).get('videoOutput') is False for x in subset)
      # A final visual PASS does not prove there was no transition gap.
      # Use the existing synthetic capture threshold, without changing verdicts.
-     for field in ('pip_pixels','main_pixels','main_stable_pixels'):
+     for field in PIP_PIXEL_FIELDS:
+      stat[field+'_sampled_cycles']=sum(pip_pixel_cycle_observed(x.get(field)) for x in subset)
       stat[field+'_sampled_below_threshold']=sum(any(len(pair)==2 and min(pair)<=.045 for pair in x.get(field,[])) for x in subset)
+     stat['sampled_visual_evidence']=pip_visual_evidence(stat)
      if name=='rotated-mov-hevc10-fhd' and rotated_confirmation and verdict=='PASS':
       stat['rotated_confirmation_v13148']=installed_sha
       stat['prior_same_app_p95_s']=rotated_record.get('p95_s')
@@ -8828,13 +8845,16 @@ try:
  if not vals or any(x['result']!='PASS' for x in rows) or summary['p95_s']>0.5:gate_reasons.append('cold_p95_target_not_verified')
  risk_pip=[ledger['pip'].get(name,{}) for name in pip_names]
  if any(x.get('measured_sha')!=installed_sha or x.get('result')!='PASS' or not isinstance(x.get('p95_s'),(int,float)) or x['p95_s']>0.5 for x in risk_pip):gate_reasons.append('current_pip_latency_or_evidence_pending')
+ pixel_evidence={name:pip_visual_evidence(record) if record.get('measured_sha')==installed_sha else 'pending' for name,record in zip(pip_names,risk_pip)}
+ if any(v=='pending' for v in pixel_evidence.values()):gate_reasons.append('synthetic_pip_pixel_evidence_pending')
+ if any(v=='gap' for v in pixel_evidence.values()):gate_reasons.append('synthetic_pip_sampled_gap_observed')
  if not real_rows or real_blocked or real_summary['missing'] or real_summary['pip_failed'] or any(x['result']!='IPC_OK_VISUAL_UNVERIFIED' or x.get('quit_result')!='GRACEFUL' for x in real_rows):gate_reasons.append('real_ipc_pending_or_missing')
  # Check the complete local candidate ledger, not just this batch's count.
  pending_known=sum(1 for x in real_ledger.values() if isinstance(x,dict) and (real_failed(x) or (int(x.get('risk_required',1))>1 and (x.get('sha')!=installed_sha or x.get('risk_confirmations',0)<int(x.get('risk_required',1))))))
  if pending_known:gate_reasons.append('known_real_risk_pending')
  real_summary['known_gap_pending']=sum(1 for x in real_ledger.values() if isinstance(x,dict) and x.get('gap_pending'))
  if real_summary['known_gap_pending'] or any(x.get('observed_output_gap') for x in real_rows):gate_reasons.append('real_output_gap_observed')
- gate={'policy':'video-ui-v1','ready':not gate_reasons,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':gate_reasons,'known_real_risk_pending':pending_known,'real_visual_verified':False,'full_matrix_current_verified':bool(summary['full_matrix_pass'])}
+ gate={'policy':'video-ui-v1','ready':not gate_reasons,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':gate_reasons,'known_real_risk_pending':pending_known,'synthetic_pip_pixel_evidence':pixel_evidence,'real_visual_verified':False,'full_matrix_current_verified':bool(summary['full_matrix_pass'])}
  print('VIDEO_PHASE_GATE '+json.dumps(gate,separators=(',',':')),flush=True)
  atomic_json(root/'phase-gate.json',gate)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
@@ -8910,8 +8930,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.149 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.149 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.150 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.150 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
