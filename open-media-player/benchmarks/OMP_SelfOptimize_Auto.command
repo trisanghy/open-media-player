@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.230: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.231: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -9752,6 +9752,7 @@ def startup_quit_fields(proof):
  enums['quit_replacement_ps_relation']=enums['quit_replacement_launch_relation']
  enums['quit_replacement_kernel_relation']=enums['quit_replacement_launch_relation']
  enums['quit_replacement_kernel_probe']=('unavailable','identity_changed','verified')
+ enums['quit_replacement_parent_relation']=('unavailable','changed','launchd_or_reparented','original_process','runner_family','other_parent')
  enums['quit_replacement_session_hint']=('unavailable','marker_not_seen','same_marker_observed','other_marker_observed')
  enums['quit_replacement_bundle_recheck']=('same_pid','empty','different_set','unavailable')
  for k,values in enums.items():
@@ -10618,6 +10619,16 @@ def quit_kernel_relation(first,last,request,observed):
  if birth>now_wall+.05:return 'unavailable'
  delta=birth-wall
  return 'before_request' if delta<-.05 else 'after_request' if delta>.05 else 'near_request_or_probe_overlap'
+def quit_parent_relation(first,last,original_pid,runner_pid,runner_parent):
+ if first is None or last is None or first[:2]!=last[:2]:return 'unavailable'
+ a,b=first[2],last[2]
+ if a!=b:return 'changed'
+ if a<=0:return 'unavailable'
+ if a==1:return 'launchd_or_reparented'
+ if a==original_pid:return 'original_process'
+ if a in (runner_pid,runner_parent):return 'runner_family'
+ return 'other_parent'
+
 def real_quit(pid,expected_dir=None):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
  live=[];quit_request_mono=None;quit_request_clock=None
@@ -10689,6 +10700,8 @@ def real_quit(pid,expected_dir=None):
    kernel_verified=same_kernel and proof['quit_replacement_os_state_after']=='present' and proof['quit_replacement_bundle_recheck']=='same_pid'
    proof['quit_replacement_kernel_probe']='verified' if kernel_verified else 'identity_changed' if kernel_first is not None and kernel_last is not None and not same_kernel else 'unavailable'
    proof['quit_replacement_kernel_relation']=quit_kernel_relation(kernel_first,kernel_last,quit_request_clock,(time.time(),time.monotonic())) if kernel_verified else 'unavailable'
+   # Parent relation is advisory only; launchd/reparenting does not identify the initiator.
+   proof['quit_replacement_parent_relation']=quit_parent_relation(kernel_first,kernel_last,pid,os.getpid(),os.getppid()) if kernel_verified else 'unavailable'
    # Never turn a changed PID set into a graceful quit, even if it disappears.
    # Discard process-table launch/session hints if the PID vanished mid-probe.
    if proof['quit_replacement_os_state_after']!='present':
@@ -10900,7 +10913,22 @@ def real_trial(f,m,mode,want_pip):
    try:proc.wait(timeout=2)
    except s.TimeoutExpired:pass
  return row
+def prior_quit_order(files,plan,ledger,cached_rows,installed_sha,full,observer_policy):
+ if full or len(files)<2:return None
+ for name,_ in files:
+  record=ledger.get('cold',{}).get(name,{})
+  if record.get('measured_sha')!=installed_sha or record.get('result')=='PASS':continue
+  for row in cached_rows.get(record.get('evidence'),[]):
+   if not isinstance(row,dict) or row.get('format')!=name or row.get('process_stopped') is not False or row.get('synthetic_source_verified') is not True or row.get('observer_policy')!=observer_policy or row.get('measurement_policy')!='capture-completion-v2':continue
+   if not any(mode==row.get('scenario') for mode,_ in plan[name].get('modes',[])):continue
+   if row.get('quit_diagnostic',{}).get('quit_result')!='QUIT_PID_SET_CHANGED':continue
+   return [item for item in files if item[0]==name]+[item for item in files if item[0]!=name],'prior-quit-risk-first-v1'
+ return None
+
 def adaptive_cold_order(files,plan,ledger,cached_rows,installed_sha,full,observer_policy):
+ # Reproduce a verified current-app PID replacement before latency-only work.
+ prior=prior_quit_order(files,plan,ledger,cached_rows,installed_sha,full,observer_policy)
+ if prior is not None:return prior
  # Rotate only a complete, same-app, cold-only latency diagnostic roster.
  # Risk/PiP, mixed scenarios, and full matrix retain their original order.
  names=[name for name,_ in files]
@@ -11536,10 +11564,9 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7
 # OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
 # OMP_REPORT_ACK OMP-SELFOPT3-1796825922-68270 d6a53a8fb6ce758da8552ec0fcead38d840db9a8fb46fc73d78f9330b18b0ebf
 # OMP_REPORT_ACK OMP-SELFOPT3-1796827555-98984 c9a151b460ec0eda721d0015c3aed84cc2667f91bbab94c886641254982c7080
 # OMP_REPORT_ACK OMP-SELFOPT3-1796839916-43148 28c1254cd48a69fe1183b5007d020b04722dd357d6a0b69b7d7a3fd2ca082348
-# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7 NO_CHANGE
+# OMP_REPORT_ACK OMP-SELFOPT3-1796845609-86736 42ff5ad655c979bd584f0ea7f10725606722339fdb4e7dab9df8d9d72f22a2f6
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE
