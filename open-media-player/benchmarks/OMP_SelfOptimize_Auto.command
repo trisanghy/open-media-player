@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.146: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.147: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1613,6 +1613,21 @@ omp_migrate_report_epoch(){
     echo "OMP_LEGACY_REPORT_MIGRATED marker=$marker created=$created; original payload retained"
   )
 }
+# A production rotation intent is persisted only after a positive length
+# rejection, before opening another composer. It is not a successful send.
+omp_rejected_rotation_ready(){
+  local d="$1" marker previous
+  [ "$(cat "$d/state" 2>/dev/null)" = ROTATION_INTENT ] &&
+    [ ! -e "$d/quota-observed" ] &&
+    [ ! -e "$d/rejected-submit-intent" ] &&
+    [ -s "$d/rotation-intent" ] || return 1
+  omp_report_ack_line "$d" >/dev/null || return 1
+  marker=$(cat "$d/marker") || return 1
+  [ "$(cat "$d/submit-intent" 2>/dev/null)" = "$marker" ] &&
+    grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$d/payload.txt" || return 1
+  previous=$(cat "$d/rotation-intent") || return 1
+  same_chat_route "$previous" "$(cat "$d/route" 2>/dev/null)"
+}
 omp_report_due(){
   local d="$1" created now
   created=$(cat "$d/ack-cycle-epoch" 2>/dev/null || cat "$d/report-created-epoch" 2>/dev/null) || return 1
@@ -1828,7 +1843,12 @@ if [ "${1:-}" = "--loop" ]; then
       fi
       if [ "$tx_pending_count" = 1 ] && [ -s "$tx_pending_dir/report-created-epoch" ]; then
         echo 'OMP_PROGRESS 95 Chờ ACK GitHub; chu kỳ 360 giây (reset sau mỗi lần tải runner)'
-        if omp_report_due "$tx_pending_dir" && [ ! -e "$tx_pending_dir/quota-observed" ]; then
+        immediate_rotation=0
+        if [ ! -e "$tx_pending_dir/active-recovery-v13147" ] && omp_rejected_rotation_ready "$tx_pending_dir"; then immediate_rotation=1; fi
+        ack_probe_key="$CURRENT:$tx_pending_dir"
+        if { [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir" || [ "${ACK_PROBED_KEY:-}" != "$ack_probe_key" ]; } &&
+           [ ! -e "$tx_pending_dir/quota-observed" ]; then
+          ACK_PROBED_KEY="$ack_probe_key"
           ack_rc=0; omp_ack_on_latest "$tx_pending_dir" "$CURRENT" || ack_rc=$?
           if [ "$ack_rc" = 0 ]; then
             echo 'OMP_REMOTE_ACK_MATCH: đã nhận, không gửi lại'
@@ -1839,8 +1859,12 @@ if [ "${1:-}" = "--loop" ]; then
               printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
             fi
             continue
-          elif [ "$ack_rc" = 1 ]; then
-            echo 'OMP_ACK_360_MISSING: runner mới nhất đã tải và kiểm tra; bắt đầu chu kỳ mới'
+          elif [ "$ack_rc" = 1 ] && { [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir"; }; then
+            if [ "$immediate_rotation" = 1 ]; then
+              echo 'OMP_ACTIVE_RECOVERY_NOW: previous send rejected; no six-minute delay'
+            else
+              echo 'OMP_ACK_360_MISSING: runner mới nhất đã tải và kiểm tra; bắt đầu chu kỳ mới'
+            fi
             cycle_epoch=$(date +%s)
             printf '%s\n' "$cycle_epoch" > "$tx_pending_dir/ack-cycle-epoch.tmp.$$" &&
               mv "$tx_pending_dir/ack-cycle-epoch.tmp.$$" "$tx_pending_dir/ack-cycle-epoch" || exit 1
@@ -1848,10 +1872,10 @@ if [ "${1:-}" = "--loop" ]; then
             printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count"
             echo "OMP_ROUND $DISPLAY_ROUND"
             echo "OMP_ACK_CYCLE_RESET seconds=360 started=$cycle_epoch marker=$(cat "$tx_pending_dir/marker")"
-            OMP_RETRY_AFTER_360=1 OMP_RETRY_CYCLE_EPOCH="$cycle_epoch" OMP_EXPECT_CHAT_URL="$tx_pending_route" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
+            OMP_RETRY_AFTER_360=1 OMP_RETRY_IMMEDIATE_ROTATION="$immediate_rotation" OMP_RETRY_CYCLE_EPOCH="$cycle_epoch" OMP_EXPECT_CHAT_URL="$tx_pending_route" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
             tx_recovery_rc=$?
             [ "$tx_recovery_rc" != 130 ] && [ "$tx_recovery_rc" != 143 ] || exit 130
-          else
+          elif [ "$ack_rc" != 1 ]; then
             echo 'OMP_ACK_360_UNVERIFIED: lỗi tải/xác minh runner; không gửi lại'
           fi
         fi
@@ -5059,9 +5083,6 @@ tx_receipt(){
         [ "$origin" != external ] || { echo "OMP_TX_RECONCILE_READ_ONLY thread_full"; return 1; }
         full_samples=$((full_samples+1))
         if [ "$full_samples" -ge 2 ]; then
-          if [ -s "$TX_DIR/report-created-epoch" ]; then
-            echo 'OMP_THREAD_FULL: wait for 360s ACK cycle before retry'; return 1
-          fi
           # A visible full-thread rejection, sampled twice, authorizes one
           # retry of the exact same payload. A quota or missing ACK does not.
           [ -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/rejected-submit-intent" ] || { echo 'OMP_ROTATE_BLOCK retry_already_dispatched_or_no_intent'; return 1; }
@@ -5069,7 +5090,12 @@ tx_receipt(){
           tx_rotate_rejected "$marker" "$route"; return $?
         fi;;
       QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;;
-      CHAT_ARCHIVED) echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1;;
+      CHAT_ARCHIVED)
+        # A visible archived conversation cannot accept the report.
+        [ "$origin" != external ] && [ ! -e "$TX_DIR/user-receipt" ] &&
+          [ -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/rejected-submit-intent" ] ||
+          { echo "OMP_TX_BLOCK $ui after possible submit; no replay"; return 1; }
+        tx_rotate_rejected "$marker" "$route"; return $?;;
       *) full_samples=0;;
     esac
     # Chrome first, then physical mouse only if the same unsent test draft
@@ -5646,30 +5672,12 @@ tx_retry_after_360(){
   esac
   [ "$(shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
   oldtab=$(cat "$TX_DIR/tab") || return 1
-  CHROME_TAB="$oldtab"; CHROME_URL="$oldroute"
-  if refresh_bound_route; then
-    observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$observed" in
-      ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) tx_receipt "$marker" external; return $?;;
-      NOT_YET~*|USER~*) ;;
-      *) echo "OMP_RETRY_360_BLOCK ambiguous receipt"; return 1;;
-    esac
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$ui" in
-      QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
-      READY|DRAFT_EXISTS|THREAD_FULL|CHAT_ARCHIVED) ;;
-      *) echo "OMP_RETRY_360_BLOCK ui=$ui"; return 1;;
-    esac
-    [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
-  else
-    # The old tab may have been closed after a recorded full-thread rejection.
-    # Only this durable production rotation proof permits a retry without it.
-    [ "$(cat "$TX_DIR/state" 2>/dev/null)" = ROTATION_INTENT ] &&
-      [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] &&
-      [ ! -e "$TX_DIR/rejected-submit-intent" ] &&
-      same_chat_route "$(cat "$TX_DIR/rotation-intent" 2>/dev/null)" "$oldroute" &&
-      grep -Fxq "===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====" "$TX_DIR/payload.txt" || { echo "OMP_RETRY_360_BLOCK old tab not verifiable"; return 1; }
-    echo "OMP_RETRY_360_LEGACY_ROTATION_PROOF: old tab closed; no reload"
+  # Check the frontmost Chrome tab FIRST. Do not open or reload an old route.
+  # A verified rejected rotation or the owner-authorized elapsed 360s retry
+  # is enough to select a new destination after the fresh GitHub ACK check.
+  if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
+    omp_rejected_rotation_ready "$TX_DIR" || return 1
+    [ ! -e "$TX_DIR/active-recovery-v13147" ] || return 1
   fi
   project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
   if [[ "$oldroute" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then project="${BASH_REMATCH[1]}/project"; fi
@@ -5678,30 +5686,35 @@ tx_retry_after_360(){
   # One attempt per cycle. Prefer the active, verified conversation and never
   # reload the original. Do not overwrite another draft or evade a quota.
   cycle="$OMP_RETRY_CYCLE_EPOCH"
-  (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
   fresh=1
   if chrome_bind; then
+    # Scan the active conversation for this exact marker before considering
+    # any new send, even if it is busy or contains a draft.
+    observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
+    case "$observed" in
+      ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || return 1; tx_receipt "$marker" external; return $?;;
+      USER~*|DUPLICATE~*) echo 'OMP_ACTIVE_CHAT_ALREADY_HAS_MARKER: no replay'; return 1;;
+      NOT_YET~*) ;;
+      *) echo 'OMP_ACTIVE_CHAT_RECEIPT_UNKNOWN: no mutation'; return 1;;
+    esac
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
     case "$ui" in
       QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
-      THREAD_FULL|CHAT_ARCHIVED) ;;
+      THREAD_FULL|CHAT_ARCHIVED|DRAFT_EXISTS) echo "OMP_ACTIVE_CHAT_UNAVAILABLE $ui; preserve existing draft";;
       READY)
-        if chat_route_key "$CHROME_URL" >/dev/null &&
-           { ! project_url_valid "$project" || project_chat_scope_ok "$CHROME_URL" "$project"; }; then
-          observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
-          case "$observed" in
-            ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || return 1; tx_receipt "$marker" external; return $?;;
-            NOT_YET~*) fresh=0;;
-            *) echo "OMP_RETRY_360_BLOCK active receipt=$observed"; return 1;;
-          esac
-          echo "OMP_RETRY_360_ACTIVE_CHAT: no reload"
-        elif project_composer_url_ok "$CHROME_URL" "$destination" || [ "$CHROME_URL" = "$destination" ]; then fresh=0;
-        else echo "OMP_RETRY_360_BLOCK active conversation outside verified scope"; return 1; fi;;
+        if chat_route_key "$CHROME_URL" >/dev/null || [[ "${CHROME_URL%/}" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+(/project)?)?$ ]]; then
+          fresh=0
+          echo 'OMP_RETRY_ACTIVE_CHAT_FIRST: no old route, no reload'
+        else echo 'OMP_ACTIVE_CHAT_NO_COMPOSER_ROUTE'; fi;;
       *) echo "OMP_RETRY_360_BLOCK active ui=$ui; preserve draft"; return 1;;
     esac
   fi
+  (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
+  if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
+    (set -C; printf '%s\n' "$cycle" > "$TX_DIR/active-recovery-v13147") || return 1
+  fi
   if [ "$fresh" = 1 ]; then
-    echo "OMP_PROGRESS 95 Hết 6 phút chưa ACK; mở Chrome Profile 6, không tải lại chat cũ"
+    echo "OMP_PROGRESS 95 Không có chat hiện tại phù hợp; mở chat mới Profile 6, không reload"
     omp_profile_open "$destination" --new-window || return 1
     for i in $(seq 1 45); do
       check_superseded
@@ -5720,7 +5733,10 @@ tx_retry_after_360(){
   case "$ack_rc" in 0) tx_state RECEIVED_EXTERNAL; return $?;; 1) ;; *) return 1;; esac
   unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_EXPECT_CHAT_URL
   export OMP_GENERATED_REPORT=1
-  ROTATED_CHAT=1; ROTATED_PROJECT="$destination"; ROTATED_FROM="$oldroute"
+  ROTATED_CHAT=0; ROTATED_PROJECT=""; ROTATED_FROM="$oldroute"
+  if [[ "$CHROME_URL" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/project)?/?$ ]]; then
+    ROTATED_CHAT=1; ROTATED_PROJECT="${BASH_REMATCH[1]}/project"
+  fi
   CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   local preflight
@@ -6220,7 +6236,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.146 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.147 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8861,8 +8877,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.146 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.146 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.147 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.147 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
