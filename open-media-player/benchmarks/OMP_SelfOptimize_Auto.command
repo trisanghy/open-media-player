@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.228: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.229: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -9773,6 +9773,22 @@ def startup_sample_artifact(directory,rc):
  result['status']='sample_too_large' if oversized else 'sample_missing_or_no_graph'
  return result,None
 
+def startup_weighted_frames(lines,root_count):
+ import re
+ # macOS sample call-tree counts are inclusive. A maximum is a lower bound
+ # on samples containing a category, not additive CPU time or exclusive cost.
+ rules={'swiftui_layout':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','omp_player_layout':r'playerLayout|OMPPlayerColumnLayout|OMPPlayerRowLayout','omp_player_view':r'PlayerView','omp_document_open':r'OMPFileOpenDelegate|openExternalFiles|scheduleFlush','omp_native_surface':r'NativeVideo|VLCVideo|drawable','omp_player_state':r'PlayerState','omp_library':r'librarySidebar|makePlayerSidebarRegion|makePlayerLibraryRegion|LibraryTools'}
+ maxima={k:0 for k in rules};matched=0;invalid=0
+ for line in lines:
+  m=re.match(r'^[ \t+!|`\-│├└─]*(\d+)[ \t]+(\S.*)$',line)
+  if not m:continue
+  count=int(m.group(1))
+  if not 0<count<=root_count:invalid+=1;continue
+  matched+=1
+  for k,p in rules.items():
+   if re.search(p,m.group(2),re.I):maxima[k]=max(maxima[k],count)
+ return {'weighted_frame_policy':'inclusive-frame-max-v1','weighted_frame_status':'collected' if matched and not invalid else 'inconclusive','weighted_frame_root_samples':root_count,'weighted_frame_rows':matched,'weighted_frame_invalid_rows':invalid,'weighted_frame_max_samples':maxima if matched and not invalid else {}}
+
 def startup_profile_summary(raw):
  import re
  graph=raw.split('Call graph:',1)
@@ -9789,7 +9805,7 @@ def startup_profile_summary(raw):
  lines=[x for x in block.splitlines() if x.strip()]
  if not lines or int(h.group(1))<=0:return {'status':'main_thread_unavailable',**shape}
  groups={'swiftui_graph':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','synchronization':r'pthread|os_unfair_lock|__psynch|semaphore_wait'}
- return {'status':'collected',**shape,'main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()}}
+ return {'status':'collected',**shape,'main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()},**startup_weighted_frames(lines,int(h.group(1)))}
 
 # Only fixed fields from verified synthetic fixture status; do not report paths,
 # raw state/log data, or every poll. Keep the first 15 transitions and latest.
@@ -11128,6 +11144,7 @@ try:
  except (OSError,ValueError,AttributeError):pass
  profile_variant='profile'
  profile_parse_retry=False
+ profile_weighted_followup=False
  profile_current=bool(re.fullmatch(r'[0-9a-f]{40}',installed_sha)) and installed_sha!=profile_sha
  if profile_current:
   profile_variant='profile_current'
@@ -11136,6 +11153,13 @@ try:
    profile_parse_retry=startup_profile_parse_retry(json.loads(profile_stamp.read_text()),installed_sha)
   except (OSError,ValueError):pass
   if profile_parse_retry:profile_stamp=state_dir/('startup-main-profile-v4-'+installed_sha+'.json')
+  # One new diagnostic method per app SHA, not a repeat of the scored matrix.
+  try:
+   prior=json.loads(profile_stamp.read_text())
+   d=prior.get('diagnostic',{})
+   profile_weighted_followup=bool(prior.get('installed_sha')==installed_sha and prior.get('state')=='COMPLETE' and prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL' and d.get('status')=='collected' and not d.get('weighted_frame_policy'))
+  except (OSError,ValueError,AttributeError,TypeError):pass
+  if profile_weighted_followup:profile_stamp=state_dir/('startup-main-profile-v5-'+installed_sha+'.json')
   profile_name=startup_profile_target(rows,files)
  if ((profile_current or (prior_profile_retry and installed_sha==profile_sha)) and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
@@ -11146,7 +11170,7 @@ try:
   profile={'policy':'startup-main-profile-v2','prior_failure':'sample_unavailable','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5,'earliest_attach_s':.25}
   if profile_current:
    power=out(['pmset','-g','batt'])
-   profile.update(policy='startup-main-profile-v4' if profile_parse_retry else 'startup-main-profile-v3',prior_failure='main_thread_unavailable' if profile_parse_retry else None,trigger='bounded_parser_retry' if profile_parse_retry else 'fresh_slow_trial_current_app',launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
+   profile.update(policy='startup-main-profile-v5' if profile_weighted_followup else ('startup-main-profile-v4' if profile_parse_retry else 'startup-main-profile-v3'),prior_failure='main_thread_unavailable' if profile_parse_retry and not profile_weighted_followup else None,trigger='weighted_frame_followup' if profile_weighted_followup else ('bounded_parser_retry' if profile_parse_retry else 'fresh_slow_trial_current_app'),launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
   atomic_json(profile_stamp,profile)
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
   row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab=profile_variant)
@@ -11468,10 +11492,10 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796823122-78767 863cfec743fc5d8921409b8d08c0d2253df33e15b75acc89b27a87c0b302be0e
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7
 # OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
 # OMP_REPORT_ACK OMP-SELFOPT3-1796825922-68270 d6a53a8fb6ce758da8552ec0fcead38d840db9a8fb46fc73d78f9330b18b0ebf
 # OMP_REPORT_ACK OMP-SELFOPT3-1796827555-98984 c9a151b460ec0eda721d0015c3aed84cc2667f91bbab94c886641254982c7080
+# OMP_REPORT_ACK OMP-SELFOPT3-1796839916-43148 28c1254cd48a69fe1183b5007d020b04722dd357d6a0b69b7d7a3fd2ca082348
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7 NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE
