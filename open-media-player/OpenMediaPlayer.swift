@@ -4651,6 +4651,14 @@ final class PlayerState: ObservableObject {
     fileprivate var startupTransportWaitingForVideo:Bool {
         externalOpenRevision == 1 && current?.kind == .video && !videoOutputReady
     }
+    // Only the first explicit video document; never alter the native
+    // drawable, playback clock, recovery or the existing forced deadlines.
+    fileprivate var startupColdVideoAwaitingClock:Bool{
+        externalOpenRevision == 1 && current?.kind == .video && (!videoOutputReady || !elapsed.isFinite || elapsed<=0)
+    }
+    fileprivate var startupCriticalVariantEligible:Bool{
+        !legacyEagerSystemControls && !legacyEagerLibraryRefresh
+    }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
         let measure=OMPBenchmark.directory != nil
@@ -5172,6 +5180,11 @@ final class PlayerState: ObservableObject {
         guard startupLibraryRefreshPending,!OMPLaunchFlags.ci else{return}
         let videoLike=current?.kind == .video || current?.kind == .streams
         guard Self.shouldStartInitialLibraryRefresh(force:force,restored:startupRestored,externalPending:startupLibraryExternalPending,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
+        // Only record an effect when the original gate would have admitted work.
+        if !force && OMPStartupVariant.enabled("scanClockGate") && startupColdVideoAwaitingClock{
+            recordStartupElapsed("startup_scan_clock_barrier_elapsed_ms");return
+        }
+        recordStartupElapsed("startup_scan_begin_elapsed_ms")
         startupLibraryRefreshPending=false
         startupLibraryExternalPending=false
         guard !folderPaths.isEmpty else{rescan();return}
@@ -5628,8 +5641,12 @@ final class PlayerState: ObservableObject {
         if !systemControlsStarted{
             let videoLike=current?.kind == .video || current?.kind == .streams
             guard Self.shouldStartSystemControls(force:forceStartup,pending:systemControlsStartupPending,hasItem:current != nil,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
+            if !forceStartup && OMPStartupVariant.enabled("controlsClockGate") && startupColdVideoAwaitingClock{
+                recordStartupElapsed("startup_controls_clock_barrier_elapsed_ms");return
+            }
             systemControlsStartupPending=false
             systemControlsStarted=true
+            recordStartupElapsed("startup_controls_begin_elapsed_ms")
             let start=ProcessInfo.processInfo.systemUptime
             systemControls.bind(self)
             systemControls.update(self,sample:sample)
@@ -11878,8 +11895,11 @@ private final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         }
         return best
     }
+    var startupLANRestoreNeeded:Bool{
+        !OMPLaunchFlags.ci && UserDefaults.standard.bool(forKey:Self.enabledKey) && listener==nil
+    }
     func restoreLAN(state:PlayerState){
-        guard !OMPLaunchFlags.ci,UserDefaults.standard.bool(forKey:Self.enabledKey),listener==nil else{return}
+        guard startupLANRestoreNeeded else{return}
         startLAN(state:state)
     }
     func disconnectLAN(){
@@ -13534,6 +13554,24 @@ private struct OMPPlayerDeferredRegion:View{
     var body:some View{prepared ?? build()}
 }
 
+// Shared process-local experiment registry. No preference writes or production
+// behavior change; the original timing arms remain readable for diagnostics.
+private enum OMPStartupVariant {
+    static let timing:[String:Int] = {
+        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200,"controlsClockGate":0,"scanClockGate":0,"transportClockGate":0,"displayDelayMs":0,"lanDelayMs":0]
+        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600],"controlsClockGate":[0,1],"scanClockGate":[0,1],"transportClockGate":[0,1],"displayDelayMs":[0,300],"lanDelayMs":[0,300]]
+        let args=ProcessInfo.processInfo.arguments
+        guard args.contains("--omp-benchmark-dir") else{return defaults}
+        var timing=defaults
+        for (key,values) in allowed{
+            let flag="--omp-variant-"+key
+            if let i=args.firstIndex(of:flag),i+1<args.count,let n=Int(args[i+1]),values.contains(n){timing[key]=n}
+        }
+        return timing
+    }()
+    static func enabled(_ key:String)->Bool{timing[key]==1}
+}
+
 struct PlayerView: View {
     // Cold launch need not build inactive native sheet/alert modifier graphs.
     // Keep mounted hosts stable once requested or after the bounded idle wait.
@@ -13546,19 +13584,7 @@ struct PlayerView: View {
     // but construct the expensive windowed transport only after first appearance.
     // The header stays interactive and fullscreen/PiP controls are unchanged.
     @OMPState private var startupTransportReady=false
-    // Benchmark-only process arguments; production defaults are unchanged.
-    private static let startupVariantTiming:[String:Int] = {
-        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200]
-        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600]]
-        let args=ProcessInfo.processInfo.arguments
-        guard args.contains("--omp-benchmark-dir") else{return defaults}
-        var timing=defaults
-        for (key,values) in allowed{
-            let flag="--omp-variant-"+key
-            if let i=args.firstIndex(of:flag),i+1<args.count,let n=Int(args[i+1]),values.contains(n){timing[key]=n}
-        }
-        return timing
-    }()
+    private static let startupVariantTiming=OMPStartupVariant.timing
     private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
     private var startupTransportActive:Bool{
         startupTransportReady || Self.legacyEagerStartupTransport || OMPLaunchFlags.ci ||
@@ -13572,8 +13598,12 @@ struct PlayerView: View {
         let delay=Self.startupVariantTiming["transportStartMs"] ?? 120
         let limit=Self.startupVariantTiming["transportLimitMs"] ?? 375
         do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
-        while !Task.isCancelled && state.startupTransportWaitingForVideo &&
+        while !Task.isCancelled && (state.startupTransportWaitingForVideo ||
+              (OMPStartupVariant.enabled("transportClockGate") && state.startupColdVideoAwaitingClock)) &&
               ProcessInfo.processInfo.systemUptime-begin < Double(limit)/1000{
+            if OMPStartupVariant.enabled("transportClockGate") && !state.startupTransportWaitingForVideo && state.startupColdVideoAwaitingClock{
+                state.recordStartupElapsed("startup_transport_clock_barrier_elapsed_ms")
+            }
             do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
         }
         guard !Task.isCancelled,!startupTransportReady else{return}
@@ -19372,6 +19402,20 @@ struct PlayerView: View {
         default:break
         }
     }
+    // Benchmark only: compare peripheral initialization outside the first
+    // window's synchronous appearance. Both actions still run; notifications
+    // and direct user requests continue to use their original handlers.
+    private func startupPeripheral(_ key:String,delayKey:String,action:@escaping()->Void){
+        let run={
+            state.recordStartupElapsed("startup_"+key+"_begin_elapsed_ms")
+            let begin=ProcessInfo.processInfo.systemUptime
+            action()
+            state.recordStartupDuration("startup_"+key+"_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)
+        }
+        let delay=OMPStartupVariant.timing[delayKey] ?? 0
+        if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000,execute:run)}
+        else{run()}
+    }
     // Keep the always-mounted window notification subscription separate from
     // the visual layout. Retain the same notification order and handlers.
     private var playerWindowObservers: some View {
@@ -19379,7 +19423,13 @@ struct PlayerView: View {
         defer{state.startupBuildEnd("startup_graph_window_observers_build_ms",startup)}
         return Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true).allowsHitTesting(false)
-            .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
+            .onAppear{
+                startupPeripheral("display_discovery",delayKey:"displayDelayMs"){refreshExternalDisplays()}
+                if tvOutput.startupLANRestoreNeeded{
+                    state.recordStartupElapsed("startup_lan_restore_needed_elapsed_ms")
+                }
+                startupPeripheral("lan_restore",delayKey:"lanDelayMs"){tvOutput.restoreLAN(state:state)}
+            }
             .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
             .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
             .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
@@ -20621,7 +20671,7 @@ struct PlayerView: View {
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "startupVariantTiming":Self.startupVariantTiming,
-                    "startupVariantEligible": !Self.legacyEagerStartupTransport && !Self.legacyEagerStartupLibrary && !Self.legacyEagerStartupModalHosts && !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport == nil,
+                    "startupVariantEligible": !Self.legacyEagerStartupTransport && !Self.legacyEagerStartupLibrary && !Self.legacyEagerStartupModalHosts && state.startupCriticalVariantEligible && !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport == nil,
                     "startupVariantReady":["transport":startupTransportActive,"library":startupLibraryRegionsActive,"modal":startupModalHostsActive],
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,

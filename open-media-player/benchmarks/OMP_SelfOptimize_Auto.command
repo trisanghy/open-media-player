@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.207: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.208: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -9194,7 +9194,7 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
-STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_transport_activate_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms','startup_graph_layout_build_ms','startup_graph_window_observers_build_ms','startup_graph_window_lifecycle_build_ms','startup_graph_content_observers_build_ms','startup_graph_content_lifecycle_build_ms','startup_graph_primary_presentation_build_ms','startup_graph_primary_modal_anchor_build_ms','startup_graph_header_build_ms','startup_geometry_first_eval_elapsed_ms','startup_geometry_proposals_ready_elapsed_ms')
+STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_transport_activate_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms','startup_graph_layout_build_ms','startup_graph_window_observers_build_ms','startup_graph_window_lifecycle_build_ms','startup_graph_content_observers_build_ms','startup_graph_content_lifecycle_build_ms','startup_graph_primary_presentation_build_ms','startup_graph_primary_modal_anchor_build_ms','startup_graph_header_build_ms','startup_geometry_first_eval_elapsed_ms','startup_geometry_proposals_ready_elapsed_ms','startup_scan_clock_barrier_elapsed_ms','startup_controls_clock_barrier_elapsed_ms','startup_transport_clock_barrier_elapsed_ms','startup_scan_begin_elapsed_ms','startup_controls_begin_elapsed_ms','startup_display_discovery_begin_elapsed_ms','startup_display_discovery_ms','startup_lan_restore_begin_elapsed_ms','startup_lan_restore_ms','startup_lan_restore_needed_elapsed_ms')
 def startup_phase_metrics(v):
  import math
  raw=v.get('benchmarkStartupPhasesMs')
@@ -9555,13 +9555,13 @@ def startup_ab_sample(row,variant):
 
 
 # Same-binary experiments: extend registry and app switch evidence together.
-MV_BASE={'transportStartMs':120,'transportLimitMs':375,'libraryDelayMs':250,'modalDelayMs':1200}
+MV_BASE={'transportStartMs':120,'transportLimitMs':375,'libraryDelayMs':250,'modalDelayMs':1200,'controlsClockGate':0,'scanClockGate':0,'transportClockGate':0,'displayDelayMs':0,'lanDelayMs':0}
 MV_PATCHES={
- 'transport_earlier':{'transportStartMs':40},
- 'transport_later':{'transportStartMs':220},
- 'transport_wait_longer':{'transportLimitMs':650},
- 'library_later':{'libraryDelayMs':500},
- 'modal_later':{'modalDelayMs':1600},
+ 'controls_after_clock':{'controlsClockGate':1},
+ 'scan_after_clock':{'scanClockGate':1},
+ 'transport_after_clock':{'transportClockGate':1},
+ 'display_discovery_later':{'displayDelayMs':300},
+ 'lan_restore_later':{'lanDelayMs':300},
 }
 def mv_metrics(samples,arm,blocks):
  by={(x['block'],x['arm']):x for x in samples}
@@ -9584,14 +9584,20 @@ def mv_combination(ranked,patches):
 def mv_sample(row,arm,block,phase,config):
  import math
  val=row.get('open_to_visible_s')
- valid=(row.get('startup_variant_observed')==config and row.get('startup_variant_eligible') is True and
+ phases=row.get('app_startup_phases_ms',{})
+ effects={'controlsClockGate':'startup_controls_clock_barrier_elapsed_ms','scanClockGate':'startup_scan_clock_barrier_elapsed_ms','transportClockGate':'startup_transport_clock_barrier_elapsed_ms','displayDelayMs':'startup_display_discovery_ms','lanDelayMs':'startup_lan_restore_ms'}
+ effect_evidence={key:phases.get(metric) for key,metric in effects.items() if config.get(key)}
+ if config.get('lanDelayMs'):
+  effect_evidence['lanRestoreNeeded']=phases.get('startup_lan_restore_needed_elapsed_ms')
+ effects_confirmed=all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in effect_evidence.values())
+ valid=(effects_confirmed and row.get('startup_variant_observed')==config and row.get('startup_variant_eligible') is True and
         row.get('result') in ('PASS','SLOW') and row.get('synthetic_source_verified') is True and
         row.get('process_stopped') is True and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' and
         row.get('post_black_samples')==0 and type(val) in (int,float) and math.isfinite(val) and val>0)
- return {'arm':arm,'block':block,'phase':phase,'requested':config,'observed':row.get('startup_variant_observed'),'ready':row.get('startup_variant_ready'),'valid':bool(valid),'seconds':val,'result':row.get('result'),'source_verified':bool(row.get('synthetic_source_verified')),'post_black_samples':row.get('post_black_samples'),'quit':row.get('quit_diagnostic',{}).get('quit_result'),'stopped':bool(row.get('process_stopped')),'measurement_policy':row.get('measurement_policy'),'observer_policy':row.get('observer_policy'),'app_startup_phases_ms':row.get('app_startup_phases_ms',{})}
+ return {'arm':arm,'block':block,'phase':phase,'requested':config,'observed':row.get('startup_variant_observed'),'ready':row.get('startup_variant_ready'),'effect_evidence':effect_evidence,'effects_confirmed':effects_confirmed,'valid':bool(valid),'seconds':val,'result':row.get('result'),'source_verified':bool(row.get('synthetic_source_verified')),'post_black_samples':row.get('post_black_samples'),'quit':row.get('quit_diagnostic',{}).get('quit_result'),'stopped':bool(row.get('process_stopped')),'measurement_policy':row.get('measurement_policy'),'observer_policy':row.get('observer_policy'),'app_startup_phases_ms':row.get('app_startup_phases_ms',{})}
 def run_multivariant(rows,files):
  import re
- policy='startup-multivariant-v1'
+ policy='startup-multivariant-v2'
  registry=hashlib.sha256(json.dumps([policy,MV_BASE,MV_PATCHES],sort_keys=True).encode()).hexdigest()[:16]
  result={'policy':policy,'registry':registry,'installed_sha':installed_sha,'runner_sha':target_sha,'matrix_unchanged':True,'one_binary':True,'screen_blocks':2,'confirm_blocks':3,'max_launches':27,'soft_budget_s':300,'min_gain_s':.030,'min_gain_fraction':.05,'baseline':MV_BASE,'patches':MV_PATCHES,'samples':[],'state':'SKIP'}
  def emit():
@@ -9655,7 +9661,10 @@ def run_multivariant(rows,files):
   if confirmed and eligible:
    result.update(state='CANDIDATE',candidate=eligible[0]['arm'],candidate_config=configs[eligible[0]['arm']],requires_regression=True)
   else:result['state']='NO_WINNER' if confirmed else 'INCONCLUSIVE'
- else:result['state']='NO_WINNER' if screened else 'INCONCLUSIVE'
+ else:
+  # A configured flag without actual work on the critical path is not a
+  # negative performance result. Keep missing-effect arms inconclusive.
+  result['state']='NO_WINNER' if screened and all(x.get('pairs')==2 for x in result['screen_ranking']) else 'INCONCLUSIVE'
  result['launches']=len(result['samples'])
  atomic_json(stamp,result);atomic_json(root/'startup-multivariant.json',result);emit()
  return not stopped
