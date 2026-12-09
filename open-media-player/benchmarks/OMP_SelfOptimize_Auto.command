@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.222: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.223: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -5784,7 +5784,7 @@ tx_wait_20(){
 }
 tx_receipt(){
   local marker="$1" origin="${2:-automatic}" result kind mid ms ui i=0 start="${3:-$SECONDS}" route method=ASSISTANT_ACK_PAIR
-  [ "$origin" != external ] || method=ASSISTANT_ACK_PAIR_EXTERNAL
+  case "$origin" in external|retry) method=ASSISTANT_ACK_PAIR_EXTERNAL;; esac
   route=$(cat "$TX_DIR/route") || return 1
   local full_samples=0 mouse_fallback_done=0
   while [ $((SECONDS-start)) -lt 120 ]; do
@@ -5854,8 +5854,8 @@ tx_receipt(){
         fi
         if [ "$kind" = DUPLICATE_ACK ]; then
           [ "$exec_task" = 1 ] || echo 'OMP_PROGRESS 100 Báo cáo đã nhận ACK; phát hiện gửi trùng, không gửi nữa'
-        elif [ "$origin" = external ]; then
-          echo "OMP_TX_EXTERNAL_ACK_RECONCILED marker=$marker; not an automatic send" | tee -a "$DIR/chrome-error.txt"
+        elif [ "$origin" = external ] || [ "$origin" = retry ]; then
+          echo "OMP_TX_EXTERNAL_ACK_RECONCILED marker=$marker; not a clean automatic send" | tee -a "$DIR/chrome-error.txt"
         else
           echo "SEND_CONFIRMED_UI: marker=$marker method=ASSISTANT_ACK_PAIR; durable journal" | tee -a "$DIR/chrome-error.txt"
           [ "$exec_task" = 1 ] || echo 'OMP_PROGRESS 100 Đã gửi và nhận ACK'
@@ -5889,16 +5889,22 @@ tx_receipt(){
     # is still in the composer after 30 seconds. No click on a sent message.
     if [ "$origin" != external ] && [ "$mouse_fallback_done" = 0 ] &&
        [ $((SECONDS-start)) -ge 30 ] && [ -e "$TX_DIR/chrome-first-attempt" ] &&
-       [ ! -e "$TX_DIR/user-receipt" ]; then
-      local fallback_ready point
+       [ ! -e "$TX_DIR/user-receipt" ] && [ "$kind" = NOT_YET ]; then
+      local fallback_ready point live_receipt mouse_rc
+      case "$ui" in READY|DRAFT_EXISTS) ;; *) sleep 1; continue;; esac
       fallback_ready=$(tx_bridge mouse-fallback-ready "$marker") || fallback_ready=UNKNOWN
       if [ "$fallback_ready" = DRAFT_VERIFIED ]; then
         tx_native_fullscreen || return 1
-        point=$(tx_bridge native-point "$marker") || point=""
+        verify_delivery_head || return 1
+        live_receipt=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || live_receipt=UNKNOWN
+        [ "${live_receipt%%~*}" = NOT_YET ] || { sleep 1; continue; }
+        [ "$(tx_bridge mouse-fallback-ready "$marker")" = DRAFT_VERIFIED ] || { sleep 1; continue; }
+        point=$(omp_send_mouse_point) || point=""
         if [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]]; then
           mouse_fallback_done=1
           echo "OMP_MOUSE_FALLBACK_30S $point"
-          tx_native_click "$point" || true
+          tx_native_click "$point"; mouse_rc=$?
+          echo "OMP_MOUSE_FALLBACK_RESULT rc=$mouse_rc"
         fi
       fi
     fi
@@ -6418,7 +6424,9 @@ tx_verify_submit(){
             echo "OMP_REPLAY_DISPATCH marker=$marker result=$result; no clean-send credit"
             [ "$result" = CHROME_CLICK_DISPATCHED ]; return $?
           fi
-          if [ "${OMP_RETRY_AFTER_360:-0}" = 1 ]; then tx_receipt "$marker" external; else tx_receipt "$marker" automatic; fi; return $?;;
+          if [ "${OMP_RETRY_AFTER_360:-0}" = 1 ]; then
+            if [ "$result" = CHROME_CLICK_DISPATCHED ]; then tx_receipt "$marker" retry; else tx_receipt "$marker" external; fi
+          else tx_receipt "$marker" automatic; fi; return $?;;
         WAIT_FILE_TILE|FILE_AND_INSTRUCTION_STAGED|SEND_DISABLED)
           # These results precede dispatch; no click has been made.
           rm -f "$TX_DIR/submit-intent"
@@ -6564,7 +6572,19 @@ tx_retry_after_360(){
       *) echo "OMP_RETRY_360_BLOCK active ui=$ui; preserve draft"; return 1;;
     esac
   else
-    { [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ] || [ "$picker_wait" = 1 ]; } || { echo 'OMP_RETRY_360_BLOCK original tab unavailable'; return 1; }
+    if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" != 1 ] && [ "$picker_wait" != 1 ]; then
+      # No original tab: rotate only an unsent transaction in the known
+      # project, never an ambiguous click or a different active account.
+      [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/chrome-first-attempt" ] &&
+        project_url_valid "$project" && [ "$destination" = "$project" ] || {
+          echo 'OMP_RETRY_180_BLOCK original tab unavailable and submit uncertain'; return 1;
+        }
+      chrome_bind || return 1
+      { project_composer_url_ok "$CHROME_URL" "$project" || project_chat_scope_ok "$CHROME_URL" "$project"; } || return 1
+      ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+      case "$ui" in READY|DRAFT_EXISTS|THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
+      echo 'OMP_RETRY_180_NEW_PROJECT_COMPOSER: original unsent tab unavailable'
+    fi
   fi
   # A nonempty old composer must not trap the same report forever.
   # Resume a proven staged file without re-pasting; otherwise preserve the
