@@ -13452,6 +13452,21 @@ struct PlayerView: View {
     // Cold launch need not build inactive native sheet/alert modifier graphs.
     // Keep mounted hosts stable once requested or after the bounded idle wait.
     @OMPState private var startupModalHostsReady=false
+    // Reserve the final layout slots while the initial window is being
+    // created. Defer only the library's expensive SwiftUI graphs, not the
+    // native media canvas, controls, observers, or document delivery.
+    @OMPState private var startupLibraryRegionsReady=false
+    private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
+    private var startupLibraryRegionsActive:Bool {
+        startupLibraryRegionsReady || Self.legacyEagerStartupLibrary || OMPLaunchFlags.ci ||
+        startupModalRequested || !query.isEmpty
+    }
+    private func activateStartupLibraryRegions(){
+        guard !startupLibraryRegionsReady else{return}
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){startupLibraryRegionsReady=true}
+        state.recordStartupElapsed("startup_library_regions_activate_elapsed_ms")
+    }
     private static let legacyEagerStartupModalHosts=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerModalHosts")
     static func shouldMountStartupModalHosts(ready:Bool,requested:Bool,legacy:Bool,ci:Bool)->Bool {
         ready || requested || legacy || ci
@@ -18984,6 +18999,7 @@ struct PlayerView: View {
         // Separate the library and sidebar from the outer geometry graph.
         // Only mounted regions resolve their view values in normal operation.
         let eagerRegions=Self.legacyEagerPlayerRegions || OMPLaunchFlags.ci
+        let libraryRegionsActive=startupLibraryRegionsActive
         let sidebarContent=OMPPlayerDeferredRegion(eager:eagerRegions && showSidebar,build:{
             makePlayerSidebarRegion()
         })
@@ -19012,7 +19028,10 @@ struct PlayerView: View {
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 rowLayout{
                     if showSidebar{
-                        sidebarContent.layoutPriority(1)
+                        Group{
+                            if libraryRegionsActive{sidebarContent}
+                            else{Color.clear.frame(width:218).frame(maxHeight:.infinity).accessibilityHidden(true)}
+                        }.layoutPriority(1)
                         Divider()
                     }
                     // The parent already supplies the exact content height.
@@ -19031,7 +19050,10 @@ struct PlayerView: View {
                                 .zIndex(0)
                         }
                         if showLibrary{
-                            ZStack{dark;libraryBackground;libraryContent}
+                            ZStack{
+                                dark
+                                if libraryRegionsActive{libraryBackground;libraryContent}
+                            }
                                 .transition(.opacity)
                                 .zIndex(1)
                         }
@@ -20518,6 +20540,15 @@ struct PlayerView: View {
         // Start a process-owned IPC session, not a task that SwiftUI may
         // cancel when the presentation subtree is replaced or hidden.
         .onAppear{
+            if !startupLibraryRegionsActive{
+                // Give the initial AppKit window/document event a chance to
+                // complete before mounting the secondary navigation graphs.
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+                    activateStartupLibraryRegions()
+                }
+            }else{
+                activateStartupLibraryRegions()
+            }
             Task { @MainActor in
                 OMPBenchmark.start{await runLocalBenchmark()}
             }
@@ -20525,6 +20556,15 @@ struct PlayerView: View {
         .task{
             // Idempotent fallback if this scene's appearance is delayed.
             await OMPBenchmark.start{await runLocalBenchmark()}
+        }
+        .task{
+            guard !startupLibraryRegionsReady else{return}
+            do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
+            guard !Task.isCancelled else{return}
+            activateStartupLibraryRegions()
+        }
+        .onChange(of:startupLibraryRegionsActive){active in
+            if active{activateStartupLibraryRegions()}
         }
         .task{
             guard !startupModalHostsReady,!Self.legacyEagerStartupModalHosts,!OMPLaunchFlags.ci else{return}
