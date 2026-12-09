@@ -4883,7 +4883,15 @@ final class PlayerState: ObservableObject {
         }
         guard !added.isEmpty else{return}
         var seen=Set(items.map(\.id))
-        let fresh=added.filter{ $0.kind != .playlists && ($0.kind != .streams || sourceAccepted($0)) && seen.insert($0.id).inserted }
+        // Bulk startup enqueue can contain thousands of IPTV channels.
+        // Build source membership once instead of rescanning every source
+        // for every channel. Keep the same ID membership (including disabled
+        // channels), playlist exclusion, deduplication and insertion order.
+        var acceptedStreamIDs=Set<String>()
+        if added.contains(where:{$0.kind == .streams}){
+            for source in streamSources{acceptedStreamIDs.formUnion(source.entries.lazy.map(\.id))}
+        }
+        let fresh=added.filter{ $0.kind != .playlists && ($0.kind != .streams || acceptedStreamIDs.contains($0.id)) && seen.insert($0.id).inserted }
         if !fresh.isEmpty{items.append(contentsOf:fresh)}
     }
     func chooseFolders() {
