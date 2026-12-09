@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.225: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.226: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -11066,8 +11066,8 @@ try:
  atomic_json(root/'phase-gate.json',gate)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
  atomic_json(root/'real-ipc-summary.json',real_summary)
- # Prior paired transport, shell and delegate tests are complete. Use a
- # separate instrumented cold launch, never score it as matrix evidence.
+ # Use a bounded per-app-SHA instrumented cold launch after fresh slow evidence.
+ # Never score it as matrix evidence; per-SHA stamps prevent repetition.
  profile_sha='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
  profile_name='portrait-mp4-h264'
  prior_profile_stamp=state_dir/('startup-main-profile-v1-'+profile_sha+'.json')
@@ -11079,7 +11079,7 @@ try:
  except (OSError,ValueError,AttributeError):pass
  profile_variant='profile'
  profile_parse_retry=False
- profile_current=installed_sha=='8a44e0462694387bc45662763253f21318105619'
+ profile_current=bool(re.fullmatch(r'[0-9a-f]{40}',installed_sha)) and installed_sha!=profile_sha
  if profile_current:
   profile_variant='profile_current'
   profile_stamp=state_dir/('startup-main-profile-v3-'+installed_sha+'.json')
@@ -11090,6 +11090,7 @@ try:
   profile_name=startup_profile_target(rows,files)
  if ((profile_current or (prior_profile_retry and installed_sha==profile_sha)) and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
+     and not any(x.get('result') in ('PLAYBACK_UNSTABLE','PLAYBACK_STALLED','CRASH','NO_FRAME') for x in rows)
      and not profile_stamp.exists() and profile_name is not None
      and any(n==profile_name for n,_ in files)):
   check()
@@ -11418,11 +11419,10 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823122-78767 863cfec743fc5d8921409b8d08c0d2253df33e15b75acc89b27a87c0b302be0e
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7
 # OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
 # OMP_REPORT_ACK OMP-SELFOPT3-1796825922-68270 d6a53a8fb6ce758da8552ec0fcead38d840db9a8fb46fc73d78f9330b18b0ebf
-# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c NO_CHANGE
+# OMP_REPORT_ACK OMP-SELFOPT3-1796827555-98984 c9a151b460ec0eda721d0015c3aed84cc2667f91bbab94c886641254982c7080
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7 NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE
