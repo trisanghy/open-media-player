@@ -7922,6 +7922,13 @@ private enum OMPPiPGeometry{
         let maximum=max(1,min(max(1,screen.width-24),max(1,screen.height-24)*aspect))
         return (min(maximum,max(180,100*aspect)),maximum)
     }
+    static func zoomFrame(_ old:NSRect,scale:CGFloat,aspect:CGFloat,anchor:CGPoint,screen:NSRect)->NSRect{
+        guard scale.isFinite,scale>0,aspect.isFinite,aspect>0 else{return old}
+        let limits=widthLimits(aspect,screen:screen)
+        let width=min(limits.max,max(limits.min,old.width*scale)),height=width/aspect
+        let origin=NSPoint(x:old.minX+(old.width-width)*anchor.x,y:old.minY+(old.height-height)*anchor.y)
+        return frame(width:width,aspect:aspect,origin:origin,screen:screen)
+    }
     static func frame(width requested:CGFloat,aspect:CGFloat,origin:NSPoint,screen:NSRect)->NSRect{
         let limits=widthLimits(aspect,screen:screen)
         let width=min(limits.max,max(limits.min,requested))
@@ -7935,7 +7942,9 @@ private final class OMPPiPRoot:NSView{
     weak var controls:NSView?
     weak var video:OMPVideoHost?
     private var resizeStart:(frame:NSRect,mouse:NSPoint,x:Int,y:Int)?
-    var isResizingVideo:Bool{resizeStart != nil}
+    private var moveStart:(origin:NSPoint,mouse:NSPoint)?
+    private var pinchAnchor:CGPoint?
+    var isResizingVideo:Bool{resizeStart != nil || moveStart != nil || pinchAnchor != nil}
     private static let edgeHit:CGFloat=16
     private static let cornerHit:CGFloat=30
     var onManualResize:((NSSize)->Void)?
@@ -7978,6 +7987,7 @@ private final class OMPPiPRoot:NSView{
         return nil
     }
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    override var mouseDownCanMoveWindow:Bool{false}
     override func updateTrackingAreas(){
         if let resizeTracking{removeTrackingArea(resizeTracking)}
         super.updateTrackingAreas()
@@ -8049,9 +8059,19 @@ private final class OMPPiPRoot:NSView{
         }
         if event.clickCount==2{
             NotificationCenter.default.post(name:Notification.Name("OMPReturnFromPiP"),object:window)
-        }else{window.performDrag(with:event)}
+        }else{
+            // Nonactivating borderless panels cannot reliably use performDrag.
+            // Track in screen coordinates independently of AppKit window dragging.
+            moveStart=(window.frame.origin,NSEvent.mouseLocation)
+            NSCursor.closedHand.set()
+        }
     }
     override func mouseDragged(with event:NSEvent){
+        if let start=moveStart,let window{
+            let mouse=NSEvent.mouseLocation
+            window.setFrameOrigin(NSPoint(x:start.origin.x+mouse.x-start.mouse.x,y:start.origin.y+mouse.y-start.mouse.y))
+            return
+        }
         guard let start=resizeStart,let window,let screen=window.screen ?? NSScreen.main else{return}
         let aspect=resizeAspect
         guard aspect.isFinite,aspect>0 else{return}
@@ -8069,10 +8089,39 @@ private final class OMPPiPRoot:NSView{
     }
     override func mouseUp(with event:NSEvent){
         let resized=resizeStart != nil
-        resizeStart=nil;syncGeometry()
+        resizeStart=nil;moveStart=nil;syncGeometry()
         if resized,let window{onManualResize?(window.frame.size)}
         window?.invalidateCursorRects(for:self)
         cursorUpdate(with:event)
+    }
+    // Pinch resizes the actual window; the native/CPU drawable still fits
+    // the entire video. Anchor the resize at the initial trackpad pointer.
+    func handlePinch(_ event:NSEvent)->Bool{
+        guard let window,resizeStart==nil,moveStart==nil else{return false}
+        let ended=event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        if ended{
+            guard pinchAnchor != nil else{return false}
+            pinchAnchor=nil;syncGeometry();onManualResize?(window.frame.size)
+            return true
+        }
+        let old=window.frame,mouse=NSEvent.mouseLocation
+        if event.phase.contains(.began){pinchAnchor=nil}
+        if pinchAnchor==nil{
+            guard old.contains(mouse),old.width>0,old.height>0 else{return false}
+            pinchAnchor=CGPoint(x:(mouse.x-old.minX)/old.width,y:(mouse.y-old.minY)/old.height)
+        }
+        guard let anchor=pinchAnchor,let screen=window.screen ?? NSScreen.main else{pinchAnchor=nil;return false}
+        let scale=1+event.magnification
+        if scale.isFinite,scale>0,scale != 1{
+            let target=OMPPiPGeometry.zoomFrame(old,scale:scale,aspect:resizeAspect,anchor:anchor,screen:screen.visibleFrame)
+            if target != old{window.setFrame(target,display:true);syncGeometry()}
+        }
+        // Some discrete gesture events have no phase.
+        if event.phase.isEmpty{pinchAnchor=nil;onManualResize?(window.frame.size)}
+        return true
+    }
+    override func magnify(with event:NSEvent){
+        if !handlePinch(event){super.magnify(with:event)}
     }
 }
 private struct OMPPiPControls:View{
@@ -8105,6 +8154,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var closing=false
     private var onClose:(()->Void)?
     private var hoverTimer:Timer?
+    private var pinchMonitor:Any?
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
     private var aspect:CGFloat=16.0/9.0
@@ -8208,7 +8258,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
             ok = ok && abs(test.width/test.height-ratio)<0.001
         }
         for factor:CGFloat in [0.8,1.2,1]{
-            let frame=OMPPiPGeometry.frame(width:initial.width*factor,aspect:aspect,origin:initial.origin,screen:screen.visibleFrame)
+            let frame=OMPPiPGeometry.zoomFrame(initial,scale:factor,aspect:aspect,anchor:CGPoint(x:0.5,y:0.5),screen:screen.visibleFrame)
             panel.setFrame(frame,display:true);root.layoutSubtreeIfNeeded();root.syncGeometry()
             ok = ok && abs(panel.frame.width/panel.frame.height-aspect)<0.015 &&
                 host.frame==root.bounds && host.native.frame==host.bounds && host.frames.frame==host.bounds
@@ -8266,6 +8316,13 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         root.controls=controls;self.controls=controls;controls.isHidden=true
         root.syncGeometry()
         panel=floating
+        // Route trackpad magnification even when the nonactivating PiP panel
+        // is not key. Do not consume gestures targeting another window.
+        pinchMonitor=NSEvent.addLocalMonitorForEvents(matching:.magnify){[weak root,weak floating] event in
+            guard let root,let floating,floating.isVisible,NSApp.modalWindow==nil,
+                  event.window === floating || (event.window==nil && floating.frame.contains(NSEvent.mouseLocation)) else{return event}
+            return root.handlePinch(event) ? nil:event
+        }
         updateMediaGeometry(state)
         returnObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPReturnFromPiP"),object:floating,queue:.main){[weak self] _ in self?.close(returnToMain:true)}
         let hover=Timer(timeInterval:0.15,repeats:true){[weak self] _ in
@@ -8300,6 +8357,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard !closing,window === panel else{return}
         closing=true
         hoverTimer?.invalidate();hoverTimer=nil
+        if let pinchMonitor{NSEvent.removeMonitor(pinchMonitor);self.pinchMonitor=nil}
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         let owner=state,video=host
