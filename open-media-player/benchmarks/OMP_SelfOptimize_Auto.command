@@ -8,7 +8,7 @@
 # OMP_LISTEN_ACTION=idle
 # OMP_RUN_ONCE_JOB=owner-20261209-run-once-01
 # OMP_TRANSPORT_ONLY_BASE=86c3aaf33aa7d1d999c188125630d0494adc31c3
-# OMP_TRANSPORT_ONLY_FINGERPRINT=6db9978940be0de5346452f0f8c817bf6b8114c2b1d431ac5497709394e604ef
+# OMP_TRANSPORT_ONLY_FINGERPRINT=6c7123a39b70a2cf9c806a59ed88ea0fb8db9399578ededeb3d7d44a999872a5
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -6888,7 +6888,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.202 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.203 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -10497,8 +10497,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.202 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.202 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.203 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.203 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # Only the downloaded, HEAD-verified launcher can authorize an owner job.
   unset OMP_RUN_ONCE_JOB
