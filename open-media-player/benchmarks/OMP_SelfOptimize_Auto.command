@@ -1,11 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.219: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.220: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
-# OMP_TRANSPORT_ONLY_BASE=1c777ac0873ad0503be114e1ed78702217442b84
-# OMP_TRANSPORT_ONLY_FINGERPRINT=f165768f5047f10e58e07426789dd2efa4e81f3bc44e6c8e617f700842cbabd1
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -542,7 +540,7 @@ while :; do
     0) FAILURES=0;;
     *) record_boot_error "CONTROLLER_EXIT rc=$RC";;
   esac
-  FAILURES=$((FAILURES+1)); DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
+  FAILURES=$((FAILURES+1)); DELAY=180
   echo "Runner ket thuc (ma $RC). Quet HEAD va tai lai sau ${DELAY}s."
   deadline=$((SECONDS+DELAY))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -2580,22 +2578,23 @@ if [ "${1:-}" = "--loop" ]; then
         if [[ "$followup" =~ ^RETEST\ ([0-9a-f]{40})$ ]]; then
           followup_app="${BASH_REMATCH[1]}"
           followup_root="$STATE_DIR/ack-followup-v1"
-          # A durable per-app claim survives controller reload and ACK-only
-          # commits. At most one automatic confirmation round per app SHA.
+          # A durable per-report claim prevents repeating the same adaptive measurement.
+          # A new report can authorize additional confirmation on the same app SHA.
           if [ "$(latest_head)" != "$CURRENT" ]; then continue; fi
-          if mkdir -p "$followup_root" && mkdir "$followup_root/$followup_app" 2>/dev/null; then
+          followup_claim="$followup_root/$followup_app/$active_marker"
+          if [[ "$active_marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] && mkdir -p "$followup_root/$followup_app" && mkdir "$followup_claim" 2>/dev/null; then
             if [ "$(latest_head)" != "$CURRENT" ]; then
-              rmdir "$followup_root/$followup_app" || true
+              rmdir "$followup_claim" || true
               continue
             fi
-            if printf '%s\n' "$CURRENT" > "$followup_root/$followup_app/claimed-head" &&
+            if printf '%s\n' "$CURRENT" > "$followup_claim/claimed-head" &&
                rm -f "$OMP_HOLD_SHA_FILE" "$OMP_CONFIRMED_SHA_FILE"; then
               HOLD=""
               echo "OMP_ACK_FOLLOWUP_START app=$followup_app runner=$CURRENT; fresh adaptive measurement, no resend"
               echo 'OMP_PROGRESS 0 ACK đã xác minh; tự đo tiếp các bài xác nhận rủi ro còn thiếu'
             else
               echo 'OMP_ACK_FOLLOWUP_BLOCKED: cannot persist continuation state'
-              exit 1
+              followup="STOP FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE"
             fi
           else
             followup="STOP FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE"
@@ -2643,7 +2642,13 @@ if [ "${1:-}" = "--loop" ]; then
             [ "$(latest_head)" = "$CURRENT" ] && rm -f "$OMP_HOLD_SHA_FILE"
           fi
         else
-          wait_for_head_or_timeout "$CURRENT" 10
+          # Confirmed delivery with missing execution state still needs recovery.
+          if [ -n "$active_marker" ]; then
+            omp_park_completed_round "$CURRENT" EVIDENCE_UNAVAILABLE || wait_for_head_or_timeout "$CURRENT" 180
+          else
+            wait_for_head_or_timeout "$CURRENT" 180
+            [ "$(latest_head)" = "$CURRENT" ] && rm -f "$OMP_HOLD_SHA_FILE" "$OMP_CONFIRMED_SHA_FILE"
+          fi
         fi
         continue
       fi
@@ -2732,10 +2737,7 @@ if [ "${1:-}" = "--loop" ]; then
           echo 'Đã thử gửi báo cáo; chờ phiên bản mới, không gửi trùng.'
         else
           echo 'OMP_PROGRESS 95 Chưa gửi xong; giữ vòng hiện tại và thử gửi lại'
-          if [ ! -s "$OMP_PENDING_REPORT_FILE" ]; then
-            # Do not start another benchmark when no recoverable report exists.
-            printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
-          fi
+          # No recoverable report: allow another diagnostic round after cooldown.
           wait_for_head_or_timeout "$CURRENT" 180
         fi;;
       44) FAILURES=0; echo 'HEAD da thay doi; tai runner moi ngay.';;
@@ -2743,7 +2745,7 @@ if [ "${1:-}" = "--loop" ]; then
       75) echo 'OMP_PROGRESS 10 Đang chờ khóa cài đặt; tự thử lại, không gửi báo cáo lỗi giả'; wait_for_head_or_timeout "$CURRENT" 15;;
       *)
         FAILURES=$((FAILURES+1))
-        DELAY=$((FAILURES*10)); [ "$DELAY" -le 60 ] || DELAY=60
+        DELAY=180
         echo "Runner loi (rc=$RC); quet lai HEAD va runner sau ${DELAY}s."
         wait_for_head_or_timeout "$CURRENT" "$DELAY";;
     esac
@@ -2917,7 +2919,7 @@ def read(tag):
     if not rows or not isinstance(rows[0],dict) or any(r!=rows[0] for r in rows):
         raise ValueError(tag)
     return rows[0]
-out={'policy':'execution-plan-v2','derived_not_measurement':True,'max_same_app_risk_followup':1,'terminal_grace_s':180,'blocked_replay_s':180,'terminal_transport':'github-bound-v1','repeat_old_report':True,'replay_policy':'same-marker-exact-payload-owner-authorized'}
+out={'policy':'execution-plan-v2','derived_not_measurement':True,'max_same_app_risk_followup':None,'terminal_grace_s':180,'blocked_replay_s':180,'terminal_transport':'github-bound-v1','repeat_old_report':True,'replay_policy':'same-marker-exact-payload-owner-authorized'}
 try:
     scopes=set(re.findall(r'^AUDIT_SCOPE=([a-z_]+)(?:\s|$)',body,re.M))
     video_signal=any(x.startswith(('VIDEO_RUNNER_EXIT=','VIDEO_PHASE_GATE ','VIDEO_SUMMARY ','===== VIDEO COLDSTART MATRIX')) for x in body.splitlines())
