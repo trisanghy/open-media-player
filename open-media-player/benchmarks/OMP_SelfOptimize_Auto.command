@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.178: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.179: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6371,7 +6371,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.178 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.179 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8029,6 +8029,10 @@ case "path":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),let u=x.bundleURL {print(u.resolvingSymlinksInPath().path)}
 case "quit":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p){_=x.terminate()}
+case "quitchecked":
+ // Recheck identity immediately before requesting termination.
+ guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3] else{exit(4)}
+ guard x.terminate() else{exit(3)}
 case "window", "pipwindow":
  let w=selectedWindow(Int(a[2])!,a[1]=="pipwindow");if !w.isEmpty{print(w)}
 case "snapshot":
@@ -8712,6 +8716,9 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ # Fixed enum only; absence on an older app is not watchdog evidence.
+ watchdog=last.get('startupZeroClockStatus')
+ row['startup_zero_clock_status']=watchdog if watchdog in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session') else 'unavailable'
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
  row['app_startup_phases_ms']=startup_phase_metrics(last)
@@ -9002,6 +9009,8 @@ def real_quit(pid):
  def identity():
   try:
    live=checked_pids()
+   proof['quit_bundle_pid_count']=len(live)
+   proof['quit_original_pid_present']=pid is not None and pid in live
    if not live:return 'exited'
    if pid is None or live!=[pid]:return 'pid_mismatch'
    q=run([helper,'path',pid],capture_output=True,text=True,timeout=4)
@@ -9015,13 +9024,13 @@ def real_quit(pid):
   if first!='verified':
    proof['quit_identity_after_timeout']=first;return proof
   try:
-   q=run([helper,'quit',pid],capture_output=True,timeout=5)
-   proof['quit_request_status']='returned' if q.returncode==0 else 'helper_failed'
+   q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
+   proof['quit_request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
   except s.TimeoutExpired:proof['quit_request_status']='helper_timeout'
   except OSError:proof['quit_request_status']='helper_unavailable'
   deadline=time.monotonic()+8
   while time.monotonic()<deadline:
-   if not checked_pids():return finish('GRACEFUL' if proof['quit_request_status']=='returned' else 'QUIT_DELAYED')
+   if not checked_pids():return finish('GRACEFUL' if proof['quit_request_status']=='accepted' else 'QUIT_DELAYED')
    time.sleep(.2)
   proof['quit_result']='QUIT_TIMEOUT'
   current=identity()
@@ -9046,6 +9055,10 @@ def real_quit(pid):
   while time.monotonic()<deadline:
    if not checked_pids():return finish('QUIT_DELAYED')
    time.sleep(.2)
+  final_identity=identity()
+  proof['quit_final_identity']=final_identity
+  if final_identity=='exited':return finish('QUIT_DELAYED')
+  if final_identity=='pid_mismatch':proof['quit_result']='QUIT_PID_SET_CHANGED'
  except (OSError,ValueError,RuntimeError,s.SubprocessError):
   if proof['quit_sample_status']=='not_requested':proof['quit_sample_status']='probe_error'
  proof['quit_s']=time.monotonic()-begin
@@ -9524,8 +9537,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.178 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.178 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.179 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.179 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.

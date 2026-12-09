@@ -4597,8 +4597,10 @@ final class PlayerState: ObservableObject {
     private var startupZeroClockArmed=false
     private var startupZeroClockSince:TimeInterval?
     private var startupZeroClockSamples=0
-    private func disarmStartupZeroClock(){
+    private(set) var debugStartupZeroClockStatus="idle"
+    private func disarmStartupZeroClock(_ reason:String="idle"){
         startupZeroClockArmed=false;startupZeroClockSince=nil;startupZeroClockSamples=0
+        debugStartupZeroClockStatus=reason
     }
     private func startupZeroClockNeedsRecovery(actual:Double,length:Double,running:Bool)->Bool{
         guard startupZeroClockArmed else{return false}
@@ -4606,22 +4608,30 @@ final class PlayerState: ObservableObject {
               !casting,!videoHostAway,tvPresentationWindow==nil,!userPausedPlayback,!startupPausePending,
               pendingResume==nil,seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,
               castResume==nil,videoOutputRetryPosition==nil,fadePhase==0,
-              !endHandled,Date()>=audioSeekUntil,actual.isFinite,actual==0 else{
-            disarmStartupZeroClock();return false
+              !endHandled,Date()>=audioSeekUntil else{
+            disarmStartupZeroClock("excluded");return false
+        }
+        guard actual.isFinite,actual==0 else{
+            disarmStartupZeroClock("clock_nonzero_or_invalid");return false
         }
         guard let started=videoStartedAt,Date().timeIntervalSince(started)<8 else{
-            disarmStartupZeroClock();return false
+            disarmStartupZeroClock("expired");return false
         }
         guard !pendingVideo,running,player.state == .playing,videoOutputReady,
               videoSurfaceVisible,localVideoDemand,suspendedVideo==nil,
               ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil,length.isFinite,length>3 else{
-            startupZeroClockSince=nil;startupZeroClockSamples=0;return false
+            startupZeroClockSince=nil;startupZeroClockSamples=0
+            debugStartupZeroClockStatus="waiting_eligible_output";return false
         }
         let now=ProcessInfo.processInfo.systemUptime
         if startupZeroClockSince==nil{startupZeroClockSince=now}
         startupZeroClockSamples+=1
-        guard let since=startupZeroClockSince,now-since>=2.5,startupZeroClockSamples>=4 else{return false}
-        disarmStartupZeroClock()
+        debugStartupZeroClockStatus="observing_zero"
+        // Two field failures ended with no clock progress before the prior
+        // 2.5s watchdog could fire. Keep continuous eligible output and at
+        // least four native samples, but recover sooner than that window.
+        guard let since=startupZeroClockSince,now-since>=1.5,startupZeroClockSamples>=4 else{return false}
+        disarmStartupZeroClock("recovery_requested")
         return true
     }
     private var videoOutputRetryPosition: Double?
@@ -5912,6 +5922,7 @@ final class PlayerState: ObservableObject {
         startupZeroClockArmed=current?.kind == .video && current?.url.isFileURL == true &&
             !casting && !userPausedPlayback && !startupPausePending && pendingResume==nil &&
             videoRecoveryAttempts==0
+        debugStartupZeroClockStatus=startupZeroClockArmed ? "armed" : (videoRecoveryAttempts>0 ? "recovery_session" : "not_armed")
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
         armEndDetection();applyVolume()
@@ -20537,6 +20548,7 @@ struct PlayerView: View {
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
                     "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
                     "recoveryCount":state.debugRecoveryCount,
+                    "startupZeroClockStatus":state.debugStartupZeroClockStatus,
                     "pipReturnStage":state.debugPiPReturnStage,
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
