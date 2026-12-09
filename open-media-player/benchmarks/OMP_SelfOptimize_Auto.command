@@ -6,7 +6,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.150: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.151: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -4693,6 +4693,16 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(!value.startsWith(marker+'\n')||idx<0)return done('INVALID_PAYLOAD');
     const instruction=value.slice(idx+end.length).trim();
     if(!instruction.startsWith(marker+' - ')||!instruction.includes('OMP_ACK: '+marker))return done('INVALID_INSTRUCTION');
+    // Compact only a self-contained launcher-v1 production attachment.
+    // Keep legacy/synthetic prompts unchanged, including inline recovery.
+    const header=value.slice(0,idx);
+    const fullExecution=header.includes('\nOMP_REPORT_SCHEMA=launcher-v1\n')&&
+      /(?:^|\n)OMP_EVIDENCE_SHA256=[0-9a-f]{64}(?=\n)/.test(header)&&
+      header.includes('\nOMP_TASK_MODE=execution\n')&&
+      instruction.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')&&
+      instruction.includes('OMP_EXECUTION_V1:')&&instruction.includes('# OMP_REPORT_ACK MARKER HASH')&&
+      instruction.includes('OMP_STAGE:')&&instruction.includes('OMP_RESULT:');
+    const fileInstruction=fullExecution?marker+' - Analyze this OMP Self Optimize benchmark in the attached TXT (OMP_EXECUTION_V1: follow all instructions in the file). OMP_ACK: '+marker:instruction;
     // One immutable payload contains BOTH report and analysis/ACK instruction.
     // Never submit a file-only or instruction-only message. The file-picker
     // path is deliberately retired: Chrome's attachment UI was unreliable.
@@ -4703,8 +4713,8 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     if(restoring){
       // Only replace the exact runner-owned instruction in the original
       // document. A different draft or unexplained attachment is untouched.
-      if(previous.original.trim()||previous.instruction!==instruction)return done('RESTORE_BLOCK_ORIGINAL');
-      if(original.trim()&&!equal(instruction))return done('RESTORE_BLOCK_DRAFT');
+      if(previous.original.trim()||![instruction,fileInstruction].includes(previous.instruction))return done('RESTORE_BLOCK_ORIGINAL');
+      if(original.trim()&&!equal(previous.instruction))return done('RESTORE_BLOCK_DRAFT');
       if(cards.length||tile.length)return done('RESTORE_BLOCK_ATTACHMENT');
     }else if(cards.length||tile.length||original.trim())return done('EXISTING_DRAFT');
     // A fresh synthetic job may reuse an empty composer after a failed
@@ -4726,11 +4736,11 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
       const pickers=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))))))];
       if(pickers.length!==1){delete window[key];return done('FILE_PICKER_UNAVAILABLE');}
       // Attach the entire immutable transaction, including the exact execution
-      // request after the evidence end marker. The short visible composer
-      // request remains for receipt pairing; the attached log is self-contained.
+      // request after the evidence end marker. Only the compact marker and
+      // file reference go into the visible composer for complete v1 reports.
       const file=new File([value],name,{type:'text/plain'});
       const dt=new DataTransfer();dt.items.add(file);
-      proof.mode='file';proof.name=name;proof.expected=instruction;
+      proof.mode='file';proof.name=name;proof.instruction=fileInstruction;proof.expected=fileInstruction;
       proof.fileSize=file.size;proof.fileAssigned=false;proof.fileObserved=false;
       try{pickers[0].files=dt.files;}catch(err){return done('FILE_ASSIGN_UNCERTAIN');}
       if(pickers[0].files?.length!==1||pickers[0].files[0].name!==name||pickers[0].files[0].size!==file.size)return done('FILE_ASSIGN_UNCERTAIN');
@@ -6244,7 +6254,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.150 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.151 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8931,8 +8941,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.150 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.150 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.151 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.151 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
