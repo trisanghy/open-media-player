@@ -4637,6 +4637,10 @@ final class PlayerState: ObservableObject {
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
+    // Only read the existing output state; never change decoder or drawable readiness.
+    fileprivate var startupTransportWaitingForVideo:Bool {
+        externalOpenRevision == 1 && current?.kind == .video && !videoOutputReady
+    }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
         let measure=OMPBenchmark.directory != nil
@@ -13509,6 +13513,30 @@ struct PlayerView: View {
     // created. Defer only the library's expensive SwiftUI graphs, not the
     // native media canvas, controls, observers, or document delivery.
     @OMPState private var startupLibraryRegionsReady=false
+    // A/B candidate: keep the initial window geometry and native video host,
+    // but construct the expensive windowed transport only after first appearance.
+    // The header stays interactive and fullscreen/PiP controls are unchanged.
+    @OMPState private var startupTransportReady=false
+    private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
+    private var startupTransportActive:Bool{
+        startupTransportReady || Self.legacyEagerStartupTransport || OMPLaunchFlags.ci ||
+        OMPLaunchFlags.layoutReport != nil
+    }
+    @MainActor private func activateStartupTransport() async{
+        guard !startupTransportActive else{return}
+        let begin=ProcessInfo.processInfo.systemUptime
+        // Let AppKit deliver its cold document and mount the native drawable.
+        // Bound the total defer to 400ms after the first view task starts.
+        do{try await Task.sleep(nanoseconds:120_000_000)}catch{return}
+        while !Task.isCancelled && state.startupTransportWaitingForVideo &&
+              ProcessInfo.processInfo.systemUptime-begin<0.375{
+            do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
+        }
+        guard !Task.isCancelled,!startupTransportReady else{return}
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){startupTransportReady=true}
+        state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
+    }
     private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
     private var startupLibraryRegionsActive:Bool {
         startupLibraryRegionsReady || Self.legacyEagerStartupLibrary || OMPLaunchFlags.ci ||
@@ -19046,6 +19074,7 @@ struct PlayerView: View {
         let notch=notchActive
         let topInset=notch ? notchTop:0
         let showTransport=localVisible && !fullscreen
+        let transportActive=startupTransportActive
         let baseHeight=fullscreen ? CGFloat(0):OMPMusicLayoutMetrics.transportBaseHeight(windowTransportHeightScale)
         let buttonPreference=fullscreen ? 1.0:windowTransportButtonScale
         let tvShortcut=fullscreen ? false:hasTVShortcut
@@ -19116,7 +19145,7 @@ struct PlayerView: View {
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicMode{
                     Group{
-                        if showTransport{adaptivePlaybackControls(width:width,scale:controlScale,baseHeight:baseHeight)}
+                        if showTransport && transportActive{adaptivePlaybackControls(width:width,scale:controlScale,baseHeight:baseHeight)}
                         else{Color.clear.accessibilityHidden(true)}
                     }.frame(width:width,height:transportHeight).ompLayoutProbe("transport").clipped()
                 }
@@ -20611,6 +20640,7 @@ struct PlayerView: View {
             // Idempotent fallback if this scene's appearance is delayed.
             await OMPBenchmark.start{await runLocalBenchmark()}
         }
+        .task{await activateStartupTransport()}
         .task{
             guard !startupLibraryRegionsReady else{return}
             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
