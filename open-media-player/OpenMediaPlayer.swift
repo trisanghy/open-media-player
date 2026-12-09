@@ -3863,10 +3863,10 @@ final class PlayerState: ObservableObject {
     @Published var artist = ""
     @Published var trackTitle = ""
     @Published var quickControls = UserDefaults.standard.bool(forKey:"media.quickControls") {
-        didSet { UserDefaults.standard.set(quickControls,forKey:"media.quickControls");syncSystemControls() }
+        didSet { UserDefaults.standard.set(quickControls,forKey:"media.quickControls");syncSystemControls(forceStartup:true) }
     }
     @Published var combinedQuickControls = UserDefaults.standard.bool(forKey:"media.combinedQuickControls") {
-        didSet { UserDefaults.standard.set(combinedQuickControls,forKey:"media.combinedQuickControls");syncSystemControls() }
+        didSet { UserDefaults.standard.set(combinedQuickControls,forKey:"media.combinedQuickControls");syncSystemControls(forceStartup:true) }
     }
     private var artRevisions:[String:Int]=[:]
     // Keep the original broad notification for explicit edits and file
@@ -3975,6 +3975,9 @@ final class PlayerState: ObservableObject {
     private var playedBack:[MediaEntry]=[]
     private var playedForward:[MediaEntry]=[]
     private let systemControls=PlayerSystemControls()
+    private var systemControlsStarted=false
+    private var systemControlsStartupPending=false
+    private let legacyEagerSystemControls=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerSystemControls")
     @Published var selectedSubtitle = ""
     private var subtitleSourceURL:URL?
     func disableSubtitles(){
@@ -4601,8 +4604,19 @@ final class PlayerState: ObservableObject {
         }
         configurePlaybackTimer()
         mark("startup_timers_ms")
-        if !OMPLaunchFlags.ci {systemControls.bind(self);syncSystemControls()}
-        mark("startup_system_controls_ms")
+        if !OMPLaunchFlags.ci {
+            if legacyEagerSystemControls{syncSystemControls(forceStartup:true)}
+            else{
+                // MediaRemote, CoreAudio and status items can synchronously
+                // cross process boundaries. Let the first document/window
+                // establish playback before doing this non-renderer work.
+                systemControlsStartupPending=true
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
+                    guard let self,!self.systemControlsStarted else{return}
+                    self.syncSystemControls(forceStartup:true)
+                }
+            }
+        }
     }
     deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
@@ -5488,11 +5502,30 @@ final class PlayerState: ObservableObject {
             lyrics=[];plainLyrics="";enrich(item,manual:true)
         }
     }
-    func syncSystemControls(sample:(time:Double,running:Bool)?=nil){
-        if !OMPLaunchFlags.ci {systemControls.update(self,sample:sample)}
+    // A one-shot startup barrier, not a recurring throttle. The deadline
+    // also covers an empty launch, a paused/failed video and absent output.
+    private static func shouldStartSystemControls(force:Bool,pending:Bool,hasItem:Bool,videoLike:Bool,outputReady:Bool)->Bool{
+        force || !pending || (hasItem && (!videoLike || outputReady))
     }
-    func refreshAirPlayArtwork(){systemControls.refreshNowPlaying(self)}
-    func switchAirPlayArtworkMode(){systemControls.switchAirPlayArtworkMode(self)}
+    func syncSystemControls(sample:(time:Double,running:Bool)?=nil,forceStartup:Bool=false){
+        guard !OMPLaunchFlags.ci else{return}
+        if !systemControlsStarted{
+            let videoLike=current?.kind == .video || current?.kind == .streams
+            guard Self.shouldStartSystemControls(force:forceStartup,pending:systemControlsStartupPending,hasItem:current != nil,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
+            systemControlsStartupPending=false
+            systemControlsStarted=true
+            let start=ProcessInfo.processInfo.systemUptime
+            systemControls.bind(self)
+            systemControls.update(self,sample:sample)
+            // Preserve the metric as actual bind + first update cost, not
+            // the scheduling delay. It is absent until activation completes.
+            if OMPBenchmark.directory != nil{benchmarkStartupPhases["startup_system_controls_ms"]=(ProcessInfo.processInfo.systemUptime-start)*1000}
+            return
+        }
+        systemControls.update(self,sample:sample)
+    }
+    func refreshAirPlayArtwork(){if !systemControlsStarted{syncSystemControls(forceStartup:true)};systemControls.refreshNowPlaying(self)}
+    func switchAirPlayArtworkMode(){if !systemControlsStarted{syncSystemControls(forceStartup:true)};systemControls.switchAirPlayArtworkMode(self)}
     var airPlayArtworkMode:String{systemControls.airPlayArtworkMode}
     func copyAirPlayDiagnostics(){NSPasteboard.general.clearContents();NSPasteboard.general.setString(systemControls.airPlayReport(self),forType:.string)}
     func select(_ item: MediaEntry,context:[MediaEntry]? = nil,mixed:Bool=false) {
