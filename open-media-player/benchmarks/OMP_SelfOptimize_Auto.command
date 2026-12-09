@@ -1,13 +1,13 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.204: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.205: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
 # OMP_TRANSPORT_ONLY_BASE=86c3aaf33aa7d1d999c188125630d0494adc31c3
-# OMP_TRANSPORT_ONLY_FINGERPRINT=b5a6c542c92e2493c7e23072a59535cec16a5e94155ba388960bacd3b4f24222
+# OMP_TRANSPORT_ONLY_FINGERPRINT=df82559baca94eb30e04d4eed84dfcf012214594f47123fc9584b57b72793df2
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -1472,6 +1472,10 @@ omp_execution_poll(){
   { IFS= read -r marker && IFS= read -r source && IFS= read -r route && IFS= read -r tab; } < "$root/active" || return 0
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ && "$tab" =~ ^[0-9]+$ ]] || return 0
   chat_route_key "$route" >/dev/null || return 0
+  if [ -n "${2:-}" ] && [ -n "${3:-}" ]; then
+    [[ "$2" =~ ^[0-9]+$ ]] && same_chat_route "$route" "$3" || return 0
+    tab="$2"; route="$3"
+  fi
   [ ! -e "$root/$marker.terminal" ] || return 0
   js=$(cat <<'OMP_EXECUTION_JS'
 ((marker)=>{
@@ -6381,66 +6385,89 @@ tx_retry_after_360(){
 # Explicit operator recovery. Never re-stage, navigate, or repeat a click unless the bounded 360s policy authorizes it.
 # Owner-authorized repeat of an acknowledged report with no terminal.
 # Keep a separate attempt journal; original ACK, payload and receipt are immutable.
+omp_replay_fail(){
+  printf 'OMP_REPLAY_BLOCK reason=%s\n' "$1" | tee -a "$DIR/chrome-error.txt"
+  return 1
+}
 tx_replay_acknowledged(){
   local marker="$OMP_ACK_REPLAY_MARKER" epoch="${OMP_ACK_REPLAY_EPOCH:-}" root="$STATE_DIR/execution-v1" d original="" ack rc=0 route tab ui empty actual terminal replay_root
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$epoch" =~ ^[0-9]{1,12}$ ]] || return 1
+  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$epoch" =~ ^[0-9]{1,12}$ ]] || { omp_replay_fail invalid_marker_or_epoch; return 1; }
+  echo "OMP_REPLAY_PREFLIGHT marker=$marker epoch=$epoch" | tee -a "$DIR/chrome-error.txt"
   [ "$(sed -n '1p' "$root/active" 2>/dev/null)" = "$marker" ] &&
     [ "$(cat "$root/$marker.replay-epoch-v1" 2>/dev/null)" = "$epoch" ] &&
-    [ ! -s "$root/$marker.terminal" ] || return 1
+    [ ! -s "$root/$marker.terminal" ] || { omp_replay_fail active_epoch_or_terminal; return 1; }
   for d in "$STATE_DIR"/delivery-tx-v1/*; do
     [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
     if [ "$(cat "$d/marker" 2>/dev/null)" = "$marker" ]; then
-      [ -z "$original" ] || return 1
+      [ -z "$original" ] || { omp_replay_fail duplicate_original_journal; return 1; }
       original="$d"
     else
-      case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) ;; *) return 1;; esac
+      case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) ;; *) omp_replay_fail another_unresolved_transaction; return 1;; esac
     fi
   done
-  [ -n "$original" ] && [ ! -e "$original/quota-observed" ] || return 1
-  case "$(cat "$original/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) return 1;; esac
-  [ "$(cat "$original/source")" = "$(sed -n '2p' "$root/active")" ] || return 1
-  ack=$(omp_report_ack_line "$original") || return 1
+  [ -n "$original" ] || { omp_replay_fail original_missing; return 1; }
+  [ ! -e "$original/quota-observed" ] || { omp_replay_fail quota_previously_observed; return 1; }
+  case "$(cat "$original/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) omp_replay_fail original_state_not_acknowledged; return 1;; esac
+  [ "$(cat "$original/source")" = "$(sed -n '2p' "$root/active")" ] || { omp_replay_fail source_mismatch; return 1; }
+  ack=$(omp_report_ack_line "$original") || { omp_replay_fail report_integrity; return 1; }
   local remote_rc=0
   omp_ack_on_latest "$original" "$REV" || remote_rc=$?
   case "$remote_rc" in
     0) :;;
-    1) omp_local_receipt_matches "$original" || return 1;;
-    *) return 1;;
+    1) omp_local_receipt_matches "$original" || { omp_replay_fail local_receipt_mismatch; return 1; };;
+    *) omp_replay_fail github_receipt_unverified; return 1;;
   esac
-  [ -r "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] || return 1
+  [ -r "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] || { omp_replay_fail launcher_unreadable; return 1; }
   omp_terminal_in_loaded "$ack" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" >/dev/null || rc=$?
-  [ "$rc" = 1 ] || return 1
+  [ "$rc" = 1 ] || { omp_replay_fail terminal_present_or_conflicting; return 1; }
   omp_execution_poll "$REV"
-  [ ! -s "$root/$marker.terminal" ] || return 1
+  [ ! -s "$root/$marker.terminal" ] || { omp_replay_fail terminal_observed; return 1; }
   actual=$(/usr/bin/shasum -a 256 "$original/payload.txt" | awk '{print $1}')
-  [ "$actual" = "$(cat "$original/payload-sha256")" ] || return 1
-  grep -Fq 'OMP_TASK_MODE=execution' "$original/payload.txt" || return 1
-  route=$(cat "$original/route") && tab=$(cat "$original/tab") || return 1
-  chat_route_key "$route" >/dev/null && [[ "$tab" =~ ^[0-9]+$ ]] || return 1
-  [ "$route" = "$(sed -n '3p' "$root/active")" ] && [ "$tab" = "$(sed -n '4p' "$root/active")" ] || return 1
+  [ "$actual" = "$(cat "$original/payload-sha256")" ] || { omp_replay_fail payload_hash_mismatch; return 1; }
+  grep -Fq 'OMP_TASK_MODE=execution' "$original/payload.txt" || { omp_replay_fail missing_execution_mode; return 1; }
+  route=$(cat "$original/route") && tab=$(cat "$original/tab") || { omp_replay_fail saved_route_missing; return 1; }
+  chat_route_key "$route" >/dev/null && [[ "$tab" =~ ^[0-9]+$ ]] || { omp_replay_fail invalid_saved_route; return 1; }
+  [ "$route" = "$(sed -n '3p' "$root/active")" ] && [ "$tab" = "$(sed -n '4p' "$root/active")" ] || { omp_replay_fail active_route_mismatch; return 1; }
   unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_GENERATED_REPORT
   CHROME_URL="$route"; CHROME_TAB="$tab"
-  refresh_bound_route && same_chat_route "$CHROME_URL" "$route" || return 1
-  ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-  if [ "$ui" = QUOTA_OR_RATE_LIMIT ]; then echo 'OMP_REPLAY_BLOCK quota'; return 1; fi
-  [ "$ui" = READY ] || { echo "OMP_REPLAY_BLOCK ui=$ui; preserve composer"; return 1; }
-  CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
-  [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
-  empty=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || return 1
-  [ "${empty%%~*}" = EMPTY ] || return 1
-  verify_delivery_head || return 1
+  if ! { refresh_bound_route && same_chat_route "$CHROME_URL" "$route"; }; then
+    # The old tab ID is not durable across Chrome restarts. Restore only the
+    # original conversation, without altering the original receipt or draft.
+    local project="" bind_attempt bound=0
+    if [[ "$route" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then project="${BASH_REMATCH[1]}/project"; fi
+    echo 'OMP_REPLAY_REBIND original_tab_unavailable' | tee -a "$DIR/chrome-error.txt"
+    chrome_open_exact "${route%%\?*}" "$project" || { omp_replay_fail reopen_original_route; return 1; }
+    for bind_attempt in $(seq 1 30); do
+      verify_delivery_head || { omp_replay_fail head_changed; return 1; }
+      if chrome_bind && same_chat_route "$CHROME_URL" "$route"; then bound=1; break; fi
+      sleep 1
+    done
+    [ "$bound" = 1 ] || { omp_replay_fail original_route_bind_timeout; return 1; }
+    echo 'OMP_REPLAY_REBIND_OK' | tee -a "$DIR/chrome-error.txt"
+  fi
+  omp_execution_poll "$REV" "$CHROME_TAB" "$CHROME_URL"
+  [ ! -s "$root/$marker.terminal" ] || { omp_replay_fail terminal_observed_after_rebind; return 1; }
+  ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail ui_probe_failed; return 1; }
+  if [ "$ui" = QUOTA_OR_RATE_LIMIT ]; then omp_replay_fail quota; return 1; fi
+  [ "$ui" = READY ] || { omp_replay_fail "ui_$ui"; return 1; }
+  CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail document_probe_failed; return 1; }
+  [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || { omp_replay_fail invalid_document_token; return 1; }
+  empty=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail composer_probe_failed; return 1; }
+  [ "${empty%%~*}" = EMPTY ] || { omp_replay_fail composer_not_empty; return 1; }
+  verify_delivery_head || { omp_replay_fail head_changed; return 1; }
   replay_root="$root/replay-attempts-v1/$marker"
-  mkdir -p "$replay_root" && [ -O "$replay_root" ] && [ ! -L "$replay_root" ] || return 1
+  mkdir -p "$replay_root" && [ -O "$replay_root" ] && [ ! -L "$replay_root" ] || { omp_replay_fail replay_root_invalid; return 1; }
   TX_DIR="$replay_root/$epoch"
-  mkdir "$TX_DIR" || return 1
-  for d in payload.txt payload-sha256 marker source route tab; do
-    cp "$original/$d" "$TX_DIR/$d" || return 1
+  mkdir "$TX_DIR" || { omp_replay_fail replay_epoch_exists_or_unwritable; return 1; }
+  for d in payload.txt payload-sha256 marker source; do
+    cp "$original/$d" "$TX_DIR/$d" || { omp_replay_fail copy_original_payload; return 1; }
   done
+  save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || { omp_replay_fail save_rebound_route; return 1; }
   printf '%s\n' "$CHROME_DOC_TOKEN" > "$TX_DIR/document" &&
     printf '%s\n' 'owner-authorized terminal timeout replay; no clean-send credit' > "$TX_DIR/launcher-file-send" &&
-    tx_state PREPARED || return 1
-  tx_stage "$marker" || return 1
-  tx_verify_submit "$marker"
+    tx_state PREPARED || { omp_replay_fail journal_prepare; return 1; }
+  tx_stage "$marker" || { omp_replay_fail stage_failed; return 1; }
+  tx_verify_submit "$marker" || { omp_replay_fail submit_failed_or_uncertain; return 1; }
 }
 tx_reconcile(){
   if [ -n "${OMP_ACK_REPLAY_MARKER:-}" ]; then tx_replay_acknowledged; return $?; fi
@@ -6921,7 +6948,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.204 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.205 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -10530,8 +10557,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.204 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.204 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.205 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.205 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
