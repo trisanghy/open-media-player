@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.152: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.153: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6256,7 +6256,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.152 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.153 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8810,6 +8810,20 @@ try:
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
  summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','extra_diagnostic_profiles':[] if full else ['rotated-mov-hevc10-fhd'],'measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ # Report measured scenarios separately; interval bounds are diagnostic,
+ # never a replacement for capture-completion timing or verdicts.
+ def cold_scenario_diagnostic(records):
+  def valid(v):return type(v) in (int,float) and math.isfinite(v) and v>=0
+  def metric(values):
+   values=sorted(v for v in values if valid(v))
+   return {'measured':len(values),'median_s':statistics.median(values) if values else None,'p95_s':values[math.ceil(.95*len(values))-1] if values else None}
+  result={}
+  for mode in ('app_then_file','cold_document'):
+   batch=[r for r in records if r.get('scenario')==mode]
+   intervals=[v for r in batch if isinstance(v:=r.get('visible_interval_s'),list) and len(v)==2 and all(valid(x) for x in v) and v[0]<=v[1]]
+   result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
+  return result
+ summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
  # Distinguish observed low-signal synthetic captures from final PASS.
  # These counts are sampled evidence, not continuous blackout durations.
  summary['pip_sampled_below_threshold']={field:sum(any(len(pair)==2 and min(pair)<=.045 for pair in x.get(field,[])) for x in piprows) for field in ('pip_pixels','main_pixels','main_stable_pixels')}
@@ -8965,8 +8979,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.152 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.152 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.153 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.153 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
