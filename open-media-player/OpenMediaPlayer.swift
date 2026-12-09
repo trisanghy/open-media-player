@@ -13546,6 +13546,19 @@ struct PlayerView: View {
     // but construct the expensive windowed transport only after first appearance.
     // The header stays interactive and fullscreen/PiP controls are unchanged.
     @OMPState private var startupTransportReady=false
+    // Benchmark-only process arguments; production defaults are unchanged.
+    private static let startupVariantTiming:[String:Int] = {
+        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200]
+        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600]]
+        let args=ProcessInfo.processInfo.arguments
+        guard args.contains("--omp-benchmark-dir") else{return defaults}
+        var timing=defaults
+        for (key,values) in allowed{
+            let flag="--omp-variant-"+key
+            if let i=args.firstIndex(of:flag),i+1<args.count,let n=Int(args[i+1]),values.contains(n){timing[key]=n}
+        }
+        return timing
+    }()
     private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
     private var startupTransportActive:Bool{
         startupTransportReady || Self.legacyEagerStartupTransport || OMPLaunchFlags.ci ||
@@ -13556,9 +13569,11 @@ struct PlayerView: View {
         let begin=ProcessInfo.processInfo.systemUptime
         // Let AppKit deliver its cold document and mount the native drawable.
         // Bound the total defer to 400ms after the first view task starts.
-        do{try await Task.sleep(nanoseconds:120_000_000)}catch{return}
+        let delay=Self.startupVariantTiming["transportStartMs"] ?? 120
+        let limit=Self.startupVariantTiming["transportLimitMs"] ?? 375
+        do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
         while !Task.isCancelled && state.startupTransportWaitingForVideo &&
-              ProcessInfo.processInfo.systemUptime-begin<0.375{
+              ProcessInfo.processInfo.systemUptime-begin < Double(limit)/1000{
             do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
         }
         guard !Task.isCancelled,!startupTransportReady else{return}
@@ -20605,6 +20620,9 @@ struct PlayerView: View {
                     "thumbnailLayoutEngine":OMPMediaThumbnail.flatLayers ? "fixed_flat_layers":"legacy_overlays",
                     "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
+                    "startupVariantTiming":Self.startupVariantTiming,
+                    "startupVariantEligible": !Self.legacyEagerStartupTransport && !Self.legacyEagerStartupLibrary && !Self.legacyEagerStartupModalHosts && !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport == nil,
+                    "startupVariantReady":["transport":startupTransportActive,"library":startupLibraryRegionsActive,"modal":startupModalHostsActive],
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
@@ -20687,7 +20705,8 @@ struct PlayerView: View {
             if !startupLibraryRegionsActive{
                 // Give the initial AppKit window/document event a chance to
                 // complete before mounting the secondary navigation graphs.
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+                let delay=Self.startupVariantTiming["libraryDelayMs"] ?? 250
+                DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000){
                     activateStartupLibraryRegions()
                 }
             }else{
@@ -20715,7 +20734,8 @@ struct PlayerView: View {
             guard !startupModalHostsReady,!Self.legacyEagerStartupModalHosts,!OMPLaunchFlags.ci else{return}
             // No dialog request waits for this timer; demand mounts immediately.
             // Keep the inactive graph off the initial window and decoder path.
-            do{try await Task.sleep(nanoseconds:1_200_000_000)}catch{return}
+            let delay=Self.startupVariantTiming["modalDelayMs"] ?? 1200
+            do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
             guard !Task.isCancelled else{return}
             startupModalHostsReady=true
         }
