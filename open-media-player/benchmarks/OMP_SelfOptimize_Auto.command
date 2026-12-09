@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.151: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.152: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6256,7 +6256,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.151 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.152 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8605,15 +8605,22 @@ def real_quit(pid):
 def safe_real_stage(v):
  stage=v.get('pipReturnStage')
  return stage if stage in ('idle','waiting-main','enter-rebind','rebind','deferred','enter-teardown','teardown','enter-track-restored','track-restored','vout-restored','vout-missing','native-reseek','reseek-vout-restored','reseek-vout-missing','video-only-rebind','video-only-output','video-only-pending') else 'other'
+def real_clock_evidence(v):
+ import math
+ def number(key):
+  n=v.get(key)
+  return float(n) if type(n) in (int,float) and math.isfinite(n) and n>=0 else None
+ elapsed=number('elapsed');duration=number('duration')
+ return {'duration_s':duration if duration and duration>0 else None,'remaining_s':max(0.,duration-elapsed) if duration and elapsed is not None else None}
 def real_pip_snapshot(v):
  state=v.get('state')
  # Fixed VLC enum spelling only; do not emit arbitrary IPC strings.
  import re
  if not isinstance(state,str) or not re.fullmatch(r'VLCMediaPlayerState\(rawValue: [0-9]{1,2}\)',state):state='other'
- return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0)}
+ return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),**real_clock_evidence(v)}
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1')
- pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None
+ pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None;first_observation=None;last_observation=None;observations=0
  if not quit_all():row['error']='prior_process_not_stopped';row['process_stopped']=False;row['quit_result']='QUIT_UNVERIFIED';return row
  private_ipc=tempfile.TemporaryDirectory(prefix='OMP-Benchmark-')
  try:
@@ -8637,6 +8644,9 @@ def real_trial(f,m,mode,want_pip):
     if opened is not None and pid:
      v=status(d)
      if v and 'launch_to_first_status_s' not in row:row['launch_to_first_status_s']=time.monotonic()-t0
+     if v and source_verified:
+      last_observation=dict(real_pip_snapshot(v),container_matches=str(v.get('extension','')).lower()==m['container'])
+      observations+=1
      if v and str(v.get('extension','')).lower()==m['container'] and real_output(v):
       if 'open_to_first_output_ipc_s' not in row:row['open_to_first_output_ipc_s']=time.monotonic()-opened
       if not source_verified:
@@ -8648,9 +8658,13 @@ def real_trial(f,m,mode,want_pip):
        if source_verified:row['source_check_s']=time.monotonic()-source_check_start
       if source_verified:
        now=time.monotonic()
-       if first is None:first=now
+       if first is None:
+        first=now
+        first_observation=dict(real_pip_snapshot(v),container_matches=True)
+        last_observation=first_observation;observations=1
        clock.append((now,float(v.get('elapsed') or 0)))
        if now-first>=1 and len(clock)>=2 and clock[-1][1]-clock[0][1]>=.05:
+        row['ipc_clock_confirmed_s']=now-opened
         row['result']='IPC_OK_VISUAL_UNVERIFIED';break
      if first is not None and time.monotonic()-first>=3:
       row['result']='PLAYBACK_STALLED_OR_UNSTABLE';break
@@ -8658,9 +8672,12 @@ def real_trial(f,m,mode,want_pip):
     time.sleep(.10)
    row.update(source_verified=source_verified,launch_to_process_observed_s=pid_first,launch_to_window_s=window_s,open_to_verified_ipc_s=first-opened if first is not None else None,clock_advance_s=clock[-1][1]-clock[0][1] if len(clock)>=2 else None)
    if row['result']=='INCONCLUSIVE' and source_verified:row['result']='OUTPUT_NOT_CONFIRMED'
+   if row['result']!='IPC_OK_VISUAL_UNVERIFIED':
+    row['playback_observation']={'first':first_observation,'last':last_observation,'status_samples':observations,'output_clock_samples':len(clock)}
    if want_pip and row['result']=='IPC_OK_VISUAL_UNVERIFIED':
     row['pip_result']='INCONCLUSIVE'
     status_start=time.monotonic();pre=real_action(d,pid,'status');row['pre_pip_status_roundtrip_s']=time.monotonic()-status_start;remaining=float(pre.get('duration') or 0)-float(pre.get('elapsed') or 0)
+    row['pre_pip_observation']=real_pip_snapshot(pre)
     if remaining>5:
      try:
       start=time.monotonic();entered=real_action(d,pid,'video_pip_enter');row['pip_enter_ack_s']=time.monotonic()-start;row['pip_enter_ack_state']=real_pip_snapshot(entered)
@@ -8685,6 +8702,7 @@ def real_trial(f,m,mode,want_pip):
           if not after:row['pip_exit_to_ipc_output_s']=time.monotonic()-start
           after.append(float(v.get('elapsed') or 0))
           if len(after)>=2 and after[-1]-after[0]>=.05:
+           row['pip_exit_clock_confirmed_s']=time.monotonic()-start
            if row['pip_result']=='INCONCLUSIVE':row['pip_result']='IPC_OK_VISUAL_UNVERIFIED'
            break
          else:after=[]
@@ -8841,6 +8859,10 @@ try:
  real_summary['ipc_latency_by_scenario']={mode:real_metrics([x for x in real_rows if x['scenario']==mode],'open_to_verified_ipc_s',1) for mode in ('cold_document','app_then_file')}
  real_summary['pip_ipc_latency']=real_metrics(real_rows,'pip_exit_to_ipc_output_s',.5)
  real_summary['pip_ack_latency']=real_metrics(real_rows,'pip_exit_ack_s',.5)
+ # Keep legacy IPC latencies comparable; independently report clock-confirmed
+ # results. An early positive output sample is not a completed PiP trial.
+ real_summary['ipc_clock_confirmed_by_scenario']={mode:real_metrics([x for x in real_rows if x['scenario']==mode and x['result']=='IPC_OK_VISUAL_UNVERIFIED'],'ipc_clock_confirmed_s',1) for mode in ('cold_document','app_then_file')}
+ real_summary['pip_exit_clock_confirmed_latency']=real_metrics([x for x in real_rows if x['pip_result']=='IPC_OK_VISUAL_UNVERIFIED'],'pip_exit_clock_confirmed_s',.5)
  real_summary['pip_enter_observed_output_gap']=sum(any(not y['output'] for y in x.get('pip_enter_samples',[])) for x in real_rows)
  real_summary['pip_exit_observed_output_gap']=sum(any(not y['output'] for y in x.get('pip_exit_samples',[])) for x in real_rows)
  real_summary['pip_exit_stage_counts']=dict(collections.Counter(y['stage'] for x in real_rows for y in x.get('pip_exit_samples',[])))
@@ -8943,8 +8965,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.151 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.151 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.152 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.152 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
