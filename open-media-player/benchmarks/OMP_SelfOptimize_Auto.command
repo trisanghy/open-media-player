@@ -1,7 +1,8 @@
 #!/bin/bash
+# OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.147: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.148: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6236,7 +6237,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.147 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.148 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7974,6 +7975,12 @@ av1_record=ledger['pip'].get('portrait-mkv-av1',{})
 av1_confirmation=(av1_record.get('measured_sha')==installed_sha and av1_record.get('result')=='PASS'
  and isinstance(av1_record.get('p95_s'),(int,float)) and av1_record['p95_s']>0.5
  and av1_record.get('recovery_confirmation_v13141')!=installed_sha)
+# Confirm the first matching rotated FHD HEVC10 visual fixture on the
+# same installed app, since real rotated HEVC10 output gaps persisted.
+rotated_record=ledger['pip'].get('rotated-mov-hevc10-fhd',{})
+rotated_confirmation=(not full and rotated_record.get('measured_sha')==installed_sha
+ and rotated_record.get('result')=='PASS' and isinstance(rotated_record.get('p95_s'),(int,float))
+ and rotated_record['p95_s']>0.5 and rotated_record.get('rotated_confirmation_v13148')!=installed_sha)
 plan={}
 for name,*_ in formats:
  if full:
@@ -7995,7 +8002,7 @@ for name,*_ in formats:
  hevc_visual_probe=(name=='portrait-mp4-hevc10' and installed_sha=='78eb4f433c237985a67b1b58bdc9d2665ecbc048'
     and ledger['pip'].get(name,{}).get('hevc_visual_probe_v13135')!=installed_sha
     and passed('pip',name))
- current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation)
+ current_pip_probe=name==stale_pip_probe or (name=='portrait-mkv-av1' and av1_confirmation) or (name=='rotated-mov-hevc10-fhd' and rotated_confirmation)
  if latency_probe or hevc_visual_probe or current_pip_probe:pip_needed=True
  if not (cold_needed or pip_needed):continue
  cold_failure=recent_failure.get(('cold',name),(0,''))[1]
@@ -8724,6 +8731,19 @@ try:
      stat['recovery_confirmation_v13141']=installed_sha
     elif category=='pip' and name=='portrait-mkv-av1' and ledger['pip'].get(name,{}).get('recovery_confirmation_v13141')==installed_sha:
      stat['recovery_confirmation_v13141']=installed_sha
+    if category=='pip':
+     # Report both directions independently without changing the existing
+     # capture policy, functional verdict, or latency thresholds.
+     for key in ('enter_s','pip_frame_s','exit_s','main_frame_s'):
+      samples=sorted(x[key] for x in subset if isinstance(x.get(key),(int,float)) and math.isfinite(x[key]) and x[key]>=0)
+      stat[key+'_diagnostic']={'measured':len(samples),'median_s':statistics.median(samples) if samples else None,'p95_s':samples[math.ceil(.95*len(samples))-1] if samples else None}
+     stat['exit_under_500ms']=sum(x.get('exit_request_to_main_frame_s') is not None and x['exit_request_to_main_frame_s']<=.5 for x in subset)
+     stat['exit_ack_output_missing']=sum(x.get('exit_state',{}).get('videoOutput') is False for x in subset)
+     if name=='rotated-mov-hevc10-fhd' and rotated_confirmation and verdict=='PASS':
+      stat['rotated_confirmation_v13148']=installed_sha
+      stat['prior_same_app_p95_s']=rotated_record.get('p95_s')
+     elif name=='rotated-mov-hevc10-fhd' and rotated_record.get('rotated_confirmation_v13148')==installed_sha:
+      stat['rotated_confirmation_v13148']=installed_sha
     profile_stats.append(stat)
     ledger[category][name]=stat
     print('VIDEO_PROFILE '+json.dumps(stat,separators=(',',':')),flush=True)
@@ -8877,8 +8897,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.147 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.147 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.148 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.148 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
