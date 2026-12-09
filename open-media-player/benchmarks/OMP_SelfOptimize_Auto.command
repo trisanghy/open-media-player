@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.191: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.192: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6669,7 +6669,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.191 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.192 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9323,35 +9323,61 @@ def real_output(v):
  return bool(v.get('playing') and v.get('videoOutput') and (v.get('nativeVideoOutput') or (v.get('cpuFrameOutput') and v.get('renderedFrameCount',0)>=2)) and v.get('width',0)>0 and v.get('height',0)>0)
 # Collect only fixed stack-category flags, never private sample text.
 def real_quit(pid):
- begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked'}
+ begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
+ live=[]
  def checked_pids():
-  return checked_quit_pids()
+  nonlocal live
+  live=checked_quit_pids()
+  proof['quit_bundle_pid_count']=len(live)
+  proof['quit_original_pid_present']=pid is not None and pid in live
+  return live
+ def changed(stage):
+  proof.update(quit_result='QUIT_PID_SET_CHANGED',quit_final_identity='pid_mismatch',quit_changed_stage=stage,quit_changed_s=time.monotonic()-begin)
+  if proof['quit_sample_status']=='not_requested':proof['quit_sample_status']='identity_pid_mismatch'
+  kind='multiple_or_unknown'
+  if pid is not None and len(live)==1 and pid not in live:
+   try:
+    q=run([helper,'path',live[0]],capture_output=True,text=True,timeout=4)
+    kind=('same_app_path' if q.stdout.strip()==str(app) else 'different_app_path') if q.returncode==0 and q.stdout.strip() else 'path_unavailable'
+   except (OSError,s.SubprocessError):kind='path_unavailable'
+  proof.update(quit_replacement_kind=kind,quit_s=time.monotonic()-begin)
+  return proof
  def identity():
   try:
-   live=checked_pids()
-   proof['quit_bundle_pid_count']=len(live)
-   proof['quit_original_pid_present']=pid is not None and pid in live
-   if not live:return 'exited'
+   if not checked_pids():
+    time.sleep(.2)
+    if not checked_pids():return 'exited'
    if pid is None or live!=[pid]:return 'pid_mismatch'
    q=run([helper,'path',pid],capture_output=True,text=True,timeout=4)
    if q.returncode!=0 or not q.stdout.strip():return 'path_unavailable'
    return 'verified' if q.stdout.strip()==str(app) else 'path_mismatch'
   except (OSError,RuntimeError,s.SubprocessError):return 'probe_unavailable'
+ def wait_exit(deadline):
+  empty=0
+  while time.monotonic()<deadline:
+   current=checked_pids()
+   if not current:
+    empty+=1
+    if empty>=2:return 'exited'
+   elif current!=[pid]:return 'pid_mismatch'
+   else:empty=0
+   time.sleep(.2)
+  return 'timeout'
  def finish(result):return dict(proof,process_stopped=True,quit_result=result,quit_s=time.monotonic()-begin)
  try:
   first=identity()
   if first=='exited':return finish('ALREADY_EXITED')
+  if first=='pid_mismatch':return changed('before_request')
   if first!='verified':
-   proof['quit_identity_after_timeout']=first;return proof
+   proof['quit_identity_after_timeout']=first;proof['quit_s']=time.monotonic()-begin;return proof
   try:
    q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
    proof['quit_request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
   except s.TimeoutExpired:proof['quit_request_status']='helper_timeout'
   except OSError:proof['quit_request_status']='helper_unavailable'
-  deadline=time.monotonic()+8
-  while time.monotonic()<deadline:
-   if not checked_pids():return finish('GRACEFUL' if proof['quit_request_status']=='accepted' else 'QUIT_DELAYED')
-   time.sleep(.2)
+  status=wait_exit(time.monotonic()+8)
+  if status=='exited':return finish('GRACEFUL' if proof['quit_request_status']=='accepted' else 'QUIT_DELAYED')
+  if status=='pid_mismatch':return changed('initial_wait')
   proof['quit_result']='QUIT_TIMEOUT'
   current=identity()
   if current in ('path_unavailable','probe_unavailable'):
@@ -9359,6 +9385,7 @@ def real_quit(pid):
   proof['quit_identity_after_timeout']=current
   if current=='exited':
    proof['quit_sample_status']='process_exited';return finish('QUIT_DELAYED')
+  if current=='pid_mismatch':return changed('before_sample')
   if current=='verified':
    with tempfile.TemporaryDirectory(prefix='OMP-QuitSample-') as raw:
     dest=P(raw)/'sample.txt'
@@ -9371,14 +9398,13 @@ def real_quit(pid):
      else:proof['quit_sample_status']='unavailable'
     except (OSError,s.SubprocessError):proof['quit_sample_status']='unavailable'
   else:proof['quit_sample_status']='identity_'+current
-  deadline=time.monotonic()+8
-  while time.monotonic()<deadline:
-   if not checked_pids():return finish('QUIT_DELAYED')
-   time.sleep(.2)
+  status=wait_exit(time.monotonic()+8)
+  if status=='exited':return finish('QUIT_DELAYED')
+  if status=='pid_mismatch':return changed('secondary_wait')
   final_identity=identity()
   proof['quit_final_identity']=final_identity
   if final_identity=='exited':return finish('QUIT_DELAYED')
-  if final_identity=='pid_mismatch':proof['quit_result']='QUIT_PID_SET_CHANGED'
+  if final_identity=='pid_mismatch':return changed('final_check')
  except (OSError,ValueError,RuntimeError,s.SubprocessError):
   if proof['quit_sample_status']=='not_requested':proof['quit_sample_status']='probe_error'
  proof['quit_s']=time.monotonic()-begin
@@ -9965,8 +9991,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.191 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.191 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.192 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.192 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
