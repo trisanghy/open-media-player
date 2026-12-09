@@ -3132,6 +3132,10 @@ final class PlayerState: ObservableObject {
     @Published private(set) var externalOpenRevision=0
     @Published private(set) var externalFolderEntries:[MediaEntry]=[]{didSet{libraryRevision &+= 1}}
     private var externalFolderScan:Task<Void,Never>?
+    private let legacyEagerExternalFolderScan=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerExternalFolderScan")
+    static func shouldWaitForExternalFolderScan(initialVideo:Bool,outputReady:Bool,elapsed:TimeInterval,cancelled:Bool)->Bool{
+        initialVideo && !outputReady && !cancelled && elapsed < 0.4
+    }
     private func clearExternalFolder(){
         externalFolderScan?.cancel();externalFolderScan=nil
         if !externalFolderEntries.isEmpty{externalFolderEntries=[]}
@@ -3164,8 +3168,18 @@ final class PlayerState: ObservableObject {
         externalFolderEntries=selected
         setPlaybackList(selected,for:first)
         enqueue(selected);load(first)
+        let initialVideoScan=externalOpenRevision==0 && first.kind == .video && !legacyEagerExternalFolderScan
         externalOpenRevision &+= 1
         externalFolderScan=Task{@MainActor [weak self] in
+            // Enumerating siblings and publishing a larger queue can compete
+            // with the first video output. Selected files already play now.
+            // Wait only for the first external video, with a bounded fallback;
+            // never delay a later open, non-video or an already ready output.
+            let scanWaitBegin=ProcessInfo.processInfo.systemUptime
+            while Self.shouldWaitForExternalFolderScan(initialVideo:initialVideoScan && self?.current?.kind == .video,outputReady:self?.videoOutputReady ?? true,elapsed:ProcessInfo.processInfo.systemUptime-scanWaitBegin,cancelled:Task.isCancelled){
+                do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
+            }
+            guard !Task.isCancelled,self != nil else{return}
             let rows=await Task.detached(priority:.utility){
                 OMPExternalOpen.siblings(files).map{MediaEntry(url:$0)}
             }.value
