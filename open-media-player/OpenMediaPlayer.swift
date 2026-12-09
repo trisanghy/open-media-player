@@ -13622,8 +13622,8 @@ private struct OMPPlayerDeferredRegion:View{
 // behavior change; the original timing arms remain readable for diagnostics.
 private enum OMPStartupVariant {
     static let timing:[String:Int] = {
-        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200,"controlsClockGate":0,"scanClockGate":0,"transportClockGate":0,"displayDelayMs":0,"lanDelayMs":0]
-        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600],"controlsClockGate":[0,1],"scanClockGate":[0,1],"transportClockGate":[0,1],"displayDelayMs":[0,300],"lanDelayMs":[0,300]]
+        let defaults=["transportStartMs":120,"transportLimitMs":375,"libraryDelayMs":250,"modalDelayMs":1200,"controlsClockGate":0,"scanClockGate":0,"transportClockGate":0,"displayDelayMs":0,"lanDelayMs":0,"headerDelayMs":0]
+        let allowed:[String:Set<Int>]=["transportStartMs":[40,120,220],"transportLimitMs":[375,650],"libraryDelayMs":[250,500],"modalDelayMs":[1200,1600],"controlsClockGate":[0,1],"scanClockGate":[0,1],"transportClockGate":[0,1],"displayDelayMs":[0,300],"lanDelayMs":[0,300],"headerDelayMs":[0,180,360]]
         let args=ProcessInfo.processInfo.arguments
         guard args.contains("--omp-benchmark-dir") else{return defaults}
         var timing=defaults
@@ -13648,6 +13648,23 @@ struct PlayerView: View {
     // but construct the expensive windowed transport only after first appearance.
     // The header stays interactive and fullscreen/PiP controls are unchanged.
     @OMPState private var startupTransportReady=false
+    // Benchmark-only: reserve the same header slot while isolating native
+    // search/button graph mounting from first-window and decoder startup.
+    @OMPState private var startupHeaderReady=false
+    private var startupHeaderActive:Bool{
+        startupHeaderReady || Self.startupVariantTiming["headerDelayMs",default:0]==0 ||
+        OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil
+    }
+    @MainActor private func activateStartupHeader() async{
+        guard !startupHeaderActive else{return}
+        let delay=Self.startupVariantTiming["headerDelayMs",default:0]
+        state.recordStartupElapsed("startup_header_delay_begin_elapsed_ms")
+        do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
+        guard !Task.isCancelled,!startupHeaderReady else{return}
+        state.recordStartupElapsed("startup_header_activate_elapsed_ms")
+        var tx=Transaction(animation:nil);tx.disablesAnimations=true
+        withTransaction(tx){startupHeaderReady=true}
+    }
     private static let startupVariantTiming=OMPStartupVariant.timing
     private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
     private var startupTransportActive:Bool{
@@ -19217,6 +19234,7 @@ struct PlayerView: View {
         let topInset=notch ? notchTop:0
         let showTransport=localVisible && !fullscreen
         let transportActive=startupTransportActive
+        let headerActive=startupHeaderActive
         let baseHeight=fullscreen ? CGFloat(0):OMPMusicLayoutMetrics.transportBaseHeight(windowTransportHeightScale)
         let buttonPreference=fullscreen ? 1.0:windowTransportButtonScale
         let tvShortcut=fullscreen ? false:hasTVShortcut
@@ -19249,7 +19267,7 @@ struct PlayerView: View {
             let _=state.recordStartupElapsed("startup_geometry_proposals_ready_elapsed_ms")
             columnLayout {
                 Group{
-                    if showTransport{header(compact:width<1000)}
+                    if showTransport && headerActive{header(compact:width<1000)}
                     else{Color.clear.accessibilityHidden(true)}
                 }.frame(width:width,height:headerHeight).ompLayoutProbe("header").clipped()
                 rowLayout{
@@ -20736,7 +20754,7 @@ struct PlayerView: View {
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "startupVariantTiming":Self.startupVariantTiming,
                     "startupVariantEligible": !Self.legacyEagerStartupTransport && !Self.legacyEagerStartupLibrary && !Self.legacyEagerStartupModalHosts && state.startupCriticalVariantEligible && !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport == nil,
-                    "startupVariantReady":["transport":startupTransportActive,"library":startupLibraryRegionsActive,"modal":startupModalHostsActive],
+                    "startupVariantReady":["transport":startupTransportActive,"library":startupLibraryRegionsActive,"modal":startupModalHostsActive,"header":startupHeaderActive],
                     "searchEngine":LibraryTools.searchEngine,"rustSearchBuild":LibraryTools.searchBuildReport,
                     "libraryCount":state.library.count,"itemCount":state.items.count,
                     "historyCount":state.history.count,"savedHistoryCount":state.savedHistory.count,
@@ -20835,6 +20853,7 @@ struct PlayerView: View {
             await OMPBenchmark.start{await runLocalBenchmark()}
         }
         .task{await activateStartupTransport()}
+        .task{await activateStartupHeader()}
         .task{
             guard !startupLibraryRegionsReady else{return}
             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
