@@ -1,8 +1,9 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.229: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.230: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
+# OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
@@ -2233,7 +2234,7 @@ if [ "${1:-}" = "--loop" ]; then
     if omp_verify_final_completion "$CURRENT" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}"; then exit 48; fi
     # New functional HEAD must never wait for browser execution telemetry.
     # Reuse a running agent; start the windowless service when absent.
-    if [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
+    if [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] && [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
       /bin/bash "$OMP_MOUSE_AGENT_LAUNCHER" --mouse-agent-start >>"$STATE_DIR/mouse-service.log" 2>&1 || true
     fi
     # Exact remote receipt closes only its own report, not the AI task.
@@ -3115,9 +3116,17 @@ OMP_HANDOFF_V17
 }
 # Single-tab Chrome: exact conversation URL AND tab ID pin the destination.
 chrome_url(){
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    local pinned; pinned=$(bounded 40 python3 "$OMP_ALLSELF_WEB_HELPER" bound) || return 1
+    printf "%s\n" "${pinned#*|}"; return 0
+  fi
   bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get URL of active tab of front window'
 }
 chrome_tab_id(){
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    local pinned; pinned=$(bounded 40 python3 "$OMP_ALLSELF_WEB_HELPER" bound) || return 1
+    printf "%s\n" "${pinned%%|*}"; return 0
+  fi
   bounded 8 /usr/bin/osascript -e 'tell application "Google Chrome" to get id of active tab of front window'
 }
 # Rebind only the same verified conversation/project on the pinned tab.
@@ -3125,6 +3134,11 @@ chrome_tab_id(){
 # may change while Chrome hydrates. Never follow a different conversation.
 refresh_bound_route(){
   local actual a b
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    local pinned; pinned=$(bounded 40 python3 "$OMP_ALLSELF_WEB_HELPER" bound) || return 1
+    [ "${pinned%%|*}" = "$CHROME_TAB" ] || return 1
+    actual="${pinned#*|}"
+  else
   # Resolve the pinned tab by ID, not by whichever Chrome window is frontmost.
   actual=$(bounded 8 /usr/bin/osascript - "$CHROME_TAB" 2>>"$DIR/chrome-error.txt" <<'APPLE'
 on run argv
@@ -3141,6 +3155,7 @@ on run argv
 end run
 APPLE
   ) || return 1
+  fi
   [[ "$actual" =~ ^https://(chatgpt\.com|chat\.openai\.com)/ ]] || return 1
   [ "$actual" != "$CHROME_URL" ] || return 0
   a="${actual%%\?*}"; a="${a%%\#*}"; a="${a%/}"
@@ -3162,6 +3177,9 @@ APPLE
 
 chrome_js(){
   refresh_bound_route || return 1
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    bounded 40 python3 "$OMP_ALLSELF_WEB_HELPER" background-js "$CHROME_TAB" "$CHROME_URL" "$1"; return $?
+  fi
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$CHROME_URL" "$1" "$CHROME_TAB" <<'APPLESCRIPT'
 on run argv
     set wantedURL to item 1 of argv
@@ -3353,6 +3371,7 @@ save_private_route(){
 # Select an existing exact tab; in dedicated single-tab mode reuse a tab
 # instead of allocating one on every retry. Route checks still gate sending.
 omp_profile_open(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   local url="$1" profile="Profile 6" binary="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   [ -x "$binary" ] && [ -d "$HOME/Library/Application Support/Google/Chrome/$profile" ] || {
     echo 'OMP_CHROME_PROFILE6_MISSING' >&2; return 1;
@@ -3365,6 +3384,11 @@ omp_profile_open(){
   echo 'OMP_CHROME_PROFILE6_OPEN' >> "$DIR/chrome-error.txt"
 }
 chrome_open_exact(){
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    chrome_bind || return 1
+    if [ "$CHROME_URL" = "$1" ] || same_chat_route "$CHROME_URL" "$1"; then return 0; fi
+    echo "OMP_BG_ROUTE_MISMATCH: do not navigate or activate during recovery" >&2; return 1
+  fi
   local url="$1" project="${2:-}" key="" alias1="" alias2="" outcome rc
   [[ "$url" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-[A-Za-z0-9_-]+/(project|c/[A-Za-z0-9_-]+)|/c/[A-Za-z0-9_-]+|/)$ ]] || return 1
   if ! /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1; then
@@ -3407,6 +3431,7 @@ APPLE
   if [ "$outcome" = CHROME_OPEN_MISSING_DESTINATION ]; then omp_profile_open "$url" || return 1; fi
 }
 chrome_focus_any_chatgpt(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 || return 1
   bounded 8 /usr/bin/osascript <<'APPLE' >/dev/null 2>&1
 tell application "Google Chrome"
@@ -3429,6 +3454,11 @@ APPLE
 # Dedicated Chrome delivery: restore the saved chat if missing, select its
 # tab without activating the app, and enforce exactly one Chrome tab.
 chrome_prepare_single_tab(){
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    chrome_bind || return 1
+    [ -z "${OMP_EXPECT_CHAT_URL:-}" ] || same_chat_route "$CHROME_URL" "$OMP_EXPECT_CHAT_URL" || return 1
+    return 0
+  fi
   local wanted="" routefile="" strict=0 i
   if [ -z "${OMP_EXPECT_CHAT_URL:-}${OMP_RESUME_INLINE_MARKER:-}${OMP_RECOVERY_THREAD_FULL_MARKER:-}" ]; then
     if /usr/bin/pgrep -x 'Google Chrome' >/dev/null 2>&1 && chrome_bind && chat_route_key "$CHROME_URL" >/dev/null; then
@@ -3514,6 +3544,13 @@ chrome_prepare_single_tab(){
   echo 'OMP_SINGLE_TAB_READY: verified destination; browser delivery without native keys' | tee -a "$DIR/chrome-error.txt"
 }
 chrome_bind(){
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+    local pinned
+    pinned=$(bounded 40 python3 "$OMP_ALLSELF_WEB_HELPER" bound) || return 1
+    CHROME_TAB="${pinned%%|*}"; CHROME_URL="${pinned#*|}"
+    [[ "$CHROME_TAB" =~ ^[0-9]+$ && "$CHROME_URL" = https://chatgpt.com/* ]]
+    return $?
+  fi
   local snapshot url tab
   snapshot=$(bounded 8 /usr/bin/osascript 2>>"$DIR/chrome-error.txt" <<'APPLE'
 tell application "Google Chrome"
@@ -4127,6 +4164,7 @@ IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
 JS
 CHROME_DOC_TOKEN=""
 activate_chrome(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   refresh_bound_route || return 1
   bounded 15 /usr/bin/osascript - "$CHROME_URL" "$CHROME_TAB" <<'APPLE'
 on run argv
@@ -5132,6 +5170,7 @@ JS
 # call, on the exact same Chrome tab. No paste or click is possible here.
 chrome_delivery_probe(){
   local probe_js="$1"
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then chrome_js "$probe_js"; return $?; fi
   LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bounded "${OMP_CHROME_JS_TIMEOUT:-8}" /usr/bin/osascript - "$probe_js" "$CHROME_TAB" <<'APPLE'
 on run argv
   tell application "Google Chrome"
@@ -6021,7 +6060,7 @@ tx_receipt(){
     esac
     # Chrome first, then physical mouse only if the same unsent test draft
     # is still in the composer after 30 seconds. No click on a sent message.
-    if [ "$origin" != external ] && [ "$mouse_fallback_done" = 0 ] &&
+    if [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] && [ "$origin" != external ] && [ "$mouse_fallback_done" = 0 ] &&
        [ $((SECONDS-start)) -ge 30 ] && [ -e "$TX_DIR/chrome-first-attempt" ] &&
        [ ! -e "$TX_DIR/user-receipt" ] && [ "$kind" = NOT_YET ]; then
       local fallback_ready point live_receipt mouse_rc
@@ -6394,6 +6433,7 @@ PY
 # Native foreground mode is explicit, and never falls back to a second click.
 # The system permission dialog must be approved by the Mac owner.
 tx_native_fullscreen(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   activate_chrome >>"$DIR/chrome-error.txt" 2>&1 || return 1
   bounded 10 /usr/bin/osascript <<'APPLE' >>"$DIR/chrome-error.txt" 2>&1
 tell application "System Events"
@@ -6451,6 +6491,7 @@ omp_mouse_agent_ready(){
   [[ "$pid" =~ ^[0-9]+$ && "$token" =~ ^[a-f0-9]{32}$ ]] && kill -0 "$pid" 2>/dev/null
 }
 tx_native_click(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   local point="$1" x y marker rc
   [[ "$point" =~ ^NATIVE_POINT_(-?[0-9]+)_(-?[0-9]+)$ ]] || return 10
   x="${BASH_REMATCH[1]}"; y="${BASH_REMATCH[2]}"
@@ -6491,6 +6532,7 @@ OMP_MOUSE_CLIENT_PY
   return "$rc"
 }
 tx_rotate_rejected(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   local marker="$1" previous="$2" result actual
   [ ! -e "$TX_DIR/rejected-submit-intent" ] || return 1
   [ "$(cat "$TX_DIR/submit-intent" 2>/dev/null)" = "$marker" ] || return 1
@@ -6656,6 +6698,7 @@ tx_verify_submit(){
 # Owner-authorized one replay after 180 seconds, only after fresh remote
 # ACK check and safe old-route inspection. Never switch profile on quota.
 tx_retry_after_360(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   local marker="$1" oldroute="$2" oldtab project fresh ui observed i ack_rc=0 cycle destination picker_wait=0
   if [ "$(cat "$TX_DIR/state" 2>/dev/null)" = PICKER_WAIT ] &&
      [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/user-receipt" ] &&
@@ -6812,6 +6855,7 @@ omp_replay_fail(){
   return 1
 }
 tx_replay_acknowledged(){
+  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
   local marker="$OMP_ACK_REPLAY_MARKER" epoch="${OMP_ACK_REPLAY_EPOCH:-}" root="$STATE_DIR/execution-v1" d original="" ack rc=0 route tab ui empty actual terminal replay_root
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$epoch" =~ ^[0-9]{1,12}$ ]] || { omp_replay_fail invalid_marker_or_epoch; return 1; }
   echo "OMP_REPLAY_PREFLIGHT marker=$marker epoch=$epoch" | tee -a "$DIR/chrome-error.txt"
