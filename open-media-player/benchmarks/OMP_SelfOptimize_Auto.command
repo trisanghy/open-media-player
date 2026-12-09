@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.181: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.182: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1709,6 +1709,9 @@ try:
     if not re.fullmatch('[0-9a-f]{40}',sha) or ('Installed source: '+sha) not in body.splitlines():raise ValueError('sha')
     if gate.get('ready') is True: print('STOP GATE_READY');sys.exit()
     if gate.get('ready') is not False:raise ValueError('gate')
+    if summary.get('completion_state')=='BLOCKED_QUIT':
+        if 'synthetic_quit_unverified' not in gate.get('reasons',[]) or real.get('completion_state')!='NOT_RUN_SYNTHETIC_BLOCKED' or real.get('measured')!=0:raise ValueError('blocked_quit_provenance')
+        print('STOP BLOCKED');sys.exit()
     # Cold latency failures alone need a functional improvement, not endless remeasurement.
     pixels=gate.get('synthetic_pip_pixel_evidence',{})
     risk=gate.get('known_real_risk_pending',0)
@@ -2515,13 +2518,19 @@ try:
         sha=g.get('installed_sha')
         if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha) or 'Installed source: '+sha not in body.splitlines() or type(g.get('ready')) is not bool:
             raise ValueError('gate_provenance')
+        reasons=g.get('reasons',[])
+        if not isinstance(reasons,list) or any(not isinstance(x,str) for x in reasons):raise ValueError('reasons')
+        # A valid blocked synthetic run has not collected real-risk counters.
+        if v.get('completion_state')=='BLOCKED_QUIT':
+            if g['ready'] or 'synthetic_quit_unverified' not in reasons or r.get('completion_state')!='NOT_RUN_SYNTHETIC_BLOCKED' or r.get('measured')!=0:raise ValueError('blocked_quit_provenance')
+            out.update(app_sha=sha,gate_ready=False,gate_reasons=reasons,action='FIX_FUNCTIONAL',focus='synthetic_quit_unverified')
+            print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
+            sys.exit(0)
         pixels=g.get('synthetic_pip_pixel_evidence')
         risk=g.get('known_real_risk_pending')
         gap=r.get('known_gap_pending',0); latency=r.get('known_pip_latency_pending',0)
         if not isinstance(pixels,dict) or any(type(x) is not int or x<0 for x in (risk,gap,latency)):
             raise ValueError('risk')
-        reasons=g.get('reasons',[])
-        if not isinstance(reasons,list) or any(not isinstance(x,str) for x in reasons):raise ValueError('reasons')
         cold=v.get('cold_scenario_diagnostic',{}).get('cold_document',{})
         phases=cold.get('app_startup_phases_ms',{})
         out.update(app_sha=sha,gate_ready=g['ready'],gate_reasons=reasons,pending_risk=risk,pending_real_gap=gap,pending_real_latency=latency,pending_synthetic_pip=v.get('remaining_pip',[]),cold_remaining=v.get('remaining_cold',[]),cold_median_s=cold.get('open_to_visible',{}).get('median_s'),cold_p95_s=cold.get('open_to_visible',{}).get('p95_s'),window_appear_median_ms=phases.get('startup_window_appear_elapsed_ms',{}).get('median_s'),external_open_sync_median_ms=phases.get('external_open_sync_ms',{}).get('median_s'))
@@ -6497,7 +6506,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.181 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.182 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8211,14 +8220,18 @@ def decode_observer_snapshot(raw):
  return ps,path,win
 def observer_snapshot():
  return decode_observer_snapshot(out([helper,'snapshot',bundle,app]))
+def checked_quit_pids():
+ q=run([helper,'pids',bundle],capture_output=True,text=True,timeout=4)
+ tokens=q.stdout.split()
+ if q.returncode!=0 or any(not x.isascii() or not x.isdigit() or int(x)<=0 for x in tokens) or len(set(tokens))!=len(tokens):raise RuntimeError('pid_probe_failed')
+ return [int(x) for x in tokens]
 def quit_all():
- for pid in pids():
-  if out([helper,'path',pid])!=str(app):raise RuntimeError('unexpected OMP bundle; not closed')
-  run([helper,'quit',pid],timeout=5)
- for _ in range(40):
-  if not pids():return True
-  time.sleep(.2)
- return False
+ try:
+  live=checked_quit_pids()
+  if not live:return True
+  if len(live)!=1:return False
+  return real_quit(live[0])['process_stopped']
+ except (OSError,ValueError,RuntimeError,s.SubprocessError):return False
 formats=[('mp4-h264','mp4','libx264','yuv420p'),('mov-h264','mov','libx264','yuv420p'),('mkv-hevc','mkv','libx265','yuv420p'),('mp4-hevc10','mp4','libx265','yuv420p10le'),('webm-vp9','webm','libvpx-vp9','yuv420p'),('mkv-av1','mkv','libaom-av1','yuv420p'),('avi-mpeg4','avi','mpeg4','yuv420p'),('ts-h264','ts','libx264','yuv420p'),('m2ts-h264','m2ts','libx264','yuv420p'),('mpg-mpeg2','mpg','mpeg2video','yuv420p'),('flv-h264','flv','libx264','yuv420p'),('wmv-wmv2','wmv','wmv2','yuv420p'),('m4v-h264','m4v','libx264','yuv420p'),('mov-prores','mov','prores_ks','yuv422p10le'),('3gp-h264','3gp','libx264','yuv420p'),('ogv-theora','ogv','libtheora','yuv420p')]
 formats += [('portrait-mp4-h264','mp4','libx264','yuv420p'),('portrait-mov-hevc','mov','libx265','yuv420p'),('portrait-mp4-hevc10','mp4','libx265','yuv420p10le'),('portrait-webm-vp9','webm','libvpx-vp9','yuv420p'),('portrait-mkv-av1','mkv','libaom-av1','yuv420p'),('rotated-mov-h264','mov','libx264','yuv420p')]
 # Extra adaptive diagnostic, not a change to the explicitly requested
@@ -8809,20 +8822,15 @@ def trial(name,f,mode,rep):
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
   finally:
    (td/'samples.json').write_text(json.dumps(samples))
-   stopped=quit_all()
-   # A local synthetic-only stack sample can distinguish teardown stalls
-   # from a failed termination request; never send raw sample text.
-   quit_sample='not_requested'
-   if not stopped and pid:
-    quit_sample='unavailable'
-    try:
-     if pid in pids() and out([helper,'path',pid])==str(app):
-      sample_run=run(['/usr/bin/sample',str(pid),'2','10','-file',str(td/'quit-sample.txt')],stdout=s.DEVNULL,stderr=s.DEVNULL,timeout=8)
-      quit_sample='collected_local' if sample_run.returncode==0 and (td/'quit-sample.txt').is_file() else 'failed'
-    except (OSError,s.TimeoutExpired):pass
+   # Share the checked termination protocol with real-media trials.
+   quit_proof=real_quit(pid)
+   stopped=quit_proof['process_stopped']
+   quit_sample=quit_proof['quit_sample_status']
    if proc:
     try:proc.wait(timeout=3)
-    except s.TimeoutExpired:pass
+    except s.TimeoutExpired:
+     stopped=False
+     quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
    # Preserve the measurement and verdict; collect diagnostics for a frozen
    # clock or slow PiP even if screenshot detection itself succeeded.
    clock_suspicious=(len(clock_samples)<2 or clock_samples[-1][1]-clock_samples[0][1]<.05)
@@ -8836,6 +8844,7 @@ def trial(name,f,mode,rep):
  if (err and 'process_exited' in err) or any(x['format']==name and x['scenario']==mode and x['repeat']==rep and x['result']=='CRASH' for x in piprows):
   evidence=crash_evidence(pid);print('VIDEO_CRASH '+json.dumps({'format':name,'scenario':mode,'repeat':rep,'evidence':evidence}),flush=True);(td/'crash-summary.json').write_text(json.dumps(evidence,indent=2))
  if not stopped:err='process_not_stopped'
+ elif quit_proof['quit_result']!='GRACEFUL' and not err:err='quit_not_graceful'
  clock_advance=clock_samples[-1][1]-clock_samples[0][1] if len(clock_samples)>=2 else None
  clock_span=clock_samples[-1][0]-clock_samples[0][0] if len(clock_samples)>=2 else 0
  clock_confirmed=clock_advance is not None and clock_advance>=.05
@@ -8854,6 +8863,7 @@ def trial(name,f,mode,rep):
  row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if result!='PASS' else []
  row['unified_log_status']=log_status
  row['quit_sample_status']=quit_sample
+ row['quit_diagnostic']=quit_proof
  (td/'result.json').write_text(json.dumps(row));return row
 
 # Real media suite: separate IPC-only evidence, never use synthetic color
@@ -9129,9 +9139,7 @@ def real_output(v):
 def real_quit(pid):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked'}
  def checked_pids():
-  q=run([helper,'pids',bundle],capture_output=True,text=True,timeout=4)
-  if q.returncode!=0 or any(not x.isdigit() for x in q.stdout.split()):raise RuntimeError('pid_probe_failed')
-  return [int(x) for x in q.stdout.split()]
+  return checked_quit_pids()
  def identity():
   try:
    live=checked_pids()
@@ -9663,8 +9671,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.181 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.181 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.182 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.182 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
