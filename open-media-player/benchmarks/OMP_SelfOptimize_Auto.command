@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.231: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.232: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -8147,7 +8147,7 @@ runner_only_git_diff(){
   GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" merge-base --is-ancestor "$old" "$target" || return 1
   # Compare complete trees; ignore only known non-runtime files. No API pagination,
   # no reliance on version strings, no mutable working-tree inspection.
-  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)open-media-player/benchmarks/all-self-v2/controller_lock.py'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
   [ ! -s "$delta" ]
 }
 runner_only_ancestor(){
@@ -11564,9 +11564,8 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
 # OMP_REPORT_ACK OMP-SELFOPT3-1796825922-68270 d6a53a8fb6ce758da8552ec0fcead38d840db9a8fb46fc73d78f9330b18b0ebf
 # OMP_REPORT_ACK OMP-SELFOPT3-1796827555-98984 c9a151b460ec0eda721d0015c3aed84cc2667f91bbab94c886641254982c7080
 # OMP_REPORT_ACK OMP-SELFOPT3-1796839916-43148 28c1254cd48a69fe1183b5007d020b04722dd357d6a0b69b7d7a3fd2ca082348
 # OMP_REPORT_ACK OMP-SELFOPT3-1796845609-86736 42ff5ad655c979bd584f0ea7f10725606722339fdb4e7dab9df8d9d72f22a2f6
-# OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE
+# OMP_REPORT_ACK OMP-SELFOPT3-1796848671-29362 05dc04991fc93904c143473820da4a4f35e9955f4dd2c776d6c92f228eac392c
