@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.198: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.199: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6696,7 +6696,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.198 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.199 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8972,13 +8972,18 @@ def startup_profile_summary(raw):
  graph=raw.split('Call graph:',1)
  if len(graph)!=2:return {'status':'call_graph_unavailable'}
  body=graph[1].split('Total number in stack',1)[0].split('Binary Images:',1)[0]
- heads=list(re.finditer(r'(?m)^[ \t]*(\d+)[ \t]+Thread_[^\n]*',body))
- main=[i for i,h in enumerate(heads) if 'com.apple.main-thread' in h.group(0)]
- if len(main)!=1:return {'status':'main_thread_unavailable'}
+ # Accept thread headers with either legacy underscore or modern spaced labels,
+ # including optional call-tree decorations. Never infer main from thread order.
+ heads=list(re.finditer(r'(?mi)^[ \t]*(?:[+!|`\-│├└─]+[ \t]*)*(\d+)[ \t]+(?:Thread(?:_|[ \t:#])|DispatchQueue(?:_|[ \t:#]))[^\r\n]*',body))
+ label=re.compile(r'(?i)(?<![\w.-])(?:com\.apple\.main-thread|main[ \t_]+thread)(?![\w.-])')
+ main=[i for i,h in enumerate(heads) if label.search(h.group(0))]
+ shape={'thread_header_count':len(heads),'main_header_count':len(main),'main_label_line_count':sum(bool(label.search(x)) for x in body.splitlines())}
+ if len(main)!=1:return {'status':'main_thread_unavailable',**shape}
  i=main[0];h=heads[i];block=body[h.end():heads[i+1].start() if i+1<len(heads) else len(body)]
  lines=[x for x in block.splitlines() if x.strip()]
+ if not lines or int(h.group(1))<=0:return {'status':'main_thread_unavailable',**shape}
  groups={'swiftui_graph':r'SwiftUI|AttributeGraph|AG::','appkit_window':r'AppKit|NSWindow|NSView','media_engine':r'libvlc|VLCMedia|MobileVLCKit','dyld_loader':r'\bdyld\b|dyld4::','graphics':r'CoreGraphics|QuartzCore|CoreAnimation|Metal','main_runloop':r'CFRunLoop|RunLoop|mach_msg','synchronization':r'pthread|os_unfair_lock|__psynch|semaphore_wait'}
- return {'status':'collected','main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()}}
+ return {'status':'collected',**shape,'main_thread_root_samples':int(h.group(1)),'main_stack_lines':len(lines),'category_stack_line_counts':{k:sum(bool(re.search(p,line,re.I)) for line in lines) for k,p in groups.items()}}
 
 # Only fixed fields from verified synthetic fixture status; do not report paths,
 # raw state/log data, or every poll. Keep the first 15 transitions and latest.
@@ -9012,6 +9017,11 @@ class StartupOutputTrace:
   self.first_capture.setdefault(kind,item);self.last_capture[kind]=item
  def summary(self):
   return {'policy':'startup-output-transitions-v1','diagnostic_only':True,'transition_count':self.count,'truncated':self.count>len(self.transitions),'transitions':self.transitions,'pre_visible_capture_counts':self.capture_counts,'first_capture_by_result':self.first_capture,'last_capture_by_result':self.last_capture}
+
+def startup_profile_parse_retry(prior,sha):
+ if not isinstance(prior,dict):return False
+ d=prior.get('diagnostic')
+ return bool(prior.get('installed_sha')==sha and prior.get('policy')=='startup-main-profile-v3' and prior.get('state')=='INCONCLUSIVE' and prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL' and isinstance(d,dict) and d.get('status')=='main_thread_unavailable' and type(d.get('sampler_returncode')) is int and d['sampler_returncode']==0)
 
 def startup_profile_target(rows,files):
  # One fresh, verified slow trial only; never use a cached result or an error.
@@ -10007,10 +10017,15 @@ try:
   prior_profile_retry=bool(isinstance(prior_profile,dict) and prior_profile.get('installed_sha')==profile_sha and prior_profile.get('state')=='INCONCLUSIVE' and prior_profile.get('process_stopped') is True and prior_profile.get('quit_result')=='GRACEFUL' and prior_profile.get('diagnostic',{}).get('status')=='sample_unavailable')
  except (OSError,ValueError,AttributeError):pass
  profile_variant='profile'
+ profile_parse_retry=False
  profile_current=installed_sha=='8a44e0462694387bc45662763253f21318105619'
  if profile_current:
   profile_variant='profile_current'
   profile_stamp=state_dir/('startup-main-profile-v3-'+installed_sha+'.json')
+  try:
+   profile_parse_retry=startup_profile_parse_retry(json.loads(profile_stamp.read_text()),installed_sha)
+  except (OSError,ValueError):pass
+  if profile_parse_retry:profile_stamp=state_dir/('startup-main-profile-v4-'+installed_sha+'.json')
   profile_name=startup_profile_target(rows,files)
  if ((profile_current or (prior_profile_retry and installed_sha==profile_sha and 'AC Power' in out(['pmset','-g','batt']))) and not full and not synthetic_blocked and not real_blocked and permission
      and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
@@ -10020,7 +10035,7 @@ try:
   profile={'policy':'startup-main-profile-v2','prior_failure':'sample_unavailable','installed_sha':installed_sha,'runner_sha':target_sha,'format':profile_name,'scenario':'cold_document','state':'STARTED','matrix_unchanged':True,'instrumented_not_comparable':True,'sample_duration_s':1,'sample_interval_ms':5,'earliest_attach_s':.25}
   if profile_current:
    power=out(['pmset','-g','batt'])
-   profile.update(policy='startup-main-profile-v3',prior_failure=None,trigger='fresh_slow_trial_current_app',launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
+   profile.update(policy='startup-main-profile-v4' if profile_parse_retry else 'startup-main-profile-v3',prior_failure='main_thread_unavailable' if profile_parse_retry else None,trigger='bounded_parser_retry' if profile_parse_retry else 'fresh_slow_trial_current_app',launch_preferences='unchanged',power_source='AC_Power' if 'AC Power' in power else 'Battery_Power' if 'Battery Power' in power else 'unknown')
   atomic_json(profile_stamp,profile)
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
   row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab=profile_variant)
@@ -10173,8 +10188,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.198 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.198 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.199 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.199 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
