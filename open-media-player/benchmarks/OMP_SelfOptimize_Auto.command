@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.185: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.186: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -2208,6 +2208,16 @@ if [ "${1:-}" = "--loop" ]; then
       grep -Eq 'OMP_DELIVERY_ATTEMPT .*phase=submit|Report submitted; checking chat delivery|Delivery not confirmed; report retained' "$parent/chrome-error.txt" 2>/dev/null || continue
       [ ! -e "$STATE_DIR/delivery-receipts/$marker.receipt" ] || continue
       case "$ACKED_MARKERS" in *" $marker "*) continue;; esac
+      # A modern journal owns delivery, including states that do not have
+      # a remote ACK yet. Never route it through the legacy resend branch.
+      journal_found=0
+      for journal in "$STATE_DIR"/delivery-tx-v1/*; do
+        [ -d "$journal" ] && [ -O "$journal" ] && [ ! -L "$journal" ] || continue
+        [ "$(cat "$journal/marker" 2>/dev/null)" = "$marker" ] &&
+          [ "$(cat "$journal/source" 2>/dev/null)" = "$sha" ] || continue
+        journal_found=1; break
+      done
+      [ "$journal_found" = 0 ] || continue
       if [ "$CARD_ALLOWED" = 1 ] && [ "$marker" = "$CARD_MARKER" ]; then
         card_tab=542518260
       else
@@ -4210,15 +4220,41 @@ return_and_send(){
   command -v python3 >/dev/null || { echo "OMP_SHARED_LOCK: Python 3 required"; return 1; }
   mkdir -p "$shared" || return 1
   exec 9>>"$shared/chrome-delivery.lock" || return 1
-  local lock_wait=0
+  local lock_wait=0 lock_start=$SECONDS lock_next="" lock_head="${OMP_RUNNER_SHA:-$REV}" lock_probe=-5
   echo 'OMP_DELIVERY_LOCK: đang lấy khóa gửi Chrome'
-  while ! python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' 2>/dev/null; do
+  while ! bounded 4 python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' 2>/dev/null; do
     if [ "$INTERRUPTED" -ne 0 ]; then exec 9>&-; return 1; fi
+    lock_wait=$((SECONDS-lock_start))
+    # Before any composer mutation, poll HEAD even in recovery mode.
+    if [ "$((lock_wait-lock_probe))" -ge 5 ]; then
+      lock_probe=$lock_wait
+      lock_next=$(latest_head 2>/dev/null) || lock_next=""
+      if [[ "$lock_head" =~ ^[0-9a-f]{40}$ && "$lock_next" =~ ^[0-9a-f]{40}$ ]] && [ "$lock_next" != "$lock_head" ]; then
+        exec 9>&-
+        echo "OMP_DELIVERY_LOCK_SUPERSEDED old=$lock_head new=$lock_next; journal retained"
+        exit 44
+      fi
+    fi
+    lock_wait=$((SECONDS-lock_start))
+    if [ "$lock_wait" -ge 60 ]; then
+      exec 9>&-
+      echo 'OMP_DELIVERY_LOCK_BUSY: timeout before mutation; keep report and retry safely'
+      return 1
+    fi
     if [ "$((lock_wait%5))" = 0 ]; then echo "OMP_PROGRESS 95 Đang chờ khóa gửi Chrome (${lock_wait}s)"; fi
     sleep 1
-    lock_wait=$((lock_wait+1))
     check_superseded
   done
+  # Recheck even on immediate lock acquisition; do not start a stale send.
+  if [[ "$lock_head" =~ ^[0-9a-f]{40}$ ]]; then
+    lock_next=$(latest_head 2>/dev/null) || lock_next=""
+    if [ "$lock_next" != "$lock_head" ]; then
+      exec 9>&-
+      echo 'OMP_DELIVERY_LOCK_HEAD_CHANGED_OR_UNVERIFIED: no composer mutation'
+      if [[ "$lock_next" =~ ^[0-9a-f]{40}$ ]]; then exit 44; fi
+      return 1
+    fi
+  fi
   echo 'OMP_DELIVERY_LOCK: acquired'
   if [ "${OMP_TX_RECONCILE_ONLY:-0}" = 1 ]; then
     tx_reconcile; rc=$?
@@ -6593,7 +6629,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.185 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.186 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9803,8 +9839,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.185 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.185 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.186 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.186 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
