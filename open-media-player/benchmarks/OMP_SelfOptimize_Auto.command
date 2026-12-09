@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.159: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.160: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.159 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.160 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8387,6 +8387,12 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
+STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms')
+def startup_phase_metrics(v):
+ import math
+ raw=v.get('benchmarkStartupPhasesMs')
+ if not isinstance(raw,dict):return {}
+ return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
 def trial(name,f,mode,rep):
@@ -8509,6 +8515,7 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ row['app_startup_phases_ms']=startup_phase_metrics(last)
  row['synthetic_source_verified']=source_verified
  row['synthetic_source_mismatch_samples']=source_mismatch_samples
  row['synthetic_source_policy']='exact-fixture-external-open-v1'
@@ -8795,6 +8802,7 @@ def real_trial(f,m,mode,want_pip):
        source_verified=q.returncode==0 and bool(q.stdout)
        if source_verified:row['source_check_s']=time.monotonic()-source_check_start
       if source_verified:
+       row['app_startup_phases_ms']=startup_phase_metrics(v)
        now=time.monotonic()
        if first is None:
         first=now
@@ -8973,6 +8981,7 @@ try:
     a,b=r.get(start),r.get(end)
     return b-a if valid(a) and valid(b) and b>=a else None
    result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'open_to_play':metric(r.get('open_to_play_s') for r in batch),'open_to_vout':metric(r.get('open_to_vout_s') for r in batch),'play_to_vout':metric(stage_delta(r,'open_to_play_s','open_to_vout_s') for r in batch),'vout_to_positive_capture_start':metric(stage_delta(r,'open_to_vout_s','first_positive_capture_start_s') for r in batch),'positive_capture_duration':metric(stage_delta(r,'first_positive_capture_start_s','open_to_visible_s') for r in batch),'pixel_analysis_overhead':metric(r.get('first_pixel_analysis_overhead_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
+   result[mode]['app_startup_phases_ms']={key:metric(r.get('app_startup_phases_ms',{}).get(key) for r in batch) for key in STARTUP_PHASE_KEYS}
   return result
  summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
  # Distinguish observed low-signal synthetic captures from final PASS.
@@ -9130,8 +9139,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.159 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.159 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.160 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.160 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.

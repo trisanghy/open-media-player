@@ -2492,6 +2492,9 @@ private struct OMPMetadataStatusLabel:View{
     }
 }
 final class PlayerState: ObservableObject {
+    private let benchmarkStartupPropertiesBegin=ProcessInfo.processInfo.systemUptime
+    private(set) var benchmarkStartupPhases:[String:Double]=[:]
+    private var benchmarkExternalOpenStart:TimeInterval?
     fileprivate let viewportState=OMPMediaViewportState()
     fileprivate var sharedMediaViewport:OMPSharedMediaViewport{viewportState.value}
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
@@ -3139,6 +3142,7 @@ final class PlayerState: ObservableObject {
     }
     func reserveExternalOpen(){startupRestored=true}
     @MainActor func openExternalFiles(_ urls:[URL]){
+        let openBegin=ProcessInfo.processInfo.systemUptime
         let files=OMPExternalOpen.files(urls)
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
@@ -3150,6 +3154,9 @@ final class PlayerState: ObservableObject {
         }
         let selected=files.filter{MediaKind.classify($0) != .playlists}.map{MediaEntry(url:$0)}
         guard let first=selected.first else{return}
+        let measure=externalOpenRevision==0 && first.kind == .video && OMPBenchmark.directory != nil
+        if measure{benchmarkExternalOpenStart=openBegin}
+        defer{if measure{benchmarkStartupPhases["external_open_sync_ms"]=(ProcessInfo.processInfo.systemUptime-openBegin)*1000}}
         externalFolderEntries=selected
         setPlaybackList(selected,for:first)
         enqueue(selected);load(first)
@@ -4555,6 +4562,14 @@ final class PlayerState: ObservableObject {
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
+        let measure=OMPBenchmark.directory != nil
+        var phase=ProcessInfo.processInfo.systemUptime
+        if measure{benchmarkStartupPhases["startup_properties_ms"]=(phase-benchmarkStartupPropertiesBegin)*1000}
+        func mark(_ key:String){
+            guard measure else{return}
+            let now=ProcessInfo.processInfo.systemUptime
+            benchmarkStartupPhases[key]=(now-phase)*1000;phase=now
+        }
         if !OMPLaunchFlags.ci {
             // First launch scans only standard user media folders. An explicit
             // empty saved list means the user disabled scanning; never re-enable it.
@@ -4572,16 +4587,22 @@ final class PlayerState: ObservableObject {
                 }
             }
         }
+        mark("startup_folder_setup_ms")
         history=savedHistory
+        mark("startup_history_ms")
         rebuildSourceVisibility()
-        enqueue(streamSources.flatMap{$0.entries})
+        mark("startup_visibility_ms")
+        seedStartupStreamQueue()
+        mark("startup_stream_queue_ms")
         if folderPaths.isEmpty && !OMPLaunchFlags.ci{rescan()}
         scanTimer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
             guard let self,self.localPresentationVisible,self.autoRefresh,!self.scanning,!OMPLaunchFlags.ci else{return}
             self.rescan()
         }
         configurePlaybackTimer()
+        mark("startup_timers_ms")
         if !OMPLaunchFlags.ci {systemControls.bind(self);syncSystemControls()}
+        mark("startup_system_controls_ms")
     }
     deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
@@ -4916,6 +4937,20 @@ final class PlayerState: ObservableObject {
             if added.count==1 && first.kind != .streams && urls.count==1 && MediaKind.classify(urls[0]) != .playlists{explicitPlaybackList=false}
             load(first)
         }
+    }
+    // Startup rows originate exclusively from the saved sources. Unlike
+    // general enqueue, they need no second source-membership validation.
+    // Preserve first occurrence, playlist exclusion and disabled-source rows.
+    private func seedStartupStreamQueue(){
+        guard items.isEmpty else{enqueue(streamSources.flatMap{$0.entries});return}
+        var seen=Set<String>()
+        var fresh:[MediaEntry]=[]
+        for source in streamSources{
+            for item in source.entries where item.kind != .playlists{
+                if seen.insert(item.id).inserted{fresh.append(item)}
+            }
+        }
+        if !fresh.isEmpty{items=fresh}
     }
     func enqueue(_ added: [MediaEntry]) {
         // Single-item opens and swipes normally target an existing entry.
@@ -5750,7 +5785,13 @@ final class PlayerState: ObservableObject {
         videoStartedAt=Date()
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
-        armEndDetection();applyVolume();player.play()
+        armEndDetection();applyVolume()
+        if let opened=benchmarkExternalOpenStart,benchmarkStartupPhases["external_to_play_call_ms"]==nil,current?.kind == .video{
+            let start=ProcessInfo.processInfo.systemUptime
+            benchmarkStartupPhases["external_to_play_call_ms"]=(start-opened)*1000
+            player.play()
+            benchmarkStartupPhases["play_call_ms"]=(ProcessInfo.processInfo.systemUptime-start)*1000
+        }else{player.play()}
         applyVolume()
         player.rate = speed
     }
@@ -20306,6 +20347,7 @@ struct PlayerView: View {
                 if let expected=OMPBenchmark.expectedSyntheticVideo{
                     payload["benchmarkSyntheticSourceMatches"]=state.externalOpenRevision != 0 && state.current?.url.resolvingSymlinksInPath().standardizedFileURL == expected
                 }
+                payload["benchmarkStartupPhasesMs"]=state.benchmarkStartupPhases
                 payload["benchmarkIPCPolicy"]="poll-50ms-v2"
                 payload["benchmarkCommandHandlerMs"]=(ProcessInfo.processInfo.systemUptime-benchmarkCommandStarted)*1000
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
