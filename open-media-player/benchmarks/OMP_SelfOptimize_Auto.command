@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.162: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.163: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.162 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.163 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8572,12 +8572,27 @@ def real_required(record,f):
  if record and (f.suffix.lower()=='.flv' or (f.suffix.lower()=='.mov' and record.get('scenario')=='app_then_file' and record.get('pip_result')!='NOT_PLANNED')):return 2
  return 1
 REAL_SOURCE_POLICY='exact-local-source-v2'
+def real_latency_update(prior,row,sha):
+ import math
+ old=prior.get('pip_latency',{}) if prior.get('sha')==sha else {}
+ if not isinstance(old,dict):old={}
+ result=dict(old)
+ value=row.get('pip_exit_to_ipc_output_s')
+ if row.get('pip_result')!='IPC_OK_VISUAL_UNVERIFIED' or type(value) not in (float,int) or not math.isfinite(value) or value<0:return result
+ result.update(last_s=value,peak_s=max(value,old.get('peak_s',0)),pending=value>.5,slow_count=old.get('slow_count',0)+int(value>.5))
+ return result
+
+def real_latency_pending(record,sha):
+ return record.get('sha')==sha and isinstance(record.get('pip_latency'),dict) and record['pip_latency'].get('pending') is True
+
 def real_stable(record,f):
+ if real_latency_pending(record,installed_sha):return False
  return record.get('source_policy')==REAL_SOURCE_POLICY and not record.get('gap_pending',False) and (real_required(record,f)==1 or record.get('sha')==installed_sha) and record.get('result')=='IPC_OK_VISUAL_UNVERIFIED' and record.get('pip_result') in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') and record.get('process_stopped') is True and record.get('quit_result')=='GRACEFUL' and (real_required(record,f)==1 or record.get('risk_confirmations',0)>=2 and record.get('pip_result')=='IPC_OK_VISUAL_UNVERIFIED')
 def real_risk(record,f):
  if not record:return 3
  if record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED') or ('process_stopped' not in record and f.suffix.lower()=='.flv'):return 0
  if real_failed(record) or record.get('gap_pending'):return 0
+ if real_latency_pending(record,installed_sha):return 1
  if real_required(record,f)>1:return 1
  if record.get('sha')!=installed_sha:return 3
  return 2
@@ -8745,7 +8760,7 @@ def real_plan():
   # Alternate launch path; revisit the failing path, not a different one.
   mode=record.get('scenario') if failed else ('cold_document' if i%2==0 else 'app_then_file')
   if mode not in ('cold_document','app_then_file'):mode='cold_document'
-  risk=real_profile_risk(m) or real_required(record,f)>1
+  risk=real_profile_risk(m) or real_required(record,f)>1 or real_latency_pending(record,installed_sha)
   profile=(m['container'],m['codec'],m['rotation'],m['width'],m['height'],m['pixel_format'])
   # Keep all already pending confirmations. Defer only newly found duplicates.
   pending_risk=risk and bool(record) and not real_stable(record,f)
@@ -8762,22 +8777,33 @@ def require_real_source(v):
  if not real_source_matches(v):raise RuntimeError('real_source_changed_or_unverified')
  return v
 def real_action(d,pid,action,timeout=5):
- deadline=time.monotonic()+timeout
+ started=time.monotonic();deadline=started+timeout
  req=d/'request';resp=d/'response.json'
+ pid_probe_s=0.0;polls=0
+ def verify_alive():
+  nonlocal pid_probe_s
+  begin=time.monotonic();alive=pid in pids();pid_probe_s+=time.monotonic()-begin
+  if not alive:raise RuntimeError('process_exited')
  while req.exists() and time.monotonic()<deadline:
   check()
-  if pid not in pids():raise RuntimeError('process_exited')
+  verify_alive()
   time.sleep(.06)
  if req.exists():raise TimeoutError('ipc_busy')
+ queue_ready=time.monotonic()
  resp.unlink(missing_ok=True)
  tmp=d/'request.tmp';tmp.write_text(action+'\n');tmp.replace(req)
+ sent=time.monotonic()
  while time.monotonic()<deadline:
   check()
-  if pid not in pids():raise RuntimeError('process_exited')
+  verify_alive()
+  polls+=1
   if resp.exists():
    try:
     v=json.loads(resp.read_text());resp.unlink()
-    if v.get('command')==action:return require_real_source(v)
+    if v.get('command')==action:
+     v=require_real_source(v)
+     v['_runner_ipc_timing']={'queue_wait_s':queue_ready-started,'request_publish_s':sent-queue_ready,'response_wait_s':time.monotonic()-sent,'pid_probe_s':pid_probe_s,'response_polls':polls}
+     return v
    except (ValueError,OSError):pass
   time.sleep(.06)
  raise TimeoutError('ipc_timeout')
@@ -8917,6 +8943,7 @@ def real_trial(f,m,mode,want_pip):
        if len(entered_clock)<2 or entered_clock[-1]-entered_clock[0]<.05:row['pip_result']='PIP_OUTPUT_UNCONFIRMED'
        row['pip_enter_ipc_s']=time.monotonic()-start;row['pip_enter_samples']=enter_samples[:8]
        start=time.monotonic();exited=real_action(d,pid,'video_pip_exit');row['pip_exit_ack_s']=time.monotonic()-start;row['pip_exit_ack_state']=real_pip_snapshot(exited)
+       row['pip_exit_runner_ipc_timing']=exited.get('_runner_ipc_timing',{})
        if exited.get('result')!='ok' or exited.get('pip'):row['pip_result']='PIP_EXIT_FAILED'
        else:
         deadline=time.monotonic()+5;after=[];exit_samples=[]
@@ -9106,7 +9133,9 @@ try:
   if row['pip_result']=='IPC_OK_VISUAL_UNVERIFIED' and all(y['output'] for phase in ('pip_enter_samples','pip_exit_samples') for y in row.get(phase,[])):
    for phase in ('pip_enter_samples','pip_exit_samples'):
     if phase in row:row[phase]=[{k:y[k] for k in ('t_s','rtt_s','pip','output','clock_s','stage')} for y in row[phase]]
-  real_ledger[key]={'sha':installed_sha,'source_policy':REAL_SOURCE_POLICY,'result':row['result'],'pip_result':row['pip_result'],'scenario':mode,'process_stopped':row['process_stopped'],'quit_result':row.get('quit_result','QUIT_UNVERIFIED'),'risk_required':required,'risk_confirmations':confirmations,'gap_pending':gap_pending,'gap_free_confirmations':gap_free,'verified_at':time.time()}
+  latency=real_latency_update(prior,row,installed_sha)
+  if latency:row['pip_latency_history']=latency
+  real_ledger[key]={'pip_latency':latency,'sha':installed_sha,'source_policy':REAL_SOURCE_POLICY,'result':row['result'],'pip_result':row['pip_result'],'scenario':mode,'process_stopped':row['process_stopped'],'quit_result':row.get('quit_result','QUIT_UNVERIFIED'),'risk_required':required,'risk_confirmations':confirmations,'gap_pending':gap_pending,'gap_free_confirmations':gap_free,'verified_at':time.time()}
   atomic_json(real_ledger_path,real_ledger)
   atomic_json(root/'real-ipc-results.json',real_rows)
   print('VIDEO_REAL_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
@@ -9153,6 +9182,8 @@ try:
  # Check the complete local candidate ledger, not just this batch's count.
  pending_known=sum(1 for x in real_ledger.values() if isinstance(x,dict) and (real_failed(x) or (int(x.get('risk_required',1))>1 and (x.get('sha')!=installed_sha or x.get('source_policy')!=REAL_SOURCE_POLICY or x.get('risk_confirmations',0)<int(x.get('risk_required',1))))))
  if pending_known:gate_reasons.append('known_real_risk_pending')
+ real_summary['known_pip_latency_pending']=sum(1 for x in real_ledger.values() if isinstance(x,dict) and real_latency_pending(x,installed_sha))
+ if real_summary['known_pip_latency_pending']:gate_reasons.append('real_pip_latency_confirmation_pending')
  real_summary['known_gap_pending']=sum(1 for x in real_ledger.values() if isinstance(x,dict) and x.get('gap_pending'))
  if real_summary['known_gap_pending'] or any(x.get('observed_output_gap') for x in real_rows):gate_reasons.append('real_output_gap_observed')
  gate={'policy':'video-ui-v1','ready':not gate_reasons,'phase':'video','next_phase':'ui_smoothness','installed_sha':installed_sha,'reasons':gate_reasons,'known_real_risk_pending':pending_known,'synthetic_pip_pixel_evidence':pixel_evidence,'real_visual_verified':False,'full_matrix_current_verified':bool(summary['full_matrix_pass'])}
@@ -9231,8 +9262,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.162 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.162 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.163 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.163 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
