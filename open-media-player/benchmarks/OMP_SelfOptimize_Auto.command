@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.186: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.187: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6629,7 +6629,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.186 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.187 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7434,7 +7434,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -8824,7 +8824,7 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
-STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms')
+STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_transport_activate_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms')
 def startup_phase_metrics(v):
  import math
  raw=v.get('benchmarkStartupPhasesMs')
@@ -8832,7 +8832,7 @@ def startup_phase_metrics(v):
  return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
-def trial(name,f,mode,rep):
+def trial(name,f,mode,rep,startup_ab=None):
  check()
  if not quit_all():raise RuntimeError('OMP did not terminate')
  td=root/('%s-%s-%02d'%(name,mode,rep));td.mkdir()
@@ -8854,7 +8854,11 @@ def trial(name,f,mode,rep):
   try:
    if mode=='cold_document':
     opened=t0
-    startup_timed('launch_command',run,['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d],check=True,timeout=10)
+    launch_args=['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d]
+    if startup_ab is not None:
+     if startup_ab not in ('deferred','eager'):raise ValueError('invalid_startup_ab_variant')
+     launch_args+=['-media.startup.legacyEagerTransport','YES' if startup_ab=='eager' else 'NO']
+    startup_timed('launch_command',run,launch_args,check=True,timeout=10)
    else:
     with (td/'stdout.log').open('wb') as stream:proc=startup_timed('launch_command',s.Popen,[str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
    while time.monotonic()-t0<30:
@@ -8941,7 +8945,7 @@ def trial(name,f,mode,rep):
        clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
        clock_samples.append((time.monotonic()-opened,clock))
      time.sleep(.06)
-   if plan[name]['pip_cycles'] and pid is not None and last.get('playing') and last.get('videoOutput'):
+   if startup_ab is None and plan[name]['pip_cycles'] and pid is not None and last.get('playing') and last.get('videoOutput'):
     pip_test(d,td,pid,name,mode,rep)
   except Exception as e:err=type(e).__name__+': '+str(e)[:160]
   finally:
@@ -8989,6 +8993,17 @@ def trial(name,f,mode,rep):
  row['quit_sample_status']=quit_sample
  row['quit_diagnostic']=quit_proof
  (td/'result.json').write_text(json.dumps(row));return row
+
+def startup_ab_sample(row,variant):
+ import math
+ phases=row.get('app_startup_phases_ms',{})
+ active=phases.get('startup_transport_activate_elapsed_ms')
+ transport=phases.get('startup_transport_elapsed_ms')
+ observed=type(transport) in (int,float) and math.isfinite(transport) and transport>=0
+ confirmed=observed and ((type(active) in (int,float) and math.isfinite(active) and 0<=active<=transport) if variant=='deferred' else active is None)
+ value=row.get('open_to_visible_s')
+ valid=bool(confirmed and row.get('result') in ('PASS','SLOW') and row.get('synthetic_source_verified') and row.get('process_stopped') and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' and row.get('post_black_samples')==0 and type(value) in (int,float) and math.isfinite(value) and value>0)
+ return {'variant':variant,'result':row.get('result'),'valid':valid,'switch_evidence':bool(confirmed),'open_to_visible_s':value,'app_startup_phases_ms':phases,'process_stopped':bool(row.get('process_stopped'))}
 
 # Real media suite: separate IPC-only evidence, never use synthetic color
 # classifier on arbitrary footage. No names, paths, raw logs or images in report.
@@ -9729,6 +9744,40 @@ try:
  atomic_json(root/'phase-gate.json',gate)
  print('VIDEO_REAL_SUMMARY '+json.dumps(real_summary,separators=(',',':')),flush=True)
  atomic_json(root/'real-ipc-summary.json',real_summary)
+ # One bounded, same-binary transport A/B after normal evidence is sealed.
+ # Only this investigated app SHA; no preference writes, no matrix/ledger changes.
+ ab_sha='84553fd9bcf4ae47d65dfd452031dc7fb3665904'
+ ab_name='portrait-mp4-h264'
+ ab_stamp=state_dir/('startup-transport-ab-v1-'+ab_sha+'.json')
+ if (installed_sha==ab_sha and not full and not synthetic_blocked and not real_blocked and permission
+     and gate_reasons and set(gate_reasons)<= {'synthetic_pending_or_missing','cold_p95_target_not_verified'}
+     and not ab_stamp.exists() and 'AC Power' in out(['pmset','-g','batt'])
+     and any(n==ab_name for n,_ in files)):
+  check()
+  ab_file=next(f for n,f in files if n==ab_name)
+  ab={'policy':'paired-transport-v1','installed_sha':installed_sha,'runner_sha':target_sha,'format':ab_name,'scenario':'cold_document','measurement_policy':'capture-completion-v2','observer_policy':observer_policy,'state':'STARTED','samples':[],'matrix_unchanged':True}
+  # Claim before launching so superseded or interrupted runs never retry blindly.
+  atomic_json(ab_stamp,ab)
+  for pair,variants in enumerate((('deferred','eager'),('eager','deferred'),('deferred','eager')),1):
+   for variant in variants:
+    check()
+    if 'AC Power' not in out(['pmset','-g','batt']):break
+    print('OMP_PROGRESS 90 Startup transport A/B %d/3 %s'%(pair,variant),flush=True)
+    try:load_before=list(os.getloadavg())
+    except (OSError,AttributeError):load_before=None
+    row=trial(ab_name,ab_file,'cold_document',100+len(ab['samples']),startup_ab=variant)
+    sample=startup_ab_sample(row,variant);sample.update(pair=pair,load_average_before_trial=load_before)
+    ab['samples'].append(sample);atomic_json(ab_stamp,ab)
+    if not row['process_stopped']:real_blocked=True
+    if not sample['valid']:break
+   if len(ab['samples'])!=pair*2 or not all(x['valid'] for x in ab['samples']):break
+  if len(ab['samples'])==6 and all(x['valid'] for x in ab['samples']):
+   ab['state']='COMPLETE'
+   ab['paired_eager_minus_deferred_s']=[next(x['open_to_visible_s'] for x in ab['samples'] if x['pair']==i and x['variant']=='eager')-next(x['open_to_visible_s'] for x in ab['samples'] if x['pair']==i and x['variant']=='deferred') for i in (1,2,3)]
+   ab['median_paired_delta_s']=statistics.median(ab['paired_eager_minus_deferred_s'])
+  else:ab['state']='INCONCLUSIVE'
+  atomic_json(ab_stamp,ab);atomic_json(root/'startup-transport-ab.json',ab)
+  print('VIDEO_STARTUP_AB '+json.dumps(ab,separators=(',',':')),flush=True)
  if real_blocked:sys.exit(1)
  if not rows and not historical and not real_rows:sys.exit(2)
 finally:
@@ -9839,8 +9888,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.186 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.186 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.187 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.187 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
