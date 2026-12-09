@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.218: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.219: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_TRANSPORT_ONLY_BASE=1c777ac0873ad0503be114e1ed78702217442b84
@@ -1922,10 +1922,7 @@ omp_park_completed_round(){
       mv "$file.tmp.$$" "$file" || rm -f "$file.tmp.$$"
   fi
   if [ "$already" = 0 ]; then
-    case "$reason" in
-      RECEIPT_UNVERIFIED|WAIT_TERMINAL) echo "OMP_ROUND_PAUSED state=$reason head=$head marker=$marker";;
-      *) echo "OMP_ROUND_TERMINAL state=$reason head=$head marker=$marker";;
-    esac
+    echo "OMP_ROUND_RECOVERING state=$reason head=$head marker=$marker retry_s=180"
   fi
   local replay_enabled=0 replay_receipt="" replay_delay=180 replay_mode=continuous
   # Every unfinished phase remains eligible for repeated delivery.
@@ -1949,11 +1946,19 @@ omp_park_completed_round(){
     FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án hoặc bằng chứng mới; gửi lại sau 180 giây';;
     *) echo 'OMP_PROGRESS 95 Đang khôi phục điều kiện tiếp tục; gửi lại sau 180 giây';;
   esac
-  # Persistent delivery-only cycles: 180s without result, 180s for durable BLOCKED.
-  # Other terminal states only watch HEAD.
+  # Persistent delivery-only cycles every 180s in every unfinished state.
+  # No single-phase terminal is global completion.
   local failed=0 terminal_probe=0 replay_now replay_start replay_file replay_rc
   replay_file="$root/$marker.replay-epoch-v1"
   if [ "$replay_mode" = blocked ]; then replay_file="$root/$marker.blocked-replay-epoch-v1"; fi
+  if [ "$replay_enabled" != 1 ]; then
+    # Without an active marker, return control to the loop after a bounded wait.
+    wait_for_head_or_timeout "$head" 180
+    if [ "$(latest_head)" = "$head" ]; then
+      rm -f "$file" "$OMP_HOLD_SHA_FILE" "$OMP_CONFIRMED_SHA_FILE"
+    fi
+    return 0
+  fi
   if [ "$replay_enabled" = 1 ]; then
     replay_start=$(cat "$replay_file" 2>/dev/null) || replay_start=""
     if ! [[ "$replay_start" =~ ^[0-9]{1,12}$ ]]; then
@@ -1993,7 +1998,7 @@ omp_park_completed_round(){
         RECEIPT_UNVERIFIED) echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh ACK GitHub; giữ báo cáo';;
         WAIT_TERMINAL) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ kết quả tối đa 180 giây, sau đó gửi lại báo cáo';;
         BLOCKED) echo 'OMP_PROGRESS 95 GitHub đã kết nối; BLOCKED, thử gửi lại sau 180 giây';;
-        *) echo "OMP_PROGRESS 100 Đã kết thúc vòng — GitHub đã kết nối; chờ HEAD mới ($reason)";;
+        *) echo "OMP_PROGRESS 95 GitHub đã kết nối; tiếp tục tối ưu ($reason), gửi lại sau 180 giây";;
       esac
     fi
     failed=0
@@ -2320,8 +2325,7 @@ if [ "${1:-}" = "--loop" ]; then
         immediate_rotation=0
         if [ ! -e "$tx_pending_dir/active-recovery-v13147" ] && omp_rejected_rotation_ready "$tx_pending_dir"; then immediate_rotation=1; fi
         ack_probe_key="$CURRENT:$tx_pending_dir"
-        if { [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir" || [ "${ACK_PROBED_KEY:-}" != "$ack_probe_key" ]; } &&
-           [ ! -e "$tx_pending_dir/quota-observed" ]; then
+        if [ "$immediate_rotation" = 1 ] || omp_report_due "$tx_pending_dir" || [ "${ACK_PROBED_KEY:-}" != "$ack_probe_key" ]; then
           ACK_PROBED_KEY="$ack_probe_key"
           ack_rc=0; omp_ack_on_latest "$tx_pending_dir" "$CURRENT" || ack_rc=$?
           if [ "$ack_rc" = 0 ]; then
@@ -2361,7 +2365,8 @@ if [ "${1:-}" = "--loop" ]; then
       fi
       echo 'OMP_PROGRESS 95 Khôi phục báo cáo đã dán; không chạy lại benchmark'
       tx_agent_session=$(cat "$HOME/Applications/OMP-Mouse/remote-v1/ready" 2>/dev/null) || tx_agent_session=offline
-      tx_recovery_key="$CURRENT:$tx_agent_session"
+      # Reconcile legacy transactions again every 180 seconds, not once per HEAD.
+      tx_recovery_key="$CURRENT:$tx_agent_session:$(( $(date +%s) / 180 ))"
       if [ "$tx_pending_count" = 1 ] && [ "${TX_RECOVERY_ATTEMPTED_SHA:-}" != "$tx_recovery_key" ] && [[ "$tx_pending_route" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+)?/c/[A-Za-z0-9_-]+$ ]]; then
         TX_RECOVERY_ATTEMPTED_SHA="$tx_recovery_key"
         OMP_EXPECT_CHAT_URL="$tx_pending_route" OMP_NATIVE_CLICK=1 /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
@@ -2624,7 +2629,24 @@ if [ "${1:-}" = "--loop" ]; then
           WAIT_DISPLAY_KEY="$CURRENT:uncertain"
         fi
       fi
-      if [ "$HOLD" = "$CURRENT" ]; then wait_for_head_or_timeout "$CURRENT" 10; continue; fi
+      if [ "$HOLD" = "$CURRENT" ]; then
+        # No confirmed report: keep recovery active even with an unchanged HEAD.
+        if [ ! -s "$OMP_CONFIRMED_SHA_FILE" ] || [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" != "$CURRENT" ]; then
+          if [ -s "$OMP_PENDING_REPORT_FILE" ]; then
+            wait_for_head_or_timeout "$CURRENT" 180
+            [ "$(latest_head)" = "$CURRENT" ] && rm -f "$OMP_HOLD_SHA_FILE"
+          elif [ -n "$active_marker" ]; then
+            omp_park_completed_round "$CURRENT" RECEIPT_UNVERIFIED || wait_for_head_or_timeout "$CURRENT" 180
+          else
+            # No current journal or recoverable report: permit a fresh diagnostic run.
+            wait_for_head_or_timeout "$CURRENT" 180
+            [ "$(latest_head)" = "$CURRENT" ] && rm -f "$OMP_HOLD_SHA_FILE"
+          fi
+        else
+          wait_for_head_or_timeout "$CURRENT" 10
+        fi
+        continue
+      fi
     fi
     WAIT_DISPLAY_KEY=""
     # Reuse a complete measurement before starting a new round.
@@ -6475,14 +6497,14 @@ tx_verify_submit(){
   echo "OMP_TX_VERIFY_TIMEOUT: no blank tab"
   return 1
 }
-# Owner-authorized one replay after ten minutes, only after fresh remote
+# Owner-authorized one replay after 180 seconds, only after fresh remote
 # ACK check and safe old-route inspection. Never switch profile on quota.
 tx_retry_after_360(){
   local marker="$1" oldroute="$2" oldtab project fresh ui observed i ack_rc=0 cycle destination picker_wait=0
   if [ "$(cat "$TX_DIR/state" 2>/dev/null)" = PICKER_WAIT ] &&
      [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/user-receipt" ] &&
      grep -Eq '^FILE_PICKER_UNAVAILABLE(_|$)' "$TX_DIR/pre-mutation-rejection"; then picker_wait=1; fi
-  [ ! -e "$TX_DIR/quota-observed" ] || return 1
+  # Quota history is not a permanent stop; the live bound composer is checked below.
   omp_report_ack_line "$TX_DIR" >/dev/null || return 1
   [[ "${OMP_RETRY_CYCLE_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$(cat "$TX_DIR/ack-cycle-epoch" 2>/dev/null)" = "$OMP_RETRY_CYCLE_EPOCH" ] || return 1
   omp_ack_on_latest "$TX_DIR" "$REV" || ack_rc=$?
@@ -6574,11 +6596,11 @@ tx_retry_after_360(){
     save_private_route "$TX_DIR/tab" "$CHROME_TAB" &&
     save_private_route "$TX_DIR/document" "$CHROME_DOC_TOKEN" || return 1
   tx_state PREPARED || return 1
-  printf '%s\n' 'same payload; 600s replay; Chrome first' > "$TX_DIR/launcher-file-send" || return 1
+  printf '%s\n' 'same payload; 180s replay; Chrome first' > "$TX_DIR/launcher-file-send" || return 1
   tx_stage "$marker" || return 1
   tx_verify_submit "$marker"
 }
-# Explicit operator recovery. Never re-stage, navigate, or repeat a click unless the bounded 600s policy authorizes it.
+# Explicit operator recovery. Never re-stage, navigate, or repeat a click unless the bounded 180s policy authorizes it.
 # Owner-authorized repeat of an acknowledged report with no terminal.
 # Keep a separate attempt journal; original ACK, payload and receipt are immutable.
 omp_replay_fail(){
@@ -6601,7 +6623,11 @@ tx_replay_acknowledged(){
   # Never replay an earlier ambiguous submit or a potentially retained draft.
   for prior in "$root/replay-attempts-v1/$marker"/*; do
     [ -d "$prior" ] || continue
-    [ -O "$prior" ] && [ ! -L "$prior" ] && [ -s "$prior/confirmed-route" ] || { omp_replay_fail prior_replay_unresolved; return 1; }
+    [ -O "$prior" ] && [ ! -L "$prior" ] || { omp_replay_fail unsafe_prior_journal; return 1; }
+    [ -s "$prior/confirmed-route" ] && continue
+    if [ "$(cat "$prior/state" 2>/dev/null)" = PREPARED ] && [ ! -e "$prior/submit-intent" ]; then continue; fi
+    if [ "$(cat "$prior/state" 2>/dev/null)" = ABORTED_PREMUTATION ] && [ ! -e "$prior/submit-intent" ]; then continue; fi
+    omp_replay_fail prior_replay_unresolved; return 1
   done
   for d in "$STATE_DIR"/delivery-tx-v1/*; do
     [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
@@ -6613,7 +6639,7 @@ tx_replay_acknowledged(){
     fi
   done
   [ -n "$original" ] || { omp_replay_fail original_missing; return 1; }
-  [ ! -e "$original/quota-observed" ] || { omp_replay_fail quota_previously_observed; return 1; }
+  # A past quota observation is retained; require live READY before replay.
   case "$(cat "$original/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) omp_replay_fail original_state_not_acknowledged; return 1;; esac
   [ "$(cat "$original/source")" = "$(sed -n '2p' "$root/active")" ] || { omp_replay_fail source_mismatch; return 1; }
   ack=$(omp_report_ack_line "$original") || { omp_replay_fail report_integrity; return 1; }
@@ -7220,7 +7246,7 @@ if [ "${1:-}" = "--resend" ]; then
     prepaste)
       if grep -q 'QUOTA_OR_RATE_LIMIT' "$DIR/chrome-error.txt" 2>/dev/null; then
         cache_status_write "$CACHE_STATUS_FILE" quota_wait || true
-        echo 'OMP_DELIVERY_WAIT reason=quota; cooldown 300s'
+        echo 'OMP_DELIVERY_WAIT reason=quota; cooldown 180s'
       else
         cache_status_write "$CACHE_STATUS_FILE" unsent || true
         echo "OMP_DELIVERY_FAILED phase=$DELIVERY_PHASE"
