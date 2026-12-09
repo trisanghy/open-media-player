@@ -9057,7 +9057,7 @@ for x in python3 ffmpeg ffprobe; do
   command -v "$x" >/dev/null || { echo "VIDEO_BLOCKED missing=$x"; exit 2; }
 done
 exec python3 - "$@" <<'PY'
-import base64, collections, gzip, hashlib, json, math, os, pathlib, shutil, signal, statistics, subprocess as s, sys, tempfile, time
+import base64, collections, gzip, hashlib, json, math, os, pathlib, re, shutil, signal, statistics, subprocess as s, sys, tempfile, time
 P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3])
