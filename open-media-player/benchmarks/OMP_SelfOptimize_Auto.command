@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.163: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.164: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.163 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.164 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6674,14 +6674,19 @@ def read_round(path):
         x=get(obj,*keys)
         return round(x*1000) if type(x) in (int,float) and math.isfinite(x) and x>=0 else None
     def ratio(n,d):
-        return f'{n}/{d}' if type(n)==int and type(d)==int and d>0 else 'N/A'
+        return f'{n}/{d}' if type(n)==int and type(d)==int and 0<=n<=d and d>0 else 'N/A'
+    def pass_count(obj):
+        counts=obj.get('counts');measured=obj.get('measured')
+        if not isinstance(counts,dict) or type(measured)!=int or measured<=0:return None
+        if any(type(v)!=int or v<0 for v in counts.values()) or sum(counts.values())!=measured:return None
+        return counts.get('PASS',0)
     policy=s.get('measurement_policy','N/A')
     vals=sorted(pip_rows.values());visual_pip=round(vals[math.ceil(len(vals)*.95)-1]*1000) if vals else None
     q=r.get('quit_counts',{});graceful=q.get('GRACEFUL',0) if isinstance(q,dict) and q else None
     return dict(key=match(r'^VIDEO_EVIDENCE_DIR=(.+)$'),sha=match(r'^Installed source: ([0-9a-f]{40})$')[:8],version=match(r'^(\d+\.\d+\.\d+\.\d+)$'),policy=policy,
         warm=ms(s,'cold_scenario_diagnostic','app_then_file','open_to_visible','median_s'),cold=ms(s,'cold_scenario_diagnostic','cold_document','open_to_visible','median_s'),p95=ms(s,'p95_s'),
         visual_pip=visual_pip,real=ms(r,'ipc_latency_by_scenario','cold_document','p95_s'),pip=ms(r,'pip_ipc_latency','p95_s'),
-        synthetic=ratio(get(s,'counts','PASS'),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
+        synthetic=ratio(pass_count(s),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
 rows=[];seen=set()
 for path in [current]+sorted(outbox.glob('round-*/report-sanitized.txt'),reverse=True):
     try:
@@ -8433,6 +8438,14 @@ def trial(name,f,mode,rep):
  first=first_play=first_vout=first_window=None;opened=None;pixel_count=after_count=black_count=0;maxclock=0.;last={};samples=[];clock_samples=[];pid=None;proc=None;err=None
  last_negative_start=0.;first_capture_start=None;first_analysis_done=None;first_interval=None;log_status='not_requested'
  source_verified=False;source_mismatch_samples=0
+ runner_startup={}
+ def startup_timed(key,fn,*args,**kwargs):
+  if first is not None:return fn(*args,**kwargs)
+  begin=time.monotonic()
+  try:return fn(*args,**kwargs)
+  finally:
+   runner_startup[key+'_s']=runner_startup.get(key+'_s',0.0)+time.monotonic()-begin
+   runner_startup[key+'_calls']=runner_startup.get(key+'_calls',0)+1
  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
   d=P(raw);os.chmod(d,0o700)
   (d/'expected-synthetic-video').write_text(str(f.absolute()),encoding='utf-8')
@@ -8440,29 +8453,32 @@ def trial(name,f,mode,rep):
   try:
    if mode=='cold_document':
     opened=t0
-    run(['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d],check=True,timeout=10)
+    startup_timed('launch_command',run,['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d],check=True,timeout=10)
    else:
-    with (td/'stdout.log').open('wb') as stream:proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
+    with (td/'stdout.log').open('wb') as stream:proc=startup_timed('launch_command',s.Popen,[str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
    while time.monotonic()-t0<30:
-    check(); ps=pids()
+    check(); ps=startup_timed('pid_probe',pids)
     if len(ps)>1:raise RuntimeError('multiple_processes')
     if ps:
      pid=ps[0]
-     if out([helper,'path',pid])!=str(app):raise RuntimeError('unexpected_app')
+     if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
+     if startup_timed('path_probe',out,[helper,'path',pid])!=str(app):raise RuntimeError('unexpected_app')
     elif pid is not None:raise RuntimeError('process_exited')
     elif proc is not None and proc.poll() is not None:
      pid=proc.pid;raise RuntimeError('process_exited_before_window')
-    win=out([helper,'window',pid]) if pid else ''
+    win=startup_timed('window_probe',out,[helper,'window',pid]) if pid else ''
     if win and first_window is None:first_window=time.monotonic()-t0
     if win and opened is None:
-     opened=time.monotonic();run(['/usr/bin/open','-a',app,f],check=True,timeout=10)
-    st=status(d) if opened is not None else None
+     opened=time.monotonic();startup_timed('document_open_command',run,['/usr/bin/open','-a',app,f],check=True,timeout=10)
+    st=startup_timed('status_poll',status,d) if opened is not None else None
+    if st and first is None:runner_startup.setdefault('first_status_observed_s',time.monotonic()-opened)
     if st and not synthetic_source_matches(st,f.suffix[1:].lower()):
      source_mismatch_samples+=1
      if source_verified:raise RuntimeError('synthetic_source_changed_after_match')
     if synthetic_source_matches(st,f.suffix[1:].lower()):
      source_verified=True
      last=st;elapsed=time.monotonic()-opened
+     if first is None:runner_startup.setdefault('first_matching_status_s',elapsed)
      if st.get('playing'):
       clock=float(st.get('elapsed',0) or 0);maxclock=max(maxclock,clock)
       clock_samples.append((elapsed,clock))
@@ -8546,6 +8562,7 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ row['runner_startup_diagnostic']=runner_startup
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  row['synthetic_source_verified']=source_verified
  row['synthetic_source_mismatch_samples']=source_mismatch_samples
@@ -9094,6 +9111,9 @@ try:
     return b-a if valid(a) and valid(b) and b>=a else None
    result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'open_to_play':metric(r.get('open_to_play_s') for r in batch),'open_to_vout':metric(r.get('open_to_vout_s') for r in batch),'play_to_vout':metric(stage_delta(r,'open_to_play_s','open_to_vout_s') for r in batch),'vout_to_positive_capture_start':metric(stage_delta(r,'open_to_vout_s','first_positive_capture_start_s') for r in batch),'positive_capture_duration':metric(stage_delta(r,'first_positive_capture_start_s','open_to_visible_s') for r in batch),'pixel_analysis_overhead':metric(r.get('first_pixel_analysis_overhead_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
    result[mode]['app_startup_phases_ms']={key:metric(r.get('app_startup_phases_ms',{}).get(key) for r in batch) for key in STARTUP_PHASE_KEYS}
+   # Runner durations are cumulative observed helper costs, not app execution time.
+   runner_keys=('launch_command_s','document_open_command_s','pid_probe_s','path_probe_s','window_probe_s','status_poll_s','first_process_observed_s','first_status_observed_s','first_matching_status_s')
+   result[mode]['runner_startup_diagnostic_s']={key:metric(r.get('runner_startup_diagnostic',{}).get(key) for r in batch) for key in runner_keys}
   return result
  summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
  summary['warm_scenario_cached_skips']=sum(bool(x.get('warm_cached_skip')) for x in plan.values())
@@ -9262,8 +9282,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.163 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.163 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.164 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.164 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
