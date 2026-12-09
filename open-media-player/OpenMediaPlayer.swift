@@ -20403,14 +20403,21 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         player=state
         scheduleFlush()
     }
+    private func recordIncoming(_ urls:[URL]){
+        // Main-thread reservation changes only private state, not published UI.
+        // Explicit Finder opens must win over automatic session restoration.
+        pending.append(contentsOf:urls)
+        player?.reserveExternalOpen()
+        scheduleFlush()
+    }
     private func receive(_ urls:[URL]){
-        // Finder can deliver document events while SwiftUI is mounting its scene.
-        // Defer all playback and published state changes to the main run loop.
-        DispatchQueue.main.async{[weak self] in
-            guard let self else{return}
-            self.pending.append(contentsOf:urls)
-            self.player?.reserveExternalOpen()
-            self.scheduleFlush()
+        // Reserve immediately on the AppKit callback's main thread rather
+        // than letting the startup restoration task overtake a queued event.
+        // Actual playback and published changes remain deferred by scheduleFlush.
+        if Thread.isMainThread{
+            recordIncoming(urls)
+        }else{
+            DispatchQueue.main.async{[weak self] in self?.recordIncoming(urls)}
         }
     }
     private func scheduleFlush(){
