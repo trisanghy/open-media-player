@@ -16,7 +16,7 @@ MARKER = re.compile(r"OMP-SELFOPT3-[0-9]{10}-[0-9]+")
 SHA = re.compile(r"[0-9a-f]{64}")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
- marker TEXT PRIMARY KEY, digest TEXT NOT NULL, payload BLOB NOT NULL,
+ marker TEXT PRIMARY KEY, digest TEXT NOT NULL, evidence_digest TEXT NOT NULL, payload BLOB NOT NULL,
  state TEXT NOT NULL, next_at INTEGER NOT NULL, updated INTEGER NOT NULL,
  route TEXT, reason TEXT NOT NULL DEFAULT ''
 );
@@ -61,8 +61,11 @@ def connect(path):
 
 def enqueue(db, marker, payload, now=None):
     if not MARKER.fullmatch(marker): raise ValueError("invalid OMP marker")
-    if not payload or marker.encode() not in payload: raise ValueError("marker absent")
+    if not payload or payload.splitlines()[0] != marker.encode(): raise ValueError("marker must be first line")
     digest = hashlib.sha256(payload).hexdigest()
+    evidence = re.findall(rb"(?m)^OMP_EVIDENCE_SHA256=([0-9a-f]{64})\r?$", payload)
+    if len(evidence) != 1: raise ValueError("missing or ambiguous evidence digest; legacy migration required")
+    evidence_digest = evidence[0].decode("ascii")
     now = int(time.time()) if now is None else now
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -70,7 +73,7 @@ def enqueue(db, marker, payload, now=None):
         if row:
             if row["digest"] != digest: raise ValueError("marker collision; retain both sources")
         else:
-            db.execute("INSERT INTO jobs(marker,digest,payload,state,next_at,updated) VALUES(?,?,?,'QUEUED',?,?)",(marker,digest,payload,now,now))
+            db.execute("INSERT INTO jobs(marker,digest,evidence_digest,payload,state,next_at,updated) VALUES(?,?,?,?,'QUEUED',?,?)",(marker,digest,evidence_digest,payload,now,now))
             db.execute("INSERT INTO events(marker,at,state,evidence) VALUES(?,?,'QUEUED',?)",(marker,now,digest))
         db.commit()
     except BaseException:
@@ -88,11 +91,12 @@ def observe(db, marker, event, evidence, now=None):
         if not row: raise ValueError("unknown job")
         old = row["state"]
         new = TRANSITIONS.get(old,{}).get(event)
+        if event == "remote_ack" and old not in ("ROUND_DONE","ACKED"): new = "ACKED"
         if new is None: raise ValueError("invalid transition: "+old+"/"+event)
         if event == "retry_due" and now < row["next_at"]: raise ValueError("retry not due")
         if event in ("remote_ack","functional_head_verified","terminal_verified"):
-            if evidence.get("marker") != marker or evidence.get("payload_sha256") != row["digest"]:
-                raise ValueError("receipt must bind exact marker and payload digest")
+            if evidence.get("marker") != marker or evidence.get("evidence_sha256") != row["evidence_digest"]:
+                raise ValueError("receipt must bind exact marker and evidence digest")
         if event == "functional_head_verified":
             if not re.fullmatch(r"[0-9a-f]{40}",evidence.get("head","")) or evidence.get("branch") != "experiment/open-media-player-self-optimize":
                 raise ValueError("unverified branch/head")
@@ -109,14 +113,14 @@ def observe(db, marker, event, evidence, now=None):
         raise
 
 def status(db):
-    return [dict(r) for r in db.execute("SELECT marker,digest,state,next_at,updated,reason FROM jobs ORDER BY updated,marker")]
+    return [dict(r) for r in db.execute("SELECT marker,digest,evidence_digest,state,next_at,updated,reason FROM jobs ORDER BY updated,marker")]
 
 def selftest():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         p=Path(d)/"test.sqlite"
         m="OMP-SELFOPT3-1796816626-123"
-        b=(m+"\nfixture").encode()
+        b=(m+"\nOMP_EVIDENCE_SHA256="+"a"*64+"\nfixture").encode()
         db=connect(p); digest=enqueue(db,m,b,0)
         assert enqueue(db,m,b,0)==digest and len(status(db))==1
         try: enqueue(db,m,b+b"x",0)
@@ -138,7 +142,7 @@ def selftest():
         except ValueError: pass
         else: raise AssertionError("early retry accepted")
         assert observe(db,m,"retry_due",e,360)=="QUEUED"
-        receipt=dict(e,marker=m,payload_sha256=digest)
+        receipt=dict(e,marker=m,evidence_sha256="a"*64)
         assert observe(db,m,"remote_ack",receipt,361)=="ACKED"
         assert observe(db,m,"terminal_verified",dict(receipt,result="NO_CHANGE"),362)=="ROUND_DONE"
         db.close()
