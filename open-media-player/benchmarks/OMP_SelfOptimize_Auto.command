@@ -8313,10 +8313,10 @@ def pip_test(d,td,pid,name,mode,rep):
   row={'format':name,'scenario':mode,'repeat':rep,'cycle':cycle,'result':'INCONCLUSIVE'}
   try:
    pre=request_action('status');row['clock_before']=pre.get('elapsed')
-   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state')}
+   row['phase']='enter';t=time.monotonic();v=request_action('video_pip_enter');row['enter_s']=time.monotonic()-t;row['enter_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state','benchmarkIPCPolicy','benchmarkCommandHandlerMs')}
    if v.get('result')!='ok' or not v.get('pip'):row['result']='PIP_ENTER_FAILED';raise ValueError('enter_not_verified')
    row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix);pip_samples=len(pix)
-   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state')}
+   row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state','benchmarkIPCPolicy','benchmarkCommandHandlerMs')}
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix,exit_request_to_main_frame_s=time.monotonic()-t if back else None)
    post=request_action('status')
@@ -8707,7 +8707,7 @@ def real_pip_snapshot(v):
  # Fixed VLC enum spelling only; do not emit arbitrary IPC strings.
  import re
  if not isinstance(state,str) or not re.fullmatch(r'VLCMediaPlayerState\(rawValue: [0-9]{1,2}\)',state):state='other'
- return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),**real_clock_evidence(v)}
+ return {'stage':safe_real_stage(v),'pip':bool(v.get('pip')),'output':real_output(v),'native_output':bool(v.get('nativeVideoOutput')),'playing':bool(v.get('playing')),'state':state,'video_track':v.get('videoTrack') if type(v.get('videoTrack')) is int else None,'audio_track':v.get('audioTrack') if type(v.get('audioTrack')) is int else None,'recovery_count':v.get('recoveryCount') if type(v.get('recoveryCount')) is int else None,'cpu_output':bool(v.get('cpuFrameOutput')),'clock_s':float(v.get('elapsed') or 0),'ipc_policy':'poll-50ms-v2' if v.get('benchmarkIPCPolicy')=='poll-50ms-v2' else 'legacy_or_unknown','command_handler_ms':v.get('benchmarkCommandHandlerMs') if type(v.get('benchmarkCommandHandlerMs')) in (int,float) else None,**real_clock_evidence(v)}
 def real_trial(f,m,mode,want_pip):
  row=dict(m,scenario=mode,result='INCONCLUSIVE',pip_result='NOT_RUN' if want_pip else 'NOT_PLANNED',visual_verified=False,measurement_policy='local-ipc-v1')
  pid=None;proc=None;opened=None;source_verified=False;window_s=None;clock=[];first=None;pid_first=None;first_observation=None;last_observation=None;observations=0

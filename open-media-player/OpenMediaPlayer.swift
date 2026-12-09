@@ -20166,6 +20166,7 @@ struct PlayerView: View {
                let raw=String(data:data,encoding:.utf8){
                 try? FileManager.default.removeItem(at:request)
                 let command=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+                let benchmarkCommandStarted=ProcessInfo.processInfo.systemUptime
                 var result="ok"
                 var uiReport:[String:Any]=[:]
                 switch command{
@@ -20300,6 +20301,8 @@ struct PlayerView: View {
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
                 payload.merge(uiReport){_,new in new}
+                payload["benchmarkIPCPolicy"]="poll-50ms-v2"
+                payload["benchmarkCommandHandlerMs"]=(ProcessInfo.processInfo.systemUptime-benchmarkCommandStarted)*1000
                 if let bytes=try? JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys]){
                     try? bytes.write(to:response,options:.atomic)
                 }
@@ -20308,7 +20311,9 @@ struct PlayerView: View {
                     return
                 }
             }
-            try? await Task.sleep(nanoseconds:500_000_000)
+            // Benchmark-only cadence: avoid adding up to 500ms of artificial
+            // command dispatch latency. Normal playback never enters this loop.
+            try? await Task.sleep(nanoseconds:50_000_000)
         }
     }
     // Keep inactive native sheet modifiers off the complete player graph.
