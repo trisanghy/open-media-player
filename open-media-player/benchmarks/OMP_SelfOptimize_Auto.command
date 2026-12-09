@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.224: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.225: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -3063,6 +3063,8 @@ try:
             out.update(action='ADVANCE_PHASE',focus='ui_smoothness')
         elif any(x=='gap' for x in pixels.values()) or r.get('pip_failed',0)>0:
             out.update(action='FIX_FUNCTIONAL',focus='pip_output_or_recovery_failure')
+        elif any(v.get('counts',{}).get(k,0)>0 for k in ('PLAYBACK_UNSTABLE','PLAYBACK_STALLED')):
+            out.update(action='VERIFY_OR_FIX_RISK',focus='synthetic_startup_clock_stall')
         elif risk or gap or latency or any(x=='pending' for x in pixels.values()) or v.get('remaining_pip'):
             out.update(action='VERIFY_OR_FIX_RISK',focus='same_sha_confirmation_if_no_functional_fix')
         elif 'cold_p95_target_not_verified' in reasons:
@@ -9356,6 +9358,11 @@ def warm_pass_cache(name,record):
  if len(batch)!=record.get('expected') or len({(r.get('scenario'),r.get('repeat')) for r in batch})!=len(batch):return None
  return make_warm_cache(batch,record.get('measured_sha'),record.get('runner_sha'),record.get('verified_at'),record.get('evidence'),recent_warm_failure.get(name,0))
 def adaptive_modes(count,cached_warm,pip_needed,cold_crashed,cold_unstable):
+ # A known zero-clock failure needs repeated cold-document evidence, not two warm runs.
+ if cold_unstable:
+  count=max(3,count)
+  if cached_warm and not pip_needed:return [('cold_document',i+1) for i in range(count)]
+  return [('cold_document' if i%2==0 else 'app_then_file',i//2+1) for i in range(count)]
  modes=[('app_then_file' if i%2==0 else 'cold_document',i//2+1) for i in range(count)]
  if cached_warm and not (pip_needed or cold_crashed or cold_unstable):
   return [('cold_document',rep) for mode,rep in modes if mode=='cold_document'] or [('cold_document',1)]
@@ -9737,6 +9744,11 @@ def startup_profile_summary(raw):
 
 # Only fixed fields from verified synthetic fixture status; do not report paths,
 # raw state/log data, or every poll. Keep the first 15 transitions and latest.
+def startup_zero_clock_blockers(st):
+ mask=st.get('startupZeroClockBlockerMask')
+ if type(mask) is not int or not 0<=mask<=511:return None
+ return [name for bit,name in enumerate(('pending_video','not_running','state_not_playing','output_not_ready','surface_not_visible','no_local_demand','suspended','restore_grace','duration_invalid_or_short')) if mask & (1<<bit)]
+
 class StartupOutputTrace:
  def __init__(self):
   self.transitions=[];self.count=0;self.last=None
@@ -9754,7 +9766,7 @@ class StartupOutputTrace:
   def flag(k):
    v=st.get(k)
    return v if type(v) is bool else None
-  state={'playing':flag('playing'),'output':flag('videoOutput'),'native_output':flag('nativeVideoOutput'),'cpu_output':flag('cpuFrameOutput'),'cpu_frames_ready':frame_ready,'clock_nonzero':moving,'recovery_count':recovery,'watchdog':phase}
+  state={'playing':flag('playing'),'output':flag('videoOutput'),'native_output':flag('nativeVideoOutput'),'cpu_output':flag('cpuFrameOutput'),'cpu_frames_ready':frame_ready,'clock_nonzero':moving,'recovery_count':recovery,'watchdog':phase,'watchdog_blockers':startup_zero_clock_blockers(st)}
   if state==self.last:return
   self.last=state;self.count+=1
   item={'t_s':round(elapsed,6),**state}
@@ -9961,6 +9973,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
  # Fixed enum only; absence on an older app is not watchdog evidence.
  watchdog=last.get('startupZeroClockStatus')
  row['startup_zero_clock_status']=watchdog if watchdog in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session') else 'unavailable'
+ row['startup_zero_clock_blockers']=startup_zero_clock_blockers(last)
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
  if mode=='cold_document' and (result!='PASS' or last.get('recoveryCount') in (1,2)):row['startup_output_trace']=output_trace.summary()
@@ -10100,6 +10113,7 @@ def run_multivariant(rows,files):
  if os.environ.get('OMP_MULTI_VARIANT','1')=='0':return skip('disabled')
  if full or synthetic_blocked or real_blocked or not permission:return skip('full_matrix_or_functional_block_or_permission')
  if not gate_reasons or not set(gate_reasons)<={'synthetic_pending_or_missing','cold_p95_target_not_verified'}:return skip('prioritize_functional_gate')
+ if any(x.get('result') in ('PLAYBACK_UNSTABLE','PLAYBACK_STALLED') for x in rows):return skip('prioritize_startup_clock_stall')
  if not re.fullmatch('[0-9a-f]{40}',installed_sha):return skip('app_sha_unverified')
  fixtures=dict(files)
  slow=[x for x in rows if x.get('scenario')=='cold_document' and x.get('result')=='SLOW' and x.get('synthetic_source_verified') is True and x.get('format') in fixtures and x.get('process_stopped') is True and x.get('post_black_samples')==0]
@@ -11404,11 +11418,11 @@ while :; do
   done
 done
 
-# OMP_REPORT_ACK OMP-SELFOPT3-1796822199-51360 cf31b5eac1a3e0b74b28897bda8c9c84ca87db31c61a3c90276e26fce94ea841
 # OMP_REPORT_ACK OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823122-78767 863cfec743fc5d8921409b8d08c0d2253df33e15b75acc89b27a87c0b302be0e
 # OMP_REPORT_ACK OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7
 # OMP_REPORT_ACK OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b
+# OMP_REPORT_ACK OMP-SELFOPT3-1796825922-68270 d6a53a8fb6ce758da8552ec0fcead38d840db9a8fb46fc73d78f9330b18b0ebf
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796822800-67621 48206fb32679f39e7918cd8711848954478c3e0564734bd8c3f37b7e47c3cc9c NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796823418-87994 aae8c30138a6e90587dffead744ba0028c656688fc35883db77d6f69a02937b7 NO_CHANGE
 # OMP_REPORT_TERMINAL OMP-SELFOPT3-1796824480-74433 281731d6fc2fccc0120e26002c7d54433265bf0f82fffac32da196d02107fe6b NO_CHANGE

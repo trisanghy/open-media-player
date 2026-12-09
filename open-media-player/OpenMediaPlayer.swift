@@ -4628,9 +4628,12 @@ final class PlayerState: ObservableObject {
     private var startupZeroClockSince:TimeInterval?
     private var startupZeroClockSamples=0
     private(set) var debugStartupZeroClockStatus="idle"
+    // Fixed diagnostic bits, no private media identity or playback policy changes.
+    private(set) var debugStartupZeroClockBlockerMask=0
     private func disarmStartupZeroClock(_ reason:String="idle"){
         startupZeroClockArmed=false;startupZeroClockSince=nil;startupZeroClockSamples=0
         debugStartupZeroClockStatus=reason
+        debugStartupZeroClockBlockerMask=0
     }
     private func startupZeroClockNeedsRecovery(actual:Double,length:Double,running:Bool)->Bool{
         guard startupZeroClockArmed else{return false}
@@ -4651,12 +4654,25 @@ final class PlayerState: ObservableObject {
               videoSurfaceVisible,localVideoDemand,suspendedVideo==nil,
               ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil,length.isFinite,length>3 else{
             startupZeroClockSince=nil;startupZeroClockSamples=0
+            // Evaluate the same eligibility predicates only on the failed path.
+            var blockers=0
+            if pendingVideo{blockers |= 1}
+            if !running{blockers |= 2}
+            if player.state != .playing{blockers |= 4}
+            if !videoOutputReady{blockers |= 8}
+            if !videoSurfaceVisible{blockers |= 16}
+            if !localVideoDemand{blockers |= 32}
+            if suspendedVideo != nil{blockers |= 64}
+            if ProcessInfo.processInfo.systemUptime<videoRestoreGraceUntil{blockers |= 128}
+            if !length.isFinite || length<=3{blockers |= 256}
+            debugStartupZeroClockBlockerMask=blockers
             debugStartupZeroClockStatus="waiting_eligible_output";return false
         }
         let now=ProcessInfo.processInfo.systemUptime
         if startupZeroClockSince==nil{startupZeroClockSince=now}
         startupZeroClockSamples+=1
         debugStartupZeroClockStatus="observing_zero"
+        debugStartupZeroClockBlockerMask=0
         // Two field failures ended with no clock progress before the prior
         // 2.5s watchdog could fire. Keep continuous eligible output and at
         // least four native samples, but recover sooner than that window.
@@ -20798,6 +20814,7 @@ struct PlayerView: View {
                     "videoTrack":state.player.currentVideoTrackIndex,"audioTrack":state.player.currentAudioTrackIndex,
                     "recoveryCount":state.debugRecoveryCount,
                     "startupZeroClockStatus":state.debugStartupZeroClockStatus,
+                    "startupZeroClockBlockerMask":state.debugStartupZeroClockBlockerMask,
                     "pipReturnStage":state.debugPiPReturnStage,
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
