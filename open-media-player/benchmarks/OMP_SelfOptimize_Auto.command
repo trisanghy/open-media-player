@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.221: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.222: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
@@ -2343,7 +2343,7 @@ if [ "${1:-}" = "--loop" ]; then
             elif [ "$immediate_rotation" = 1 ]; then
               echo 'OMP_ACTIVE_RECOVERY_NOW: previous send rejected; no ten-minute delay'
             else
-              echo 'OMP_ACK_360_MISSING: runner mới nhất đã tải và kiểm tra; bắt đầu chu kỳ mới'
+              echo 'OMP_ACK_180_MISSING: runner mới nhất đã tải và kiểm tra; bắt đầu chu kỳ mới'
             fi
             cycle_epoch=$(date +%s)
             printf '%s\n' "$cycle_epoch" > "$tx_pending_dir/ack-cycle-epoch.tmp.$$" &&
@@ -2360,11 +2360,12 @@ if [ "${1:-}" = "--loop" ]; then
             OMP_RETRY_AFTER_360=1 OMP_RETRY_IMMEDIATE_ROTATION="$immediate_rotation" OMP_RETRY_CYCLE_EPOCH="$cycle_epoch" OMP_EXPECT_CHAT_URL="$tx_pending_route" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
             tx_recovery_rc=$?
             [ "$tx_recovery_rc" != 130 ] && [ "$tx_recovery_rc" != 143 ] || exit 130
+            echo "OMP_DELIVERY_RETRY_RESULT rc=$tx_recovery_rc marker=$(cat "$tx_pending_dir/marker")"
           elif [ "$ack_rc" != 1 ]; then
-            echo 'OMP_ACK_360_UNVERIFIED: lỗi tải/xác minh runner; không gửi lại'
+            echo 'OMP_ACK_180_UNVERIFIED: lỗi tải/xác minh runner; thử lại khi xác minh được'
           fi
         fi
-        wait_for_head_or_timeout "$CURRENT" 10; continue
+        wait_for_head_or_timeout "$CURRENT" 2; continue
       fi
       echo 'OMP_PROGRESS 95 Khôi phục báo cáo đã dán; không chạy lại benchmark'
       tx_agent_session=$(cat "$HOME/Applications/OMP-Mouse/remote-v1/ready" 2>/dev/null) || tx_agent_session=offline
@@ -6565,12 +6566,49 @@ tx_retry_after_360(){
   else
     { [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ] || [ "$picker_wait" = 1 ]; } || { echo 'OMP_RETRY_360_BLOCK original tab unavailable'; return 1; }
   fi
+  # A nonempty old composer must not trap the same report forever.
+  # Resume a proven staged file without re-pasting; otherwise preserve the
+  # old window and use a new composer in the exact verified OMP project.
+  local preflight old_proof
+  if [ "$fresh" = 0 ]; then
+    CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN=UNKNOWN
+    preflight=UNKNOWN
+    if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
+      preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || preflight=BRIDGE_ERROR
+    fi
+    echo "OMP_RETRY_180_OLD_COMPOSER ${preflight%%~*}" | tee -a "$DIR/chrome-error.txt"
+    if [ "${preflight%%~*}" != EMPTY ]; then
+      if [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/chrome-first-attempt" ] &&
+         [ "$CHROME_DOC_TOKEN" = "$(cat "$TX_DIR/document" 2>/dev/null)" ]; then
+        old_proof=$(tx_bridge mouse-fallback-ready "$marker") || old_proof=UNKNOWN
+        if [ "$old_proof" = DRAFT_VERIFIED ]; then
+          echo 'OMP_RETRY_180_RESUME_EXACT_DRAFT: original verified attachment and instruction; no paste'
+          unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_EXPECT_CHAT_URL
+          export OMP_GENERATED_REPORT=1
+          ROTATED_CHAT=0; ROTATED_PROJECT=""; ROTATED_FROM="$oldroute"
+          if project_url_valid "$project" && project_composer_url_ok "$CHROME_URL" "$project"; then
+            ROTATED_CHAT=1; ROTATED_PROJECT="$project"
+          fi
+          tx_verify_submit "$marker"; return $?
+        fi
+      fi
+      project_url_valid "$project" && [ "$destination" = "$project" ] || {
+        echo 'OMP_RETRY_180_BLOCK project_unverified; retain old draft'; return 1;
+      }
+      ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
+      case "$ui" in READY|DRAFT_EXISTS) ;; *) echo "OMP_RETRY_180_BLOCK live_ui=$ui"; return 1;; esac
+      echo 'OMP_RETRY_180_NEW_PROJECT_COMPOSER: old draft retained; same payload, same profile'
+      fresh=1
+    fi
+  fi
   (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
   if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
     (set -C; printf '%s\n' "$cycle" > "$TX_DIR/active-recovery-v13147") || return 1
   fi
   if [ "$fresh" = 1 ]; then
-    echo "OMP_PROGRESS 95 Không có chat hiện tại phù hợp; mở chat mới Profile 6, không reload"
+    # Never fall back to an unrelated/global conversation for OMP retries.
+    project_url_valid "$project" && [ "$destination" = "$project" ] || return 1
+    echo "OMP_PROGRESS 95 Mở ô nhập mới trong dự án OMP; giữ nguyên cửa sổ cũ"
     omp_profile_open "$destination" --new-window || return 1
     for i in $(seq 1 45); do
       check_superseded
@@ -6595,9 +6633,8 @@ tx_retry_after_360(){
   fi
   CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
-  local preflight
-  preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || return 1
-  case "${preflight%%~*}" in EMPTY) ;; *) echo 'OMP_RETRY_360_BLOCK nonempty or unknown composer; original journal retained'; return 1;; esac
+  preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || preflight=BRIDGE_ERROR
+  case "${preflight%%~*}" in EMPTY) ;; *) echo "OMP_RETRY_180_BLOCK composer=${preflight%%~*}; retained, no mutation"; return 1;; esac
   for fresh in submit-intent user-receipt chrome-first-attempt; do
     if [ -e "$TX_DIR/$fresh" ]; then mv "$TX_DIR/$fresh" "$TX_DIR/retry-360-old-$fresh.$cycle" || return 1; fi
   done
