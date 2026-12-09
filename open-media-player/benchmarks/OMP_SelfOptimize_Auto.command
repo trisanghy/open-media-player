@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.177: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.178: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6371,7 +6371,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.177 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.178 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8994,22 +8994,43 @@ def real_output(v):
  return bool(v.get('playing') and v.get('videoOutput') and (v.get('nativeVideoOutput') or (v.get('cpuFrameOutput') and v.get('renderedFrameCount',0)>=2)) and v.get('width',0)>0 and v.get('height',0)>0)
 # Collect only fixed stack-category flags, never private sample text.
 def real_quit(pid):
- begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested'}
+ begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked'}
  def checked_pids():
   q=run([helper,'pids',bundle],capture_output=True,text=True,timeout=4)
   if q.returncode!=0 or any(not x.isdigit() for x in q.stdout.split()):raise RuntimeError('pid_probe_failed')
   return [int(x) for x in q.stdout.split()]
+ def identity():
+  try:
+   live=checked_pids()
+   if not live:return 'exited'
+   if pid is None or live!=[pid]:return 'pid_mismatch'
+   q=run([helper,'path',pid],capture_output=True,text=True,timeout=4)
+   if q.returncode!=0 or not q.stdout.strip():return 'path_unavailable'
+   return 'verified' if q.stdout.strip()==str(app) else 'path_mismatch'
+  except (OSError,RuntimeError,s.SubprocessError):return 'probe_unavailable'
+ def finish(result):return dict(proof,process_stopped=True,quit_result=result,quit_s=time.monotonic()-begin)
  try:
-  live=checked_pids()
-  if not live:return dict(proof,process_stopped=True,quit_result='ALREADY_EXITED',quit_s=time.monotonic()-begin)
-  if pid is None or live!=[pid] or out([helper,'path',pid])!=str(app):return proof
-  run([helper,'quit',pid],capture_output=True,timeout=5)
+  first=identity()
+  if first=='exited':return finish('ALREADY_EXITED')
+  if first!='verified':
+   proof['quit_identity_after_timeout']=first;return proof
+  try:
+   q=run([helper,'quit',pid],capture_output=True,timeout=5)
+   proof['quit_request_status']='returned' if q.returncode==0 else 'helper_failed'
+  except s.TimeoutExpired:proof['quit_request_status']='helper_timeout'
+  except OSError:proof['quit_request_status']='helper_unavailable'
   deadline=time.monotonic()+8
   while time.monotonic()<deadline:
-   if not checked_pids():return dict(proof,process_stopped=True,quit_result='GRACEFUL',quit_s=time.monotonic()-begin)
+   if not checked_pids():return finish('GRACEFUL' if proof['quit_request_status']=='returned' else 'QUIT_DELAYED')
    time.sleep(.2)
   proof['quit_result']='QUIT_TIMEOUT'
-  if checked_pids()==[pid] and out([helper,'path',pid])==str(app):
+  current=identity()
+  if current in ('path_unavailable','probe_unavailable'):
+   time.sleep(.15);current=identity()
+  proof['quit_identity_after_timeout']=current
+  if current=='exited':
+   proof['quit_sample_status']='process_exited';return finish('QUIT_DELAYED')
+  if current=='verified':
    with tempfile.TemporaryDirectory(prefix='OMP-QuitSample-') as raw:
     dest=P(raw)/'sample.txt'
     try:
@@ -9020,11 +9041,13 @@ def real_quit(pid):
       proof['quit_stack_flags']={k:any(v in stack for v in values) for k,values in {'vlc_stop':('libvlc_media_player_stop','VLCMediaPlayer.stop'),'vlc_release':('libvlc_media_player_release','libvlc_release'),'vout':('vout_Close','vout_control','vout_thread'),'thread_join':('pthread_join','__psynch_cvwait'),'app_terminate':('applicationWillTerminate','terminate:')}.items()}
      else:proof['quit_sample_status']='unavailable'
     except (OSError,s.SubprocessError):proof['quit_sample_status']='unavailable'
+  else:proof['quit_sample_status']='identity_'+current
   deadline=time.monotonic()+8
   while time.monotonic()<deadline:
-   if not checked_pids():return dict(proof,process_stopped=True,quit_result='QUIT_DELAYED',quit_s=time.monotonic()-begin)
+   if not checked_pids():return finish('QUIT_DELAYED')
    time.sleep(.2)
- except (OSError,ValueError,RuntimeError,s.SubprocessError):pass
+ except (OSError,ValueError,RuntimeError,s.SubprocessError):
+  if proof['quit_sample_status']=='not_requested':proof['quit_sample_status']='probe_error'
  proof['quit_s']=time.monotonic()-begin
  return proof
 # Allow only exact nonprivate states from PlayerState.debugPiPReturnStage.
@@ -9501,8 +9524,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.177 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.177 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.178 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.178 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
