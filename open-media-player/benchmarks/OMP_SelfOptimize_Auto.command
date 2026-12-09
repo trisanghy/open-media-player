@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.164: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.165: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -6275,7 +6275,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.164 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.165 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -6686,7 +6686,7 @@ def read_round(path):
     return dict(key=match(r'^VIDEO_EVIDENCE_DIR=(.+)$'),sha=match(r'^Installed source: ([0-9a-f]{40})$')[:8],version=match(r'^(\d+\.\d+\.\d+\.\d+)$'),policy=policy,
         warm=ms(s,'cold_scenario_diagnostic','app_then_file','open_to_visible','median_s'),cold=ms(s,'cold_scenario_diagnostic','cold_document','open_to_visible','median_s'),p95=ms(s,'p95_s'),
         visual_pip=visual_pip,real=ms(r,'ipc_latency_by_scenario','cold_document','p95_s'),pip=ms(r,'pip_ipc_latency','p95_s'),
-        synthetic=ratio(pass_count(s),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
+        observer=s.get('observer_policy','legacy-three-probes-v1'),synthetic=ratio(pass_count(s),s.get('measured')),coverage=ratio(r.get('measured'),r.get('planned')),quit=ratio(graceful,r.get('measured')),gap=r.get('known_gap_pending'),gate=g.get('ready'))
 rows=[];seen=set()
 for path in [current]+sorted(outbox.glob('round-*/report-sanitized.txt'),reverse=True):
     try:
@@ -6700,7 +6700,7 @@ rows.reverse()
 print('===== OMP TREND LAST 10 VIDEO ROUNDS =====')
 print('Actual retained rounds: %d/10; oldest -> newest. N/A = missing; adaptive roster may differ.'%len(rows))
 for i,row in enumerate(rows,1):
-    print('%02d app=%s sha=%s capture=%s synthetic_PASS=%s real_coverage=%s graceful=%s gap_pending=%s gate=%s'%(i,row['version'],row['sha'],row['policy'],row['synthetic'],row['coverage'],row['quit'],row['gap'] if row['gap'] is not None else 'N/A',row['gate'] if row['gate'] is not None else 'N/A'))
+    print('%02d app=%s sha=%s capture=%s observer=%s synthetic_PASS=%s real_coverage=%s graceful=%s gap_pending=%s gate=%s'%(i,row['version'],row['sha'],row['policy'],row['observer'],row['synthetic'],row['coverage'],row['quit'],row['gap'] if row['gap'] is not None else 'N/A',row['gate'] if row['gate'] is not None else 'N/A'))
 for key,label,target in [('warm','Synthetic warm median',1000),('cold','Synthetic cold-document median',1000),('p95','Synthetic startup P95 aspiration',500),('visual_pip','Synthetic PiP exit visual P95',500),('real','Real cold-document IPC P95 (not visual)',1000),('pip','Real PiP exit IPC P95 (not visual)',500)]:
     print('%s | target <= %d ms | #=100ms, |=target, +=above chart range'%(label,target))
     for i,row in enumerate(rows,1):
@@ -7920,6 +7920,12 @@ import AppKit
 import CoreGraphics
 import ImageIO
 let a=CommandLine.arguments
+func selectedWindow(_ pid:Int,_ pip:Bool)->String{
+ let all=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+ let wins=all.filter{($0[kCGWindowOwnerPID as String] as? Int)==pid && (pip ? (($0[kCGWindowLayer as String] as? Int) ?? 0)>0 : ($0[kCGWindowLayer as String] as? Int)==0)}.compactMap { w -> (Int,Double)? in
+ guard let id=w[kCGWindowNumber as String] as? Int,let b=w[kCGWindowBounds as String] as? [String:Any],let width=b["Width"] as? Double,let height=b["Height"] as? Double,width >= (pip ? 80 : 300),height >= (pip ? 80 : 200) else{return nil};return(id,width*height)
+ };return wins.max(by:{$0.1<$1.1}).map{String($0.0)} ?? ""
+}
 switch a[1] {
 case "pids":
  for x in NSRunningApplication.runningApplications(withBundleIdentifier:a[2]) where !x.isTerminated { print(x.processIdentifier) }
@@ -7928,12 +7934,18 @@ case "path":
 case "quit":
  if let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p){_=x.terminate()}
 case "window", "pipwindow":
- let pid=Int(a[2])!
- let pip=a[1]=="pipwindow"
- let all=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
- let wins=all.filter{($0[kCGWindowOwnerPID as String] as? Int)==pid && (pip ? (($0[kCGWindowLayer as String] as? Int) ?? 0)>0 : ($0[kCGWindowLayer as String] as? Int)==0)}.compactMap { w -> (Int,Double)? in
- guard let id=w[kCGWindowNumber as String] as? Int,let b=w[kCGWindowBounds as String] as? [String:Any],let width=b["Width"] as? Double,let height=b["Height"] as? Double,width >= (pip ? 80 : 300),height >= (pip ? 80 : 200) else{return nil};return(id,width*height)
- };if let w=wins.max(by:{$0.1<$1.1}){print(w.0)}
+ let w=selectedWindow(Int(a[2])!,a[1]=="pipwindow");if !w.isEmpty{print(w)}
+case "snapshot":
+ let apps=NSRunningApplication.runningApplications(withBundleIdentifier:a[2]).filter{!$0.isTerminated}
+ let ids=apps.map{Int($0.processIdentifier)}
+ var path="",win=""
+ if apps.count==1,let x=apps.first,let u=x.bundleURL{
+  path=u.resolvingSymlinksInPath().path
+  if path==a[3]{win=selectedWindow(Int(x.processIdentifier),false)}
+ }
+ let payload:[String:Any]=["pids":ids,"path":path,"window":win]
+ guard let bytes=try? JSONSerialization.data(withJSONObject:payload),let line=String(data:bytes,encoding:.utf8) else{exit(2)}
+ print(line)
 case "permission":print(CGPreflightScreenCaptureAccess() ? "yes":"no")
 case "pixels":
  guard let src=CGImageSourceCreateWithURL(URL(fileURLWithPath:a[2]) as CFURL,nil),let im=CGImageSourceCreateImageAtIndex(src,0,nil) else{exit(2)}
@@ -7959,6 +7971,20 @@ signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupte
 permission=None
 helper_cache_hit=False
 def pids():return [int(x) for x in out([helper,'pids',bundle]).split() if x.isdigit()]
+# Full matrix retains the legacy observer by default; adaptive observation
+# combines the same three read-only checks. Never subtract observer costs.
+combined_observer=not full and os.environ.get('OMP_VIDEO_LEGACY_OBSERVER','0')!='1'
+observer_policy='combined-snapshot-v1' if combined_observer else 'legacy-three-probes-v1'
+def decode_observer_snapshot(raw):
+ try:v=json.loads(raw)
+ except (ValueError,TypeError):raise RuntimeError('observer_snapshot_invalid') from None
+ if not isinstance(v,dict):raise RuntimeError('observer_snapshot_invalid')
+ ps=v.get('pids');path=v.get('path');win=v.get('window')
+ if not isinstance(ps,list) or any(type(p) is not int or p<=0 for p in ps) or len(set(ps))!=len(ps) or not isinstance(path,str) or not isinstance(win,str) or (win and (not win.isascii() or not win.isdigit() or int(win)<=0)) or (len(ps)!=1 and (path or win)):
+  raise RuntimeError('observer_snapshot_invalid')
+ return ps,path,win
+def observer_snapshot():
+ return decode_observer_snapshot(out([helper,'snapshot',bundle,app]))
 def quit_all():
  for pid in pids():
   if out([helper,'path',pid])!=str(app):raise RuntimeError('unexpected OMP bundle; not closed')
@@ -8457,16 +8483,22 @@ def trial(name,f,mode,rep):
    else:
     with (td/'stdout.log').open('wb') as stream:proc=startup_timed('launch_command',s.Popen,[str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
    while time.monotonic()-t0<30:
-    check(); ps=startup_timed('pid_probe',pids)
+    check()
+    if combined_observer:
+     ps,observed_path,win=startup_timed('observer_snapshot',observer_snapshot)
+    else:
+     ps=startup_timed('pid_probe',pids);observed_path=None;win=''
     if len(ps)>1:raise RuntimeError('multiple_processes')
     if ps:
+     if pid is not None and pid!=ps[0]:raise RuntimeError('process_exited_replaced')
      pid=ps[0]
      if first is None:runner_startup.setdefault('first_process_observed_s',time.monotonic()-t0)
-     if startup_timed('path_probe',out,[helper,'path',pid])!=str(app):raise RuntimeError('unexpected_app')
+     if not combined_observer:observed_path=startup_timed('path_probe',out,[helper,'path',pid])
+     if observed_path!=str(app):raise RuntimeError('unexpected_app')
     elif pid is not None:raise RuntimeError('process_exited')
     elif proc is not None and proc.poll() is not None:
      pid=proc.pid;raise RuntimeError('process_exited_before_window')
-    win=startup_timed('window_probe',out,[helper,'window',pid]) if pid else ''
+    if not combined_observer:win=startup_timed('window_probe',out,[helper,'window',pid]) if pid else ''
     if win and first_window is None:first_window=time.monotonic()-t0
     if win and opened is None:
      opened=time.monotonic();startup_timed('document_open_command',run,['/usr/bin/open','-a',app,f],check=True,timeout=10)
@@ -8562,6 +8594,7 @@ def trial(name,f,mode,rep):
  clock_stalled=clock_advance is not None and clock_span>=.5 and clock_advance<.05
  result='CRASH' if err and 'process_exited' in err else 'INCONCLUSIVE' if err or not permission or not pixel_count or not last else 'NO_FRAME' if first is None else 'INCONCLUSIVE' if after_count<2 else 'PLAYBACK_UNSTABLE' if black_count>=2 or clock_stalled else 'INCONCLUSIVE' if not clock_confirmed else 'PASS' if first<=1 else 'SLOW'
  row={'format':name,'scenario':mode,'repeat':rep,'result':result,'launch_to_window_s':first_window,'open_to_visible_s':first,'visible_interval_s':first_interval,'first_positive_capture_start_s':first_capture_start,'first_pixel_analysis_done_s':first_analysis_done,'first_pixel_analysis_overhead_s':first_analysis_done-first if first is not None else None,'threshold_boundary_uncertain':bool(first_interval and first_interval[0]<=1<first_interval[1]),'measurement_policy':'capture-completion-v2','open_to_play_s':first_play,'open_to_vout_s':first_vout,'pixel_samples':pixel_count,'post_visible_samples':after_count,'post_black_samples':black_count,'playback_clock_s':maxclock,'clock_sample_count':len(clock_samples),'clock_advance_s':clock_advance,'clock_sample_span_s':clock_span,'state':{k:last.get(k) for k in ('state','playing','videoOutput','nativeVideoOutput','renderedFrameCount','cpuFrameOutput','width','height','videoTrack','audioTrack','recoveryCount','elapsed')},'process_stopped':stopped,'error':err}
+ row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  row['synthetic_source_verified']=source_verified
@@ -9044,7 +9077,7 @@ try:
     metric='open_to_visible_s' if category=='cold' else 'exit_request_to_main_frame_s'
     times=sorted(x[metric] for x in subset if x.get(metric) is not None)
     import math
-    stat={'format':name,'category':category,'result':verdict,'expected':expected,'measured':actual,'missing':max(0,expected-len(measured_keys)),'counts':counts,'median_s':statistics.median(times) if times else None,'p95_s':times[math.ceil(.95*len(times))-1] if times else None,'max_s':max(times) if times else None,'measured_sha':installed_sha,'runner_sha':target_sha,'source':'full-matrix' if full else 'adaptive-risk','evidence':str(root),'verified_at':time.time(),'adaptive_verified_sha':installed_sha if category=='pip' and verdict=='PASS' and not full else None}
+    stat={'observer_policy':observer_policy,'format':name,'category':category,'result':verdict,'expected':expected,'measured':actual,'missing':max(0,expected-len(measured_keys)),'counts':counts,'median_s':statistics.median(times) if times else None,'p95_s':times[math.ceil(.95*len(times))-1] if times else None,'max_s':max(times) if times else None,'measured_sha':installed_sha,'runner_sha':target_sha,'source':'full-matrix' if full else 'adaptive-risk','evidence':str(root),'verified_at':time.time(),'adaptive_verified_sha':installed_sha if category=='pip' and verdict=='PASS' and not full else None}
     if category=='cold':
      # PiP-only auxiliary trials must not replace a prior complete cold PASS
      # with a narrower successful sample. New failures still invalidate it.
@@ -9094,7 +9127,7 @@ try:
   atomic_json(ledger_path,ledger)
  vals=sorted(x['open_to_visible_s'] for x in rows if x['open_to_visible_s'] is not None)
  import math
- summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','extra_diagnostic_profiles':[] if full else ['rotated-mov-hevc10-fhd'],'measurement_policy':'capture-completion-v2','pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
+ summary={'expected':sum(len(x['modes']) for x in plan.values()),'planned_available':total,'matrix_policy':'full22-v1' if full else 'adaptive-risk-v1','extra_diagnostic_profiles':[] if full else ['rotated-mov-hevc10-fhd'],'measurement_policy':'capture-completion-v2','observer_policy':observer_policy,'pre_first_frame_sleep_s':.025,'full_retest':full,'historical_cold_pass':sum(x['category']=='cold' for x in historical),'historical_pip_pass':sum(x['category']=='pip' for x in historical),'historical_pass_not_current_proof':True,'fixture_cache_hits':fixture_hits,'fixture_cache_imported':fixture_imports,'fixture_cache_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped),'scenarios':sorted({mode for x in plan.values() for mode,rep in x['modes']}),'excluded_scenarios':[],'repeats_per_scenario':repeats if full else None,'post_visible_hold_s':post_visible_hold_s,'pip_cycles_per_trial':pip_cycles if full else None,'pip_expected_max':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values()),'pip_planned_available':sum(len(plan[name]['modes'])*plan[name]['pip_cycles'] for name,f in files),'pip_measured':len(piprows),'pip_counts':dict(collections.Counter(x['result'] for x in piprows)),'measured':len(rows),'counts':dict(collections.Counter(x['result'] for x in rows)),'fixtures_skipped':skipped,'screen_capture_permission':permission,'median_s':statistics.median(vals) if vals else None,'p95_s':vals[math.ceil(.95*len(vals))-1] if vals else None,'max_s':max(vals) if vals else None}
  # Report measured scenarios separately; interval bounds are diagnostic,
  # never a replacement for capture-completion timing or verdicts.
  def cold_scenario_diagnostic(records):
@@ -9112,7 +9145,7 @@ try:
    result[mode]={'measured':len(batch),'counts':dict(collections.Counter(r.get('result','UNKNOWN') for r in batch)),'open_to_visible':metric(r.get('open_to_visible_s') for r in batch),'launch_to_window':metric(r.get('launch_to_window_s') for r in batch),'open_to_play':metric(r.get('open_to_play_s') for r in batch),'open_to_vout':metric(r.get('open_to_vout_s') for r in batch),'play_to_vout':metric(stage_delta(r,'open_to_play_s','open_to_vout_s') for r in batch),'vout_to_positive_capture_start':metric(stage_delta(r,'open_to_vout_s','first_positive_capture_start_s') for r in batch),'positive_capture_duration':metric(stage_delta(r,'first_positive_capture_start_s','open_to_visible_s') for r in batch),'pixel_analysis_overhead':metric(r.get('first_pixel_analysis_overhead_s') for r in batch),'capture_interval_width':metric(v[1]-v[0] for v in intervals),'threshold_boundary_uncertain':sum(r.get('threshold_boundary_uncertain') is True for r in batch),'interval_definitely_over_1s':sum(v[0]>1 for v in intervals),'interval_crosses_1s':sum(v[0]<=1<v[1] for v in intervals)}
    result[mode]['app_startup_phases_ms']={key:metric(r.get('app_startup_phases_ms',{}).get(key) for r in batch) for key in STARTUP_PHASE_KEYS}
    # Runner durations are cumulative observed helper costs, not app execution time.
-   runner_keys=('launch_command_s','document_open_command_s','pid_probe_s','path_probe_s','window_probe_s','status_poll_s','first_process_observed_s','first_status_observed_s','first_matching_status_s')
+   runner_keys=('launch_command_s','document_open_command_s','observer_snapshot_s','pid_probe_s','path_probe_s','window_probe_s','status_poll_s','first_process_observed_s','first_status_observed_s','first_matching_status_s')
    result[mode]['runner_startup_diagnostic_s']={key:metric(r.get('runner_startup_diagnostic',{}).get(key) for r in batch) for key in runner_keys}
   return result
  summary['cold_scenario_diagnostic']=cold_scenario_diagnostic(rows)
@@ -9282,8 +9315,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.164 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.164 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.165 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.165 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
