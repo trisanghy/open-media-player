@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.183: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.184: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -1700,6 +1700,8 @@ if scope!='video':
     print('STOP WAIT_NEW_HEAD');sys.exit()
 try:
     body=open(payload,encoding='utf-8').read()
+    if any(re.fullmatch(r'VIDEO_RUNNER_EXIT=[1-9][0-9]*',line) for line in body.splitlines()) and not any(line.startswith('VIDEO_PHASE_GATE ') for line in body.splitlines()):
+        print('STOP BLOCKED');sys.exit()
     def read(tag):
         rows=[json.loads(line[len(tag)+1:]) for line in body.splitlines() if line.startswith(tag+' ')]
         if not rows or any(r!=rows[0] for r in rows) or not isinstance(rows[0],dict):raise ValueError(tag)
@@ -2511,9 +2513,23 @@ def read(tag):
     return rows[0]
 out={'policy':'execution-plan-v2','derived_not_measurement':True,'max_same_app_risk_followup':1,'terminal_grace_s':360,'repeat_old_report':False}
 try:
-    if 'AUDIT_SCOPE=video_coldstart' not in body.splitlines() and not any(x.startswith('VIDEO_PHASE_GATE ') for x in body.splitlines()):
+    scopes=set(re.findall(r'^AUDIT_SCOPE=([a-z_]+)(?:\s|$)',body,re.M))
+    video_signal=any(x.startswith(('VIDEO_RUNNER_EXIT=','VIDEO_PHASE_GATE ','VIDEO_SUMMARY ','===== VIDEO COLDSTART MATRIX')) for x in body.splitlines())
+    if len(scopes)>1 or scopes-{'video_coldstart','ui_only','ui_and_system'}:
+        raise ValueError('scope_conflict')
+    video_scope='video_coldstart' in scopes or video_signal
+    if not video_scope:
+        if not scopes.intersection({'ui_only','ui_and_system'}):raise ValueError('scope_missing')
         out.update(action='ANALYZE_UI',focus='baseline_and_failed_or_missing_profiles')
     else:
+        if scopes.intersection({'ui_only','ui_and_system'}):raise ValueError('scope_conflict')
+        out['scope']='video_coldstart'
+        codes=re.findall(r'^VIDEO_RUNNER_EXIT=([0-9]+)$',body,re.M)
+        if codes and any(int(c)!=0 for c in codes) and not any(x.startswith('VIDEO_PHASE_GATE ') for x in body.splitlines()):
+            syntax_error=bool(re.search(r'^(?:IndentationError|SyntaxError|TabError):',body,re.M))
+            out.update(gate_ready=False,action='FIX_RUNNER' if syntax_error else 'BLOCKED_EVIDENCE',focus='embedded_python_syntax' if syntax_error else 'video_runner_failed_before_gate',runner_exit=int(codes[-1]))
+            print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
+            sys.exit(0)
         g=read('VIDEO_PHASE_GATE'); v=read('VIDEO_SUMMARY'); r=read('VIDEO_REAL_SUMMARY')
         sha=g.get('installed_sha')
         if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha) or 'Installed source: '+sha not in body.splitlines() or type(g.get('ready')) is not bool:
@@ -6506,7 +6522,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.183 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.184 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -8648,7 +8664,7 @@ def pip_test(d,td,pid,name,mode,rep):
    if v.get('result')!='ok' or not v.get('pip'):row['result']='PIP_ENTER_FAILED';raise ValueError('enter_not_verified')
    row['phase']='pip_frame';ok,delay,pix=visible('pipwindow',cycle);row.update(pip_visible=ok,pip_frame_s=delay,pip_pixels=pix);pip_samples=len(pix)
    row['phase']='exit';t=time.monotonic();v=request_action('video_pip_exit');row['exit_s']=time.monotonic()-t;row['exit_state']={k:v.get(k) for k in ('result','pip','pipReturnStage','nativeVideoOutput','videoOutput','playing','videoTrack','audioTrack','recoveryCount','elapsed','width','height','state','benchmarkIPCPolicy','benchmarkCommandHandlerMs')}
-    row['exit_state']['pip_exit_phases_ms']=pip_exit_phase_metrics(v)
+   row['exit_state']['pip_exit_phases_ms']=pip_exit_phase_metrics(v)
    if v.get('result')!='ok' or v.get('pip'):row['result']='PIP_EXIT_FAILED';raise ValueError('exit_not_verified')
    row['phase']='main_frame';back,delay,pix=visible('window',cycle);row.update(main_visible=back,main_frame_s=delay,main_pixels=pix,exit_request_to_main_frame_s=time.monotonic()-t if back else None)
    post=request_action('status')
@@ -9614,7 +9630,45 @@ finally:
 PY
 OMP_UNIFIED_VIDEO_PAYLOAD_20261208
 }
+# Compile literal embedded Python blocks without executing their code.
+# This runs on the immutable launcher before installation or app build.
+omp_verify_embedded_python(){
+  python3 - "$1" <<'OMP_PYTHON_PREFLIGHT_PY'
+import pathlib,re,sys
+source=pathlib.Path(sys.argv[1])
+lines=source.read_text(encoding='utf-8').splitlines(keepends=True)
+pattern=re.compile(r"^\s*(?:(?:if|exec)\s+|\(umask 077; )?python3\b[^\n]*<<'([A-Za-z_][A-Za-z0-9_]*)'")
+count=0
+i=0
+while i<len(lines):
+    match=pattern.match(lines[i])
+    if not match:
+        i+=1
+        continue
+    tag=match.group(1)
+    start=i+1
+    i=start
+    while i<len(lines) and lines[i].rstrip('\r\n')!=tag:
+        i+=1
+    if i==len(lines):
+        print('OMP_PYTHON_PREFLIGHT_FAILED missing terminator '+tag,file=sys.stderr)
+        sys.exit(1)
+    try:
+        compile(''.join(lines[start:i]),f'{tag}@{start+1}','exec',dont_inherit=True)
+    except (SyntaxError,ValueError) as exc:
+        print(f'OMP_PYTHON_PREFLIGHT_FAILED {tag} line={getattr(exc,"lineno",None)} {type(exc).__name__}: {getattr(exc,"msg",str(exc))}',file=sys.stderr)
+        sys.exit(1)
+    count+=1
+    i+=1
+# A missing scanner match must never turn into a successful empty verification.
+if count<13:
+    print(f'OMP_PYTHON_PREFLIGHT_FAILED expected at least 13 blocks; got {count}',file=sys.stderr)
+    sys.exit(1)
+print(f'OMP_PYTHON_PREFLIGHT_OK blocks={count}')
+OMP_PYTHON_PREFLIGHT_PY
+}
 if [ "${1:-}" = --verify-unified ]; then
+  omp_verify_embedded_python "$0" || exit 1
   verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/OMP-verify-XXXXXX") || exit 1
   trap 'rm -rf "$verify_dir"' EXIT
   trap 'exit 130' INT TERM
@@ -9661,6 +9715,7 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ -d "$WORK" ] && [ -O "$WORK" ] || exit 1
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
+  omp_verify_embedded_python "$0" || exit 45
   AUTO="$WORK/oneclick-auto-$SHA.sh"
   EMBED="$WORK/embedded-runner-$SHA.sh"
   COORD="$WORK/launcher-coordinator-$SHA.sh"
@@ -9677,8 +9732,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.183 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.183 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.184 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.184 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
