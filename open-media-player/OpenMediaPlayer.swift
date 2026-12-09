@@ -2500,6 +2500,16 @@ final class PlayerState: ObservableObject {
     func recordStartupElapsed(_ key:String){
         recordStartupDuration(key,(ProcessInfo.processInfo.systemUptime-benchmarkStartupPropertiesBegin)*1000)
     }
+    // First synchronous view-value construction only; not SwiftUI graph
+    // evaluation, compositor time, or exclusive CPU attribution.
+    func startupBuildBegin(_ key:String)->TimeInterval?{
+        guard OMPBenchmark.directory != nil,benchmarkStartupPhases[key]==nil else{return nil}
+        return ProcessInfo.processInfo.systemUptime
+    }
+    func startupBuildEnd(_ key:String,_ started:TimeInterval?){
+        guard let started else{return}
+        recordStartupDuration(key,(ProcessInfo.processInfo.systemUptime-started)*1000)
+    }
     func recordStartupDuration(_ key:String,_ milliseconds:Double){
         guard OMPBenchmark.directory != nil,benchmarkStartupPhases[key]==nil,milliseconds.isFinite,milliseconds>=0 else{return}
         benchmarkStartupPhases[key]=milliseconds
@@ -18990,6 +19000,8 @@ struct PlayerView: View {
             .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel}
     }
     private func header(compact:Bool)->some View {
+        let startup=state.startupBuildBegin("startup_graph_header_build_ms")
+        defer{state.startupBuildEnd("startup_graph_header_build_ms",startup)}
         let _=state.recordStartupElapsed("startup_header_elapsed_ms")
         return HStack(spacing:8) {
             HStack(spacing:6){Image(systemName:"magnifyingglass").foregroundStyle(.secondary);OMPMouseSearchField(text:$query,placeholder:I18n.text("Search library"),submit:{playSelected()}).frame(height:20)}
@@ -19075,6 +19087,8 @@ struct PlayerView: View {
         return AnyView(homePanel)
     }
     private var playerLayout: AnyView {
+        let startup=state.startupBuildBegin("startup_graph_layout_build_ms")
+        defer{state.startupBuildEnd("startup_graph_layout_build_ms",startup)}
         let _=state.recordStartupElapsed("startup_player_first_layout_elapsed_ms")
         // Capture geometry inputs once per body evaluation. GeometryReader may
         // be evaluated repeatedly during AppKit's layout/animation transaction;
@@ -19110,6 +19124,7 @@ struct PlayerView: View {
         let canvas = AnyView(Group{
           if localVisible || video{
            GeometryReader { viewport in
+            let _=state.recordStartupElapsed("startup_geometry_first_eval_elapsed_ms")
             let width=viewport.size.width
             // Only fullscreen video/IPTV opts into notch avoidance.
             let safeTop=notch ? min(topInset,viewport.size.height):0
@@ -19122,6 +19137,7 @@ struct PlayerView: View {
             let contentHeight=max(0,height-headerHeight-transportHeight)
             let columnLayout=useFixedShell ? AnyLayout(OMPPlayerColumnLayout(width:width,height:height,headerHeight:headerHeight,centerHeight:contentHeight,transportHeight:transportHeight)):AnyLayout(VStackLayout(spacing:0))
             let rowLayout=useFixedShell && width>=240 ? AnyLayout(OMPPlayerRowLayout(width:width,height:contentHeight)):AnyLayout(HStackLayout(spacing:0))
+            let _=state.recordStartupElapsed("startup_geometry_proposals_ready_elapsed_ms")
             columnLayout {
                 Group{
                     if showTransport{header(compact:width<1000)}
@@ -19344,7 +19360,9 @@ struct PlayerView: View {
     // Keep the always-mounted window notification subscription separate from
     // the visual layout. Retain the same notification order and handlers.
     private var playerWindowObservers: some View {
-        Color.clear.frame(width:0,height:0)
+        let startup=state.startupBuildBegin("startup_graph_window_observers_build_ms")
+        defer{state.startupBuildEnd("startup_graph_window_observers_build_ms",startup)}
+        return Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true).allowsHitTesting(false)
             .onAppear{refreshExternalDisplays();tvOutput.restoreLAN(state:state)}
             .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
@@ -19352,7 +19370,9 @@ struct PlayerView: View {
             .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
     }
     private var playerWindowLifecycle: AnyView {
-        AnyView(playerLayout
+        let startup=state.startupBuildBegin("startup_graph_window_lifecycle_build_ms")
+        defer{state.startupBuildEnd("startup_graph_window_lifecycle_build_ms",startup)}
+        return AnyView(playerLayout
         .background(alignment:.topLeading){playerWindowObservers}
         .frame(minWidth:820,minHeight:540)
         .background{dark.ignoresSafeArea()}.preferredColorScheme(themeScheme)
@@ -19369,6 +19389,8 @@ struct PlayerView: View {
     // The actual player canvas no longer flows through every content
     // onChange modifier. All inputs/actions are still read from PlayerView.
     private var playerContentObservers: AnyView {
+        let startup=state.startupBuildBegin("startup_graph_content_observers_build_ms")
+        defer{state.startupBuildEnd("startup_graph_content_observers_build_ms",startup)}
         let searchEvents = AnyView(Color.clear.frame(width:0,height:0)
         .accessibilityHidden(true).allowsHitTesting(false)
         .onChange(of:query){value in
@@ -19436,7 +19458,9 @@ struct PlayerView: View {
         .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()})
     }
     private var playerContentLifecycle: AnyView {
-        AnyView(playerWindowLifecycle
+        let startup=state.startupBuildBegin("startup_graph_content_lifecycle_build_ms")
+        defer{state.startupBuildEnd("startup_graph_content_lifecycle_build_ms",startup)}
+        return AnyView(playerWindowLifecycle
         .background(alignment:.topLeading){playerContentObservers}
         .onChange(of:state.slideshowRunning){running in
             if !running && ownsSlideshowFullscreen{leavePhotoFullscreen()}
@@ -19609,6 +19633,8 @@ struct PlayerView: View {
     // instead of wrapping the entire layout/content graph in sheet and alert
     // modifiers. Use the same attachment pattern as OMPSettingsSheetAnchor.
     private var playerPrimaryPresentationAnchor: AnyView {
+        let startup=state.startupBuildBegin("startup_graph_primary_modal_anchor_build_ms")
+        defer{state.startupBuildEnd("startup_graph_primary_modal_anchor_build_ms",startup)}
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
@@ -19650,7 +19676,9 @@ struct PlayerView: View {
         })
     }
     private var playerPrimaryPresentation: AnyView {
-        AnyView(playerContentLifecycle
+        let startup=state.startupBuildBegin("startup_graph_primary_presentation_build_ms")
+        defer{state.startupBuildEnd("startup_graph_primary_presentation_build_ms",startup)}
+        return AnyView(playerContentLifecycle
             .background(alignment:.topLeading){
                 if startupModalHostsActive{
                     playerPrimaryPresentationAnchor.onAppear{

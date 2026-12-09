@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.194: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.195: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -6669,7 +6669,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.194 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.195 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -7474,7 +7474,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -8864,7 +8864,7 @@ def crash_evidence(pid):
     except (ValueError,OSError,TypeError,IndexError):continue
   time.sleep(.5)
  return {'status':'report_not_available'}
-STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_transport_activate_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms')
+STARTUP_PHASE_KEYS=('startup_properties_ms','startup_folder_setup_ms','startup_history_ms','startup_visibility_ms','startup_stream_queue_ms','startup_timers_ms','startup_system_controls_ms','external_open_sync_ms','external_to_play_call_ms','play_call_ms','startup_player_init_elapsed_ms','startup_scene_body_elapsed_ms','startup_delegate_attach_elapsed_ms','startup_window_content_elapsed_ms','startup_window_appear_elapsed_ms','startup_document_event_to_flush_ms','startup_delegate_flush_elapsed_ms','startup_external_open_elapsed_ms','startup_play_call_elapsed_ms','startup_modal_hosts_appear_elapsed_ms','startup_player_first_body_elapsed_ms','startup_player_first_layout_elapsed_ms','startup_library_roster_elapsed_ms','startup_library_panel_elapsed_ms','startup_sidebar_elapsed_ms','startup_header_elapsed_ms','startup_transport_elapsed_ms','startup_transport_activate_elapsed_ms','startup_sidebar_region_build_ms','startup_library_region_build_ms','startup_graph_layout_build_ms','startup_graph_window_observers_build_ms','startup_graph_window_lifecycle_build_ms','startup_graph_content_observers_build_ms','startup_graph_content_lifecycle_build_ms','startup_graph_primary_presentation_build_ms','startup_graph_primary_modal_anchor_build_ms','startup_graph_header_build_ms','startup_geometry_first_eval_elapsed_ms','startup_geometry_proposals_ready_elapsed_ms')
 def startup_phase_metrics(v):
  import math
  raw=v.get('benchmarkStartupPhasesMs')
@@ -8872,6 +8872,46 @@ def startup_phase_metrics(v):
  return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
+def startup_quit_fields(proof):
+ import math
+ if not isinstance(proof,dict):return {}
+ out={}
+ enums={'quit_changed_stage':('before_request','initial_wait','before_sample','secondary_wait','final_check'),'quit_replacement_kind':('same_app_path','different_app_path','path_unavailable','multiple_or_unknown'),'quit_request_status':('not_sent','accepted','rejected','identity_unavailable','helper_failed','helper_timeout','helper_unavailable')}
+ for k,values in enums.items():
+  if proof.get(k) in values:out[k]=proof[k]
+ for k in ('quit_changed_s','quit_s'):
+  v=proof.get(k)
+  if type(v) in (int,float) and math.isfinite(v) and v>=0:out[k]=v
+ v=proof.get('quit_bundle_pid_count')
+ if type(v) is int and v>=0:out['quit_bundle_pid_count']=v
+ v=proof.get('quit_original_pid_present')
+ if type(v) is bool:out['quit_original_pid_present']=v
+ return out
+
+def recover_previous_profile_quit():
+ # Exact prior diagnostic, not a new measurement or a PASS. Never send paths,
+ # raw PID, stack text, or arbitrary diagnostic strings.
+ prior_runner='71b983171099c229db6412550cb6942b498f0d75'
+ prior_app='0ad25fc043bdba835bb7adb177773e1cf7ce7db0'
+ result={'policy':'prior-profile-quit-recovery-v1','runner_sha':prior_runner,'installed_sha':prior_app,'new_measurement':False,'status':'unavailable'}
+ for _,name,directory in sorted(recent_directories,reverse=True)[:12]:
+  if not name.startswith(prior_runner+'-'):continue
+  try:
+   meta=directory/'startup-main-profile.json'
+   row_path=directory/'portrait-mp4-h264-cold_document-110'/'result.json'
+   if any(not p.is_file() or p.is_symlink() or p.stat().st_size>1_000_000 for p in (meta,row_path)) or row_path.parent.is_symlink():continue
+   profile=json.loads(meta.read_text());row=json.loads(row_path.read_text())
+   if not isinstance(profile,dict) or not isinstance(row,dict):continue
+   if profile.get('runner_sha')!=prior_runner or profile.get('installed_sha')!=prior_app or profile.get('state')!='INCONCLUSIVE' or profile.get('process_stopped') is not False or profile.get('quit_result')!='QUIT_PID_SET_CHANGED':continue
+   if row.get('format')!='portrait-mp4-h264' or row.get('scenario')!='cold_document' or row.get('repeat')!=110 or row.get('process_stopped') is not False:continue
+   proof=row.get('quit_diagnostic',{})
+   if not isinstance(proof,dict) or proof.get('quit_result')!='QUIT_PID_SET_CHANGED':continue
+   fields=startup_quit_fields(proof)
+   if not fields:continue
+   result.update(status='recovered',quit_result='QUIT_PID_SET_CHANGED',quit_diagnostic=fields);break
+  except (OSError,ValueError,TypeError,AttributeError):continue
+ return result
+
 def startup_sample_failure(stderr):
  text=stderr.lower()
  if any(x in text for x in ('permission denied','operation not permitted','not authorized','task_for_pid','could not obtain task','unable to get task')):return 'access_or_attach_denied'
@@ -9638,6 +9678,7 @@ real_files=[];real_plan_info=None;real_rows=[]
 synthetic_blocked=False
 
 try:
+ print('VIDEO_STARTUP_QUIT_RECOVERY '+json.dumps(recover_previous_profile_quit(),separators=(',',':')),flush=True)
  files,trial_order_policy=adaptive_cold_order(files,plan,ledger,cached_cold_rows,installed_sha,full,observer_policy)
  total=sum(len(plan[name]['modes']) for name,f in files)
  if not files:
@@ -9904,6 +9945,7 @@ try:
   print('OMP_PROGRESS 90 Startup main thread diagnostic',flush=True)
   row=trial(profile_name,next(f for n,f in files if n==profile_name),'cold_document',110,startup_ab='profile')
   profile.update(state='COMPLETE' if row.get('startup_main_profile',{}).get('status')=='collected' and row.get('synthetic_source_verified') and row.get('process_stopped') and row.get('quit_diagnostic',{}).get('quit_result')=='GRACEFUL' else 'INCONCLUSIVE',diagnostic=row.get('startup_main_profile',{}),result=row.get('result'),source_verified=bool(row.get('synthetic_source_verified')),process_stopped=bool(row.get('process_stopped')),quit_result=row.get('quit_diagnostic',{}).get('quit_result'),launch_to_window_s=row.get('launch_to_window_s'),open_to_visible_s=row.get('open_to_visible_s'),app_startup_phases_ms=row.get('app_startup_phases_ms',{}))
+  profile['quit_diagnostic']=startup_quit_fields(row.get('quit_diagnostic',{}))
   if not row['process_stopped']:real_blocked=True
   atomic_json(profile_stamp,profile);atomic_json(root/'startup-main-profile.json',profile)
   print('VIDEO_STARTUP_PROFILE '+json.dumps(profile,separators=(',',':')),flush=True)
@@ -10043,8 +10085,8 @@ OMP_ACK_LEDGER_VERIFY_PY
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.194 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.194 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.195 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.195 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
