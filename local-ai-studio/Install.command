@@ -50,7 +50,8 @@ curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null
 echo "Tải Qwen3 4B (nếu chưa có)..."
 curl -fsS --max-time 7200 -H 'Content-Type: application/json' -d '{"model":"qwen3:4b","stream":false}' http://127.0.0.1:11434/api/pull | python3 -c 'import json,sys; assert json.load(sys.stdin)["status"]=="success"'
 APP="$HOME/Applications/OMP Local AI Studio.app"
-STAGE="$(mktemp -d "$HOME/Applications/.omp-studio.XXXXXX")"
+STAGEDIR="$(mktemp -d "$HOME/Applications/.omp-studio.XXXXXX")"
+STAGE="$STAGEDIR/OMP Local AI Studio.app"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 SRC="$REPO/local-ai-studio"
 python3 -m py_compile "$SRC/worker.py"
@@ -59,11 +60,12 @@ cp "$SRC/worker.py" "$STAGE/Contents/Resources/worker.py"
 cat > "$STAGE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Studio</string><key>CFBundleIdentifier</key><string>org.openprojects.omp.localstudio</string><key>CFBundleName</key><string>OMP Local AI Studio</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string><key>NSHighResolutionCapable</key><true/></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Studio</string><key>CFBundleIdentifier</key><string>org.openprojects.omp.localstudio</string><key>CFBundleName</key><string>OMP Local AI Studio</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.1</string><key>CFBundleVersion</key><string>2</string><key>NSHighResolutionCapable</key><true/></dict></plist>
 PLIST
 codesign --force --sign - "$STAGE"
 codesign --verify --strict "$STAGE"
 if [[ -e "$APP" ]]; then echo "App đã có; đóng và đổi tên app cũ trước khi cập nhật."; exit 1; fi
 mv "$STAGE" "$APP"
+rmdir "$STAGEDIR"
 open "$APP"
 echo "Đã cài Studio. Không cần mở ChatGPT trên Mac."

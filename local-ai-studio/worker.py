@@ -120,6 +120,7 @@ def report(task,base,outcome,detail,source=None):
     git("commit","-m","Local AI result "+task+" "+outcome)
     if JOURNAL.exists(): JOURNAL.unlink()
     git("push","origin","HEAD:refs/heads/"+BRANCH)
+    write_json(ROOT/"last_result.json",{"id":task,"status":outcome,"detail":detail})
 def execute(p):
     task=p.stem
     if p.is_symlink() or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",task): return
@@ -169,6 +170,9 @@ def execute(p):
             run(["/usr/bin/codesign","--verify","--strict",str(app)])
     except Exception as e:
         restore(base,paths)
+        if p.stem=="connect-001" and isinstance(e,(OSError,RuntimeError)):
+            if JOURNAL.exists(): JOURNAL.unlink()
+            raise
         # Do not publish raw compiler logs, source snippets, private paths or media.
         detail=str(e) if isinstance(e,(ValueError,RuntimeError)) else type(e).__name__
         report(task,base,"BLOCKED",detail[:240])
@@ -181,17 +185,18 @@ def execute(p):
         report(task,base,outcome,"Native compile and signature verified; UI/runtime not tested",candidate)
         status(outcome,"Build đạt; chưa xác minh giao diện thực tế",task)
 def main():
+    parent=os.getppid()
     with (ROOT/"worker.lock").open("a") as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return
-        while True:
+        while os.getppid()==parent:
             if (ROOT/"paused").exists(): status("PAUSED","Tạm dừng"); time.sleep(3); continue
             try:
                 recover()
                 sync()
                 status("READY","Đã kết nối GitHub; chờ yêu cầu")
                 for p in sorted((REPO/QUEUE).glob("*.json")):
-                    if (ROOT/"paused").exists(): break
+                    if (ROOT/"paused").exists() or os.getppid()!=parent: break
                     execute(p)
                 time.sleep(15)
             except Exception as e:

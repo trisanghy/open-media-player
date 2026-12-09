@@ -5,6 +5,7 @@ final class Studio: ObservableObject {
     @Published var detail = "Đang kết nối"
     @Published var task = ""
     @Published var paused = false
+    @Published var lastResult = "Chưa có kết quả"
     private var worker: Process?
     private var timer: Timer?
     let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/OMP Local AI Studio")
@@ -29,6 +30,10 @@ final class Studio: ObservableObject {
             phase = json["phase"] as? String ?? "UNKNOWN"
             detail = json["detail"] as? String ?? ""
             task = json["task"] as? String ?? ""
+        }
+        if let data = try? Data(contentsOf: root.appendingPathComponent("last_result.json")),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            lastResult = (json["id"] as? String ?? "") + " · " + (json["status"] as? String ?? "")
         }
         if worker?.isRunning == false { start() }
     }
@@ -56,6 +61,7 @@ final class Studio: ObservableObject {
                 Text(studio.phase).font(.title3.monospaced().bold())
                 Text(studio.detail).fixedSize(horizontal: false, vertical: true)
                 Text("Nhiệm vụ: " + (studio.task.isEmpty ? "—" : studio.task)).foregroundColor(.secondary)
+                Text("Kết quả gần nhất: " + studio.lastResult).font(.caption)
                 Text("Nhánh: experiment/omp-local-agent").font(.caption)
                 Spacer()
                 HStack {

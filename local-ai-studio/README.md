@@ -1,4 +1,4 @@
-# OMP Local AI Studio 0.1.0 — experimental
+# OMP Local AI Studio 0.1.1 — experimental
 
 Clone đầy đủ nhánh self-optimize, riêng nhánh experiment/omp-local-agent. Native SwiftUI dashboard + Python worker + Ollama Qwen3 4B. Không dùng API tính phí; GitHub cần mạng. Chỉ cài cho macOS Apple Silicon. Chạy installer từ nhánh này; cần CLT, Python 3 và quyền GitHub ghi nhánh. GitHub CLI nếu có sẽ mở trình duyệt đăng nhập khi cần. Không tự vượt TCC, Gatekeeper hoặc sudo. Không dùng chat GUI.
 
@@ -11,3 +11,5 @@ Có thể thay instruction bằng replacement nếu ChatGPT đã có bản vá c
 
 ## Recovery and first connection
 Installer uses existing Git identity or GitHub CLI account; starts Ollama locally (worker restarts localhost server if needed). Journal active.json prevents interrupted candidate from being pushed before its build result. First queue/connect-001.json verifies real local inference and GitHub return path, not a build or benchmark. A CONNECTED result is proof only once published by the Mac. Keep this clone dedicated to Studio. To auto-open at login use System Settings → General → Login Items, add OMP Local AI Studio. Stop new tasks via Pause or quit Studio; OS permissions require user consent.
+
+Worker stops taking new jobs if the Studio parent quits; an in-flight job can finish. Initial probe retries transient connection/model errors. Submit only one outstanding source edit task at a time; if another writer advances the branch while a local build is pending, the worker will not overwrite it and may require reconciliation. The status dashboard shows last acknowledged result separately.
