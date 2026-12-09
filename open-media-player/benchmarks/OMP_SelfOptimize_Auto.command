@@ -8,7 +8,7 @@
 # OMP_REPORT_ACK OMP-SELFOPT3-1796756659-50781 b479f1bc62b8e66c3d7fab656ff76f17cc0df31a1ac183a709eb718e503a017b
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.180: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.181: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
@@ -262,9 +262,9 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       my $header="Open Media Player v$version | App ".substr($appsha,0,8);
       $header.=" | HEAD ".substr($headsha,0,8) if $headsha ne $appsha;
       my $elapsed=int(clock_gettime(CLOCK_MONOTONIC)-$since);
-      my $status=$pct==100?"Đã kết thúc vòng":$stage=~/^Đang chờ/?"Đang chờ":$stage=~/^Gặp lỗi|^Báo cáo chờ/?"Chờ thử lại":$stage eq "Đã dừng"?"Đã dừng":"Đang xử lý";
+      my $status=$stage=~/^Tạm dừng vòng —/?"Tạm dừng":$pct==100?"Đã kết thúc vòng":$stage=~/^Đang chờ/?"Đang chờ":$stage=~/^Gặp lỗi|^Báo cáo chờ/?"Chờ thử lại":$stage eq "Đã dừng"?"Đã dừng":"Đang xử lý";
       my @lines=($header,"Vòng lặp: $round","$status | $pct%");
-      push @lines,$pct==100?$stage:sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60);
+      push @lines,($pct==100 || $stage=~/^Tạm dừng vòng —/)?$stage:sprintf("%s | %02d:%02d",$stage,int($elapsed/60),$elapsed%60);
       if($build_since){
         my $bt=int(($build_done||clock_gettime(CLOCK_MONOTONIC))-$build_since);
         push @lines,sprintf("Build: %d%% | %02d:%02d | %s",$build_pct,int($bt/60),$bt%60,$build_stage);
@@ -299,7 +299,7 @@ if [ "${OMP_VERBOSE:-0}" != 1 ]; then
       if($l=~/^OMP_PROGRESS\s+(\d+)\s+(.+)$/){
         my ($p,$m)=($1,$2);
         if($p>=96 && $m=~/^(AI |GitHub )/){$show->($p,$m);return;}
-        if($p==100){$show->(100,$m);return;}
+        if($p==100 || $m=~/^Tạm dừng vòng —/){$show->($p,$m);return;}
          if($m=~/^Kết thúc test gửi:|^Đã gửi và xác nhận log thử/){$show->($p,$m);return;}
         if($m=~/mo lai chat va dan|Chua gui xong|Bao cao chua/){$show->(95,"Đang chờ gửi lại báo cáo");return;}
         if($m=~/cho commit|theo doi HEAD/){$show->(100,"Đang chờ commit hoặc runner mới");return;}
@@ -383,7 +383,7 @@ else
     my $last="";
     my $live_wait=0;
     my $tty=-t STDOUT;
-    my $is_wait=sub{ $pct==100 };
+    my $is_wait=sub{ $pct==100 || $stage=~/^Tạm dừng vòng —/ };
     my $finish_wait=sub{if($live_wait){print "\n";$live_wait=0;}};
     my $set=sub{
       my($p,$m,$b)=@_;
@@ -444,7 +444,7 @@ else
         my($line,$end)=($1,$2);
         # Waiting progress is a display state, not an append-only event.
         # Keep raw records on disk, suppress duplicate wait lines on stdout.
-        if($line=~/^OMP_PROGRESS\s+100\s+/){
+        if($line=~/^OMP_PROGRESS\s+(?:100\s+|95\s+Tạm dừng vòng —)/){
           $handle->($line);
         }else{
           $finish_wait->();print $line,$end;$handle->($line);
@@ -1667,7 +1667,6 @@ OMP_ACK_COMPARE_PY
 # same-app follow-up fills missing risk evidence without inventing app commits.
 omp_ack_followup_plan(){
   local head="$1" d marker source ack terminal root="$STATE_DIR/execution-v1" active
-  [ "${OMP_TEST_SCOPE:-video}" = video ] || return 1
   [ -s "$root/active" ] || return 1
   marker=$(sed -n '1p' "$root/active")
   source=$(sed -n '2p' "$root/active")
@@ -1688,15 +1687,17 @@ omp_ack_followup_plan(){
   ack=$(omp_report_ack_line "$d") || return 1
   [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] && grep -Fxq "$ack" "$OMP_MOUSE_AGENT_LAUNCHER" || return 1
   terminal=$(cat "$root/$marker.terminal" 2>/dev/null) || terminal=""
-  python3 - "$d/payload.txt" "$d/remote-ack-head" "$terminal" "$head" <<'OMP_ACK_FOLLOWUP_PY'
+  python3 - "$d/payload.txt" "$d/remote-ack-head" "$terminal" "$head" "${OMP_TEST_SCOPE:-video}" <<'OMP_ACK_FOLLOWUP_PY'
 import json,os,re,sys,time
-payload,receipt,terminal,head=sys.argv[1:]
+payload,receipt,terminal,head,scope=sys.argv[1:]
 if terminal=='BLOCKED':
     print('STOP BLOCKED');sys.exit()
 # The browser is optional telemetry. With a durable receipt, wait a bounded
 # grace period for an actual functional HEAD, then decide from sealed evidence.
 if terminal not in ('NO_CHANGE','COMMITTED~'+head) and time.time()-os.stat(receipt).st_mtime<360:
     print('WAIT');sys.exit()
+if scope!='video':
+    print('STOP WAIT_NEW_HEAD');sys.exit()
 try:
     body=open(payload,encoding='utf-8').read()
     def read(tag):
@@ -1723,7 +1724,7 @@ OMP_ACK_FOLLOWUP_PY
 omp_park_completed_round(){
   local head="$1" reason="$2" marker root="$STATE_DIR/execution-v1" file next
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
-  case "$reason" in GATE_READY|BLOCKED|NEED_OPTIMIZATION|FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE|EVIDENCE_UNAVAILABLE|WAIT_NEW_HEAD) ;; *) return 1;; esac
+  case "$reason" in GATE_READY|BLOCKED|NEED_OPTIMIZATION|FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE|EVIDENCE_UNAVAILABLE|WAIT_NEW_HEAD|RECEIPT_UNVERIFIED) ;; *) return 1;; esac
   marker=$(sed -n '1p' "$root/active" 2>/dev/null) || marker=""
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || marker=none
   file="$root/parked-head-v2"
@@ -1731,8 +1732,13 @@ omp_park_completed_round(){
     printf '%s\n' "$head" "$reason" "$marker" > "$file.tmp.$$" &&
       mv "$file.tmp.$$" "$file" || rm -f "$file.tmp.$$"
   fi
-  echo "OMP_ROUND_TERMINAL state=$reason head=$head marker=$marker"
+  if [ "$reason" = RECEIPT_UNVERIFIED ]; then
+    echo "OMP_ROUND_PAUSED state=$reason head=$head marker=$marker"
+  else
+    echo "OMP_ROUND_TERMINAL state=$reason head=$head marker=$marker"
+  fi
   case "$reason" in
+    RECEIPT_UNVERIFIED) echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh ACK GitHub; giữ báo cáo, không gửi lại';;
     GATE_READY) echo 'OMP_PROGRESS 100 Đã kết thúc vòng — đạt gate; chờ commit chuyển giai đoạn';;
     BLOCKED) echo 'OMP_PROGRESS 100 Đã kết thúc vòng — bị chặn; cần xử lý nguyên nhân';;
     NEED_OPTIMIZATION) echo 'OMP_PROGRESS 100 Đã kết thúc vòng — cần commit tối ưu; không đo lặp';;
@@ -1749,6 +1755,29 @@ omp_park_completed_round(){
       return 0
     fi
   done
+}
+# A browser-visible send is not a remote ACK. Bound this separate wait and
+# retain the report when its receipt cannot be verified; never claim completion.
+omp_receipt_wait_plan(){
+  local head="$1" root="$STATE_DIR/execution-v1" file first now
+  file="$root/receipt-wait-v2"
+  now=$(date +%s)
+  [[ "$now" =~ ^[0-9]{1,12}$ ]] || { echo 'STOP RECEIPT_UNVERIFIED'; return; }
+  if [ "$(sed -n '1p' "$file" 2>/dev/null)" = "$head" ]; then
+    first=$(sed -n '2p' "$file")
+    if [[ "$first" =~ ^[0-9]{1,12}$ ]] && [ "$now" -ge "$first" ] && [ "$((now-first))" -lt 360 ]; then
+      echo WAIT_REMOTE_ACK
+    else
+      echo 'STOP RECEIPT_UNVERIFIED'
+    fi
+  elif mkdir -p "$root" &&
+       printf '%s\n' "$head" "$now" > "$file.tmp.$$" &&
+       mv "$file.tmp.$$" "$file"; then
+    echo WAIT_REMOTE_ACK
+  else
+    rm -f "$file.tmp.$$"
+    echo 'STOP RECEIPT_UNVERIFIED'
+  fi
 }
 # Interrupt backoff as soon as a different HEAD is observed; no Chrome dependency.
 wait_for_head_or_timeout(){
@@ -1996,8 +2025,9 @@ if [ "${1:-}" = "--loop" ]; then
           [ "$(cat "$parked_tx/marker" 2>/dev/null)" = "$parked_marker" ] || continue
           case "$(cat "$parked_tx/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) continue;; esac
           parked_ack=$(omp_report_ack_line "$parked_tx") || continue
-          grep -Fxq "$parked_ack" "$OMP_MOUSE_AGENT_LAUNCHER" || continue
-          if omp_park_completed_round "$CURRENT" "$(sed -n '2p' "$parked")"; then continue 2; fi
+          parked_reason=$(sed -n '2p' "$parked")
+          if [ "$parked_reason" != RECEIPT_UNVERIFIED ]; then grep -Fxq "$parked_ack" "$OMP_MOUSE_AGENT_LAUNCHER" || continue; fi
+          if omp_park_completed_round "$CURRENT" "$parked_reason"; then continue 2; fi
         done
       fi
     fi
@@ -2149,7 +2179,7 @@ if [ "${1:-}" = "--loop" ]; then
       # remotely acknowledged active report can authorize fresh evidence.
       if [ -s "$OMP_CONFIRMED_SHA_FILE" ] && [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" = "$CURRENT" ]; then
         omp_execution_poll "$CURRENT"
-        followup=$(omp_ack_followup_plan "$CURRENT") || followup="STOP WAIT_NEW_HEAD"
+        followup=$(omp_ack_followup_plan "$CURRENT") || followup=$(omp_receipt_wait_plan "$CURRENT")
         if [[ "$followup" =~ ^RETEST\ ([0-9a-f]{40})$ ]]; then
           followup_app="${BASH_REMATCH[1]}"
           followup_root="$STATE_DIR/ack-followup-v1"
@@ -2181,6 +2211,7 @@ if [ "${1:-}" = "--loop" ]; then
         fi
         if [ "$HOLD" = "$CURRENT" ] && [ "$WAIT_DISPLAY_KEY" != "$CURRENT:$followup" ]; then
           case "$followup" in
+            WAIT_REMOTE_ACK) echo 'OMP_PROGRESS 95 Đã gửi; chờ xác minh ACK GitHub tối đa 360 giây';;
             WAIT) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ kết quả AI tối đa 360 giây trước khi quyết định đo tiếp';;
             STOP\ GATE_READY) echo 'OMP_PROGRESS 100 Vòng đo hoàn tất; gate đạt, chờ commit chuyển giai đoạn';;
             STOP\ BLOCKED) echo 'OMP_PROGRESS 100 Vòng đo đã nhận ACK; AI báo BLOCKED, chờ xử lý nguyên nhân';;
@@ -2468,7 +2499,7 @@ verify_delivery_head(){
 # This describes the ongoing task; the actual commit and measured evidence below take precedence.
 omp_report_execution_plan(){
   python3 - "$1" <<'OMP_EXECUTION_PLAN_PY'
-import json,sys
+import json,re,sys
 body=open(sys.argv[1],encoding='utf-8',errors='replace').read()
 def read(tag):
     rows=[json.loads(x[len(tag)+1:]) for x in body.splitlines() if x.startswith(tag+' ')]
@@ -2482,7 +2513,7 @@ try:
     else:
         g=read('VIDEO_PHASE_GATE'); v=read('VIDEO_SUMMARY'); r=read('VIDEO_REAL_SUMMARY')
         sha=g.get('installed_sha')
-        if not isinstance(sha,str) or 'Installed source: '+sha not in body.splitlines() or type(g.get('ready')) is not bool:
+        if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha) or 'Installed source: '+sha not in body.splitlines() or type(g.get('ready')) is not bool:
             raise ValueError('gate_provenance')
         pixels=g.get('synthetic_pip_pixel_evidence')
         risk=g.get('known_real_risk_pending')
@@ -6466,7 +6497,7 @@ if [ "${1:-}" = "--resend" ]; then
   if [ ! -s "$SUMMARY" ]; then grep -E 'CPU_AVG=|AUDIO_ONLY_VERIFIED| SKIP$| FALLBACK$' "$REPORT" | awk '!seen[$0]++' > "$SUMMARY"; fi
   # return_and_send performs the single guarded Chrome preparation.
   sed -E 's|/Users/[^/[:space:]]+|/Users/USER|g; s|Apple Development: [^ ]+|Apple Development: [REDACTED]|g' "$REPORT" > "$DIR/report-sanitized.txt"
-  echo "OMP_RESEND_RUNNER V13.180 SHA=${OMP_RUNNER_SHA:-unknown}"
+  echo "OMP_RESEND_RUNNER V13.181 SHA=${OMP_RUNNER_SHA:-unknown}"
   echo "OMP_DELIVERY_DIAGNOSTICS=$DIR/chrome-error.txt"
   CACHE_STATUS_FILE="${OMP_CACHE_RESEND_STATUS:-}"
   DELIVERY_ACTIVE=1
@@ -9632,8 +9663,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   export OMP_VIDEO_EMBEDDED_RUNNER="$VIDEO_EMBED" OMP_VIDEO_EMBEDDED_SHA="$SHA"
   NOW=$(head_sha) || exit 45
   [ "$NOW" = "$SHA" ] || exit 46
-  printf '%s Active launcher SHA: %s (V13.180 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
-  printf 'OMP_LAUNCHER V13.180 SHA=%s\n' "$SHA"
+  printf '%s Active launcher SHA: %s (V13.181 unified protocol 1)\n' "$(date +%FT%T)" "$SHA" >> "$STATE_DIR/launcher-events.log"
+  printf 'OMP_LAUNCHER V13.181 SHA=%s\n' "$SHA"
   export OMP_GIT_LAUNCH_LOCKED=1 OMP_CHROME_SINGLE_TAB=1
   # ALL SELF launches OMP in loop mode. Honor the same explicit delivery
   # mailbox job once, then wait for new HEAD without running a benchmark.
