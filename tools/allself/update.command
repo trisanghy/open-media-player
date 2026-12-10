@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.64. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.65. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.64.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.65.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.64')
+    return w.replace('4.57','4.65')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -562,6 +562,92 @@ def swift464(w):
     return once(w,'            else if rc==0 && last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}','            else if rc != 0 || last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}')
 edit('main.swift',swift464)
 
+def patch465(w):
+    def once(a,b):
+        nonlocal w
+        if w.count(a)!=1:raise SystemExit('4.65 anchor: '+a[:120])
+        w=w.replace(a,b,1)
+    once("    if role!='manual-429':prune_other_tabs(t)\n    minimize_owned(t)","    prune_other_tabs(t)\n    minimize_owned(t)")
+    once('def adopt_manual_tab(t):','''def enforce_manual_single(t):
+    # Called under the controller/delivery locks. Preserve the exact selected
+    # tab, close other browser tabs only, and never navigate/delete a chat.
+    if not t or not (manual_home(t[2]) or manual_route_key(t[2])):return
+    if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return
+    try:
+        prune_other_tabs(t)
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+        log('SINGLE_TAB chưa hoàn tất; sẽ thử lại: '+str(e)[:150])
+    minimize_owned(t)
+
+def adopt_manual_tab(t):''')
+    # Adopt only records the chosen target; enforce once at the action boundary.
+    once("                else:minimize_owned(current)\n                return f'Đã kết nối chat hiện tại", "                enforce_manual_single(current)\n                return f'Đã kết nối chat hiện tại")
+    once("        if not t:t=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,allow_shared=True)\n        log('Đã xác định tab chat thử", "        if not t:t=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,allow_shared=True)\n        else:enforce_manual_single(t)\n        log('Đã xác định tab chat thử")
+    # Idle guard: never compete with a benchmark or a pending manual send.
+    once('def keep_hidden():','''def idle_single_manual():
+    shared=Path.home()/'Library/Application Support/AllSelfOptimize'
+    shared.mkdir(parents=True,exist_ok=True);ROOT.mkdir(parents=True,exist_ok=True)
+    with open(ROOT/'controller.lock','a') as ctl,open(shared/'chrome-delivery.lock','a') as delivery:
+        try:
+            fcntl.flock(ctl,fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(delivery,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return
+        if load(ROOT/MANUAL_PENDING,{}):return
+        t=manual_candidate()
+        if not t:return
+        pin=load(ROOT/MANUAL_JOURNAL,{})
+        keeper=load(ROOT/KEEPER,{})
+        # A different live benchmark keeper must not be closed by an idle guard.
+        snap=snapshot_retry()
+        if owned_pin(keeper) and pin_ids(keeper)!=pin_ids(pin) and exact_tab(snap,*pin_ids(keeper)):return
+        if exact_tab(snap,*t[:2])!=t or len(snap)<=1:return
+        enforce_manual_single(t)
+
+def keep_hidden():''')
+    once("            count=keep_hidden()\n            try:cleanup_finished_windows()", "            count=keep_hidden()\n            try:idle_single_manual()\n            except (RuntimeError,ValueError,OSError,sp.TimeoutExpired) as e:log('SINGLE_TAB guard: '+str(e)[:150])\n            try:cleanup_finished_windows()")
+    # The old no-tab test must explicitly stub the new shared selector.
+    once("with patch.object(me,'manual_tab',return_value=None),patch.object(me,'open_window',return_value=sample) as op,patch.object(me,'wait_composer',return_value=sample),patch.object(me,'manual_js') as send:","with patch.object(me,'manual_target',return_value=None),patch.object(me,'manual_tab',return_value=None),patch.object(me,'open_window',return_value=sample) as op,patch.object(me,'wait_composer',return_value=sample),patch.object(me,'manual_js') as send:")
+    # Isolate every legacy self-test from real macOS processes and HOME.
+    # Nested mocks still override these defaults and validate exact UI actions.
+    once("if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:selftest();visibility_selftest();cleanup_selftest();recovery_448_selftest();bulk_449_selftest();rotation_450_selftest();rotation_453_selftest();rotation_456_selftest();rotation_461_selftest();manual_464_selftest()",'''def isolated_selftest465():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    def no_real_process(argv,*args,**kwargs):
+        if list(argv)==['/usr/bin/pgrep','-x','Google Chrome']:return sp.CompletedProcess(argv,1,stdout='',stderr='')
+        raise AssertionError('Unmocked subprocess in selftest: '+str(argv[0]))
+    with tempfile.TemporaryDirectory() as d,patch.object(Path,'home',return_value=Path(d)),patch.object(me,'ROOT',Path(d)/'app'),patch.object(me,'STATE',Path(d)/'bench'),patch.object(sp,'run',side_effect=no_real_process):
+        selftest();visibility_selftest();cleanup_selftest();recovery_448_selftest();bulk_449_selftest();rotation_450_selftest();rotation_453_selftest();rotation_456_selftest();rotation_461_selftest();manual_464_selftest();single_manual_465_selftest()
+    print('ALLSELF_ISOLATED_465_SELFTEST_OK')
+
+def single_manual_465_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__];t=('1','2',PREFIX+'/c/current');a=('1','3',PREFIX+'/c/old');b=('9','4','https://example.org')
+    with tempfile.TemporaryDirectory() as d,patch.object(Path,'home',return_value=Path(d)),patch.object(me,'ROOT',Path(d)/'app'),patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'minimize_owned') as hide:
+        live=[t,a,b]
+        def close(script,*args,**kw):
+            assert script==PRUNE_TABS_BG and tuple(args[:3])==t
+            live.remove(tuple(args[3:]));return '1'
+        with patch.object(me,'snapshot_retry',side_effect=lambda:list(live)),patch.object(me,'apple',side_effect=close) as ap:
+            enforce_manual_single(t);assert live==[t] and ap.call_count==2
+            hide.assert_called_once_with(t)
+            enforce_manual_single(t);assert ap.call_count==2
+        with patch.object(me,'manual_candidate',return_value=t),patch.object(me,'snapshot_retry',return_value=[t,a]),patch.object(me,'enforce_manual_single') as enforce:
+            save(ROOT/MANUAL_JOURNAL,dict(wid=t[0],tid=t[1],chat_key='current'))
+            idle_single_manual();enforce.assert_called_once_with(t)
+            save(ROOT/MANUAL_PENDING,dict(prompt='pending'))
+            idle_single_manual();assert enforce.call_count==1
+    print('ALLSELF_MANUAL_SINGLE_465_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:isolated_selftest465()''')
+    # Explicitly mock the single-tab enforcement in tests that focus on sends,
+    # while the dedicated test above exercises the real pruning algorithm.
+    once("patch.object(me,'minimize_owned'),patch.object(time,'sleep'):\n        save(ROOT/MANUAL_JOURNAL,dict(wid='77'", "patch.object(me,'minimize_owned'),patch.object(me,'enforce_manual_single'),patch.object(time,'sleep'):\n        save(ROOT/MANUAL_JOURNAL,dict(wid='77'")
+    return w
+
+edit('web.py',patch465)
+
 
 
 packed=io.BytesIO()
@@ -569,8 +655,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.64').replace('allself-457.','allself-464.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_464_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_464_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'464'")
-fd,tmp=tempfile.mkstemp(prefix='.allself464-',dir=out.parent)
+s=s.replace('4.57','4.65').replace('allself-457.','allself-465.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_465_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_465_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'465'")
+fd,tmp=tempfile.mkstemp(prefix='.allself465-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
