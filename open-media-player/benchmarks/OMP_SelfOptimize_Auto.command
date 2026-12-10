@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.280: temporal field markers and trace stderr evidence.
+# Unified supervisor V13.281: separate early-window observer diagnostic.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8664,7 +8664,7 @@ def field_black_screen_suite():
   rows.append(row)
   print('FIELD_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v2-temporal',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v3-observer-ab',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8706,23 +8706,25 @@ def field_black_screen_suite():
   fixture=root/'portrait-mp4-h264.mp4'
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
-  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed')):
+  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace')):
+   traced=arm=='trace_trigger_or_delayed'
+   early=arm=='early_capture_no_trace'
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
    check()
-   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*20,arm),flush=True)
+   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*16,arm),flush=True)
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
-   row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
+   row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
    try:
-    if index:
+    if traced:
      stream=trace.open('w')
      logger=s.Popen(['/usr/bin/log','stream','--style','compact','--level','info','--predicate','process == "OpenMediaPlayer" AND eventMessage CONTAINS "OMP_FIELD_TRACE"'],stdout=stream,stderr=s.STDOUT)
      time.sleep(.7)
     cmd=['/usr/bin/open','-a',app,fixture]
-    if index:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
+    if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
     start=time.monotonic()
     run(cmd,check=True,capture_output=True,timeout=10)
     first_capture=None;seek_at=None;capture_started=None;frame_no=0
@@ -8734,10 +8736,10 @@ def field_black_screen_suite():
       pid=current
      elif pid is not None:raise RuntimeError('process_exited')
      elapsed=time.monotonic()-start
-     signal_reason=detect(unique_samples(trace_text(trace,stderr_trace))) if index else None
-     if capture_started is None and (signal_reason or elapsed>=8):
+     signal_reason=detect(unique_samples(trace_text(trace,stderr_trace))) if traced else None
+     if capture_started is None and ((early and pid and win) or signal_reason or elapsed>=8):
       capture_started=time.monotonic()
-      row['trigger']=signal_reason or 'scheduled_delayed_verification'
+      row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
       row['capture_requested_s']=round(elapsed,3)
      if capture_started is not None and permission and pid and win:
       frame=root/(arm+'-%03d.png'%frame_no);frame_no+=1
@@ -8758,10 +8760,15 @@ def field_black_screen_suite():
        row['capture_timeouts']+=1
       finally:
        frame.unlink(missing_ok=True)
-     # Do not perturb normal startup before the first delayed/triggered capture.
-     # A static marker is not motion evidence; seek when both phases were not observed.
-     if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2:
-      if moving(row['before_seek']):break
+     # Keep the original delayed arms unchanged. Early observation is a
+     # separate diagnostic arm: do not seek during ordinary startup, and
+     # require a fresh motion window rather than any historical color change.
+     recent=[x for x in row['before_seek'] if x['t_s']>=elapsed-2.5]
+     if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2 and (not early or elapsed>=10):
+      if moving(recent if early else row['before_seek']):break
+      if early and (len(recent)<2 or recent[-1]['t_s']-recent[0]['t_s']<1.5):
+       if elapsed>=18:break
+       time.sleep(.3);continue
       if snapshot()[0]!=pid:raise RuntimeError('seek_identity_changed')
       seek_at=time.monotonic();ev.mark(seek_at)
       row['seek_requested']=True
@@ -8774,7 +8781,7 @@ def field_black_screen_suite():
       # Always observe after the attempt, including failures. Posting is not delivery.
       seek_at=time.monotonic()
      if seek_at is not None and time.monotonic()-seek_at>=3:break
-     if seek_at is None and capture_started is not None and time.monotonic()-capture_started>=8:break
+     if seek_at is None and capture_started is not None and (elapsed>=18 if early else time.monotonic()-capture_started>=8):break
      time.sleep(.3)
     raw=trace_text(trace,stderr_trace)
     row['trace_samples']=unique_samples(raw)[-60:]
@@ -8782,8 +8789,17 @@ def field_black_screen_suite():
     row['trace_stderr_samples']=len(samples(trace_text(stderr_trace)))
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['moving_before_seek']=moving(row['before_seek'])
+    row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
+    seen=set()
+    row['first_motion_observed_s']=None
+    for frame in row['before_seek']:
+     if frame['marker_phase']:seen.add(frame['marker_phase'])
+     if seen=={-1,1}:
+      row['first_motion_observed_s']=frame['t_s'];break
+    row['early_motion_observed']=moving([x for x in row['before_seek'] if x['t_s']<8]) if early else None
+    row['recent_motion_before_seek']=moving(recent) if row['before_seek'] else False
     row['positive_after_seek']=moving(row['after_seek'])
-    row['result']='COLORS_OBSERVED' if row['moving_before_seek'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
+    row['result']='COLORS_OBSERVED' if row['moving_before_seek'] and not row['seek_requested'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
     row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
    except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
     row['result']='INCONCLUSIVE';row['reason']=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
@@ -8798,7 +8814,7 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
-  return summary('COLLECTED' if permission and len(rows)==2 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') else 'PENDING')
+  return summary('COLLECTED' if permission and len(rows)==3 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
 
