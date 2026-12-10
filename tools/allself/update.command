@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.06. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.07. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.06.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.07.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.06')
+    return w.replace('4.57','5.07')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2641,7 +2641,15 @@ def telegram497(w):
         if self.rtmp_dir497:shutil.rmtree(self.rtmp_dir497,ignore_errors=True)
         self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None
         return True
+    def rtmp_watch507(self,message):
+        url=rtmp_watch_url507(read(self.root/'rtmp.json',{}))
+        if not url:
+            self.send(message+'\nĐể có nút mở kênh: trên Mac vào Cấu hình RTMP, dán liên kết một bài đăng trong kênh riêng ASO.');return
+        markup={'inline_keyboard':[[{'text':'▶ Mở kênh xem LIVE','url':url}],[{'text':'Thông tin','callback_data':'as502:rtmpstatus'},{'text':'Dừng phát','callback_data':'as502:rtmpoff'}]]}
+        self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
     def rtmp_control497(self,cmd):
+        if cmd=='view':
+            self.rtmp_watch507('All Self · Mở kênh RTMP');return
         if cmd=='diag':
             d=read(self.root/'rtmp-last-diagnostic.json',{})
             self.send('RTMP · lỗi gần nhất: '+d.get('message','Chưa có lỗi đã ghi.')+('\n'+time.strftime('%H:%M:%S',time.localtime(d['epoch'])) if 'epoch' in d else ''));return
@@ -2672,7 +2680,9 @@ def telegram497(w):
         d=read(self.rtmp_dir497/'rtmp-state.json',{})
         event=(d.get('phase'),d.get('message'))
         if event!=self.rtmp_last497 and event[0] in ('installing','publishing','retrying','error','ended'):
-            self.send(event[1]);self.rtmp_last497=event
+            if event[0]=='publishing':self.rtmp_watch507(event[1])
+            else:self.send(event[1])
+            self.rtmp_last497=event
         if self.rtmp_proc497.poll() is not None:
             if event[0] not in ('error','ended'):self.send('RTMP đã thoát. Kiểm tra quyền ghi màn hình, mạng hoặc phiên livestream Telegram.')
             self.rtmp_stop497()
@@ -2683,8 +2693,15 @@ def telegram497(w):
 # RTMPS destination restricted to Telegram. Never accept keys from bot messages.
 from urllib.parse import urlsplit
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag)?',text)
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view)?',text)
     return (m[1] or 'start') if m else None
+def rtmp_watch_url507(cfg):
+    # Existing members only: no public channel or invitation URLs.
+    if not isinstance(cfg,dict):return None
+    url=cfg.get('watch','')
+    if not isinstance(url,str):return None
+    url=url.strip()
+    return url if re.fullmatch(r'https://t\.me/c/[1-9][0-9]{0,19}/[1-9][0-9]{0,19}',url) else None
 def rtmp_destination497(cfg):
     try:
         if not isinstance(cfg,dict):raise ValueError()
@@ -3022,6 +3039,10 @@ def rtmp_worker497(folder,height,fps):
         assert 'secretkey' not in rtmp_diagnose499('unknown secretkey',1)[1]
         assert rtmp_error_signatures503('rtmps://example/s/secretkey Broken pipe Error writing trailer')==['Error writing trailer','Broken pipe']
         assert not rtmp_error_signatures503('secretkey') and rtmp_command497('/rtmpdiag')=='diag'
+        assert rtmp_command497('/rtmpview')=='view'
+        assert rtmp_watch_url507({'watch':'https://t.me/c/123456789/1'})=='https://t.me/c/123456789/1'
+        for bad in ('https://t.me/+secret','https://t.me/public?livestream','https://t.me.evil/c/123/1','https://t.me/c/123/1?x=y','https://t.me/c/123/1#key'):
+            assert rtmp_watch_url507({'watch':bad}) is None
         args=rtmp_args497('ffmpeg','2',720,15,dest)
         assert args[-1]==dest and '2:none' in args and 'anullsrc=r=44100:cl=stereo' in args
         assert 'libx264' in args and 'h264_videotoolbox' not in args and 'aac' in args and '-tls_verify' in args
@@ -3049,8 +3070,10 @@ def swift497(w):
         server.placeholderString="rtmps://dc…rtmp.t.me/s/"
         let key=NSSecureTextField(string:"")
         key.placeholderString=existing["key"] != nil ? "Để trống để giữ khóa cũ":"Stream Key"
-        let stack=NSStackView(views:[server,key]);stack.orientation = .vertical;stack.alignment = .width;stack.spacing=8
-        stack.frame=NSRect(x:0,y:0,width:420,height:56)
+        let watch=NSTextField(string:existing["watch"] as? String ?? "")
+        watch.placeholderString="Link bài đăng riêng: https://t.me/c/…/… (tùy chọn)"
+        let stack=NSStackView(views:[server,key,watch]);stack.orientation = .vertical;stack.alignment = .width;stack.spacing=8
+        stack.frame=NSRect(x:0,y:0,width:420,height:88)
         server.widthAnchor.constraint(equalToConstant:420).isActive=true
         alert.accessoryView=stack
         alert.addButton(withTitle:"Lưu");alert.addButton(withTitle:"Hủy");alert.addButton(withTitle:"Xóa cấu hình")
@@ -3063,6 +3086,8 @@ def swift497(w):
         let url=server.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let secret=key.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let chosen=secret.isEmpty ? (existing["key"] as? String ?? ""):secret
+        let watchURL=watch.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard watchURL.isEmpty || watchURL.range(of:#"^https://t\.me/c/[1-9][0-9]{0,19}/[1-9][0-9]{0,19}$"#,options:.regularExpression) != nil else {status.stringValue="Link xem phải là link bài đăng riêng t.me/c/…/…";return}
         guard let parts=URLComponents(string:url),parts.scheme=="rtmps",let host=parts.host,host.range(of:#"^[a-z0-9-]+\.rtmp\.t\.me$"#,options:.regularExpression) != nil,
               parts.user==nil,parts.password==nil,parts.query==nil,parts.fragment==nil,(parts.port==nil || parts.port==443),
               parts.path=="/s" || parts.path=="/s/",chosen.range(of:#"^[A-Za-z0-9:_-]{8,256}$"#,options:.regularExpression) != nil else {
@@ -3070,7 +3095,7 @@ def swift497(w):
         }
         do{
             try FileManager.default.createDirectory(at:telegramRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-            try telegramWrite(["server":url,"key":chosen],to:file)
+            try telegramWrite(["server":url,"key":chosen,"watch":watchURL],to:file)
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
             status.stringValue="Đã lưu RTMP cục bộ · mở Live Stream Telegram rồi gửi /rtmp."
         }catch{status.stringValue="Không lưu được cấu hình RTMP."}
@@ -3080,7 +3105,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.06: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.07: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3093,7 +3118,7 @@ def telegram498(w):
         if live is not None:self.live_control498(live);return
         rtmp=rtmp_command497(text)''')
     w=once(w,r'\n/rs – dừng và bắt đầu lại vòng test',r'\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test')
-    w=once(w,r'/rtmpstatus · /rtmpoff',r'/rtmpstatus · /rtmpoff · /rtmpdiag · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff')
+    w=once(w,r'/rtmpstatus · /rtmpoff',r'/rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff')
     w=once(w,'        if self.capture and self.capture.is_alive():self.send(', '        if self.capture and self.capture.is_alive():self.send(') # stable anchor
     w=once(w,'                    proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)',r'''                    with self.capture_lock498:
                         proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)''')
@@ -3293,7 +3318,7 @@ def swift498(w):
 edit('main.swift',swift498)
 
 
-# 5.06: owner-only inline controls for every command group and live image settings.
+# 5.07: owner-only inline controls for every command group and live image settings.
 def telegram502(w):
     w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
     w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
@@ -3354,7 +3379,7 @@ MENU_ROWS502={
     'main':[[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Hướng dẫn','h')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
-    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag')]],
+    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
     'runner':[[('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]]
@@ -3396,8 +3421,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.06').replace('allself-457.','allself-506.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_506_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_506_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'506'")
-fd,tmp=tempfile.mkstemp(prefix='.allself506-',dir=out.parent)
+s=s.replace('4.57','5.07').replace('allself-457.','allself-507.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_507_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_507_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'507'")
+fd,tmp=tempfile.mkstemp(prefix='.allself507-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
