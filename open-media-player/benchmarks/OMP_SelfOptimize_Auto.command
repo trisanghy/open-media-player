@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.306: test first document after idle app launch at 3s and 10s.
+# Unified supervisor V13.307: isolate unverified idle document dispatch telemetry.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -8797,16 +8797,25 @@ def field_black_screen_suite():
  field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
+ def idle_dispatch_trace_evidence(row):
+  # A time boundary is not a media-generation boundary: restored media can
+  # still emit samples after open returns. Never attribute them to the fixture.
+  ss=row.get('trace_samples',[])
+  resets=[dict(previous_clock_s=a['clock'],next_clock_s=b['clock']) for a,b in zip(ss,ss[1:]) if a.get('clock',0)-b.get('clock',0)>1]
+  fields=('startup_refresh_evidence','startup_native_refresh_log_observed','startup_native_refresh_statuses','startup_decoder_policy_scoped','renderer_trace_scoped','startup_software_decoder_selection_log_observed','startup_decoder_policy_observed','seek_trace_observed')
+  evidence=dict(state='DISPATCH_WINDOW_SOURCE_UNVERIFIED' if ss else 'NO_DISPATCH_SAMPLES',sample_count=len(ss),clock_resets=resets,source_identity_verified=False,diagnostics={k:row.get(k) for k in fields})
+  row.update(trace_scope='document_dispatch_window_not_media_scoped',idle_dispatch_trace=evidence,startup_refresh_evidence={},startup_native_refresh_log_observed=None,startup_native_refresh_statuses=[],startup_decoder_policy_scoped=[],renderer_trace_scoped={},startup_software_decoder_selection_log_observed=None,startup_decoder_policy_observed=[],seek_trace_observed=None)
+  return evidence
  def idle_document_result(rows):
   result={}
   for x in rows:
    if x.get('arm') not in idle_arms:continue
-   result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
+   result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),dispatch_trace=x.get('idle_dispatch_trace',{'state':'NOT_COLLECTED'}),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
   return result
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v16-idle-document',idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v17-idle-dispatch-trace',idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9171,7 +9180,8 @@ def field_black_screen_suite():
      elapsed=time.monotonic()-start
      scoped_now=trace_text(stderr_trace) if traced else ''
      if idle and pre_document_raw:scoped_now=scoped_now[len(pre_document_raw):] if scoped_now.startswith(pre_document_raw) else ''
-     signal_reason=detect(unique_samples(scoped_now)) if traced else None
+     # Idle trace has no media-generation identity; use the early window only.
+     signal_reason=detect(unique_samples(scoped_now)) if traced and not idle else None
      if capture_started is None and ((early and pid and win) or signal_reason or elapsed>=8):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
@@ -9248,6 +9258,7 @@ def field_black_screen_suite():
     row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(scoped,bool(scoped_samples)) if traced else None
     row['startup_decoder_policy_observed']=row['startup_decoder_policy_scoped']
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in scoped
+    if idle and traced:idle_dispatch_trace_evidence(row)
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
     row['first_fixture_color_observed_s']=next((frame['t_s'] for frame in row['before_seek'] if frame['fixture_colors']),None)
