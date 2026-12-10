@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.301: isolate launch trace and report real-media callback progression.
+# Unified supervisor V13.302: distinguish initial marker absence from recovered marker gaps.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8730,13 +8730,20 @@ def field_black_screen_suite():
  def emit(row):
   rows.append(row)
   print('FIELD_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+ def startup_marker_evidence(row):
+  frames=row.get('before_seek',[])
+  if not frames or not row.get('source_verified'):
+   return dict(state='UNVERIFIED',sample_count=len(frames),missing_samples=None,initial_missing_samples=None,first_color_s=None)
+  first=next((i for i,f in enumerate(frames) if f['fixture_colors']),len(frames))
+  missing=sum(not f['fixture_colors'] for f in frames)
+  return dict(state='INITIAL_MARKER_MISSING' if first else 'MARKER_MISSING_AFTER_FIRST_COLOR' if missing else 'MARKERS_PRESENT_IN_SAMPLES',sample_count=len(frames),missing_samples=missing,initial_missing_samples=first,first_color_s=frames[first]['t_s'] if first<len(frames) else None)
  def refresh_ab_result(rows):
   on=next((x for x in rows if x['arm']=='early_trace_refresh_on'),{})
   off=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
   def usable(x):
    return bool(x.get('trace_samples') and x.get('source_verified') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'])
   valid=bool(usable(on) and usable(off) and on.get('fixture_sha256') and on.get('fixture_sha256')==off.get('fixture_sha256') and on.get('startup_refresh_evidence',{}).get('observed') is True and off.get('startup_refresh_evidence',{}).get('observed') is False)
-  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',on_gaps=on.get('recovered_marker_gaps_before_seek'),off_gaps=off.get('recovered_marker_gaps_before_seek'),causal_proof=False)
+  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',on_gaps=on.get('recovered_marker_gaps_before_seek'),off_gaps=off.get('recovered_marker_gaps_before_seek'),on_markers=startup_marker_evidence(on),off_markers=startup_marker_evidence(off),causal_proof=False)
  def decoder_ab_result(rows):
   sw=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
   hw=next((x for x in rows if x['arm']=='early_trace_hardware_refresh_off'),{})
@@ -8746,7 +8753,7 @@ def field_black_screen_suite():
    return bool(x.get('seek_trace_observed') or any(t.get('cpu',0) or t.get('recovery',0) or t.get('seek',0) for t in x.get('trace_samples',[])))
   valid=bool(usable(sw,'software_selected') and usable(hw,'hardware_override') and sw.get('fixture_sha256') and sw.get('fixture_sha256')==hw.get('fixture_sha256'))
   confounded=valid and (intervention(sw) or intervention(hw))
-  return dict(state='CONFOUNDED_RECOVERY_OR_RENDERER' if confounded else 'COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',software_gaps=sw.get('recovered_marker_gaps_before_seek'),hardware_gaps=hw.get('recovered_marker_gaps_before_seek'),software_first_color_s=sw.get('first_fixture_color_observed_s'),hardware_first_color_s=hw.get('first_fixture_color_observed_s'),software_intervention=intervention(sw),hardware_intervention=intervention(hw),causal_proof=False)
+  return dict(state='CONFOUNDED_RECOVERY_OR_RENDERER' if confounded else 'COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',software_gaps=sw.get('recovered_marker_gaps_before_seek'),hardware_gaps=hw.get('recovered_marker_gaps_before_seek'),software_first_color_s=sw.get('first_fixture_color_observed_s'),hardware_first_color_s=hw.get('first_fixture_color_observed_s'),software_intervention=intervention(sw),hardware_intervention=intervention(hw),software_markers=startup_marker_evidence(sw),hardware_markers=startup_marker_evidence(hw),causal_proof=False)
  def renderer_ab_result(rows):
   native=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
   cpu=next((x for x in rows if x['arm']=='early_trace_cpu_refresh_off'),{})
@@ -8756,7 +8763,7 @@ def field_black_screen_suite():
    expected='ineligible_external' if want_cpu else 'diagnostic_disabled'
    return bool(x.get('source_verified') and x.get('process_stopped') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'] and refresh.get('statuses')==[expected] and not refresh.get('scoped_message') and not refresh.get('conflict') and trace.get('active_samples',0)>=3 and trace.get('first_active_clock_s',99)<=1 and trace.get('cpu_modes')==[int(want_cpu)] and not trace.get('intervention') and (trace.get('frame_delta',0)>0 if want_cpu else trace.get('native_active_samples',0)>=3))
   valid=bool(usable(native,False) and usable(cpu,True) and native.get('fixture_sha256') and native.get('fixture_sha256')==cpu.get('fixture_sha256'))
-  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',native_gaps=native.get('recovered_marker_gaps_before_seek'),cpu_gaps=cpu.get('recovered_marker_gaps_before_seek'),native_first_color_s=native.get('first_fixture_color_observed_s'),cpu_first_color_s=cpu.get('first_fixture_color_observed_s'),native_trace=native.get('renderer_trace_scoped'),cpu_trace=cpu.get('renderer_trace_scoped'),causal_proof=False)
+  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',native_gaps=native.get('recovered_marker_gaps_before_seek'),cpu_gaps=cpu.get('recovered_marker_gaps_before_seek'),native_first_color_s=native.get('first_fixture_color_observed_s'),cpu_first_color_s=cpu.get('first_fixture_color_observed_s'),native_trace=native.get('renderer_trace_scoped'),cpu_trace=cpu.get('renderer_trace_scoped'),native_markers=startup_marker_evidence(native),cpu_markers=startup_marker_evidence(cpu),causal_proof=False)
  def renderer_trace_evidence(ss,scoped):
   active=[x for x in ss if x.get('running') and x.get('clock',0)>0]
   frames=[x.get('frames',0) for x in active]
@@ -8780,7 +8787,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v11-launch-scoped',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v12-initial-marker-aware',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9126,8 +9133,14 @@ def field_black_screen_suite():
     row['positive_after_seek']=moving(row['after_seek'])
     row['recovered_marker_gaps_before_seek']=marker_gaps(row['before_seek']) if row['source_verified'] else []
     row['result']='COLORS_OBSERVED' if row['moving_before_seek'] and not row['seek_requested'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
-    if row['result']=='COLORS_OBSERVED' and row['recovered_marker_gaps_before_seek']:
-     row['result']='COLORS_OBSERVED_WITH_MARKER_GAP'
+    row['startup_marker_evidence']=startup_marker_evidence(row)
+    if row['result']=='COLORS_OBSERVED':
+     if row['recovered_marker_gaps_before_seek']:
+      row['result']='COLORS_OBSERVED_WITH_MARKER_GAP'
+     elif row['startup_marker_evidence']['initial_missing_samples']:
+      row['result']='COLORS_OBSERVED_WITH_INITIAL_MARKER_MISSING'
+     elif row['startup_marker_evidence']['missing_samples']:
+      row['result']='COLORS_OBSERVED_WITH_MARKER_MISSING'
     row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
     if startup_ev is not None:
      startup_result='STARTUP_MARKER_GAP' if row['recovered_marker_gaps_before_seek'] else 'STARTUP_MARKER_INCOMPLETE' if not row['before_seek'][0]['fixture_colors'] else 'STARTUP_WINDOW_OBSERVED'
