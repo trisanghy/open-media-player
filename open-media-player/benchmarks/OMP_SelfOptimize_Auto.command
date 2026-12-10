@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.307: isolate unverified idle document dispatch telemetry.
+# Unified supervisor V13.308: observe delayed sidebar and transport startup shell.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. UI shell observations reuse early default synthetic window samples; sidebar and transport region texture is compared to a stable late reference, not proof of UI readiness or a latency score. Inspect startup clips for delayed chrome. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -8614,7 +8614,7 @@ case "snapshot":
  guard let bytes=try? JSONSerialization.data(withJSONObject:payload),let line=String(data:bytes,encoding:.utf8) else{exit(2)}
  print(line)
 case "permission":print(CGPreflightScreenCaptureAccess() ? "yes":"no")
-case "pixels","transitionpixels","fieldpixels":
+case "pixels","transitionpixels","fieldpixels","fielduipixels":
  guard let src=CGImageSourceCreateWithURL(URL(fileURLWithPath:a[2]) as CFURL,nil),let im=CGImageSourceCreateImageAtIndex(src,0,nil) else{exit(2)}
  let w=160,h=100;var pix=[UInt8](repeating:0,count:w*h*4)
  let ok=pix.withUnsafeMutableBytes { ptr -> Bool in
@@ -8622,9 +8622,29 @@ case "pixels","transitionpixels","fieldpixels":
  c.interpolationQuality = .none;c.draw(im,in:CGRect(x:0,y:0,width:w,height:h));return true
  };if !ok{exit(2)};var mag=0,green=0,polarity=0,magX=0,greenX=0
  for i in stride(from:0,to:pix.count,by:4){let r=Int(pix[i]),g=Int(pix[i+1]),b=Int(pix[i+2]);let x=(i/4)%w;let side=x < w/2 ? 1 : -1;if r>140 && b>140 && g<110 && r-g>75 && b-g>75{mag+=1;magX+=x;polarity+=side};if g>140 && r<110 && b<110 && g-r>75 && g-b>75{green+=1;greenX+=x;polarity-=side}}
- if a[1]=="fieldpixels"{
+ if a[1]=="fieldpixels" || a[1]=="fielduipixels"{
   let separation=mag>0 && green>0 ? (Double(greenX)/Double(green)-Double(magX)/Double(mag))/Double(w) : 0
-  print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h)) \(im.width) \(im.height) \(Double(polarity)/Double(w*h)) \(separation)")
+  let base="\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h)) \(im.width) \(im.height) \(Double(polarity)/Double(w*h)) \(separation)"
+  if a[1]=="fielduipixels" {
+   // Neutral contrast edges in fixed window regions; exclude fixture colors.
+   func neutralLuma(_ x:Int,_ y:Int)->Int? {
+    let i=(y*w+x)*4
+    let r=Int(pix[i]),g=Int(pix[i+1]),b=Int(pix[i+2])
+    if max(r,max(g,b))-min(r,min(g,b))>65 || pix[i+3]<220 {return nil}
+    return (r*3+g*6+b)/10
+   }
+   func density(_ x0:Int,_ x1:Int,_ y0:Int,_ y1:Int)->Double {
+    var edges=0
+    for y in y0..<y1 {for x in x0..<x1 {
+     if let p=neutralLuma(x,y) {
+      if let q=neutralLuma(x+1,y),abs(p-q)>=20 {edges+=1}
+      if let q=neutralLuma(x,y+1),abs(p-q)>=20 {edges+=1}
+     }
+    }}
+    return Double(edges)/Double(2*(x1-x0)*(y1-y0))
+   }
+   print("\(base) \(density(3,29,15,78)) \(density(8,151,86,96))")
+  }else{print(base)}
  }else if a[1]=="transitionpixels"{
   print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h)) \(im.width) \(im.height) \(Double(polarity)/Double(w*h))")
  }else{print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h))")}
@@ -8797,6 +8817,29 @@ def field_black_screen_suite():
  field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
+ def ui_shell_observation(row):
+  frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
+  first=row.get('first_fixture_color_observed_s')
+  result=dict(policy='sampled-window-region-texture-v1',state='INCONCLUSIVE',diagnostic_only=True,visual_ready_verified=False,first_video_color_s=first,first_window_sample_s=frames[0]['t_s'] if frames else None,regions={})
+  if not row.get('source_verified') or row.get('seek_requested') or first is None or len(frames)<5:return result
+  late=[f for f in frames if f['t_s']>=8 and f['fixture_colors']]
+  if len(late)<3:return result
+  tail=late[-3:];size=(tail[-1]['capture_width'],tail[-1]['capture_height'])
+  if any((f['capture_width'],f['capture_height'])!=size for f in tail):return result
+  for name in ('sidebar','transport'):
+   values=[f['ui_edge_density'][name] for f in tail]
+   ref=sorted(values)[1]
+   region=dict(state='REFERENCE_WEAK_OR_UNSTABLE',reference_density=ref,first_near_reference_s=None,relative_to_video_s=None)
+   result['regions'][name]=region
+   if ref<.012 or max(values)-min(values)>max(.008,ref*.25):continue
+   threshold=ref*.7
+   eligible=[f for f in frames if (f['capture_width'],f['capture_height'])==size]
+   for a,b in zip(eligible,eligible[1:]):
+    if 0<b['t_s']-a['t_s']<=1.5 and min(a['ui_edge_density'][name],b['ui_edge_density'][name])>=threshold:
+     region.update(state='NEAR_LATE_REFERENCE_OBSERVED',first_near_reference_s=a['t_s'],relative_to_video_s=round(a['t_s']-first,3),confirmation_s=b['t_s']);break
+   else:region['state']='NEAR_REFERENCE_NOT_OBSERVED'
+  result['state']='SAMPLED' if any(x['state']=='NEAR_LATE_REFERENCE_OBSERVED' for x in result['regions'].values()) else 'INCONCLUSIVE'
+  return result
  def idle_dispatch_trace_evidence(row):
   # A time boundary is not a media-generation boundary: restored media can
   # still emit samples after open returns. Never attribute them to the fixture.
@@ -8815,7 +8858,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v17-idle-dispatch-trace',idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v18-ui-shell-observer',ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9111,6 +9154,7 @@ def field_black_screen_suite():
    startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
+   ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default')
    pre_document_raw=''
    trial_fixture=fixture
    try:
@@ -9192,15 +9236,16 @@ def field_black_screen_suite():
        q=run(['/usr/sbin/screencapture','-x','-o','-l',win,frame],capture_output=True,timeout=2)
        now=time.monotonic()
        if q.returncode==0 and frame.is_file() and frame.stat().st_size>0 and snapshot()==(pid,win):
-        vals=out([helper,'fieldpixels',frame]).split()
-        if len(vals)==6:
-         mag,green,width,height,polarity,separation=map(float,vals)
+        vals=out([helper,'fielduipixels' if ui_shell_arm else 'fieldpixels',frame]).split()
+        if len(vals)==(8 if ui_shell_arm else 6):
+         mag,green,width,height,polarity,separation=map(float,vals[:6])
          marker=field_phase(mag,green,separation)
          if idle and marker:
           ratio=min(mag,green)/max(mag,green)
           if abs(ratio-idle[2]/(360-idle[2]))>.065:marker=0
          phase='before_seek' if seek_at is None else 'after_seek'
          row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4),capture_width=int(width),capture_height=int(height)))
+         if ui_shell_arm:row[phase][-1]['ui_edge_density']=dict(sidebar=round(float(vals[6]),5),transport=round(float(vals[7]),5))
          row['source_verified']=moving(row['before_seek']) or moving(row['after_seek'])
          ev.add(frame,verified=True,stamp=now)
          # Keep a separate bounded startup clip; the rolling buffer otherwise
@@ -9274,6 +9319,7 @@ def field_black_screen_suite():
     row['recovered_marker_gaps_before_seek']=marker_gaps(row['before_seek']) if row['source_verified'] else []
     row['result']='COLORS_OBSERVED' if row['moving_before_seek'] and not row['seek_requested'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
     row['startup_marker_evidence']=startup_marker_evidence(row)
+    if ui_shell_arm:row['ui_shell_observation']=ui_shell_observation(row)
     if row['result']=='COLORS_OBSERVED':
      if row['recovered_marker_gaps_before_seek']:
       row['result']='COLORS_OBSERVED_WITH_MARKER_GAP'
