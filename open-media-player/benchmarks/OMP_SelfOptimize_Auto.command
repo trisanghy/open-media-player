@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.273: retain verified warm recovery risk across app builds.
+# Unified supervisor V13.274: record bounded synthetic window clips on verified quit timeout.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7633,7 +7633,10 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(PIP_NEXT_PLAN |PIP_NEXT_SETUP |PIP_NEXT_TRIAL |PIP_NEXT_SUMMARY |PIP_NEXT_BLOCKED |VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT )' "$REPORT.video" > "$SUMMARY" || true
+  if [ -d "$VIDEO_EVIDENCE/quit-clips" ]; then
+    (umask 077; mkdir -p "$DIR/quit-clips" && cp -p "$VIDEO_EVIDENCE/quit-clips/"*.mp4 "$DIR/quit-clips/") 2>/dev/null || true
+  fi
+  grep -E '^(PIP_NEXT_PLAN |PIP_NEXT_SETUP |PIP_NEXT_TRIAL |PIP_NEXT_SUMMARY |PIP_NEXT_BLOCKED |VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT |QUIT_VIDEO_EVIDENCE )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -9518,7 +9521,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
      except OSError:profile_data['sampler_cleanup']='unverified'
    (td/'samples.json').write_text(json.dumps(samples))
    # Share the checked termination protocol with real-media trials.
-   quit_proof=real_quit(pid,d)
+   quit_proof=real_quit(pid,d,td.name if source_verified and err is None else None)
    stopped=quit_proof['process_stopped']
    quit_sample=quit_proof['quit_sample_status']
    if proc:
@@ -10168,7 +10171,71 @@ def force_quit_identity(pid,expected_dir,birth):
   return quit_session_hint(raw,expected_dir)=='same_marker_observed'
  except (OSError,ValueError,s.SubprocessError):return False
 
-def real_quit(pid,expected_dir=None):
+def quit_video_evidence(pid,expected_dir,birth,case,stop):
+ # Local-only synthetic window capture; never desktop/audio or real media.
+ info={'status':'unavailable','policy':'synthetic-window-sampled-mp4-v1','local_only':True}
+ if not permission:return dict(info,status='screen_permission_unavailable')
+ if not re.fullmatch(r'[A-Za-z0-9_-]+',case) or not force_quit_identity(pid,expected_dir,birth):return dict(info,status='identity_unverified')
+ try:
+  folder=root/'quit-clips'
+  folder.mkdir(mode=0o700,exist_ok=True)
+  with tempfile.TemporaryDirectory(prefix='OMP-QuitVideo-') as raw:
+   work=P(raw);frames=[];begin=time.monotonic()
+   while not stop.is_set() and len(frames)<12 and time.monotonic()-begin<5:
+    if not force_quit_identity(pid,expected_dir,birth):break
+    wid=out([helper,'window',pid],timeout=1)
+    if not wid or not str(wid).isdigit():break
+    frame=work/('frame-%03d.png'%len(frames))
+    try:
+     q=run(['/usr/sbin/screencapture','-x','-o','-l',wid,frame],capture_output=True,timeout=2)
+     if q.returncode==0 and frame.is_file() and frame.stat().st_size>0:
+      if not force_quit_identity(pid,expected_dir,birth) or out([helper,'window',pid],timeout=1)!=wid:break
+      frames.append((frame,time.monotonic()-begin))
+    except (OSError,s.SubprocessError):pass
+    stop.wait(.15)
+   if len(frames)<2:return dict(info,status='insufficient_frames',frames=len(frames))
+   manifest=work/'frames.txt'
+   lines=[]
+   for i,(frame,stamp) in enumerate(frames):
+    lines.append("file '"+frame.name+"'")
+    lines.append('duration %.3f'%max(.04,frames[i+1][1]-stamp if i+1<len(frames) else .2))
+   lines.append("file '"+frames[-1][0].name+"'")
+   manifest.write_text('\n'.join(lines)+'\n')
+   clip=work/'quit.mp4'
+   q=run(['ffmpeg','-hide_banner','-loglevel','error','-f','concat','-safe','1','-i',manifest,'-an','-vf','scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=10','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',clip],capture_output=True,timeout=10)
+   if q.returncode or not clip.is_file() or not 0<clip.stat().st_size<=8_000_000:return dict(info,status='encode_failed',frames=len(frames))
+   dest=folder/(case+'-quit.mp4')
+   if dest.exists():return dict(info,status='destination_exists')
+   with dest.open('xb') as dst,clip.open('rb') as src:
+    os.chmod(dest,0o600);shutil.copyfileobj(src,dst)
+   return dict(info,status='collected',file=str(dest.relative_to(root)),frames=len(frames),sample_span_s=round(frames[-1][1]-frames[0][1],3),bytes=dest.stat().st_size,sha256=hashlib.sha256(dest.read_bytes()).hexdigest())
+ except (OSError,ValueError,RuntimeError,s.SubprocessError):return info
+
+def real_quit(pid,expected_dir=None,clip_case=None):
+ # Evidence starts only after verified timeout; never changes quit verdict.
+ import threading
+ result={};worker=None;stop=threading.Event()
+ def on_timeout(birth):
+  nonlocal worker
+  if not clip_case or worker is not None:return
+  def collect():
+   result.update(quit_video_evidence(pid,expected_dir,birth,clip_case,stop))
+  try:
+   candidate=threading.Thread(target=collect,daemon=True)
+   candidate.start();worker=candidate
+  except RuntimeError:result.update(status='capture_unavailable',local_only=True)
+ try:
+  proof=_real_quit(pid,expected_dir,on_timeout)
+ finally:
+  stop.set()
+  if worker is not None:worker.join(timeout=24)
+ if worker is not None or result:
+  evidence=dict(result) if (worker is None or not worker.is_alive()) and result else {'status':'capture_unverified','local_only':True}
+  proof['quit_video_evidence']=evidence
+  print('QUIT_VIDEO_EVIDENCE '+json.dumps(dict(evidence,case=clip_case,quit_result=proof['quit_result']),separators=(',',':')),flush=True)
+ return proof
+
+def _real_quit(pid,expected_dir=None,on_timeout=lambda birth:None):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
  live=[];quit_request_mono=None;quit_request_clock=None
  def checked_pids():
@@ -10297,6 +10364,7 @@ def real_quit(pid,expected_dir=None):
    proof['quit_sample_status']='process_exited';return finish('QUIT_DELAYED')
   if current=='pid_mismatch':return changed('before_sample')
   if current=='verified':
+   on_timeout(original_birth)
    with tempfile.TemporaryDirectory(prefix='OMP-QuitSample-') as raw:
     dest=P(raw)/'sample.txt'
     try:
@@ -11339,7 +11407,8 @@ def media_coldstart_suite():
        row['reason']=type(exc).__name__
        if isinstance(exc,RuntimeError) and str(exc)=='process_exited':row['result']='CRASH'
       finally:
-       proof=real_quit(pid,str(d));row.update(process_stopped=proof.get('process_stopped',False),quit_result=proof.get('quit_result','QUIT_UNVERIFIED'))
+       proof=real_quit(pid,str(d),f'{media}-{rep}' if row.get('source_verified') is True and not row.get('reason') else None);row.update(process_stopped=proof.get('process_stopped',False),quit_result=proof.get('quit_result','QUIT_UNVERIFIED'))
+       if 'quit_video_evidence' in proof:row['quit_video_evidence']=proof['quit_video_evidence']
        if row['quit_result']!='GRACEFUL' and row['result']!='CRASH':row['result']='INCONCLUSIVE';row['reason']='graceful_quit_not_verified'
     results.append(row)
     print('MEDIA_COLDSTART_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
