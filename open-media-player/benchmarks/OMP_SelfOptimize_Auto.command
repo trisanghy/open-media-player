@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.305: compare callbacks with bounded source-frame timestamps.
+# Unified supervisor V13.306: test first document after idle app launch at 3s and 10s.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -7351,7 +7351,7 @@ elif [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
 log "AUDIT_SCOPE=$AUDIT_SCOPE reason=selected_runner_scope"
 if [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" = 1 ]; then
   log 'AUDIT_SUBSCOPE=field_black_screen'
-  log 'FIELD_POLICY=normal_launch_no_ipc_then_window_capture_and_seek; old_matrix_paused'
+  log 'FIELD_POLICY=normal_launch_no_ipc_then_window_capture_and_seek; idle_app_first_document_3s_10s; old_matrix_paused'
 fi
 COMBINED_UI=0
 if [ "$AUDIT_SCOPE" = video_coldstart ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ] && [ "${OMP_COMBINED_UI:-0}" = 1 ]; then
@@ -8795,10 +8795,18 @@ def field_black_screen_suite():
   missing={x.get('arm'):sum(not f.get('fixture_colors') for f in x.get('before_seek',[])) for x in (untraced,traced) if x}
   return dict(state=('MARKERS_CONTINUOUS_IN_SAMPLES' if not any(missing.values()) else 'MARKER_MISSING') if valid else 'INCONCLUSIVE',missing_samples=missing,trace=trace,visual_pass=False)
  field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+ idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
+ field_arms+=tuple(idle_arms)
+ def idle_document_result(rows):
+  result={}
+  for x in rows:
+   if x.get('arm') not in idle_arms:continue
+   result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
+  return result
  def field_collection_complete(rows,permission):
-  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
+  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v15-source-window',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v16-idle-document',idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9082,17 +9090,29 @@ def field_black_screen_suite():
   for index,arm in enumerate(field_arms):
    traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+   idle=idle_arms.get(arm)
+   if idle:traced=idle[1];early=True
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
    check()
-   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*6,arm),flush=True)
+   print('OMP_PROGRESS %d Field black-screen %s'%(48+int(index*42/max(1,len(field_arms)-1)),arm),flush=True)
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
    startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
+   pre_document_raw=''
+   trial_fixture=fixture
    try:
+    if idle:
+     # Distinct asymmetric marker geometry distinguishes the requested file
+     # from the previous arm even if a saved session is restored at launch.
+     split=idle[2];other=360-split
+     trial_fixture=root/(arm+'-fixture.mp4')
+     vf=f"drawbox=x={split}:y=0:w={other}:h=640:color=lime:t=fill,drawbox=x=0:y=0:w={split}:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x={split}:y=0:w={other}:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'"
+     run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',vf,'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',trial_fixture],check=True,capture_output=True,timeout=60)
+     row.update(fixture_sha256=hashlib.sha256(trial_fixture.read_bytes()).hexdigest(),observer_policy='idle_app_then_early_document',idle_wait_target_s=idle[0],marker_area_ratio_expected=round(split/other,3),pre_document_media='UNOBSERVED',document_same_pid=False,time_origin='document_dispatch')
     if traced:
      stream=trace.open('w')
      logger=s.Popen(['/usr/bin/log','stream','--style','compact','--level','info','--predicate','process == "OpenMediaPlayer" AND (eventMessage CONTAINS "OMP_FIELD_TRACE" OR eventMessage CONTAINS "OMP startup native video same-position refresh at " OR eventMessage CONTAINS "OMP first local video: software decoder with native presentation")'],stdout=stream,stderr=s.STDOUT)
@@ -9105,9 +9125,42 @@ def field_black_screen_suite():
     # Foundation argument-domain override for this launch only; never write user defaults.
     # The comparison remains inconclusive unless scoped traces confirm policy=6.
     if arm=='early_trace_hardware_refresh_off':cmd.extend(['-media.startup.legacyStartupHardwareDecode','YES'])
+    if idle:
+     # Ordinary launch, with normal restoration settings. Do not capture
+     # the pre-document window or send benchmark IPC. Verify same PID.
+     app_start=time.monotonic()
+     launch=['/usr/bin/open','-a',app]
+     if traced:launch=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,'--args','--omp-field-trace']
+     run(launch,check=True,capture_output=True,timeout=10)
+     ready_at=None
+     while time.monotonic()-app_start<20:
+      check();current,win=snapshot()
+      if current is not None:
+       if pid is not None and current!=pid:raise RuntimeError('idle_process_replaced')
+       pid=current
+      elif pid is not None:raise RuntimeError('idle_process_exited')
+      if pid and win:
+       if ready_at is None:ready_at=time.monotonic()
+       if time.monotonic()-ready_at>=idle[0]:break
+      else:ready_at=None
+      time.sleep(.1)
+     if ready_at is None or time.monotonic()-ready_at<idle[0] or snapshot()[0]!=pid:raise RuntimeError('idle_window_or_wait_unverified')
+     row['idle_wait_s']=round(time.monotonic()-ready_at,3)
+     row['app_launch_to_document_s']=round(time.monotonic()-app_start,3)
+     if traced:
+      pre_document_raw=trace_text(stderr_trace)
+      pre=unique_samples(pre_document_raw)
+      row['pre_document_trace_samples']=len(pre)
+      row['pre_document_decoder_policies']=startup_decoder_policies(pre_document_raw,pre)
+      row['pre_document_media']='VIDEO_ACTIVITY_OBSERVED' if pre or row['pre_document_decoder_policies'] else 'NO_VIDEO_TRACE_OBSERVED'
+     cmd=['/usr/bin/open','-a',app,trial_fixture]
     start=time.monotonic()
     run(cmd,check=True,capture_output=True,timeout=10)
-    first_capture=None;seek_at=None;capture_started=None;frame_no=0
+    if idle:
+     row['document_same_pid']=snapshot()[0]==pid
+     if not row['document_same_pid']:raise RuntimeError('document_process_replaced')
+     row['document_open_return_s']=round(time.monotonic()-start,3)
+    first_capture=None;seek_at=None;capture_started=None;frame_no=0;recent=[]
     while time.monotonic()-start<25:
      check()
      current,win=snapshot()
@@ -9116,7 +9169,9 @@ def field_black_screen_suite():
       pid=current
      elif pid is not None:raise RuntimeError('process_exited')
      elapsed=time.monotonic()-start
-     signal_reason=detect(unique_samples(trace_text(stderr_trace))) if traced else None
+     scoped_now=trace_text(stderr_trace) if traced else ''
+     if idle and pre_document_raw:scoped_now=scoped_now[len(pre_document_raw):] if scoped_now.startswith(pre_document_raw) else ''
+     signal_reason=detect(unique_samples(scoped_now)) if traced else None
      if capture_started is None and ((early and pid and win) or signal_reason or elapsed>=8):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
@@ -9131,6 +9186,9 @@ def field_black_screen_suite():
         if len(vals)==6:
          mag,green,width,height,polarity,separation=map(float,vals)
          marker=field_phase(mag,green,separation)
+         if idle and marker:
+          ratio=min(mag,green)/max(mag,green)
+          if abs(ratio-idle[2]/(360-idle[2]))>.065:marker=0
          phase='before_seek' if seek_at is None else 'after_seek'
          row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4),capture_width=int(width),capture_height=int(height)))
          row['source_verified']=moving(row['before_seek']) or moving(row['after_seek'])
@@ -9174,6 +9232,9 @@ def field_black_screen_suite():
     # The process-name log stream is supplemental only; never use it to
     # trigger a seek/capture or classify this launch's renderer and refresh.
     scoped=trace_text(stderr_trace) if traced else ''
+    if idle and pre_document_raw:
+     if not scoped.startswith(pre_document_raw):raise RuntimeError('idle_trace_boundary_unverified')
+     scoped=scoped[len(pre_document_raw):]
     scoped_samples=unique_samples(scoped)
     row['trace_samples']=scoped_samples[-60:]
     row['trace_stream_samples']=len(samples(trace_text(trace)))
