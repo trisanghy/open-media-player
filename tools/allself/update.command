@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.10. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.11. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.10.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.11.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.10')
+    return w.replace('4.57','5.11')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3691,7 +3691,7 @@ struct ChatWatchdog509 {
     w=once(w,'guard !telegramRestart484,!manualBusy,browserHelper==nil','guard !telegramRestart484,!watchdogRestart509,!manualBusy,browserHelper==nil')
     # Watchdog receipt verification owns the recovery path; do not let
     # routine mirror polling launch a parallel or endless check.
-    w=once(w,'if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil','if !self.watchdogRestart509 && self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil')
+    w=once(w,'if self.manualMode && state=="chat" && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil','if !self.watchdogRestart509 && self.manualMode && state=="chat" && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil')
     # Let the independent timer observe a stopped mirror rather than waiting
     # on a stream of new read-only helper processes during recovery.
     w=once(w,'    func pollChat(){\n        guard !quitting,','    func pollChat(){\n        guard !watchdogRestart509,!quitting,')
@@ -3892,13 +3892,21 @@ def bulk_project(action):''')
     return w
 edit('web.py',web510)
 
+def swift511(w):
+    # Large project cleanup is a bounded bulk operation, not a 40s/240s
+    # composer probe. The watchdog may still interrupt a stalled auto loop.
+    w=once(w,'action.hasPrefix("bulk-") || action=="manual-send-files" ? 3600','action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 3600')
+    w=w.replace('gửi tiếp sẽ xóa chat cũ','gửi tiếp sẽ giữ 2 chat đầu và Archive phần còn lại')
+    return w
+edit('main.swift',swift511)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.10').replace('allself-457.','allself-510.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_510_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_510_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'510'")
-fd,tmp=tempfile.mkstemp(prefix='.allself510-',dir=out.parent)
+s=s.replace('4.57','5.11').replace('allself-457.','allself-511.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_511_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_511_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'511'")
+fd,tmp=tempfile.mkstemp(prefix='.allself511-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
