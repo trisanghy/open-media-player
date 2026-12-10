@@ -2,7 +2,7 @@
 # Build current experimental source, run from a temporary bundle, clean on exit.
 set -euo pipefail
 export LC_ALL=C
-printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v16 / Fast Build — try or install from source'
+printf '%s\n' 'Open Media Player — LOCAL SOURCE BUILD ONLY / launcher v18 / Fast Build — try or install from source'
 mode="${1:-try}"
 echo "Requested mode: $mode"
 [[ "$mode" == try || "$mode" == install || "$mode" == list ]] || { echo "Usage: build-latest-mac.sh [try|install|list] [commit|latest] [installed-app-path]" >&2; exit 2; }
@@ -33,10 +33,59 @@ if [[ "$mode" == install ]]; then
     "$HOME/Applications/Open Media Player.app"|"/Applications/Open Media Player.app") ;;
     *) echo "Unsupported application destination." >&2; exit 2 ;;
   esac
-  mkdir -p "$HOME/Library/Caches/org.openprojects.mediaplayer.preview"
-  candidate_lock="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/update.lock"
-  mkdir "$candidate_lock" 2>/dev/null || { echo "Another update is running (or a stale update lock exists)." >&2; exit 1; }
+  cache_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview"
+  mkdir -p "$cache_root"
+  candidate_lock="$cache_root/update.lock"
+  # Kernel advisory lock survives normal subprocesses and is released when
+  # the last descriptor closes, even after SIGKILL. Never unlink this file.
+  exec 9>>"$cache_root/update.flock"
+  if ! /usr/bin/perl -e 'exit(flock(STDIN, 6) ? 0 : 75)' <&9; then
+    echo "OMP_UPDATE_BUSY: another installer holds the kernel lock." >&2
+    exit 75
+  fi
+  # Keep the directory marker for compatibility with older installers.
+  # An old empty marker is recoverable only after a grace period and a
+  # conservative process check. Never recursively delete an unknown lock.
+  if ! mkdir "$candidate_lock" 2>/dev/null; then
+    if [[ ! -d "$candidate_lock" || -L "$candidate_lock" ]]; then
+      echo "OMP_UPDATE_LOCK_INVALID: $candidate_lock" >&2; exit 1
+    fi
+    lock_mtime="$(/usr/bin/stat -f %m "$candidate_lock")"
+    now="$(/bin/date +%s)"
+    if [[ ! "$lock_mtime" =~ ^[0-9]+$ ]] || (( now - lock_mtime < 30 )); then
+      echo "OMP_UPDATE_BUSY: legacy lock is recent; retry later." >&2; exit 75
+    fi
+    process_snapshot="$(/bin/ps -axo pid=,ppid=,command=)" || exit 75
+    # Our pre-build process tree has no active compiler yet. Ignore only
+    # this installer and its snapshot children/ancestors, not other builds.
+    if blocking_pids="$(printf '%s\n' "$process_snapshot" | /usr/bin/awk -v me="$$" '
+      { pid=$1; parent[pid]=$2; $1=$2=""; commands[pid]=$0 }
+      END {
+        p=me; while (p>0 && !ignored[p]) { ignored[p]=1; p=parent[p]+0 }
+        for (pid in commands) {
+          if (ignored[pid]) continue
+          p=pid; while (p>0 && p!=me) p=parent[p]+0
+          if (p==me) continue
+          cmd=commands[pid]
+          if (cmd ~ /(^|[[:space:]\/])build-latest-mac[.]sh([[:space:]]|$)/ || cmd ~ /omp-source[.]|fast-build-self-optimize|OpenMediaPlayer[.]swift|OMP-Benchmark-[^ ]+\/launcher/) {print pid; found=1}
+        }
+        exit !found
+      }')"; then
+      echo "OMP_UPDATE_BUSY: a possible legacy build is still active; lock preserved. PIDs: $blocking_pids" >&2; exit 75
+    else
+      filter_rc=$?
+      if [[ "$filter_rc" != 1 ]]; then
+        echo "OMP_UPDATE_BUSY: process scan failed; lock preserved." >&2; exit 75
+      fi
+    fi
+    if ! rmdir "$candidate_lock" 2>/dev/null; then
+      echo "OMP_UPDATE_LOCK_INVALID: nonempty or inaccessible legacy marker; preserved." >&2; exit 1
+    fi
+    echo "OMP_UPDATE_STALE_LOCK_RECOVERED: removed abandoned empty legacy marker."
+    mkdir "$candidate_lock" 2>/dev/null || { echo "OMP_UPDATE_BUSY: legacy installer acquired lock." >&2; exit 75; }
+  fi
   lock="$candidate_lock"
+  echo "OMP_UPDATE_LOCK_ACQUIRED: kernel lock + legacy marker"
 else
   lock=""
 fi
@@ -102,6 +151,9 @@ if ! find_tools; then
   exit 1
 fi
 echo "Using developer tools: $DEVELOPER_DIR"
+install_total_started=$SECONDS
+source_started=$SECONDS
+echo "OMP_BUILD_STAGE 25 Đồng bộ mã nguồn"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
 branch=experiment/open-media-player-lab
@@ -110,7 +162,7 @@ branch=experiment/open-media-player-lab
 source_dir="$work/source"
 if [[ "$mode" == install && "${OMP_FAST_BUILD:-1}" == 1 ]]; then
   umask 077
-  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-v1"
+  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-lab-v1"
   mkdir -p "$fast_root"
   export OMP_FAST_BUILD_CACHE="$fast_root"
   source_dir="$fast_root/source"
@@ -140,7 +192,7 @@ if [[ "$mode" == list ]]; then
   # Read the explicit version marker at each revision; old history retains 0.9.x.
   emit_version() {
     local hash="$1" legacy="$2" selected
-    selected="$({ /usr/bin/git show "$hash:open-media-player/version.sh" 2>/dev/null || true; } | sed -n 's/^release_version=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+    selected="$({ /usr/bin/git show "$hash:open-media-player/version.sh" 2>/dev/null || true; } | sed -nE 's/^release_version=([0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p')"
     /usr/bin/git log -1 --format="OMP_VERSION%x09${selected:-0.9.$legacy}%x09%H%x09%cs%x09%s" "$hash"
   }
   emit_version "$tip" "$count"
@@ -170,12 +222,14 @@ if [[ -n "$cached_source" ]]; then rm -rf dist; fi
 test ! -e dist
 # Refuse tracked source modifications in the cache.
 /usr/bin/git diff --quiet HEAD --
+echo "BUILD_TIMING source_sync_seconds=$((SECONDS-source_started))"
 printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
 # The shared build script downloads VLCKit, compiles Swift/Obj-C, signs the bundle.
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
 build_started=$SECONDS
 GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
 echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
+sign_started=$SECONDS
 test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
 test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
 app="$PWD/dist/Open Media Player.app"
@@ -218,6 +272,7 @@ if [[ "$mode" == install ]]; then
     if [[ -n "$previous_identity" && "$identity" != "$previous_identity" ]]; then
       echo "Signing identity change refused; existing app left unchanged." >&2; exit 1
     fi
+    echo "OMP_BUILD_STAGE 85 Ký Apple Development"
     echo "Signing local app with persistent Keychain identity: $identity"
     /usr/bin/codesign --force --deep --sign "$identity" "$app/Contents/Frameworks/VLCKit.framework"
     /usr/bin/codesign --force --sign "$identity" "$app"
@@ -320,6 +375,9 @@ if [[ "$mode" == try ]]; then
   /usr/bin/open -n -W "$app"
   echo "Application exited; removing temporary source and app."
 else
+  echo "BUILD_TIMING identity_verify_seconds=$((SECONDS-sign_started))"
+  install_started=$SECONDS
+  echo "OMP_BUILD_STAGE 92 Cài đặt app đã xác minh"
   # Stage the verified app beside the destination, without administrator rights.
   # Do not touch existing installations until a new build has succeeded.
   dest="$destination"
@@ -352,6 +410,7 @@ else
     echo "Installation or launch failed; restoring previous app if present." >&2
     exit 1
   fi
+  echo "BUILD_TIMING install_launch_seconds=$((SECONDS-install_started)) total_install_seconds=$((SECONDS-install_total_started))"
   echo "Installed Open Media Player $version ($sha) at $dest"
   echo "The app stays installed after quitting; temporary files are removed."
 fi

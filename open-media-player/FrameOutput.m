@@ -47,6 +47,89 @@ static void *VLCFunction(const char *name) {
     dlclose(handle);
     return symbol;
 }
+// A single independent libVLC decoder for thumbnails. Never mutate the
+// user's playback media/player or attach a drawable to a visible window.
+@interface OMPThumbJob : NSObject
+@property(nonatomic,strong) dispatch_semaphore_t ready;
+@property(nonatomic,strong) id image;
+@end
+@implementation OMPThumbJob
+@end
+typedef struct { void *job; unsigned width,height,pitch; void *pixels; } OMPThumbBuffer;
+static unsigned ThumbSetup(void **opaque,char *chroma,unsigned *width,unsigned *height,unsigned *pitch,unsigned *lines){
+    if(!*opaque || !*width || !*height)return 0;
+    double scale=fmin(1.0,320.0/fmax(*width,*height));
+    OMPThumbBuffer *b=calloc(1,sizeof(*b));if(!b)return 0;
+    b->job=*opaque;b->width=MAX(1,(unsigned)(*width*scale));b->height=MAX(1,(unsigned)(*height*scale));
+    b->pitch=(b->width*4+31)&~31u;
+    if(posix_memalign(&b->pixels,32,(size_t)b->pitch*b->height)!=0){free(b);return 0;}
+    memcpy(chroma,"RV32",4);*width=b->width;*height=b->height;*pitch=b->pitch;*lines=b->height;*opaque=b;return 1;
+}
+static void ThumbCleanup(void *opaque){OMPThumbBuffer *b=opaque;if(b){free(b->pixels);free(b);}}
+static void *ThumbLock(void *opaque,void **planes){OMPThumbBuffer *b=opaque;*planes=b->pixels;return b->pixels;}
+static void ThumbUnlock(void *opaque,void *picture,void *const *planes){
+    @autoreleasepool{
+        OMPThumbBuffer *b=opaque;
+        OMPThumbJob *job=(__bridge OMPThumbJob *)b->job;
+        @synchronized(job){
+            if(job.image)return;
+            CFDataRef data=CFDataCreate(kCFAllocatorDefault,b->pixels,(CFIndex)b->pitch*b->height);
+            CGDataProviderRef provider=data?CGDataProviderCreateWithCFData(data):NULL;
+            CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+            CGImageRef image=provider?CGImageCreate(b->width,b->height,8,32,b->pitch,space,kCGBitmapByteOrder32Little|kCGImageAlphaNoneSkipFirst,provider,NULL,false,kCGRenderingIntentDefault):NULL;
+            if(image){job.image=(__bridge id)image;CGImageRelease(image);dispatch_semaphore_signal(job.ready);}
+            if(space)CGColorSpaceRelease(space);if(provider)CGDataProviderRelease(provider);if(data)CFRelease(data);
+        }
+    }
+}
+void OMPGenerateVideoThumbnail(NSURL *url,void (^completion)(CGImageRef _Nullable,double)){
+    static dispatch_queue_t queue;static dispatch_once_t once;
+    dispatch_once(&once,^{queue=dispatch_queue_create("omp.thumbnail.libvlc",dispatch_queue_attr_make_with_autorelease_frequency(DISPATCH_QUEUE_SERIAL,DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM));});
+    dispatch_async(queue,^{
+        @autoreleasepool{
+            void *(*newInstance)(int,const char *const *)=VLCFunction("libvlc_new");
+            void (*releaseInstance)(void *)=VLCFunction("libvlc_release");
+            void *(*newMedia)(void *,const char *)=VLCFunction("libvlc_media_new_path");
+            void (*releaseMedia)(void *)=VLCFunction("libvlc_media_release");
+            void (*option)(void *,const char *)=VLCFunction("libvlc_media_add_option");
+            void *(*newPlayer)(void *)=VLCFunction("libvlc_media_player_new_from_media");
+            void (*releasePlayer)(void *)=VLCFunction("libvlc_media_player_release");
+            int (*play)(void *)=VLCFunction("libvlc_media_player_play");
+            void (*stop)(void *)=VLCFunction("libvlc_media_player_stop");
+            int64_t (*length)(void *)=VLCFunction("libvlc_media_player_get_length");
+            SetCallbacks callbacks=(SetCallbacks)VLCFunction("libvlc_video_set_callbacks");
+            SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
+            OMPThumbJob *job=[OMPThumbJob new];job.ready=dispatch_semaphore_create(0);
+            double seconds=0;
+            if(url.isFileURL && newInstance && releaseInstance && newMedia && releaseMedia && option && newPlayer && releasePlayer && play && stop && callbacks && formats){
+                const char *args[]={"--no-audio","--no-spu","--no-video-title-show","--avcodec-hw=none","--quiet"};
+                void *instance=newInstance(5,args);
+                if(instance){
+                    void *media=newMedia(instance,url.fileSystemRepresentation);
+                    if(media){
+                        option(media,":no-audio");option(media,":no-spu");
+                        void *player=newPlayer(media);
+                        if(player){
+                            callbacks(player,ThumbLock,ThumbUnlock,NULL,(__bridge void *)job);
+                            formats(player,ThumbSetup,ThumbCleanup);
+                            if(play(player)==0){
+                                dispatch_semaphore_wait(job.ready,dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_SEC));
+                                if(length)seconds=fmax(0,(double)length(player)/1000.0);
+                            }
+                            // stop/release off main; the job survives until the
+                            // decoder has stopped all callbacks and freed buffers.
+                            stop(player);releasePlayer(player);
+                        }
+                        releaseMedia(media);
+                    }
+                    releaseInstance(instance);
+                }
+            }
+            id image;@synchronized(job){image=job.image;}
+            dispatch_async(dispatch_get_main_queue(),^{completion((__bridge CGImageRef)image,seconds);});
+        }
+    });
+}
 // Renderer discovery through the public VLCKit Objective-C API.
 @protocol OMPRenderDiscoveryAPI <NSObject>
 + (NSArray *)list;

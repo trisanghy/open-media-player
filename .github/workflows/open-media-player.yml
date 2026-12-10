@@ -743,3 +743,111 @@ jobs:
           fi
           git push origin "$EVIDENCE_SHA:refs/heads/main"
           gh release edit "$tag" --draft=false --prerelease=false --latest
+  publish-lab-prerelease:
+    name: Publish verified Lab prerelease
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && contains(github.event.head_commit.message, '[lab prerelease]') && success() }}
+    needs: [parity-gate, archive-release-evidence]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify project license and third-party notices
+        run: |
+          test -s LICENSE
+          test -s open-media-player/THIRD_PARTY.md
+          test -s open-media-player/licenses/VLC-3.0.24-COPYING.txt
+          test -s open-media-player/licenses/VLC-3.0.24-COPYING.LIB.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-license-evidence-mac-${{ github.sha }}
+          path: release/evidence/mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-license-evidence-win-${{ github.sha }}
+          path: release/evidence/windows
+      - name: Verify exact-build dependency evidence
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path("release/evidence")
+          for platform in ("mac", "windows"):
+              folder = root / platform
+              manifest = json.loads((folder / "inventory.json").read_text())
+              assert manifest["source_sha"] == os.environ["SOURCE_SHA"], platform
+              for suffix in ("OpenMediaPlayer-GPL-3.0.txt", "LGPL-2.1.txt", "VLC-3.0.24-COPYING.txt", "VLC-3.0.24-COPYING.LIB.txt", "THIRD_PARTY.md"):
+                  assert any(f.is_file() and f.name == suffix and f.stat().st_size > 0 for f in (folder / "published-notices").rglob("*")), (platform, suffix)
+          win = root / "windows"
+          native = json.loads((win / "native-vlc-inventory.json").read_text())
+          assert native["windows_plugins"], "VLC plugin inventory missing"
+          matches = native["upstream_binary_comparison"]
+          assert len(matches) >= len(native["windows_plugins"]) + 2
+          assert all(x["matching_nuget_paths"] for x in matches), "VLC package binary mismatch"
+          for suffix in ("Microsoft.WindowsAppSDK-1.5.240627000-LICENSE.txt", "Microsoft.WindowsAppSDK-1.5.240627000-NOTICE.txt"):
+              assert any(f.is_file() and f.name == suffix and f.stat().st_size > 0 for f in (win / "published-notices").rglob("*")), suffix
+          mac = json.loads((root / "mac/native-vlc-inventory.json").read_text())["mac_framework"]
+          assert mac["upstream_archive_sha256"] == "019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d"
+          assert len(mac["sha256"]) == 64
+          assert mac["application-linked-libraries_exit_code"] == 0
+          print("Package provenance and notice checks passed; not a legal certification.")
+          PY
+      - name: Resolve release version and verify source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin experiment/open-media-player-lab
+          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          echo "OMP_VERSION=$(bash open-media-player/version.sh "$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-DMG-${{ env.OMP_SHORT_SHA }}
+          path: release/mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenMediaPlayer-Windows-x64-preview-${{ github.sha }}
+          path: release/windows
+      - name: Prepare and verify Lab packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release/assets
+          dmg="OpenMediaPlayer-${OMP_VERSION}-mac-arm64-${OMP_SHORT_SHA}.dmg"
+          test -s "release/mac/$dmg"
+          (cd release/mac && sha256sum -c "${dmg%.dmg}-SHA256SUMS.txt")
+          grep -qx verified release/mac/*-DMG-VALIDATION.txt
+          cp "release/mac/$dmg" release/assets/
+          test -s release/windows/OpenMediaPlayer.exe
+          zipfile="$PWD/release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64.zip"
+          (cd release/windows && zip -q -r "$zipfile" .)
+          unzip -t "$zipfile"
+          cp LICENSE release/assets/LICENSE.txt
+          cp open-media-player/THIRD_PARTY.md release/assets/THIRD_PARTY.md
+          cp open-media-player/RELEASE-LICENSE-STATUS.md release/assets/REDISTRIBUTION-STATUS.md
+          (cd release/evidence && zip -q -r "$GITHUB_WORKSPACE/release/assets/OpenMediaPlayer-${OMP_VERSION}-dependency-evidence.zip" .)
+          (cd release/assets && sha256sum *.dmg *.zip LICENSE.txt THIRD_PARTY.md REDISTRIBUTION-STATUS.md > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Publish isolated Lab prerelease (never advance main)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVIDENCE_SHA: ${{ needs.archive-release-evidence.outputs.evidence_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-lab
+          git fetch origin experiment/open-media-player-lab
+          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          test -n "$EVIDENCE_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$EVIDENCE_SHA"
+          git diff --quiet "$GITHUB_SHA" "$EVIDENCE_SHA" -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          tag="lab-v${OMP_VERSION}-${OMP_SHORT_SHA}"
+          (cd release/assets && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Lab release already exists; refusing to overwrite immutable assets." >&2
+            exit 1
+          fi
+          gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --prerelease --latest=false --title "Open Media Player ${OMP_VERSION} Lab (${OMP_SHORT_SHA})" --notes "Experimental Lab prerelease. Native CI parity and packaging gates passed; not Stable and not a claim of full Self Optimize cold-start coverage. Source: $GITHUB_SHA. macOS ARM64 DMG (ad-hoc signed, not notarized) and Windows x64 ZIP. Verify SHA256SUMS.txt. Third-party and redistribution notices attached."

@@ -1,0 +1,5 @@
+# Fixed-proposal shell build correction — 0.10.2.126
+
+Report OMP-SELFOPT3-1796702427-38685 at 86337b27 (.125): build failed rc=1, Swift errors at 9431/9432 calling HStackLayout.makeCache and placeSubviews directly. Same errors before incremental cache invalidation; installed signed .124 app unchanged. No baseline or full UI data for .125. Do not infer a performance regression or advance ledger.
+
+Correction: remove inaccessible built-in layout method calls. Use public LayoutSubview.sizeThatFits and place methods for unexpected transitional child counts only. Normal one-child and three-child fixed layout paths, AnyLayout standard stack fallback for RTL/narrow windows/explicit override, Rust, signing, playback and all thresholds retained. Move .125 affected-action retest to .126 so failed build does not consume the intended retest. No claim of successful macOS typecheck or benchmark until next device run. Reference: https://developer.apple.com/documentation/swiftui/layout and https://developer.apple.com/documentation/swiftui/composing-custom-layouts-with-swiftui .

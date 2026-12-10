@@ -12,6 +12,7 @@ valid() {
   [[ -f "$1" ]] && [[ "$(stat -f %z "$1")" == "$size" ]] &&
     [[ "$(shasum -a 256 "$1" | awk '{print $1}')" == "$sha" ]]
 }
+echo "OMP_VLC_STAGE Kiểm tra cache archive VLC" >&2
 if valid "$file"; then
   echo "CACHE HIT: Reusing verified VLCKit: $file" >&2
   printf '%s\n' "$file"
@@ -21,7 +22,9 @@ if [[ -e "$file" ]]; then echo "Existing VLCKit archive failed verification; dow
 tmp="$(mktemp "$dir/.VLCKit-download.XXXXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 echo "CACHE MISS: Downloading official VLCKit once (84.1 MiB)..." >&2
-curl --proto '=https' -fL --retry 3 "$url" -o "$tmp" >&2
+echo "OMP_VLC_STAGE Tải VLCKit chính thức; giới hạn kết nối 15s, phát hiện mất dữ liệu 30s" >&2
+curl --proto '=https' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 --speed-limit 1024 --speed-time 30 --retry 2 --retry-max-time 540 "$url" -o "$tmp" >&2 || { echo "OMP_VLC_STAGE ERROR tải VLCKit thất bại; sẽ cần thử lại" >&2; exit 1; }
+echo "OMP_VLC_STAGE Xác minh SHA256 và kích thước archive" >&2
 valid "$tmp" || { echo "VLCKit SHA-256 or size mismatch; refusing to build." >&2; exit 1; }
 mv -f "$tmp" "$file"
 echo "Saved verified VLCKit for future builds: $file" >&2
