@@ -1521,7 +1521,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.84: recover read-only mirror when Chrome navigates mid-read.
+# 4.83: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1569,7 +1569,7 @@ edit('main.swift',swift479)
 
 
 
-# 4.84: one transport only in the native app. The runner measures and exits.
+# 4.83: one transport only in the native app. The runner measures and exits.
 # The actual NSButton is clicked after the validated report is in the app composer.
 def supervisor480(w):
     w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
@@ -1727,7 +1727,7 @@ def swift480(w):
 edit('main.swift',swift480)
 
 
-# 4.84: controller contention is transient, not an immediate runner failure.
+# 4.83: controller contention is transient, not an immediate runner failure.
 # The kernel lock remains the sole authority. Never unlink or kill its owner.
 def supervisor481(w):
     a=w.index("with open(root/'controller.lock','a') as lock:")
@@ -1877,7 +1877,7 @@ def swift484(w):
         let n=telegramRead(root.appendingPathComponent("chat-limit.json"))["limit"] as? Int ?? 5
         return (1...100).contains(n) ? n:5
     }''')
-    w=once(w,'"\n/status · /chat · /log · gửi văn bản để chat thử."','"\n/h · /status · /s · /r 15 · /chat · /rs · /lc10 · hoặc gửi văn bản."')
+    w=once(w,r'"\n/status · /chat · /log · gửi văn bản để chat thử."',r'"\n/h · /status · /s · /r 15 · /chat · /rs · /lc10 · hoặc gửi văn bản."')
     w=once(w,'    @objc func stop(){\n        autoLoop480=false;','    @objc func stop(){\n        telegramRestart484=false\n        autoLoop480=false;')
     w=once(w,'        let now=Date().timeIntervalSince1970\n        let free=worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !telegramBusy',r'''        if telegramRestart484 && worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !stopRequested {
             telegramRestart484=false
