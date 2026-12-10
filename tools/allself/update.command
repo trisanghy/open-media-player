@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.72. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.73. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.72.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.73.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.72')
+    return w.replace('4.57','4.73')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,6 +952,59 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
+# 4.73: foreground send can race the idle single-tab/cleanup helpers.
+# Wait for both existing OS locks, without ever unlinking a lock or
+# replaying a submit. Only the pre-submit lock acquisition is retried.
+def lock473(w):
+    w=once(w,"def manual_action(action,prompt='',files=None):",'''def acquire_manual_locks473(ctl,delivery,seconds=25):
+    deadline=time.monotonic()+seconds
+    announced=False
+    while True:
+        acquired=False
+        try:
+            fcntl.flock(ctl,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            acquired=True
+            fcntl.flock(delivery,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if acquired:fcntl.flock(ctl,fcntl.LOCK_UN)
+            if time.monotonic()>=deadline:
+                raise RuntimeError('Chrome vẫn đang bị tiến trình khác giữ khóa; chưa gửi tin mới. Giữ nguyên nháp/tệp; thử Gửi lại sau khi tác vụ kết thúc.')
+            if not announced:
+                log('Chrome đang bận · chờ khóa tự giải phóng; chưa gửi tin mới.')
+                announced=True
+            time.sleep(min(.35,max(0,deadline-time.monotonic())))
+
+def manual_action(action,prompt='',files=None):''')
+    w=once(w,"        try:\n            fcntl.flock(ctl,fcntl.LOCK_EX|fcntl.LOCK_NB);fcntl.flock(delivery,fcntl.LOCK_EX|fcntl.LOCK_NB)\n        except BlockingIOError:raise RuntimeError('Runner đang dùng Chrome; bấm Dừng rồi chờ runner dừng hẳn.')","        acquire_manual_locks473(ctl,delivery)")
+    # Avoid taking idle maintenance locks at all when a receipt is pending.
+    w=once(w,"def idle_single_manual():\n    shared=Path.home()/'Library/Application Support/AllSelfOptimize'","def idle_single_manual():\n    if load(ROOT/MANUAL_PENDING,{}):return\n    shared=Path.home()/'Library/Application Support/AllSelfOptimize'")
+    w=once(w,"single_manual_465_selftest();route_467_selftest();reset_470_selftest()","single_manual_465_selftest();route_467_selftest();reset_470_selftest();lock_473_selftest()")
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def lock_473_selftest():
+    from unittest.mock import patch,call
+    me=sys.modules[__name__];ctl=object();delivery=object()
+    ex=fcntl.LOCK_EX|fcntl.LOCK_NB;un=fcntl.LOCK_UN
+    # Idle helper holds controller lock for one attempt, then releases it.
+    with patch.object(fcntl,'flock',side_effect=[BlockingIOError(),None,None]) as lock,patch.object(time,'sleep'),patch.object(me,'log'):
+        acquire_manual_locks473(ctl,delivery)
+        assert lock.call_args_list==[call(ctl,ex),call(ctl,ex),call(delivery,ex)]
+    # Delivery contention must release controller before waiting.
+    with patch.object(fcntl,'flock',side_effect=[None,BlockingIOError(),None,None,None]) as lock,patch.object(time,'sleep'),patch.object(me,'log'):
+        acquire_manual_locks473(ctl,delivery)
+        assert lock.call_args_list==[call(ctl,ex),call(delivery,ex),call(ctl,un),call(ctl,ex),call(delivery,ex)]
+    # A genuinely busy runner is never bypassed; no submit may follow.
+    with patch.object(fcntl,'flock',side_effect=[None,BlockingIOError(),None]) as lock,patch.object(time,'sleep') as sleep:
+        try:acquire_manual_locks473(ctl,delivery,seconds=0);raise AssertionError('busy lock bypassed')
+        except RuntimeError as e:assert 'chưa gửi tin mới' in str(e)
+        assert lock.call_args_list==[call(ctl,ex),call(delivery,ex),call(ctl,un)];sleep.assert_not_called()
+    print('ALLSELF_LOCK_473_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:isolated_selftest465()''')
+    return w
+edit('web.py',lock473)
+
+
 
 
 
@@ -960,8 +1013,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.72').replace('allself-457.','allself-472.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_472_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_472_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'472'")
-fd,tmp=tempfile.mkstemp(prefix='.allself472-',dir=out.parent)
+s=s.replace('4.57','4.73').replace('allself-457.','allself-473.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_473_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_473_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'473'")
+fd,tmp=tempfile.mkstemp(prefix='.allself473-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
