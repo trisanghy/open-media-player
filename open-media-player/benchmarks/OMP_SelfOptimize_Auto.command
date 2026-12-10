@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.284: diversify bounded real-media field probes.
+# Unified supervisor V13.285: prioritize distinct eligible real-video containers.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8784,7 +8784,7 @@ def field_black_screen_suite():
    except (OSError,RuntimeError):stats['scan_errors']+=1;continue
    if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
   capped=folders>300 or visited>=3000 or time.monotonic()>=deadline
-  chosen=[];profiles=set();probed=0;short=0;duplicate_profiles=0;probe_errors=0
+  chosen=[];profiles=set();deferred=[];probed=0;short=0;duplicate_profiles=0;probe_errors=0
   probe_containers=set()
   # Preserve known failures; avoid spending the entire budget on one recent batch.
   for _,__,p,failed in real_probe_order(candidates,root.name):
@@ -8801,10 +8801,16 @@ def field_black_screen_suite():
     profile=(p.suffix.lower(),codec,w,h,pix,rotation)
     if profile in profiles and not failed:duplicate_profiles+=1;continue
     profiles.add(profile)
-    chosen.append((p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed)))
+    item=(p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed))
+    # A rejected alternative container must not consume the diversity opportunity.
+    # Keep ordinary same-container items as fallback; known failures always win.
+    if not failed and chosen and any(meta['container']==item[1]['container'] for _,meta in chosen):
+     deferred.append(item);continue
+    chosen.append(item)
     if len(chosen)>=limit:break
    except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):probe_errors+=1;continue
-  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-recent-stratified-v1',candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
+  chosen.extend(deferred[:max(0,limit-len(chosen))])
+  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-distinct-eligible-container-v2',deferred_same_container=len(deferred),selected_container_count=len({meta['container'] for _,meta in chosen}),candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
  def real_trace_trials():
   chosen,plan=real_candidates()
   results=[]
