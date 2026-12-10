@@ -294,6 +294,29 @@ class Bot:
         d=read(self.session/'snapshot.json',{})
         if not isinstance(d,dict) or not isinstance(d.get('epoch'),(float,int)) or abs(time.time()-d['epoch'])>15:return {}
         return d
+    def request_app_update512(self,u):
+        d=self.snapshot()
+        if d.get('app_update_abi')!=1:
+            self.send('Cần cài All Self 5.12 trở lên một lần để dùng /updateaso.');return
+        if d.get('updating_aso') or self.pending or self.stop_request498 is not None or (self.session/'request.json').exists():
+            self.send('Đang có yêu cầu chờ xử lý; chưa cập nhật.');return
+        if self.capture and self.capture.is_alive():
+            self.send('Đang chụp/quay màn hình; thử lại khi hoàn tất.');return
+        if self.live_thread498 and self.live_thread498.is_alive():
+            self.live_cancel498.set();self.live_thread498.join(timeout=3)
+            if self.live_thread498.is_alive():
+                self.send('Đang dừng Live ảnh; thử /updateaso lại khi đã dừng.');return
+        if not self.rtmp_stop497() or not self.stream_stop486():
+            self.send('Chưa dừng được luồng video; chưa cập nhật.');return
+        req=str(u.get('update_id',''))
+        if not req.isdigit():return
+        write(self.session/'request.json',{'id':req,'text':'/updateaso','command':'updateaso','epoch':time.time()})
+        self.pending=(req,time.monotonic())
+        self.send('Đã yêu cầu All Self dừng an toàn và cập nhật từ GitHub. Bot sẽ mất kết nối tạm thời khi ứng dụng thoát.')
+    def app_update_result512(self):
+        p=self.root/'updateaso-result512.json';d=read(p,{})
+        if self.owner is not None and isinstance(d,dict) and d.get('owner')==self.owner and d.get('token_id')==self.token_id and isinstance(d.get('message'),str):
+            self.send(d['message'][:500]);p.unlink(missing_ok=True)
     def module_command508(self,cmd):
         if cmd=='version':
             self.send('All Self '+module_app_version508()+' · Telegram module '+MODULE_VERSION508+' · ABI '+str(MODULE_ABI508));return
@@ -357,9 +380,13 @@ class Bot:
             return
         if uid!=self.owner:return
         if text=='/menu':self.menu502();return
+        if text=='/updateaso':
+            self.request_app_update512(u);return
+        if self.snapshot().get('updating_aso') and text not in ('/status','/version','/h','/help'):
+            self.send('All Self đang chuẩn bị cập nhật; chưa thực hiện lệnh này.');return
         if text in ('/version','/update','/reload','/rollback'):self.module_command508(text[1:]);return
         if text in ('/start','/help','/h'):
-            self.send('All Self\n/h – hướng dẫn\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff');return
+            self.send('All Self\n/h – hướng dẫn\n/updateaso – dừng an toàn, cập nhật toàn bộ All Self từ GitHub và mở lại app\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff');return
         if text=='/stop':
             if self.stop_request498 is not None:self.send('Đã gửi yêu cầu dừng; đang chờ Mac xác nhận.');return
             rid=uuid.uuid4().hex
@@ -413,6 +440,7 @@ class Bot:
         self.stream_tick486()
         self.rtmp_tick497()
         self.stop_tick498()
+        self.app_update_result512()
         if self.pending:
             req,started=self.pending;p=self.session/'result.json';d=read(p,{})
             if d.get('id')==req:
@@ -508,7 +536,13 @@ def selftest():
         assert 'rtmpweb' in MENU_ACTIONS502 and rtmp_command497('/rtmpweb')=='web'
         assert rtmp_command497('/rtmpopen')=='open'
         assert [x['callback_data'] for x in menu_keyboard502('main')['inline_keyboard'][0]]==['as502:rtmpopen','as502:rtmpoff']
-        assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502
+        assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
+        saved=b.pending;b.pending=None
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}):
+            req=session/'request.json';req.unlink(missing_ok=True)
+            b.handle(msg(7,'/updateaso'));b.handle(msg(8,'/updateaso','group'));assert not req.exists()
+            b.handle(msg(8,'/updateaso',n=992));assert read(req,{})['command']=='updateaso'
+            req.unlink();b.pending=saved
         sample=b'MODULE_VERSION508="1.0.1"\nMODULE_ABI508=1\n'
         checksum=hashlib.sha256(sample).hexdigest()
         assert module_validate508(sample,{'abi':1,'version':'1.0.1','sha256':checksum})==(checksum,'1.0.1')
@@ -1576,7 +1610,7 @@ MENU_ROWS502={
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
     'runner':[[('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],
-    'modulemenu':[[('Phiên bản','version'),('Cập nhật','update')],[('Nạp lại','reload'),('Quay lui','rollback')]]
+    'modulemenu':[[('Phiên bản','version'),('Cập nhật','update')],[('Nạp lại','reload'),('Quay lui','rollback')],[('Cập nhật toàn bộ All Self','updateaso')]]
 }
 MENU_ACTIONS502=frozenset(action for rows in MENU_ROWS502.values() for row in rows for _,action in row if action not in MENU_TITLES502)
 LIVE_ACTIONS502=frozenset(action for row in MENU_ROWS502['photo'] for _,action in row if action!='live')
@@ -1594,7 +1628,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.2"
+MODULE_VERSION508="1.0.3"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
