@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.302: distinguish initial marker absence from recovered marker gaps.
+# Unified supervisor V13.303: sample real-media process load and source frame-rate metadata.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8787,7 +8787,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v12-initial-marker-aware',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v13-real-process-load',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8835,6 +8835,24 @@ def field_black_screen_suite():
     if len(probes)>=budget:break
    keys=remaining
   return probes
+ def source_average_fps(value):
+  from fractions import Fraction
+  try:
+   rate=float(Fraction(str(value)))
+   return round(rate,3) if 0<rate<=1000 else None
+  except (ValueError,ZeroDivisionError,OverflowError,TypeError):return None
+ def parse_process_load(raw,pid):
+  import math
+  fields=raw.strip().split()
+  if len(fields)!=3:return None
+  try:
+   actual,cpu,rss=int(fields[0]),float(fields[1]),int(fields[2])
+   if actual!=pid or not math.isfinite(cpu) or cpu<0 or rss<=0:return None
+   return (cpu,rss/1024)
+  except (ValueError,OverflowError):return None
+ def process_load_summary(values,attempts):
+  import statistics
+  return dict(state='SAMPLED' if len(values)>=3 else 'INSUFFICIENT_SAMPLES',attempts=attempts,samples=len(values),cpu_percent_median=round(statistics.median(v[0] for v in values),2) if len(values)>=3 else None,cpu_percent_max=round(max(v[0] for v in values),2) if len(values)>=3 else None,rss_mib_max=round(max(v[1] for v in values),2) if len(values)>=3 else None,cpu_percent_per_logical_core=True,scope='verified_omp_process_only',not_display_fps=True)
  def real_candidates():
   # Reuse the existing real-media opt-out and roots. Private identity is for
   # local prioritization only; never send names, paths, hashes or raw logs.
@@ -8919,7 +8937,7 @@ def field_black_screen_suite():
     if now>=extension_deadline:extension_time_limited=True;break
    probed+=1;probe_containers.add(p.suffix.lower())
    try:
-    obj=json.loads(out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,pix_fmt,duration:stream_disposition=attached_pic:stream_side_data=rotation:format=duration','-of','json',p],timeout=3))
+    obj=json.loads(out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,pix_fmt,duration,avg_frame_rate:stream_disposition=attached_pic:stream_side_data=rotation:format=duration','-of','json',p],timeout=3))
     v=next(x for x in obj['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
     w,h=int(v['width']),int(v['height']);d=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
     if not (w>0 and h>0 and 15<=d<1e9):short+=1;continue
@@ -8930,7 +8948,7 @@ def field_black_screen_suite():
     profile=(p.suffix.lower(),codec,w,h,pix,rotation)
     if profile in profiles and not failed:duplicate_profiles+=1;continue
     profiles.add(profile)
-    item=(p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed))
+    item=(p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed,source_avg_fps=source_average_fps(v.get('avg_frame_rate'))))
     # A rejected alternative container must not consume the diversity opportunity.
     # Keep ordinary same-container items as fallback; known failures always win.
     if not failed and chosen and any(meta['container']==item[1]['container'] for _,meta in chosen):
@@ -8947,6 +8965,7 @@ def field_black_screen_suite():
    check()
    if not graceful(None):return results,dict(plan,state='BLOCKED_EXISTING_APP')
    pid=None;seek_at=None
+   load_values=[];load_attempts=0;next_load=2.0
    trace=root/('real-%02d.stderr.log'%i)
    row=dict(profile=meta,visual_status='NOT_OBSERVED',exact_source_verified=False,trace_samples=0,seek_command_status='not_requested',process_stopped=False)
    try:
@@ -8960,6 +8979,14 @@ def field_black_screen_suite():
       if pid is not None and current!=pid:raise RuntimeError('process_replaced')
       pid=current
      elif pid is not None:raise RuntimeError('process_exited')
+     elapsed=time.monotonic()-started
+     if pid is not None and elapsed>=next_load:
+      next_load=elapsed+1.0;load_attempts+=1
+      try:
+       q=run(['/bin/ps','-p',str(pid),'-o','pid=','-o','%cpu=','-o','rss='],capture_output=True,timeout=1)
+       value=parse_process_load(q.stdout.decode(errors='replace'),pid) if q.returncode==0 else None
+       if value is not None and snapshot()[0]==pid:load_values.append(value)
+      except (OSError,ValueError,s.SubprocessError):pass
      ss=unique_samples(trace_text(trace))
      reason=detect(ss)
      if reason and seek_at is None and pid and time.monotonic()-started<=8:
@@ -8991,6 +9018,7 @@ def field_black_screen_suite():
    finally:
     try:row['process_stopped']=graceful(pid)
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
+   row['process_load']=process_load_summary(load_values,load_attempts)
    results.append(row)
    print('FIELD_REAL_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
    if not row['process_stopped']:return results,dict(plan,state='BLOCKED_QUIT')
