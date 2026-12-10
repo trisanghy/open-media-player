@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.76. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.77. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.76.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.77.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.76')
+    return w.replace('4.57','4.77')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,7 +952,7 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
-# 4.76: foreground send can race the idle single-tab/cleanup helpers.
+# 4.77: foreground send can race the idle single-tab/cleanup helpers.
 # Wait for both existing OS locks, without ever unlinking a lock or
 # replaying a submit. Only the pre-submit lock acquisition is retried.
 def lock473(w):
@@ -1009,7 +1009,7 @@ edit('web.py',lock473)
 
 
 
-# 4.76: explicit Chrome visibility is independent of delivery locks.
+# 4.77: explicit Chrome visibility is independent of delivery locks.
 # Both the GUI and all Python minimize paths honor the same bounded lease.
 def visibility474(w):
     w=once(w,'def keep_hidden():','''def show_lease474():
@@ -1024,7 +1024,7 @@ def keep_hidden():
     if show_lease474():return''')
     # Guard direct minimize calls as well as the periodic visibility helper.
     hits=list(re.finditer(r'(?m)^def minimize_owned\([^\n]*\):\n',w))
-    if len(hits)!=1:raise SystemExit('4.76 minimize_owned anchor')
+    if len(hits)!=1:raise SystemExit('4.77 minimize_owned anchor')
     p=hits[0].end();w=w[:p]+'    if show_lease474():return\n'+w[p:]
     w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reveal_chrome474():
     # No controller/delivery lock: only verify and reveal an existing window.
@@ -1106,7 +1106,7 @@ def swift474(w):
 edit('main.swift',swift474)
 
 
-# 4.76: the app chat is the report surface. Explicit re-send is prepared
+# 4.77: the app chat is the report surface. Explicit re-send is prepared
 # as a normal prompt + TXT attachment and delivered by sendManual().
 # Automatic benchmark transactions retain their existing ACK journal.
 def chat_report475(w):
@@ -1146,7 +1146,7 @@ def manual_action(action,prompt='',files=None):''')
     # Every pre-submit route must stay inside OMP, even if Chrome navigated
     # while the composer was being loaded.
     anchor="state=manual_js(t,prompt,'stage')"
-    if w.count(anchor)!=1:raise SystemExit('4.76 stage anchor')
+    if w.count(anchor)!=1:raise SystemExit('4.77 stage anchor')
     pos=w.index(anchor);line=w.rfind('\n',0,pos)+1;indent=w[line:pos]
     w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Chat đích chưa xác minh là OMP; chưa gửi báo cáo.')\n"+w[line:]
     w=once(w,"    if sys.argv[1:] == ['show-474']:","""    if sys.argv[1:] == ['report-draft-475']:
@@ -1231,7 +1231,7 @@ def swift475(w):
 edit('main.swift',swift475)
 
 
-# 4.76: a pending receipt must not freeze the local composer. A bounded
+# 4.77: a pending receipt must not freeze the local composer. A bounded
 # read-only receipt probe recognizes completed replies on role-less DOMs.
 def receipt476(w):
     w=once(w,"        deadline=time.monotonic()+90\n        for _ in range(150):","        deadline=time.monotonic()+12\n        for _ in range(12):")
@@ -1288,13 +1288,138 @@ def swift476(w):
     return w
 edit('main.swift',swift476)
 
+
+# 4.77: manual send receipts can use a composer transition on the exact
+# document in addition to transcript role parsing. Never use this for ACKs.
+def receipt477(w):
+    w=once(w,"def manual_action(action,prompt='',files=None):",'''WATCH477_JS=r"""(function(route,prompt,token,action,home){
+__CHAT_TURNS__
+const key='__allselfReceipt477';
+const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(readable);
+const editor=()=>{let a=primary();if(!a.length)a=[...document.querySelectorAll('main form [contenteditable=true],main form textarea,main [contenteditable=true][role=textbox]')].filter(e=>readable(e)&&!e.parentElement?.closest('[contenteditable=true]'));return a.length===1?a[0]:null};
+const value=e=>clean(e?.value??e?.innerText??e?.textContent??'');
+const sendSel='button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Gửi lời nhắc"],button[aria-label="Gửi"],button[aria-label="Send message"]';
+const isBusy=()=>generating()||[...document.querySelectorAll('button[data-testid="stop-generating-button"],button[aria-label="Stop response"],button[aria-label="Dừng trả lời"]')].some(readable);
+const latest=()=>{
+  const raw=plainThread().split(/\\r?\\n/).map(clean).filter(Boolean);
+  const h=raw.map((x,i)=>/^(ChatGPT said|ChatGPT đã nói|ChatGPT trả lời)\\s*:?$/i.test(x)?i:-1).filter(i=>i>=0).at(-1);
+  if(h!==undefined)return clean(raw.slice(h+1).filter(x=>!/^(ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response|Hỏi ChatGPT|Ask ChatGPT)/i.test(x)).join(' ')).slice(0,12000);
+  const a=turns().filter(x=>x.role==='assistant');return clean(a.at(-1)?.text??'').slice(0,12000);
+};
+if(action==='read'){
+  const w=window[key];if(!w||w.token!==token)return '{}';
+  w.sample(true);return JSON.stringify(w.state);
+}
+if(action!=='arm'||!sameRoute(location.href,route))return 'NO_ARM';
+const e=editor(),needle=clean(prompt);
+if(!e||!needle||value(e)!==needle||isBusy())return 'NO_ARM';
+if(window[key]?.dispose)window[key].dispose();
+const initial=latest(),born=performance.now();
+const state={clicked:false,empty:false,progress:false,replyChanged:false};
+let observer,last=-100;
+const w={token,state,sample(force=false){
+  const now=performance.now();if(!state.clicked||(!force&&now-last<100))return;
+  last=now;if(now-born>300000){w.dispose();return}
+  const ed=editor();state.empty=!!ed&&!value(ed);
+  if(!state.empty)return;
+  if(isBusy())state.progress=true;
+  const tail=latest();
+  if(tail&&tail!==initial&&(initial||home))state.replyChanged=true;
+},dispose(){observer?.disconnect();document.removeEventListener('click',onClick,true);}};
+function onClick(ev){
+  const button=ev.target?.closest?.(sendSel);
+  if(!button||button.disabled||button.getAttribute('aria-disabled')==='true'||state.clicked)return;
+  const ed=editor();if(!ed||value(ed)!==needle||isBusy())return;
+  state.clicked=true;
+}
+window[key]=w;document.addEventListener('click',onClick,true);
+observer=new MutationObserver(()=>w.sample());observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['disabled','aria-label','data-testid','aria-disabled']});
+return 'ARMED';
+})(ROUTE,PROMPT,TOKEN,ACTION,HOME)""".replace('__CHAT_TURNS__',CHAT_TURNS_JS)
+
+def watch477(t,prompt,token,action):
+    try:
+        code=WATCH477_JS.replace('})(ROUTE,PROMPT,TOKEN,ACTION,HOME)','})('+','.join(json.dumps(x) for x in (t[2],prompt,token,action,manual_home(t[2])))+')')
+        return js(t,code)
+    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired,TypeError,AttributeError):return ''
+
+def receipt_transition477(state):
+    return isinstance(state,dict) and state.get('clicked') is True and state.get('empty') is True and (state.get('progress') is True or state.get('replyChanged') is True)
+
+def watch_receipt477(t,rec):
+    token=rec.get('watch477')
+    if not token or rec.get('submit_requested477') is not True or not same_manual_chat(t,rec):return False
+    try:return receipt_transition477(json.loads(watch477(t,'',token,'read')))
+    except (ValueError,TypeError):return False
+
+def manual_action(action,prompt='',files=None):''')
+    a=w.index('def reconcile_manual(t,rec):')
+    b=w.index('def manual_receipt_status(',a)
+    section=w[a:b]
+    section=once(section,"    try:return manual_receipt_status","    if watch_receipt477(t,rec):return True\n    try:return manual_receipt_status")
+    w=w[:a]+section+w[b:]
+    a=w.index("def manual_action(action,prompt='',files=None):")
+    b=w.index("\ndef reset_tests",a)
+    section=w[a:b]
+    # Only the actual submit branch, not historical test strings.
+    section=once(section,"            save(pending,rec)\n            result=submit('send') if submit else manual_js(t,prompt,'submit')",'''            token=rec.get('attempt') or uuid.uuid4().hex
+            if watch477(t,prompt,token,'arm')=='ARMED':rec['watch477']=token
+            save(pending,rec)
+            result=submit('send') if submit else manual_js(t,prompt,'submit')''')
+    section=once(section,"            break\n        log('Đã yêu cầu gửi; đang xác minh tin nhắn đã xuất hiện')",'''            rec['submit_requested477']=True
+            save(pending,rec)
+            break
+        log('Đã yêu cầu gửi; đang xác minh tin nhắn đã xuất hiện')''')
+    section=once(section,"if current and same_manual_chat(current,rec) and manual_route_key(current[2]) and manual_receipt_status(current,prompt,baseline,names) in SENT_STATES:","if current and same_manual_chat(current,rec) and manual_route_key(current[2]) and reconcile_manual(current,rec):")
+    # Reconcile on the original verified route, not an arbitrary active tab.
+    # A positive legacy receipt remains valid; a missing watcher never means success.
+    w=w[:a]+section+w[b:]
+    w=once(w,"patch.object(sp,'run',side_effect=no_real_process):","patch.object(sp,'run',side_effect=no_real_process),patch.object(me,'watch477',return_value=''):")
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['report-draft-475']:","""def receipt_477_selftest():
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    t=('1','2',PREFIX+'/c/current')
+    rec=dict(wid='1',tid='2',route=t[2],watch477='token',submit_requested477=True)
+    for state,wanted in [
+        (dict(clicked=True,empty=True,progress=True),True),
+        (dict(clicked=True,empty=True,replyChanged=True),True),
+        (dict(clicked=True,empty=False,progress=True),False),
+        (dict(clicked=False,empty=True,replyChanged=True),False),
+        (dict(clicked=True,empty=True),False),
+        (dict(clicked=1,empty=True,progress=True),False),
+        ({},False)]:
+        assert receipt_transition477(state)==wanted
+        with patch.object(me,'watch477',return_value=json.dumps(state)) as call:
+            assert watch_receipt477(t,rec)==wanted
+            assert not watch_receipt477(('1','2',PREFIX+'/c/other'),rec)
+            assert not watch_receipt477(t,dict(rec,submit_requested477=False))
+            assert not watch_receipt477(t,dict(rec,watch477=''))
+            call.assert_called_once_with(t,'','token','read')
+    print('ALLSELF_RECEIPT_477_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['report-draft-475']:""")
+    w=once(w,"isolated_selftest465();visibility_474_selftest();chat_report_475_selftest()","isolated_selftest465();visibility_474_selftest();chat_report_475_selftest();receipt_477_selftest()")
+    return w
+edit('web.py',receipt477)
+
+def swift477(w):
+    # Do not clear a changed draft or remove new attachments. Allow bounded
+    # checks on successive mirror polls, not a new helper for every refresh.
+    w=once(w,'    var nextCheck458:TimeInterval=0','    var nextCheck458:TimeInterval=0\n    var receiptChecks477=0')
+    w=once(w,'pendingDraft458=(text,files);nextCheck458=ProcessInfo.processInfo.systemUptime+2','pendingDraft458=(text,files);receiptChecks477=0;nextCheck458=ProcessInfo.processInfo.systemUptime+2')
+    w=once(w,'        nextCheck458=Double.greatestFiniteMagnitude\n        runBrowser("manual-check",text:"",manual:true)','        receiptChecks477+=1;nextCheck458=Double.greatestFiniteMagnitude\n        runBrowser("manual-check",text:"",manual:true)')
+    w=once(w,'else if self.pendingDraft458 != nil {self.chatStatus.stringValue="Chưa xác minh tin trước · có thể nhập tin mới; không tự gửi lại"}','else if self.pendingDraft458 != nil {self.chatStatus.stringValue="Chưa xác minh tin trước · có thể nhập tin mới; không tự gửi lại";if self.receiptChecks477<3 {self.nextCheck458=ProcessInfo.processInfo.systemUptime+12}}')
+    return w
+edit('main.swift',swift477)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.76').replace('allself-457.','allself-476.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_476_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_476_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'476'")
-fd,tmp=tempfile.mkstemp(prefix='.allself476-',dir=out.parent)
+s=s.replace('4.57','4.77').replace('allself-457.','allself-477.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_477_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_477_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'477'")
+fd,tmp=tempfile.mkstemp(prefix='.allself477-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
