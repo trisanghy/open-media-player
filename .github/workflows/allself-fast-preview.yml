@@ -42,9 +42,60 @@ jobs:
           bash "$RUNNER_TEMP/fast/fast-install.command" --selftest
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fast/source-sha.txt"
           (cd "$RUNNER_TEMP/fast" && shasum -a 256 fast-install.command source-sha.txt > SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/telegram-module"
+          python3 - "$installer" "$RUNNER_TEMP/telegram-module" <<'PY'
+          import base64,hashlib,io,json,pathlib,re,sys,zipfile
+          source=pathlib.Path(sys.argv[1]).read_text()
+          out=pathlib.Path(sys.argv[2])
+          m=re.search(r"^b=base64\.b64decode\('([A-Za-z0-9+/=]+)'\)$",source,re.M)
+          if not m:raise SystemExit('Missing installer payload')
+          with zipfile.ZipFile(io.BytesIO(base64.b64decode(m[1],validate=True))) as z:data=z.read('telegram_bot.py')
+          version=re.search(rb'^MODULE_VERSION508="([0-9]+\.[0-9]+\.[0-9]+)"$',data,re.M)
+          if not version:raise SystemExit('Missing module version')
+          compile(data,'telegram_bot.py','exec')
+          (out/'telegram_bot.py').write_bytes(data)
+          (out/'manifest.json').write_text(json.dumps(dict(abi=1,version=version[1].decode(),sha256=hashlib.sha256(data).hexdigest()),indent=2)+'\n')
+          PY
+          python3 "$RUNNER_TEMP/telegram-module/telegram_bot.py" selftest
       - uses: actions/upload-artifact@v4
         with:
           name: allself-fast-${{ github.sha }}-arm64
           path: ${{ runner.temp }}/fast/
           if-no-files-found: error
           retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allself-telegram-module-${{ github.sha }}
+          path: ${{ runner.temp }}/telegram-module/
+          if-no-files-found: error
+          retention-days: 30
+  publish-initial-module:
+    needs: payload
+    if: github.ref == 'refs/heads/tools/allself-web'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: tools/allself-telegram-module
+      - name: Check whether module already has its own release
+        id: existing
+        run: |
+          if [ -f tools/allself/module/manifest.json ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v4
+        if: steps.existing.outputs.skip != 'true'
+        with:
+          name: allself-telegram-module-${{ github.sha }}
+          path: tools/allself/module
+      - name: Publish first tested standalone module
+        if: steps.existing.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/allself/module/telegram_bot.py selftest
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add tools/allself/module/telegram_bot.py tools/allself/module/manifest.json
+          git commit -m 'Publish tested standalone Telegram module 1.0.0'
+          git push origin HEAD:refs/heads/tools/allself-telegram-module
