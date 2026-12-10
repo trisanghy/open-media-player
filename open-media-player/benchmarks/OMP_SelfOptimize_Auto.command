@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.276: focused normal-launch black-screen and seek evidence.
+# Unified supervisor V13.277: focused normal-launch black-screen and seek evidence.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -11517,7 +11517,7 @@ def media_startup_diagnostic(rows):
   return {'measured':len(values),'median':statistics.median(values) if values else None,'p95':values[math.ceil(.95*len(values))-1] if values else None}
  verified=[r for r in rows if r.get('source_verified') is True]
  phases=sorted({k for r in verified for k in r.get('app_startup_phases_ms',{})})
- return {'diagnostic_only':True,'verified_rows':len(verified),'runner_seconds':{k:aggregate(r.get('runner_startup_diagnostic_s',{}).get(k) for r in verified) for k in keys},'app_milliseconds':{k:aggregate(r.get('app_startup_phases_ms',{}).get(k) for r in verified) for k in phases}
+ return {'diagnostic_only':True,'verified_rows':len(verified),'runner_seconds':{k:aggregate(r.get('runner_startup_diagnostic_s',{}).get(k) for r in verified) for k in keys},'app_milliseconds':{k:aggregate(r.get('app_startup_phases_ms',{}).get(k) for r in verified) for k in phases}}
 
 def media_coldstart_suite():
  # Independent synthetic fixtures; no user file paths or captured pixels in reports.
