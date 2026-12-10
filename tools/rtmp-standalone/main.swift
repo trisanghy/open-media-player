@@ -1,0 +1,308 @@
+import AppKit
+import ServiceManagement
+import Foundation
+
+final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let fm = FileManager.default
+    private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Open RTMP", isDirectory: true)
+    private var window: NSWindow!
+    private var item: NSStatusItem!
+    private let server = NSTextField(string: "")
+    private let key = NSSecureTextField(string: "")
+    private let watch = NSTextField(string: "")
+    private let token = NSSecureTextField(string: "")
+    private let ownerLabel = NSTextField(labelWithString: "Chưa ghép đôi")
+    private let status = NSTextField(wrappingLabelWithString: "Sẵn sàng · chưa phát màn hình")
+    private let resolution = NSPopUpButton()
+    private let rate = NSPopUpButton()
+    private let duration = NSPopUpButton()
+    private let encoder = NSPopUpButton()
+    private let login = NSButton(checkboxWithTitle: "Mở cùng hệ thống", target: nil, action: nil)
+    private let hidden = NSButton(checkboxWithTitle: "Ẩn cửa sổ khi mở ứng dụng", target: nil, action: nil)
+    private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
+    private var config: [String: Any] = [:]
+    private var process: Process?
+    private var session: URL?
+    private var timer: Timer?
+    private var lastEvent = ""
+    private var botToken = ""
+    private var botOwner: Int64?
+    private var pairCode = ""
+    private var botGeneration = 0
+    private var offset: Int64 = 0
+    private var botBusy = false
+    private var botPoll: URLSessionDataTask?
+    private var stopping = false
+    private var quitting = false
+
+    private func read(_ url: URL) -> [String: Any] {
+        guard let data = try? Data(contentsOf: url), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }
+    private func write(_ obj: [String: Any], _ name: String) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        let url = root.appendingPathComponent(name)
+        let temp = root.appendingPathComponent(".tmp-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        guard fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        if fm.fileExists(atPath: url.path) { _ = try fm.replaceItemAt(url, withItemAt: temp) }
+        else { try fm.moveItem(at: temp, to: url) }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    private func button(_ title: String, _ action: Selector) -> NSButton { NSButton(title: title, target: self, action: action) }
+    private func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
+    private func row(_ title: String, _ control: NSView) -> NSStackView {
+        let l = label(title); l.widthAnchor.constraint(equalToConstant: 126).isActive = true
+        let r = NSStackView(views: [l, control]); r.orientation = .horizontal; r.alignment = .centerY; r.spacing = 10
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return r
+    }
+    private func textMatch(_ s: String, _ p: String) -> Bool { s.range(of: p, options: .regularExpression) != nil }
+    private func validServer(_ value: String) -> Bool {
+        guard let u = URLComponents(string: value), let host = u.host, u.scheme == "rtmps", u.user == nil, u.password == nil, u.query == nil, u.fragment == nil, u.port == nil || u.port == 443 else { return false }
+        return textMatch(host, #"^[a-z0-9-]+\.rtmp\.t\.me$"#) && (u.path == "/s" || u.path == "/s/")
+    }
+    private func validWatch(_ value: String) -> Bool { value.isEmpty || textMatch(value, #"^https://t\.me/c/[1-9][0-9]{0,19}/[1-9][0-9]{0,19}$"#) }
+    private func validToken(_ value: String) -> Bool { textMatch(value, #"^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$"#) }
+    private func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func setStatus(_ s: String) {
+        status.stringValue = s
+        item?.button?.title = process != nil && !stopping ? "● RTMP" : "RTMP"
+    }
+    private func selectedInt(_ p: NSPopUpButton, fallback: Int) -> Int { Int(p.selectedItem?.representedObject as? String ?? "") ?? fallback }
+    private func fill(_ popup: NSPopUpButton, _ values: [(String,String)], selected: String) {
+        popup.removeAllItems()
+        for (title, value) in values {
+            popup.addItem(withTitle: title); popup.lastItem?.representedObject = value
+            if value == selected { popup.select(popup.lastItem) }
+        }
+    }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        config = read(root.appendingPathComponent("settings.json"))
+        let stream = read(root.appendingPathComponent("rtmp.json"))
+        server.stringValue = stream["server"] as? String ?? ""
+        key.placeholderString = stream["key"] == nil ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
+        watch.stringValue = stream["watch"] as? String ?? ""
+        hidden.state = (config["hidden"] as? Bool == true) ? .on : .off
+        remote.state = (config["remote"] as? Bool == true) ? .on : .off
+        botToken = config["token"] as? String ?? ""
+        botOwner = (config["owner"] as? NSNumber)?.int64Value
+        token.placeholderString = botToken.isEmpty ? "Token bot riêng (tùy chọn)" : "Đã lưu · để trống để giữ token cũ"
+        fill(resolution, [("480p","480"),("720p","720"),("1080p","1080")], selected: String(config["height"] as? Int ?? 720))
+        fill(rate, [("15 FPS","15"),("30 FPS","30")], selected: String(config["fps"] as? Int ?? 15))
+        fill(duration, [("10 phút","600"),("30 phút","1800"),("1 giờ","3600"),("4 giờ","14400"),("24 giờ","86400")], selected: String(config["duration"] as? Int ?? 600))
+        fill(encoder, [("CPU · libx264","sw"),("GPU · VideoToolbox","hw")], selected: config["encoder"] as? String ?? "sw")
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        login.target = self; login.action = #selector(changeLogin)
+        hidden.target = self; hidden.action = #selector(savePreferences)
+        remote.target = self; remote.action = #selector(savePreferences)
+        buildWindow(); buildMenu()
+        updatePairLabel()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
+        if remote.state == .on { startBot() }
+        if hidden.state == .on { NSApp.setActivationPolicy(.accessory) }
+        else { showWindow() }
+    }
+    private func buildWindow() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 640), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window.title = "Open RTMP · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
+        let header = label("Open RTMP"); header.font = .systemFont(ofSize: 27, weight: .bold)
+        let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
+        subtitle.textColor = .secondaryLabelColor
+        server.placeholderString = "rtmps://dc…rtmp.t.me/s/"
+        watch.placeholderString = "https://t.me/c/…/… (tùy chọn)"
+        let streamSettings = NSStackView(views: [resolution, rate, duration, encoder]); streamSettings.spacing = 8
+        let controls = NSStackView(views: [button("Bắt đầu phát", #selector(startScreen)),button("Test màu 60s", #selector(startTest)),button("Dừng", #selector(stop)),button("Mở kênh LIVE", #selector(openWatch))])
+        controls.distribution = .fillEqually; controls.spacing = 6
+        let divider = NSBox(); divider.boxType = .separator
+        let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
+        privacy.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),ownerLabel,button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView(); window.contentView = content; content.addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        window.center()
+    }
+    private func buildMenu() {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "RTMP"
+        let menu = NSMenu()
+        for (title, action) in [("Mở Open RTMP",#selector(showWindow)),("Bắt đầu phát",#selector(startScreen)),("Test màu 60 giây",#selector(startTest)),("Dừng phát",#selector(stop)),("Mở kênh LIVE",#selector(openWatch)),("Thoát",#selector(quit))] {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
+        }
+        item.menu = menu
+    }
+    @objc func showWindow() {
+        NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
+    @objc private func changeLogin() {
+        do {
+            if login.state == .on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            setStatus(SMAppService.mainApp.status == .requiresApproval ? "Cần cho phép Open RTMP trong System Settings → Login Items." : "Đã cập nhật tùy chọn mở cùng hệ thống.")
+        } catch { setStatus("Không thay đổi được Login Items. Kiểm tra System Settings.") }
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    @discardableResult private func save() -> Bool {
+        let previous = read(root.appendingPathComponent("rtmp.json"))
+        let url = trim(server.stringValue), oldKey = previous["key"] as? String ?? ""
+        let secret = trim(key.stringValue).isEmpty ? oldKey : trim(key.stringValue)
+        let link = trim(watch.stringValue)
+        let enteredToken = trim(token.stringValue)
+        let newToken = enteredToken.isEmpty ? botToken : enteredToken
+        guard (url.isEmpty && secret.isEmpty) || (validServer(url) && textMatch(secret, #"^[A-Za-z0-9:_-]{8,256}$"#)), validWatch(link) else { setStatus("Server URL, Stream Key hoặc link riêng không hợp lệ."); return false }
+        guard (newToken.isEmpty && remote.state == .off) || validToken(newToken) else { setStatus("Token bot không hợp lệ."); return false }
+        do {
+            if newToken != botToken { botOwner = nil; pairCode = "" }
+            config = ["hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:600),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
+            if let owner = botOwner { config["owner"] = owner }
+            try write(["server":url,"key":secret,"watch":link], "rtmp.json")
+            try write(config,"settings.json")
+            let changed = newToken != botToken
+            botToken = newToken; key.stringValue = ""; token.stringValue = ""
+            key.placeholderString = secret.isEmpty ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
+            token.placeholderString = botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
+            if changed || (remote.state == .on && botPoll == nil) { startBot() }
+            if remote.state == .off { stopBot() }
+            updatePairLabel(); return true
+        } catch { setStatus("Không lưu được cấu hình."); return false }
+    }
+    @objc private func savePreferences() { if save() { setStatus("Đã lưu cấu hình.") } }
+    @objc private func openWatch() {
+        let link = trim(watch.stringValue)
+        guard !link.isEmpty, validWatch(link), let url = URL(string: link) else { setStatus("Chưa có link bài đăng riêng."); return }
+        NSWorkspace.shared.open(url)
+    }
+    @objc private func startScreen() { start(test: false) }
+    @objc private func startTest() { start(test: true) }
+    private func start(test: Bool) {
+        guard process == nil else { setStatus("Đang có phiên phát; dừng trước khi đổi cấu hình."); return }
+        guard save(), let resources = Bundle.main.resourceURL else { return }
+        let c = read(root.appendingPathComponent("rtmp.json"))
+        guard let u = c["server"] as? String, validServer(u), let k = c["key"] as? String, !k.isEmpty else { setStatus("Nhập Server URL và Stream Key trước."); return }
+        let folder = root.appendingPathComponent("session-"+UUID().uuidString)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
+            let p = Process(); p.executableURL = resources.appendingPathComponent("engine/RTMPEngine")
+            p.arguments = ["run",folder.path,String(selectedInt(resolution,fallback:720)),String(selectedInt(rate,fallback:15))]
+            var env = ProcessInfo.processInfo.environment
+            env["RTMP_FFMPEG"] = resources.appendingPathComponent("ffmpeg").path
+            env["RTMP_DURATION"] = String(selectedInt(duration,fallback:600))
+            env["ALLSELF_RTMP_TEST500"] = test ? "1" : "0"
+            env["ALLSELF_RTMP_ENCODER501"] = (encoder.selectedItem?.representedObject as? String) == "hw" ? "h264_videotoolbox" : "libx264"
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try p.run(); process = p; session = folder; lastEvent = ""; stopping = false
+            setStatus(test ? "Đang mở test màu 60 giây…" : "Đang phát qua Python TLS…")
+        } catch { try? fm.removeItem(at: folder); setStatus("Không khởi động được bộ stream tích hợp.") }
+    }
+    @objc private func stop() {
+        guard let p = process, p.isRunning else { return }
+        stopping = true; p.terminate(); setStatus("Đang dừng phát…")
+    }
+    private func tick() {
+        if let p = process, let folder = session {
+            let d = read(folder.appendingPathComponent("rtmp-state.json"))
+            if let m = d["message"] as? String, m != lastEvent {
+                lastEvent = m; setStatus(m)
+                if let owner = botOwner, remote.state == .on {
+                    var params: [String:Any] = ["chat_id":owner,"text":m]
+                    let link = trim(watch.stringValue)
+                    if d["phase"] as? String == "publishing", !link.isEmpty, validWatch(link) {
+                        params["reply_markup"] = ["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]
+                    }
+                    botAPI("sendMessage",params:params) { _ in }
+                }
+            }
+            if !p.isRunning {
+                process = nil; session = nil; stopping = false
+                try? fm.removeItem(at: folder)
+                if d["phase"] as? String != "error" && d["phase"] as? String != "ended" { setStatus("Đã dừng phát.") }
+                else { item.button?.title = "RTMP" }
+                if quitting { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+        }
+    }
+    private func updatePairLabel() {
+        ownerLabel.stringValue = botOwner == nil ? (pairCode.isEmpty ? "Bot chưa ghép đôi." : "Trong chat riêng với bot: /pair "+pairCode) : "Bot đã ghép đôi với chủ sở hữu."
+    }
+    @objc private func pair() {
+        guard remote.state == .on, save(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
+        botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); try? write(config,"settings.json"); updatePairLabel()
+    }
+    private func botAPI(_ method: String, params: [String:Any], completion: @escaping (Any?) -> Void) {
+        guard validToken(botToken), let url = URL(string:"https://api.telegram.org/bot"+botToken+"/"+method), let body = try? JSONSerialization.data(withJSONObject:params) else { completion(nil); return }
+        var request = URLRequest(url:url); request.httpMethod = "POST"; request.httpBody = body; request.timeoutInterval = 20; request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        URLSession.shared.dataTask(with:request) { data, _, _ in
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
+            DispatchQueue.main.async { completion(obj?["result"]) }
+        }.resume()
+    }
+    private func stopBot() { botGeneration += 1; botBusy = false; botPoll?.cancel(); botPoll = nil }
+    private func startBot() {
+        stopBot()
+        guard remote.state == .on, validToken(botToken) else { return }
+        let g = botGeneration; botBusy = true
+        botAPI("getUpdates",params:["offset":-1,"timeout":0,"allowed_updates":["message"]]) { [weak self] result in
+            guard let self = self, self.botGeneration == g else { return }
+            self.offset = (result as? [[String:Any]] ?? []).compactMap { ($0["update_id"] as? NSNumber)?.int64Value }.max().map { $0+1 } ?? 0
+            self.botBusy = false; self.poll(g)
+        }
+    }
+    private func poll(_ g: Int) {
+        guard g == botGeneration, remote.state == .on, !botBusy, let url = URL(string:"https://api.telegram.org/bot"+botToken+"/getUpdates") else { return }
+        botBusy = true
+        var req = URLRequest(url:url); req.httpMethod = "POST"; req.timeoutInterval = 18; req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject:["offset":offset,"timeout":10,"allowed_updates":["message"]])
+        botPoll = URLSession.shared.dataTask(with:req) { [weak self] data, _, _ in
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
+            DispatchQueue.main.async {
+                guard let self = self, self.botGeneration == g else { return }
+                self.botBusy = false; self.botPoll = nil
+                for u in obj?["result"] as? [[String:Any]] ?? [] {
+                    if let id = (u["update_id"] as? NSNumber)?.int64Value { self.offset = max(self.offset,id+1) }
+                    self.receive(u)
+                }
+                DispatchQueue.main.asyncAfter(deadline:.now()+1) { self.poll(g) }
+            }
+        }; botPoll?.resume()
+    }
+    private func receive(_ u: [String:Any]) {
+        guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String else { return }
+        func reply(_ s:String) { botAPI("sendMessage",params:["chat_id":uid,"text":s]) { _ in } }
+        if botOwner == nil {
+            if !pairCode.isEmpty && text == "/pair "+pairCode {
+                botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); reply("Đã ghép đôi Open RTMP.")
+            }; return
+        }
+        guard uid == botOwner else { return }
+        switch text {
+        case "/rtmp": start(test:false); reply(status.stringValue)
+        case "/rtmptest": start(test:true); reply(status.stringValue)
+        case "/rtmpoff": stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng.")
+        case "/rtmpstatus": reply(status.stringValue)
+        case "/rtmpview":
+            let link = trim(watch.stringValue)
+            if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
+            else { reply("Chưa cấu hình link bài đăng riêng.") }
+        case "/start","/help","/h": reply("/rtmp · phát\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpview · mở kênh")
+        default: break
+        }
+    }
+    @objc private func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        stopBot()
+        if let p = process, p.isRunning { quitting = true; stop(); return .terminateLater }
+        return .terminateNow
+    }
+}
+let app = NSApplication.shared
+let controller = Controller()
+app.delegate = controller
+app.run()
