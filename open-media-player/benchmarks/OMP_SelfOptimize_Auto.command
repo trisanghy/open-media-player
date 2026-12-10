@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.260: diagnose PiP capture latency and aspect-fit gaps without losing remaining cases.
+# Unified supervisor V13.261: prioritize real library PiP transitions including two-second clips.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -13,7 +13,7 @@ export OMP_RUNNER_VERSION
 export OMP_TEST_SCOPE=video
 # Owner 2026-12-10: exclusively audit PiP frame switching; retain old code/checkpoint.
 export OMP_PIP_NEXT_ONLY=1
-export OMP_PIP_REAL_LIBRARY=0
+export OMP_PIP_REAL_LIBRARY=1
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
 export OMP_REAL_VIDEO_COUNT="${OMP_REAL_VIDEO_COUNT:-16}"
@@ -2481,7 +2481,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=pip_next_transition
-Sang chốt 10/12/2026: CHỈ TEST lỗi chuyển khung PiP khi đổi video. Không chạy cold-start, UI, 50 video thư viện, pinch, swipe hay chấm điểm mở/đóng PiP. Giữ checkpoint 9535e7438be7da17eba3328b4a0daec2955eb5dc và ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận; phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Dùng 6 cặp video màu tổng hợp, Next/Previous bình thường và hai burst 7 lệnh với khoảng nghỉ 60/150 ms sau ACK, xác nhận nguồn cuối, tỷ lệ sai lệch tối đa 3%, màu phủ tối thiểu 80% khi khung ổn định, settle <=1.5s, không sai hình hoặc khung trở lại sau ổn định; ghi khoảng đen, animation ticks và độ trôi kích thước. Mở PiP chỉ để setup; đóng app chỉ để cleanup an toàn. Ảnh mẫu gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS, không chạy bài cũ khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Giữ quyền/chữ ký, ACK chính xác, tiếng Việt, không Git ACK/terminal commit.
+Sang chốt 10/12/2026: CHỈ TEST chuyển khung PiP bằng video thật trong thư viện, ưu tiên clip khoảng 2 giây (1.5–2.5s), tối đa 50 video, kể cả video dưới 8 giây. Không tạo fixture màu, không cold-start, UI, pinch, swipe hay chấm mở/đóng PiP. Giữ checkpoint 9535e7438be7da17eba3328b4a0daec2955eb5dc và ledger cũ. PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY: Next/Previous và burst 60/150ms trên cặp dài nếu có, video ngắn tự hết và chuyển tiếp, đo clock, nguồn IPC, tỷ lệ khung sai lệch tối đa 3%, settle 1.5s (auto tính từ lần đầu thấy index mới, không phải EOF). Capture nền chỉ đo hình học, không xác nhận nội dung hình ảnh, không coi cảnh tối là lỗi, không gửi tên/đường dẫn/ảnh video. PASS chỉ thuộc IPC/output/clock/hình học, không phải PASS thị giác. Báo rõ thiếu clip 2 giây, thiếu orientation, thiếu capture, scan chưa đủ; không giả PASS. Chỉ sửa experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Giữ quyền/chữ ký, ACK chính xác, tiếng Việt, không Git ACK/terminal commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_PIP_NEXT_HANDOFF
     return 0
@@ -7536,7 +7536,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
     log 'VIDEO_RETRY: installed binary changed while waiting; retry safely'
     exit 75
   fi
-  if [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then log '===== PIP FRAME SWITCH ONLY V3 ====='; else log '===== VIDEO COLDSTART MATRIX V2 ====='; fi
+  if [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then log '===== PIP REAL FRAME SWITCH V1 ====='; else log '===== VIDEO COLDSTART MATRIX V2 ====='; fi
   echo 'OMP_PROGRESS 41 Chuẩn bị bài kiểm thử chuyển khung PiP'
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
@@ -10773,8 +10773,231 @@ def pip_real_library_suite():
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1
 
+def pip_real_frame_suite():
+ # Real library only. Do not export paths, media names, images, or pixel signatures.
+ from concurrent.futures import ThreadPoolExecutor
+ planned=50;rows=[];proc=None;pid=None;loaded=False;error=None;permission=False
+ candidate_count=0;pool=[];metadata=[];setup={};scanned=0;anchors=[]
+ quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+ executor=None;pending=None;captures=[]
+ def receipt(d,cmd,seconds=7,cleanup=False):
+  deadline=time.monotonic()+seconds;req=d/'request';resp=d/'response.json'
+  while req.exists() and time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   time.sleep(.025)
+  if req.exists():raise TimeoutError('ipc_busy')
+  resp.unlink(missing_ok=True);tmp=d/'request.tmp';tmp.write_text(cmd+'\n');tmp.replace(req)
+  while time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   if resp.exists():
+    try:
+     q=json.loads(resp.read_text());resp.unlink()
+     if q.get('command')==cmd:return q
+    except (OSError,ValueError):pass
+   time.sleep(.025)
+  raise TimeoutError('ipc_timeout')
+ def capture(d):
+  begin=time.monotonic();png=d/'real-frame.png';ratio=None
+  try:
+   wid=out([helper,'pipwindow',pid])
+   if wid:
+    r=run(['/usr/sbin/screencapture','-x','-o','-l',wid,png],capture_output=True,timeout=2)
+    vals=out([helper,'transitionpixels',png]).split() if r.returncode==0 and png.is_file() else []
+    if len(vals)==5 and float(vals[3])>0:ratio=float(vals[2])/float(vals[3])
+  except (OSError,ValueError,s.SubprocessError):pass
+  finally:png.unlink(missing_ok=True)
+  return begin,time.monotonic(),ratio
+ def observe(d,idx,t0,kind):
+  nonlocal pending
+  samples=[];first=None;settled=None;streak=0;start_clock=None;late_bad=0;post=0;advance=None;animation=[];mode='';requested=False
+  while time.monotonic()<t0+5:
+   check();q=receipt(d,'status',seconds=2);now=time.monotonic();actual=q.get('benchmarkPiPPlaylistIndex')
+   if actual==idx+1 and idx+1<len(metadata):advance=now;break
+   g=q.get('benchmarkPiPWindowGeometry',{});w=g.get('width',0);h=g.get('height',0)
+   ratio=w/h if isinstance(w,(int,float)) and isinstance(h,(int,float)) and w>0 and h>0 else None
+   err=abs(ratio/metadata[idx]['expected_display_ratio']-1) if ratio else None
+   clock=float(q.get('elapsed') or 0)
+   good=actual==idx and q.get('pip') is True and real_output(q) and math.isfinite(clock) and clock>=0
+   if good and first is None:first=now;start_clock=clock
+   stable=good and err is not None and err<=.03 and g.get('animating') is not True
+   samples.append({'t_s':now-t0,'source_index':actual,'clock_s':clock,'output_ready':good,'window_ratio':ratio,'relative_error':err,'animating':g.get('animating'),'long_edge':max(w,h) if ratio else None})
+   trace=q.get('benchmarkPiPAnimationSamples',[]);trace_mode=q.get('benchmarkPiPAnimationMode','')
+   if actual==idx and (trace_mode=='animated',len(trace))>(mode=='animated',len(animation)):animation=trace;mode=trace_mode
+   if settled is not None:
+    if stable:post+=1
+    else:late_bad+=1
+    if post>=2 and now-settled>=.15:break
+   elif stable:
+    streak+=1
+    if streak>=2 and start_clock is not None and clock-start_clock>=.05:settled=now
+   else:streak=0
+   # Never block the short clip observer on screenshot IO.
+   if good and not requested and executor is not None and (pending is None or pending.done()):
+    pending=executor.submit(capture,d);captures.append((idx,kind,t0,pending,samples));requested=True
+   time.sleep(.025)
+  reasons=[]
+  if settled is None:reasons.append('not_settled_before_eof' if advance is not None else 'not_settled')
+  elif kind!='setup' and settled-t0>1.5:reasons.append('auto_detection_to_settle_limit_exceeded' if kind=='auto' else 'settle_limit_exceeded')
+  if late_bad:reasons.append('post_settle_regression')
+  if post<2:reasons.append('post_settle_samples_insufficient')
+  return {'result':'PASS' if not reasons else 'FAIL','failure_reasons':reasons,'first_output_s':None if first is None else first-t0,'stable_geometry_and_clock_s':None if settled is None else settled-t0,'post_settle_good_samples':post,'late_bad_samples':late_bad,'samples':samples,'animation_samples':animation,'animation_mode':mode,'capture_requested':requested,'visual_verified':False,'natural_advance_seen':advance is not None},advance
+ def wait_auto(d,idx):
+  end=time.monotonic()+metadata[idx]['duration_s']+5
+  while time.monotonic()<end:
+   q=receipt(d,'status',seconds=2);actual=q.get('benchmarkPiPPlaylistIndex')
+   if actual==idx+1:return time.monotonic()
+   if actual!=idx:raise RuntimeError('unexpected_playlist_index')
+   time.sleep(.025)
+  raise RuntimeError('natural_next_not_observed')
+ def emit(row):
+  rows.append(row);atomic_json(root/'pip-real-frame-results.json',rows)
+  print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+ try:
+  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  permission=out([helper,'permission'])=='yes'
+  if not quit_all():raise RuntimeError('existing_app_quit_unverified')
+  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
+   d=P(raw);os.chmod(d,0o700)
+   try:
+    proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=s.DEVNULL,stderr=s.DEVNULL)
+    pid=proc.pid;end=time.monotonic()+25
+    while time.monotonic()<end:
+     check()
+     if proc.poll() is not None:raise RuntimeError('process_exited')
+     if checked_quit_pids()==[pid] and out([helper,'path',pid])==str(app) and out([helper,'window',pid]):break
+     time.sleep(.1)
+    else:raise RuntimeError('app_identity_or_window_unverified')
+    end=time.monotonic()+15
+    while True:
+     q=receipt(d,'video_pip_library_candidates')
+     if q.get('result')!='ok':raise RuntimeError('library_candidates_unavailable')
+     candidates=json.loads((d/'pip-library-candidates.json').read_text())
+     if not isinstance(candidates,list) or len(candidates)>1000:raise RuntimeError('library_candidates_invalid')
+     candidate_count=len(candidates)
+     if candidate_count>=planned or time.monotonic()>=end:break
+     time.sleep(.5)
+    scan_deadline=time.monotonic()+120
+    for idx,name in enumerate(candidates):
+     check()
+     if time.monotonic()>=scan_deadline:break
+     scanned+=1
+     if not isinstance(name,str):continue
+     try:
+      f=P(name)
+      if not f.is_absolute() or f.is_symlink() or not f.is_file():continue
+      rawmeta=out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,duration,sample_aspect_ratio:stream_side_data=rotation:stream_tags=rotate:stream_disposition=attached_pic:format=duration','-of','json',f],timeout=4)
+      obj=json.loads(rawmeta)
+      v=next(x for x in obj.get('streams',[]) if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
+      w,h=int(v['width']),int(v['height']);duration=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
+      if not (w>0 and h>0 and 0.1<=duration<1e9):continue
+      codec=str(v.get('codec_name','unknown'))
+      if not codec.isascii() or not codec.replace('_','').isalnum() or len(codec)>32:codec='unknown'
+      sar=v.get('sample_aspect_ratio','1:1')
+      try:
+       sn,sd=map(float,sar.split(':'));ratio=w*sn/(h*sd) if sn>0 and sd>0 else w/h
+      except (ValueError,ZeroDivisionError,AttributeError):ratio=w/h
+      rotation=float(next((x['rotation'] for x in v.get('side_data_list',[]) if 'rotation' in x),v.get('tags',{}).get('rotate',0)))
+      if not math.isfinite(rotation):continue
+      if abs(rotation%180-90)<1:ratio=1/ratio
+      if not math.isfinite(ratio) or ratio<=0:continue
+      pool.append((idx,{'width':w,'height':h,'codec':codec,'duration_s':duration,'expected_display_ratio':ratio}))
+     except (OSError,ValueError,TypeError,KeyError,StopIteration,s.SubprocessError):continue
+    if len(pool)<2:raise RuntimeError('fewer_than_two_eligible_library_videos')
+    def priority(x):
+     dur=x[1]['duration_s']
+     return (0 if 1.5<=dur<=2.5 else 1 if dur<8 else 2,abs(dur-2) if dur<8 else 0,x[0])
+    long=sorted((x for x in pool if x[1]['duration_s']>=20),key=lambda x:-x[1]['duration_s'])
+    anchors=long[:1]
+    if len(long)>1:anchors.append(next((x for x in long[1:] if (x[1]['expected_display_ratio']<1)!=(anchors[0][1]['expected_display_ratio']<1)),long[1]))
+    remaining=sorted((x for x in pool if x not in anchors),key=priority)[:planned-len(anchors)]
+    ordered=list(anchors)
+    if not ordered:
+     first=max(remaining,key=lambda x:x[1]['duration_s']);remaining.remove(first);ordered.append(first)
+    while remaining:
+     last=ordered[-1][1]
+     opposite=[x for x in remaining if (x[1]['expected_display_ratio']<1)!=(last['expected_display_ratio']<1)]
+     preferred=[x for x in opposite if (x[1]['duration_s']<8)!=(last['duration_s']<8)]
+     pick=(preferred or opposite or remaining)[0];remaining.remove(pick);ordered.append(pick)
+    selected=[i for i,m in ordered];metadata=[m for i,m in ordered]
+    print('PIP_NEXT_PLAN '+json.dumps({'policy':'pip-real-frame-switch-v1','candidates':candidate_count,'scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(selected),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'metadata':metadata,'old_tests_disabled':True}),flush=True)
+    if permission:executor=ThreadPoolExecutor(max_workers=1)
+    atomic_json(d/'pip-library-selection.json',selected)
+    q=receipt(d,'video_pip_library_load',seconds=10)
+    if q.get('result')!='ok':raise RuntimeError('library_load_failed')
+    loaded=True;end=time.monotonic()+15
+    while time.monotonic()<end:
+     q=receipt(d,'status',seconds=2)
+     if q.get('benchmarkPiPPlaylistIndex')==0 and real_output(q):break
+     time.sleep(.025)
+    else:raise RuntimeError('initial_library_video_not_ready')
+    t0=time.monotonic();q=receipt(d,'video_pip_enter')
+    if q.get('result')!='ok':raise RuntimeError('pip_setup_failed')
+    setup,advance=observe(d,0,t0,'setup')
+    print('PIP_NEXT_SETUP '+json.dumps(setup,separators=(',',':')),flush=True)
+    if len(anchors)==2 and setup['result']=='PASS' and advance is None:
+     for label,idx,commands,pause in [('next-control',1,['video_pip_next'],0),('previous-control',0,['video_pip_previous'],0),('burst-60',1,['video_pip_next','video_pip_previous']*3+['video_pip_next'],.06),('burst-150',0,['video_pip_previous','video_pip_next']*3+['video_pip_previous'],.15)]:
+      accepted=0;t0=time.monotonic()
+      for j,cmd in enumerate(commands):
+       t0=time.monotonic();q=receipt(d,cmd)
+       if q.get('result')!='ok':break
+       accepted+=1
+       if j+1<len(commands):time.sleep(pause)
+      row={'step':label,'target_index':idx,'commands':len(commands),'accepted':accepted,**metadata[idx]}
+      if accepted==len(commands):
+       observed,advance=observe(d,idx,t0,'manual');row.update(observed)
+      else:row.update(result='FAIL',failure_reasons=['command_rejected'])
+      emit(row)
+      if advance is not None or accepted!=len(commands):raise RuntimeError('control_sequence_interrupted')
+      if receipt(d,'status',seconds=2).get('benchmarkPiPPlaylistIndex')!=idx:raise RuntimeError('control_target_unverified')
+    for idx in range(1,len(metadata)):
+     check();print('OMP_PROGRESS %d PiP video thật %d/%d'%(50+40*idx//len(metadata),idx+1,len(metadata)),flush=True)
+     if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
+     current=receipt(d,'status',seconds=2).get('benchmarkPiPPlaylistIndex')
+     row={'step':'next-'+str(idx),'target_index':idx,**metadata[idx]}
+     if advance is not None or current==idx or metadata[idx-1]['duration_s']<8:
+      kind='auto';t0=advance if advance is not None else time.monotonic() if current==idx else wait_auto(d,idx-1)
+      row.update(step='auto-'+str(idx),latency_origin='first_detected_next_index_not_eof')
+     else:
+      kind='manual';t0=time.monotonic()
+      if current!=idx-1:raise RuntimeError('unexpected_playlist_index')
+      q=receipt(d,'video_pip_next')
+      if q.get('result')!='ok':emit(dict(row,result='FAIL',failure_reasons=['command_rejected']));raise RuntimeError('manual_next_rejected')
+      row['ipc_ack_s']=time.monotonic()-t0
+     observed,advance=observe(d,idx,t0,kind);row.update(observed);emit(row)
+   finally:
+    if executor is not None:executor.shutdown(wait=True,cancel_futures=True)
+    if loaded and proc is not None and proc.poll() is None:
+     try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
+     except (OSError,RuntimeError,TimeoutError):pass
+    if pid is not None:
+     quit_proof=real_quit(pid,d)
+     try:proc.wait(timeout=3)
+     except s.TimeoutExpired:quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
+ except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
+  error=type(e).__name__
+  if type(e) is RuntimeError and str(e) in ('fewer_than_two_eligible_library_videos','natural_next_not_observed','unexpected_playlist_index','control_sequence_interrupted','control_target_unverified','initial_library_video_not_ready','pip_setup_failed','manual_next_rejected','library_load_failed','app_identity_changed'):error=str(e)
+  print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
+ capture_rows=[]
+ for idx,kind,t0,future,samples in captures:
+  if not future.done() or future.cancelled():continue
+  begin,finish,ratio=future.result();start=begin-t0;end=finish-t0
+  before=next((x for x in reversed(samples) if x['t_s']<=start),None)
+  after=next((x for x in samples if x['t_s']>=end),None)
+  bracketed=bool(before and after and before['source_index']==idx and after['source_index']==idx and all(x['source_index']==idx for x in samples if start<=x['t_s']<=end))
+  capture_rows.append({'target_index':idx,'kind':kind,'capture_start_s':start,'capture_complete_s':end,'window_ratio':ratio,'source_bracketed':bracketed,'relative_error':abs(ratio/metadata[idx]['expected_display_ratio']-1) if bracketed and ratio is not None else None,'visual_content_verified':False})
+ counts=dict(collections.Counter(r['result'] for r in rows))
+ traversal=[r for r in rows if r['step'].startswith(('next-','auto-')) and r['step']!='next-control']
+ expected=max(0,len(metadata)-1)+(4 if len(anchors)==2 else 0)
+ complete=bool(expected and len(rows)==expected and counts.get('PASS')==expected and setup.get('result')=='PASS' and error is None and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped'))
+ summary={'policy':'pip-real-frame-switch-v1','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':expected,'measured':len(rows),'missing':max(0,expected-len(rows)),'counts':counts,'library_candidates':candidate_count,'metadata_scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'near_two_second_targets_observed':len({r['target_index'] for r in traversal if 1.5<=r['duration_s']<=2.5}),'natural_next_cases':sum(r['step'].startswith('auto-') for r in traversal),'control_cases':len(rows)-len(traversal),'visual_verified':False,'pass_scope':'IPC_output_clock_and_geometry_only','capture_policy':'nonblocking_private_geometry_diagnostics_no_content_identity_claim','captures':capture_rows,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ atomic_json(root/'pip-real-frame-summary.json',summary)
+ print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
+ return 0 if complete else 1
+
 if pip_next_mode:
- sys.exit(pip_next_suite())
+ sys.exit(pip_real_frame_suite())
 
 
 try:
