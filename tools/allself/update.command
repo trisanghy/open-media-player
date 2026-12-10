@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.14. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.15. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.14.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.15.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.14')
+    return w.replace('4.57','5.15')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4084,13 +4084,39 @@ def swift512(w):
     return w
 edit('main.swift',swift512)
 
+
+# 5.15: older CPython file tokenizers can reject valid UTF-8 when a
+# multi-byte character straddles their input buffer (bpo-34979/38755).
+# Keep the exact help text, but never put it on one long physical line.
+def telegram515(w):
+    import ast
+    w=once(w,'#!/usr/bin/env python3\n','#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n')
+    matches=list(re.finditer(r"(?m)^([ \t]+)self\.send\(('All Self\\n/h.*')\);return$",w))
+    if len(matches)!=1:raise SystemExit('Không khớp dòng hướng dẫn Telegram 5.15')
+    m=matches[0];indent=m[1];value=ast.literal_eval(m[2])
+    parts=value.splitlines(keepends=True)
+    replacement=indent+'self.send(\n'+''.join(indent+'    '+ascii(part)+'\n' for part in parts)+indent+');return'
+    assert ast.literal_eval('('+''.join(ascii(part) for part in parts)+')')==value
+    assert max(len(line.encode('utf-8')) for line in replacement.splitlines())<1024
+    return w[:m.start()]+replacement+w[m.end():]
+edit('telegram_bot.py',telegram515)
+# Verify direct file execution with Apple's Python as well as the selected
+# Python. compile(bytes) and py_compile alone do not exercise the old file
+# tokenizer, so keep the actual subprocess invocation.
+s=once(s,'if [ "${1:-}" = --selftest ]; then\n'.replace('\\$','$'),r'''if [ "${1:-}" = --selftest ]; then
+  if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/python3 ] && [ "$PY" != /usr/bin/python3 ]; then
+    /usr/bin/python3 --version
+    /usr/bin/python3 "$STAGE/telegram_bot.py" selftest
+    echo ALLSELF_SYSTEM_PYTHON_515_SELFTEST_OK
+  fi'''.replace('\\$','$')+'\n')
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.14').replace('allself-457.','allself-514.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_514_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_514_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'514'")
-fd,tmp=tempfile.mkstemp(prefix='.allself514-',dir=out.parent)
+s=s.replace('4.57','5.15').replace('allself-457.','allself-515.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_515_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_515_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'515'")
+fd,tmp=tempfile.mkstemp(prefix='.allself515-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
