@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.281: separate early-window observer diagnostic.
+# Unified supervisor V13.282: bounded real-media trace-only field diagnostics.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -8644,11 +8644,11 @@ def quit_all():
   return real_quit(live[0])['process_stopped']
  except (OSError,ValueError,RuntimeError,s.SubprocessError):return False
 def field_black_screen_suite():
- # No benchmark IPC, personal media, full-display capture, or timing scores.
+ # No benchmark IPC, personal-media capture, full-display capture, or timing scores.
  sys.path.insert(0,os.environ['OMP_FIELD_TOOLS'])
  from screen_evidence import FrameEvidence
  from omp_black_screen_ab import samples,detect
- rows=[]
+ rows=[];real_rows=[];real_plan_info={'state':'NOT_RUN'}
  def field_phase(mag,green,separation):
   if min(mag,green)<=.045 or abs(separation)<.04:return 0
   return 1 if separation>0 else -1
@@ -8664,7 +8664,7 @@ def field_black_screen_suite():
   rows.append(row)
   print('FIELD_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v3-observer-ab',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v4-real-trace',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8690,6 +8690,116 @@ def field_black_screen_suite():
    else:empty=0
    time.sleep(.25)
   return False
+ def real_candidates():
+  # Reuse the existing real-media opt-out and roots. Private identity is for
+  # local prioritization only; never send names, paths, hashes or raw logs.
+  try:limit=max(0,min(2,int(os.environ.get('OMP_REAL_VIDEO_COUNT','16'))))
+  except ValueError:limit=2
+  if not limit:return [],dict(state='DISABLED',visited=0)
+  home=P.home().resolve()
+  override=os.environ.get('OMP_REAL_VIDEO_ROOTS','')
+  roots=[P(x).expanduser() for x in override.split(':') if x] if override else [home/x for x in ('Movies','Downloads','Desktop','Documents')]
+  ledger_path=home/'Library/Application Support/Open Media Player/BenchmarkSelfOptimize/video-ledger-v1/real-ipc-v1.json'
+  try:
+   ledger=json.loads(ledger_path.read_text())
+   if not isinstance(ledger,dict):ledger={}
+  except (OSError,ValueError):ledger={}
+  exts={'.mp4','.mov','.mkv','.avi','.webm','.m4v','.flv','.ts','.m2ts','.mts','.mpg','.mpeg','.wmv','.3gp','.ogv','.vob','.mxf','.asf','.rmvb'}
+  candidates=[];visited=0;folders=0;deadline=time.monotonic()+5
+  for raw in roots:
+   try:
+    if raw.is_symlink() or not raw.is_dir():continue
+    folder=raw.resolve();dev=folder.stat().st_dev
+    if folder in (home,P('/'),home/'Library') or home/'Library' in folder.parents:continue
+    for current,dirs,names in os.walk(folder,followlinks=False):
+     check();folders+=1
+     if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
+     dirs[:]=sorted(x for x in dirs if not x.startswith('.') and not x.endswith(('.app','.photoslibrary','.bundle','.library')) and not (P(current)/x).is_symlink())[:128]
+     for name in sorted(names):
+      visited+=1
+      if visited>=3000 or time.monotonic()>=deadline:break
+      p=P(current)/name
+      if name.startswith('.') or p.suffix.lower() not in exts:continue
+      try:
+       st=p.stat()
+       if p.is_symlink() or not p.is_file() or st.st_dev!=dev or st.st_size<4096 or getattr(st,'st_blocks',1)==0 or getattr(st,'st_flags',0)&0x40000000:continue
+       key=hashlib.sha256(os.fsencode(str(p))+str((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)).encode()).hexdigest()
+       old=ledger.get(key,{})
+       if not isinstance(old,dict):old={}
+       failed=bool(old) and (old.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or old.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or old.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED','QUIT_FORCED') or bool(old.get('gap_pending')))
+       candidates.append((not failed,-st.st_mtime_ns,p,failed))
+      except (OSError,ValueError):continue
+   except OSError:continue
+   if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
+  chosen=[];profiles=set();probed=0;short=0
+  # Prefer known failures, then recent files; cap probes and deduplicate shapes.
+  for _,__,p,failed in sorted(candidates)[:16]:
+   check();probed+=1
+   try:
+    obj=json.loads(out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,pix_fmt,duration:stream_disposition=attached_pic:stream_side_data=rotation:format=duration','-of','json',p],timeout=3))
+    v=next(x for x in obj['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
+    w,h=int(v['width']),int(v['height']);d=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
+    if not (w>0 and h>0 and 15<=d<1e9):short+=1;continue
+    codec=str(v.get('codec_name','unknown'));pix=str(v.get('pix_fmt','unknown'))
+    if not re.fullmatch('[A-Za-z0-9_]{1,32}',codec):codec='unknown'
+    if not re.fullmatch('[A-Za-z0-9_]{1,32}',pix):pix='unknown'
+    rotation=next((int(x['rotation'])%360 for x in v.get('side_data_list',[]) if 'rotation' in x),0)
+    profile=(p.suffix.lower(),codec,w,h,pix,rotation)
+    if profile in profiles and not failed:continue
+    profiles.add(profile)
+    chosen.append((p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed)))
+    if len(chosen)>=limit:break
+   except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):continue
+  return chosen,dict(state='PLANNED' if chosen else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True)
+ def real_trace_trials():
+  chosen,plan=real_candidates()
+  results=[]
+  for i,(media,meta) in enumerate(chosen):
+   check()
+   if not graceful(None):return results,dict(plan,state='BLOCKED_EXISTING_APP')
+   pid=None;seek_at=None
+   trace=root/('real-%02d.stderr.log'%i)
+   row=dict(profile=meta,visual_status='NOT_OBSERVED',exact_source_verified=False,trace_samples=0,seek_command_status='not_requested',process_stopped=False)
+   try:
+    print('OMP_PROGRESS 94 Field real-video trace only %d/%d'%(i+1,len(chosen)),flush=True)
+    started=time.monotonic()
+    run(['/usr/bin/open','-n','-a',app,'--stderr',trace,media,'--args','--omp-field-trace'],check=True,capture_output=True,timeout=10)
+    while time.monotonic()-started<12:
+     check()
+     current,_=snapshot()
+     if current is not None:
+      if pid is not None and current!=pid:raise RuntimeError('process_replaced')
+      pid=current
+     elif pid is not None:raise RuntimeError('process_exited')
+     ss=unique_samples(trace_text(trace))
+     reason=detect(ss)
+     if reason and seek_at is None and pid and time.monotonic()-started<=8:
+      row['trace_signal']=reason
+      seek_at=time.monotonic()
+      try:
+       q=run([helper,'fieldseek',pid,app],capture_output=True,timeout=2)
+       row['seek_command_status']={0:'posted_unconfirmed',4:'identity_or_focus_unverified',6:'accessibility_unavailable',7:'event_creation_failed'}.get(q.returncode,'helper_failed')
+      except s.TimeoutExpired:row['seek_command_status']='timeout'
+      except OSError:row['seek_command_status']='helper_unavailable'
+     time.sleep(.4)
+    raw=trace_text(trace);ss=unique_samples(raw)
+    row['trace_samples']=len(ss)
+    row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
+    active=[x for x in ss if x['running'] and x['track']>=0]
+    row['native_samples']=sum(bool(x['native']) for x in active)
+    row['active_samples']=len(active)
+    row['clock_delta_s']=round(active[-1]['clock']-active[0]['clock'],3) if len(active)>=2 else None
+    row['trace_signal']=row.get('trace_signal') or detect(ss)
+    row['result']='TRACE_SIGNAL_VISUAL_UNVERIFIED' if row['trace_signal'] else 'TRACE_PROGRESS_VISUAL_UNVERIFIED' if len(active)>=4 and row['clock_delta_s']>1 and row['native_samples']>0 else 'TRACE_INCONCLUSIVE'
+   except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
+    row['result']='TRACE_INCONCLUSIVE';row['reason']=type(exc).__name__
+   finally:
+    try:row['process_stopped']=graceful(pid)
+    except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
+   results.append(row)
+   print('FIELD_REAL_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+   if not row['process_stopped']:return results,dict(plan,state='BLOCKED_QUIT')
+  return results,dict(plan,state='COLLECTED_TRACE_ONLY' if results else plan['state'])
  try:
   check()
   run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=90)
@@ -8814,6 +8924,8 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
+  real_rows,real_plan_info=real_trace_trials()
+  if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
   return summary('COLLECTED' if permission and len(rows)==3 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
