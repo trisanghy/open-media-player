@@ -2708,6 +2708,8 @@ final class PlayerState: ObservableObject {
     // on an individual media does not by itself exclude that module.
     private(set) var player: VLCMediaPlayer = PlayerState.makePlaybackPlayer()
     private var hasOpenedLocalVideo=false
+    // Diagnostic policy selection, not confirmation of the active VLC codec.
+    private var fieldStartupDecoderPolicy=0
     private static func makePlaybackPlayer(forceSoftwareDecoder:Bool=false)->VLCMediaPlayer{
         let instance=(forceSoftwareDecoder || OMPLaunchFlags.smokeFile != nil)
             ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
@@ -4196,7 +4198,7 @@ final class PlayerState: ObservableObject {
         guard now-fieldTraceLast>=0.5 else{return}
         fieldTraceLast=now;fieldTraceCount+=1
         let times=String(format:"uptime=%.3f clock=%.3f",now,actual)
-        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts)")
+        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy)")
     }
     private var debugEvents:[String]=[]
     private var debugSampleTime=Date.distantPast
@@ -6108,6 +6110,10 @@ final class PlayerState: ObservableObject {
         let startupSoftwareDecoder = firstLocalVideo && !pauseOnOpen && !videoHostAway &&
             !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport==nil &&
             !UserDefaults.standard.bool(forKey:"media.startup.legacyStartupHardwareDecode")
+        if Self.fieldTraceEnabled{
+            fieldStartupDecoderPolicy = !localVideoSession ? 0 : !firstLocalVideo ? 2 : pauseOnOpen ? 3 : videoHostAway ? 4 : (OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil) ? 5 : startupSoftwareDecoder ? 1 : 6
+            if localVideoSession{NSLog("%@","OMP_FIELD_TRACE startup_decoder policy=\(fieldStartupDecoderPolicy)")}
+        }
         let leavingFrameSession = !casting && useFrameOutput
         // A live stream may leave native vout, demux or queued callbacks behind.
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).

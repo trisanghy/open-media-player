@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.292: report first-local software-decoder selection in field traces.
+# Unified supervisor V13.293: report startup decoder policy and exclusion reason in field samples.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8686,6 +8686,12 @@ def field_black_screen_suite():
   return True if 'OMP startup native video same-position refresh at ' in raw else False if has_samples else None
  def startup_software_decoder_observed(raw,has_samples):
   return True if 'OMP first local video: software decoder with native presentation' in raw else False if has_samples else None
+ def startup_decoder_policies(raw,ss):
+  import re
+  labels={0:'not_local_session',1:'software_selected',2:'not_first_local',3:'pause_on_open',4:'host_away',5:'ci_or_layout',6:'hardware_override'}
+  values=[int(v) for v in re.findall(r'OMP_FIELD_TRACE startup_decoder policy=([0-6])\b',raw)]
+  values.extend(int(x['decoderpolicy']) for x in ss if x.get('decoderpolicy') in labels)
+  return list(dict.fromkeys(labels[v] for v in values))
  def startup_refresh_statuses(raw):
   import re
   allowed={'armed','not_first_external','ineligible_external','resume_pending','expired','generation_changed','session_excluded','interaction','suspended','waiting_playing','waiting_seekable','waiting_native','waiting_surface','waiting_clock','seek_committed','requested'}
@@ -8887,6 +8893,7 @@ def field_black_screen_suite():
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(ss))
     row['startup_native_refresh_statuses']=startup_refresh_statuses(raw)
     row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(raw,bool(ss))
+    row['startup_decoder_policy_observed']=startup_decoder_policies(raw,ss)
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     active=[x for x in ss if x['running'] and x['track']>=0]
     row['native_samples']=sum(bool(x['native']) for x in active)
@@ -9010,6 +9017,7 @@ def field_black_screen_suite():
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(row['trace_samples'])) if traced else None
     row['startup_native_refresh_statuses']=startup_refresh_statuses(raw) if traced else []
     row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(raw,bool(row['trace_samples'])) if traced else None
+    row['startup_decoder_policy_observed']=startup_decoder_policies(raw,row['trace_samples']) if traced else []
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
