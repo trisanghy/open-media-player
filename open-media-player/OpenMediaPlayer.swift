@@ -3885,6 +3885,10 @@ final class PlayerState: ObservableObject {
         disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
+        if Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true{
+            let times=String(format:"uptime=%.3f clock=%.3f target=%.3f",ProcessInfo.processInfo.systemUptime,Double(player.time.intValue)/1000,target)
+            NSLog("%@","OMP_FIELD_TRACE seek "+times+" native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0)")
+        }
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
         // A paused native video may report its old clock until playback resumes.
         // Preserve the requested target across unrelated UI actions just as for music.
@@ -4153,6 +4157,19 @@ final class PlayerState: ObservableObject {
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
     @Published var debugEnabled=UserDefaults.standard.bool(forKey:"media.debugEnabled"){
         didSet{UserDefaults.standard.set(debugEnabled,forKey:"media.debugEnabled");if !debugEnabled{debugEvents.removeAll();debugLastSignature=""};debugSampleTime = .distantPast}
+    }
+    // Explicit field diagnosis, independent of benchmark IPC and screenshot capture.
+    // No media identity, no pixel reads and no playback policy change.
+    private static let fieldTraceEnabled=ProcessInfo.processInfo.arguments.contains("--omp-field-trace")
+    private var fieldTraceLast:TimeInterval = -.infinity
+    private var fieldTraceCount=0
+    private func sampleFieldTrace(actual:Double,running:Bool){
+        guard Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true,fieldTraceCount<120 else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-fieldTraceLast>=0.5 else{return}
+        fieldTraceLast=now;fieldTraceCount+=1
+        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)
+        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts)")
     }
     private var debugEvents:[String]=[]
     private var debugSampleTime=Date.distantPast
@@ -4932,6 +4949,7 @@ final class PlayerState: ObservableObject {
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
         if duration != length{duration=length}
         let running=player.isPlaying
+        sampleFieldTrace(actual:actual,running:running)
         let visiblePlaying=running && !startupPausePending
         if playing != visiblePlaying{playing=visiblePlaying}
         if let resume=pendingResume,running,duration>0,player.isSeekable {
