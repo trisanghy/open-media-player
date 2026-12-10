@@ -151,18 +151,27 @@ class Bot:
         self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None
         return True
     def rtmp_watch507(self,message):
-        url=rtmp_watch_url507(read(self.root/'rtmp.json',{}))
+        cfg=read(self.root/'rtmp.json',{})
+        url=rtmp_watch_url507(cfg)
         if not url:
             self.send(message+'\nĐể có nút mở kênh: trên Mac vào Cấu hình RTMP, dán liên kết một bài đăng trong kênh riêng ASO.');return
         markup={'inline_keyboard':[[{'text':'▶ Mở kênh xem LIVE','url':url}],[{'text':'Thông tin','callback_data':'as502:rtmpstatus'},{'text':'Dừng phát','callback_data':'as502:rtmpoff'}]]}
-        self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
+        web=rtmp_web_url509(cfg)
+        if web:markup['inline_keyboard'].insert(1,[{'text':'🌐 Xem bằng Telegram Web','url':web}])
+        self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh. Web: đăng nhập tài khoản có quyền xem ASO.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
     def rtmp_open508(self):
         active=self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None
         if not active:
             self.rtmp_control497('start')
             if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:return
         self.rtmp_watch507('RTMP đang chạy hoặc chuẩn bị phát. Mở kênh để xem LIVE.')
+    def rtmp_web509(self):
+        web=rtmp_web_url509(read(self.root/'rtmp.json',{}))
+        if not web:
+            self.send('Chưa có link bài đăng riêng hợp lệ. Mở Cấu hình RTMP trên Mac để bổ sung.');return
+        self.call('sendMessage',{'chat_id':self.owner,'text':'Mở Telegram Web K, đăng nhập tài khoản đã tham gia kênh ASO rồi bấm LIVE. Nếu mở trong trình duyệt Telegram, có thể chọn mở bằng Safari. Lệnh này chỉ mở đường xem, không tự khởi động luồng.','reply_markup':{'inline_keyboard':[[{'text':'🌐 Xem LIVE trên web','url':web}],[{'text':'Bật RTMP','callback_data':'as502:rtmpopen'},{'text':'Tắt RTMP','callback_data':'as502:rtmpoff'}]]},'link_preview_options':{'is_disabled':True}})
     def rtmp_control497(self,cmd):
+        if cmd=='web':self.rtmp_web509();return
         if cmd=='open':self.rtmp_open508();return
         if cmd=='view':
             self.rtmp_watch507('All Self · Mở kênh RTMP');return
@@ -343,7 +352,7 @@ class Bot:
         if text=='/menu':self.menu502();return
         if text in ('/version','/update','/reload','/rollback'):self.module_command508(text[1:]);return
         if text in ('/start','/help','/h'):
-            self.send('All Self\n/h – hướng dẫn\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff');return
+            self.send('All Self\n/h – hướng dẫn\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff');return
         if text=='/stop':
             if self.stop_request498 is not None:self.send('Đã gửi yêu cầu dừng; đang chờ Mac xác nhận.');return
             rid=uuid.uuid4().hex
@@ -488,7 +497,8 @@ def selftest():
         for suffix in ('','1','2','5','status','off'):b.handle(msg(8,'/live'+suffix))
         b.handle(msg(7,'/live'));b.handle(msg(8,'/live','group'))
         assert live_calls==['start','1','2','5','status','off']
-        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==6
+        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==7
+        assert 'rtmpweb' in MENU_ACTIONS502 and rtmp_command497('/rtmpweb')=='web'
         assert rtmp_command497('/rtmpopen')=='open'
         assert [x['callback_data'] for x in menu_keyboard502('main')['inline_keyboard'][0]]==['as502:rtmpopen','as502:rtmpoff']
         assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502
@@ -549,6 +559,9 @@ def selftest():
         assert not rtmp_error_signatures503('secretkey') and rtmp_command497('/rtmpdiag')=='diag'
         assert rtmp_command497('/rtmpview')=='view'
         assert rtmp_watch_url507({'watch':'https://t.me/c/123456789/1'})=='https://t.me/c/123456789/1'
+        assert rtmp_web_url509({'watch':'https://t.me/c/123456789/1','key':'secret'})=='https://web.telegram.org/k/#-123456789'
+        assert rtmp_web_url509({'watch':'https://t.me/c/9007199254740992/1'}) is None
+        assert rtmp_web_url509({'watch':'https://t.me/+secret'}) is None
         for bad in ('https://t.me/+secret','https://t.me/public?livestream','https://t.me.evil/c/123/1','https://t.me/c/123/1?x=y','https://t.me/c/123/1#key'):
             assert rtmp_watch_url507({'watch':bad}) is None
         args=rtmp_args497('ffmpeg','2',720,15,dest)
@@ -1110,7 +1123,7 @@ def stream_auto487(folder,height,fps):
 # RTMPS destination restricted to Telegram. Never accept keys from bot messages.
 from urllib.parse import urlsplit
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open)?',text)
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open|web)?',text)
     return (m[1] or 'start') if m else None
 def rtmp_watch_url507(cfg):
     # Existing members only: no public channel or invitation URLs.
@@ -1119,6 +1132,15 @@ def rtmp_watch_url507(cfg):
     if not isinstance(url,str):return None
     url=url.strip()
     return url if re.fullmatch(r'https://t\.me/c/[1-9][0-9]{0,19}/[1-9][0-9]{0,19}',url) else None
+def rtmp_web_url509(cfg):
+    # Telegram Web K uses negative raw channel IDs (not Bot API -100-prefixed IDs).
+    # The browser authenticates with Telegram directly. No session, key or invite
+    # token is exported by All Self. The channel's own LIVE button joins the call.
+    url=rtmp_watch_url507(cfg)
+    if not url:return None
+    channel=url.split('/')[4]
+    if int(channel)>9007199254740991:return None
+    return 'https://web.telegram.org/k/#-'+channel
 def rtmp_destination497(cfg):
     try:
         if not isinstance(cfg,dict):raise ValueError()
@@ -1510,10 +1532,10 @@ async def stream_loop498(folder,height,fps):
 
 MENU_TITLES502={'main':'All Self · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram'}
 MENU_ROWS502={
-    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')]],
+    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('🌐 Xem trên web','rtmpweb')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
-    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
+    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')],[('🌐 Xem trên web','rtmpweb')]],
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
     'runner':[[('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],
@@ -1535,7 +1557,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.0"
+MODULE_VERSION508="1.0.1"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
