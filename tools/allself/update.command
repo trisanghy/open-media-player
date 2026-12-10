@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.70. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.71. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.70.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.71.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -40,7 +40,7 @@ plain=r''' const plainProof=(()=>{
     const reply=lines.slice(i+1,hi).join(' ');
     const evidence=lines.slice(Math.max(lo,found-8),hi).join(' ');
     if(!names.every(n=>evidence.includes(clean(n))))continue;
-    total++;if(h===heads.length-1&&reply)latest=true;
+    total++;if(h===heads.length-1)latest=true;
   }
   return {total,latest};
  })();
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.70')
+    return w.replace('4.57','4.71')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -839,6 +839,83 @@ def swift470(w):
 
 edit('main.swift',swift470)
 
+# 4.71: role-less Chrome DOMs must not copy the entire main subtree,
+# especially when a dynamic weather/chart card is still mounting.
+def mirror471(w):
+    w=once(w,"html:richSnapshot(),mode,","html:mode==='plain'?'':richSnapshot(),mode,")
+    w=once(w,"    # Snapshot never alters Chrome window visibility or ordering.\n    return data","    if data.get('mode')=='plain':data['html']=''\n    # Snapshot never alters Chrome window visibility or ordering.\n    return data")
+    w=once(w,"d['html']=='<p>New chat</p>'","d['html']==''")
+    w=once(w,"    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')",'''    # Plain weather widget: text remains the authoritative transcript.
+    weather=json.dumps(dict(state='chat',marker='',text='Weather 34 C',html='<div></div>',mode='plain',busy=True,diagnostic=dict(roleNodes=0,mainChars=100)))
+    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=weather),patch.object(web,'manual_display_count',return_value=4):
+        d=snapshot(manual=True)
+        assert d['text']=='Weather 34 C' and d['html']=='' and d['confirmed_turns']==4 and d['busy']
+    rich=json.dumps(dict(state='chat',marker='',text='Rich reply',html='<p>Rich reply</p>',mode='structured'))
+    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=rich),patch.object(web,'manual_display_count',return_value=4):
+        assert snapshot(manual=True)['html']=='<p>Rich reply</p>'
+    print('ALLSELF_MIRROR_471_SELFTEST_OK')
+    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')''')
+    return w
+edit('mirror.py',mirror471)
+
+def swift471(w):
+    w=once(w,'    var lastMirrorDiagnostic=""','    var lastMirrorDiagnostic=""\n    var richRendering=false, richPendingReset=false, richRenderEpoch=0')
+    # A transient route change is not a confirmed empty conversation.
+    w=once(w,'            if !observedRoute.isEmpty && observedRoute != self.chatRoute && state != "chat" {self.setChat("",route:observedRoute)}','            // Keep the last valid transcript until chat/composer confirms the new route.')
+    w=once(w,'            let observedRoute=data["route"] as? String ?? ""\n','')
+    a=w.index('    func renderRich(force:Bool=false,reset:Bool=false){')
+    b=w.index('    func setChat(',a)
+    w=w[:a]+r'''    func webViewWebContentProcessDidTerminate(_ webView:WKWebView){
+        richReady=false;richRendering=false;richPendingReset=true;richRenderEpoch+=1;renderedHTML=""
+        append("ALLSELF_MIRROR web content process terminated; restoring cached transcript\n")
+        webView.loadHTMLString(richShell,baseURL:nil)
+    }
+    func renderRich(force:Bool=false,reset:Bool=false){
+        richPendingReset = richPendingReset || reset
+        guard richReady,!richRendering else{return}
+        let fallback=chatText.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;")
+        let html=chatHTML.isEmpty ? "<div style='white-space:pre-wrap'>"+fallback+"</div>":chatHTML
+        let resetNow=richPendingReset
+        guard force || resetNow || html != renderedHTML else{return}
+        guard let data=try? JSONSerialization.data(withJSONObject:[html,resetNow,chatText]),let payload=String(data:data,encoding:.utf8) else{return}
+        richPendingReset=false;richRendering=true
+        let epoch=richRenderEpoch
+        let js="""
+        (function(args){
+          const [html,reset,plain]=args,el=document.getElementById('content');if(!el)return false;
+          const y=window.scrollY,atEnd=window.innerHeight+y>=document.documentElement.scrollHeight-40;
+          const t=document.createElement('template');t.innerHTML=html;
+          for(const e of t.content.querySelectorAll('script,iframe,object,embed,form,link,meta,style,svg,math,base'))e.remove();
+          for(const e of t.content.querySelectorAll('*'))for(const a of [...e.attributes])if(!['style','src','alt','referrerpolicy','colspan','rowspan'].includes(a.name)||(a.name==='src'&&(e.tagName!=='IMG'||!(/^(https:|data:image\\/)/i.test(a.value)))))e.removeAttribute(a.name);
+          if(!t.content.textContent.trim()&&plain.trim()){const p=document.createElement('div');p.style.whiteSpace='pre-wrap';p.textContent=plain;t.content.replaceChildren(p);}
+          // Avoid tearing down the DOM for unchanged snapshots. Preserve
+          // common leading nodes within the same sanitized wrapper.
+          if(el.innerHTML!==t.innerHTML){
+            const old=el.firstElementChild,next=t.content.firstElementChild;
+            if(!reset&&el.childElementCount===1&&t.content.childElementCount===1&&old.tagName===next.tagName&&old.getAttribute('style')===next.getAttribute('style')&&old.children.length&&next.children.length&&[...old.childNodes,...next.childNodes].every(n=>n.nodeType===1)){
+              let i=0;while(i<old.children.length&&i<next.children.length&&old.children[i].isEqualNode(next.children[i]))i++;
+              const tail=[...next.children].slice(i);while(old.children.length>i)old.lastElementChild.remove();old.append(...tail);
+            }else el.replaceChildren(t.content);
+          }
+          window.scrollTo(0,reset||atEnd?document.documentElement.scrollHeight:y);return true;
+        })(\(payload))
+        """
+        chatView.evaluateJavaScript(js){value,error in
+            guard epoch==self.richRenderEpoch else{return}
+            self.richRendering=false
+            if (value as? Bool)==true && error==nil {self.renderedHTML=html;self.renderRich()}
+            else {
+                self.renderedHTML="";self.richPendingReset = self.richPendingReset || resetNow
+                // Retry on the next mirror poll, not a tight callback loop.
+                self.append("ALLSELF_MIRROR render retry on next poll\n")
+            }
+        }
+    }
+'''+w[b:]
+    return w
+edit('main.swift',swift471)
+
+
 
 
 packed=io.BytesIO()
@@ -846,8 +923,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.70').replace('allself-457.','allself-470.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_470_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_470_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'470'")
-fd,tmp=tempfile.mkstemp(prefix='.allself470-',dir=out.parent)
+s=s.replace('4.57','4.71').replace('allself-457.','allself-471.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_471_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_471_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'471'")
+fd,tmp=tempfile.mkstemp(prefix='.allself471-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
