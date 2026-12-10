@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.71. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.72. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.71.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.72.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.71')
+    return w.replace('4.57','4.72')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -839,24 +839,52 @@ def swift470(w):
 
 edit('main.swift',swift470)
 
-# 4.71: role-less Chrome DOMs must not copy the entire main subtree,
-# especially when a dynamic weather/chart card is still mounting.
-def mirror471(w):
-    w=once(w,"html:richSnapshot(),mode,","html:mode==='plain'?'':richSnapshot(),mode,")
-    w=once(w,"    # Snapshot never alters Chrome window visibility or ordering.\n    return data","    if data.get('mode')=='plain':data['html']=''\n    # Snapshot never alters Chrome window visibility or ordering.\n    return data")
-    w=once(w,"d['html']=='<p>New chat</p>'","d['html']==''")
-    w=once(w,"    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')",'''    # Plain weather widget: text remains the authoritative transcript.
-    weather=json.dumps(dict(state='chat',marker='',text='Weather 34 C',html='<div></div>',mode='plain',busy=True,diagnostic=dict(roleNodes=0,mainChars=100)))
-    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=weather),patch.object(web,'manual_display_count',return_value=4):
-        d=snapshot(manual=True)
-        assert d['text']=='Weather 34 C' and d['html']=='' and d['confirmed_turns']==4 and d['busy']
-    rich=json.dumps(dict(state='chat',marker='',text='Rich reply',html='<p>Rich reply</p>',mode='structured'))
-    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=rich),patch.object(web,'manual_display_count',return_value=4):
-        assert snapshot(manual=True)['html']=='<p>Rich reply</p>'
-    print('ALLSELF_MIRROR_471_SELFTEST_OK')
+# 4.72: role parsing and HTML availability are independent. Always attempt
+# a bounded sanitized rich snapshot, even on role-less Chrome DOMs.
+def mirror472(w):
+    w=once(w,"html:richSnapshot(),mode,","html:tryRich(),mode,")
+    w=once(w," const structured=turns();",r''' const tryRich=()=>{try{return richSnapshot()}catch(_){return ''}};
+ const structured=turns();''')
+    w=once(w," let budget=90000, nodes=0;"," let budget=90000, nodes=0, svgNodes=0;const deadline=performance.now()+1100;let timedOut=false;")
+    w=once(w," function copy(n,depth=0){if(budget<=0||nodes++>2500||depth>50)return null;",r''' // Only static SVG geometry; never copy scripts, links, foreignObject,
+ // external references, animation, filters, or event handlers.
+ const svgNS='http://www.w3.org/2000/svg';
+ const svgTags=new Set('svg g path circle ellipse line polyline polygon rect text tspan title desc'.split(' '));
+ const svgAttrs=new Set('viewBox width height x y x1 y1 x2 y2 cx cy r rx ry d points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset opacity transform preserveAspectRatio font-size font-weight text-anchor dominant-baseline'.split(' '));
+ function safeSvg(n,depth=0){
+   if(depth>24||svgNodes++>900||budget<=0)return null;
+   if(n.nodeType===3){const v=(n.nodeValue||'').slice(0,300);budget-=v.length*2;return document.createTextNode(v)}
+   if(n.nodeType!==1||n.namespaceURI!==svgNS||!svgTags.has(n.localName))return null;
+   const e=document.createElementNS(svgNS,n.localName);
+   for(const a of n.attributes){if(!svgAttrs.has(a.name)||a.value.length>5000||/[<>;]|url\s*\(|javascript:|data:/i.test(a.value))continue;e.setAttribute(a.name,a.value);budget-=a.value.length}
+   if(n.localName==='svg'){
+     const st=getComputedStyle(n);
+     for(const k of ['width','height','stroke','fill','color']){
+       const v=st.getPropertyValue(k);
+       if(k==='color'){if(v&&v.length<100&&!/[<>;]|url\s*\(/i.test(v))e.style.color=v;continue}
+       if(!e.hasAttribute(k)&&v&&v.length<100&&!/[<>;]|url\s*\(/i.test(v))e.setAttribute(k,v)
+     }
+   }
+   for(const c of n.childNodes){const v=safeSvg(c,depth+1);if(v)e.append(v)}
+   return e;
+ }
+ function copy(n,depth=0){
+ if(performance.now()>deadline){timedOut=true;return null}
+ if(budget<=0||nodes++>2500||depth>50)return null;
+ if(n.nodeType===1&&n.namespaceURI===svgNS&&n.localName==='svg')return readable(n)?safeSvg(n):null;''')
+    w=once(w,"!e.querySelector('img,hr,br')","!e.querySelector('img,hr,br,svg')")
+    w=once(w,"const html=holder.outerHTML;return html.length<=150000?html:'';","const html=holder.outerHTML;return !timedOut&&holder.textContent.trim()&&html.length<=150000?html:'';")
+    w=once(w,"    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')",'''    # A role-less snapshot can still contain a complete rich transcript.
+    for mode in ('plain','structured'):
+        for html in ('<p>Weather 34 C</p>',''):
+            weather=json.dumps(dict(state='chat',marker='',text='Weather 34 C',html=html,mode=mode,busy=True,diagnostic=dict(roleNodes=0,mainChars=100)))
+            with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=weather),patch.object(web,'manual_display_count',return_value=4):
+                d=snapshot(manual=True)
+                assert d['text']=='Weather 34 C' and d['html']==html and d['confirmed_turns']==4 and d['busy']
+    print('ALLSELF_MIRROR_472_SELFTEST_OK')
     print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')''')
     return w
-edit('mirror.py',mirror471)
+edit('mirror.py',mirror472)
 
 def swift471(w):
     w=once(w,'    var lastMirrorDiagnostic=""','    var lastMirrorDiagnostic=""\n    var richRendering=false, richPendingReset=false, richRenderEpoch=0')
@@ -885,8 +913,16 @@ def swift471(w):
           const [html,reset,plain]=args,el=document.getElementById('content');if(!el)return false;
           const y=window.scrollY,atEnd=window.innerHeight+y>=document.documentElement.scrollHeight-40;
           const t=document.createElement('template');t.innerHTML=html;
-          for(const e of t.content.querySelectorAll('script,iframe,object,embed,form,link,meta,style,svg,math,base'))e.remove();
-          for(const e of t.content.querySelectorAll('*'))for(const a of [...e.attributes])if(!['style','src','alt','referrerpolicy','colspan','rowspan'].includes(a.name)||(a.name==='src'&&(e.tagName!=='IMG'||!(/^(https:|data:image\\/)/i.test(a.value)))))e.removeAttribute(a.name);
+          for(const e of t.content.querySelectorAll('script,iframe,object,embed,form,link,meta,style,math,base,foreignObject,use,animate,animateTransform,set'))e.remove();
+          const svgNS='http://www.w3.org/2000/svg';
+          const svgTags=new Set('svg g path circle ellipse line polyline polygon rect text tspan title desc'.split(' '));
+          const svgAttrs=new Set('viewBox width height x y x1 y1 x2 y2 cx cy r rx ry d points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset opacity transform preserveAspectRatio font-size font-weight text-anchor dominant-baseline'.split(' '));
+          for(const e of t.content.querySelectorAll('*')){
+            if(e.namespaceURI===svgNS){
+              if(!svgTags.has(e.localName)){e.remove();continue}
+              for(const a of [...e.attributes])if(!svgAttrs.has(a.name)||a.value.length>5000||/[<>;]|url\\s*\\(|javascript:|data:/i.test(a.value))e.removeAttribute(a.name);
+            }else for(const a of [...e.attributes])if(!['style','src','alt','referrerpolicy','colspan','rowspan'].includes(a.name)||(a.name==='src'&&(e.tagName!=='IMG'||!(/^(https:|data:image\\/)/i.test(a.value)))))e.removeAttribute(a.name);
+          }
           if(!t.content.textContent.trim()&&plain.trim()){const p=document.createElement('div');p.style.whiteSpace='pre-wrap';p.textContent=plain;t.content.replaceChildren(p);}
           // Avoid tearing down the DOM for unchanged snapshots. Preserve
           // common leading nodes within the same sanitized wrapper.
@@ -912,6 +948,7 @@ def swift471(w):
         }
     }
 '''+w[b:]
+    w=once(w,'let changed=route != chatRoute;chatRoute=route;chatText=text;chatHTML=html;renderRich(reset:changed)','let changed=route != chatRoute;let keepRich = !changed && text == chatText && html.isEmpty && !chatHTML.isEmpty;chatRoute=route;chatText=text;if !keepRich {chatHTML=html};renderRich(reset:changed)')
     return w
 edit('main.swift',swift471)
 
@@ -923,8 +960,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.71').replace('allself-457.','allself-471.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_471_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_471_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'471'")
-fd,tmp=tempfile.mkstemp(prefix='.allself471-',dir=out.parent)
+s=s.replace('4.57','4.72').replace('allself-457.','allself-472.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_472_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_472_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'472'")
+fd,tmp=tempfile.mkstemp(prefix='.allself472-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
