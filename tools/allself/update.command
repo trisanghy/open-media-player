@@ -1579,11 +1579,12 @@ def supervisor480(w):
 edit('supervise.py',supervisor480)
 
 def launcher480(w):
-    anchor='  mv -f "$dest.tmp.$" "$dest"'
-    return once(w,anchor,'''  if [ "$path" = OMP_SelfOptimize_Auto.command ] && [ -n "${OMP_APP_CHAT_HANDOFF_DIR:-}" ] && ! /usr/bin/grep -Fxq '# OMP_APP_CHAT_HANDOFF_PROTOCOL=1' "$dest.tmp.$"; then
-    rm -f "$dest.tmp.$"; echo 'OMP_APP_CHAT_PROTOCOL_MISSING: không chạy cơ chế gửi Chrome cũ' >&2; return 1
-  fi
-'''+anchor)
+    matches=list(re.finditer(r'(?m)^([ \t]*)(?:/bin/)?mv -f "(\$dest\.tmp\.\$+)" "\$dest"[ \t]*$',w))
+    if len(matches)!=1:
+        raise SystemExit('Không khớp chính xác lệnh mv runner: '+repr([l for l in w.splitlines() if 'dest.tmp' in l]))
+    m=matches[0]; indent,tmp=m.group(1),m.group(2)
+    guard=indent+'if [ "$path" = OMP_SelfOptimize_Auto.command ] && [ -n "${OMP_APP_CHAT_HANDOFF_DIR:-}" ] && ! /usr/bin/grep -Fxq \'# OMP_APP_CHAT_HANDOFF_PROTOCOL=1\' "'+tmp+'"; then\n'+indent+'  rm -f "'+tmp+'"; echo \'OMP_APP_CHAT_PROTOCOL_MISSING: không chạy cơ chế gửi Chrome cũ\' >&2; return 1\n'+indent+'fi\n'
+    return w[:m.start()]+guard+w[m.start():]
 edit('runner.command',launcher480)
 
 def web480(w):
