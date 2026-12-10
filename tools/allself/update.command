@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.07. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.08. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.07.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.08.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.07')
+    return w.replace('4.57','5.08')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3105,7 +3105,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.07: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.08: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3318,7 +3318,7 @@ def swift498(w):
 edit('main.swift',swift498)
 
 
-# 5.07: owner-only inline controls for every command group and live image settings.
+# 5.08: owner-only inline controls for every command group and live image settings.
 def telegram502(w):
     w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
     w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
@@ -3416,13 +3416,187 @@ def live_keyboard502(interval,size,jpeg,details):
     return w
 edit('telegram_bot.py',telegram502)
 
+
+# 5.08 / Telegram module ABI 1: separate, explicitly updated Python module.
+def telegram508(w):
+    w=once(w,"r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view)?'","r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open)?'")
+    w=once(w,"    def rtmp_control497(self,cmd):\n        if cmd=='view':",r'''    def rtmp_open508(self):
+        active=self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None
+        if not active:
+            self.rtmp_control497('start')
+            if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:return
+        self.rtmp_watch507('RTMP đang chạy hoặc chuẩn bị phát. Mở kênh để xem LIVE.')
+    def rtmp_control497(self,cmd):
+        if cmd=='open':self.rtmp_open508();return
+        if cmd=='view':''')
+    w=once(w,"    'main':[[('Trạng thái','status'),('Chụp / quay','capture')]","    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')]")
+    w=once(w,"('Chat / log','logs')],[('Hướng dẫn','h')]],","('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')]],")
+    w=once(w,"'logs':'ChatGPT và nhật ký'}","'logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram'}")
+    w=once(w,"    'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]]","    'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],\n    'modulemenu':[[('Phiên bản','version'),('Cập nhật','update')],[('Nạp lại','reload'),('Quay lui','rollback')]]")
+    w=once(w,"        self.call('sendMessage',{'chat_id':self.owner,'text':MENU_TITLES502[group],'reply_markup':menu_keyboard502(group),'link_preview_options':{'is_disabled':True}})",r'''        markup=menu_keyboard502(group)
+        if group=='main' and self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None:
+            url=rtmp_watch_url507(read(self.root/'rtmp.json',{}))
+            if url:markup['inline_keyboard'].insert(1,[{'text':'▶ Mở kênh LIVE đang phát','url':url}])
+        self.call('sendMessage',{'chat_id':self.owner,'text':MENU_TITLES502[group],'reply_markup':markup,'link_preview_options':{'is_disabled':True}})''')
+    w=once(w,"        if text=='/menu':self.menu502();return","        if text=='/menu':self.menu502();return\n        if text in ('/version','/update','/reload','/rollback'):self.module_command508(text[1:]);return")
+    w=once(w,"    def menu502(self,group='main'):",r'''    def module_command508(self,cmd):
+        if cmd=='version':
+            self.send('All Self '+module_app_version508()+' · Telegram module '+MODULE_VERSION508+' · ABI '+str(MODULE_ABI508));return
+        if os.environ.get('ALLSELF_MODULE_CHILD508')!='1':
+            self.send('Cần bộ nạp All Self 5.08 trở lên để cập nhật module độc lập.');return
+        if self.pending or self.stop_request498 is not None or (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()) or any(p is not None and p.poll() is None for p in (self.stream_proc,self.rtmp_proc497)):
+            self.send('Hãy dừng Live/RTMP/WebRTC và chờ tác vụ Telegram đang xử lý hoàn tất. Không cần dừng benchmark.');return
+        try:
+            store=module_store508(self.root)
+            if cmd=='update':
+                self.send('Đang kiểm tra bản module Telegram đã phát hành.')
+                changed,version=module_update508(store)
+                if not changed:self.send('Module Telegram '+version+' đã mới nhất.');return
+                message='Đã kiểm thử và lưu Telegram module '+version+'. Đang nạp lại riêng bot.'
+            elif cmd=='rollback':
+                if not module_rollback508(store):self.send('Chưa có module trước để quay lui.');return
+                message='Đã chọn module trước. Đang nạp lại riêng bot.'
+            else:message='Đang nạp lại riêng bot Telegram.'
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,BotError):
+            self.send('Không cập nhật được module; giữ nguyên phiên bản đang chạy. Kiểm tra kết nối hoặc bản phát hành.');return
+        # Parent owns restart. The app and benchmark processes are not replaced.
+        try:self.send(message)
+        finally:raise SystemExit(75)
+    def menu502(self,group='main'):''')
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+MODULE_VERSION508="1.0.0"
+MODULE_ABI508=1
+MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
+MODULE_REF508='refs/heads/tools/allself-telegram-module'
+MODULE_MAX508=1500000
+def module_app_version508():
+    try:
+        import plistlib
+        with open(pathlib.Path(os.environ.get('ALLSELF_MODULE_BUILTIN508',__file__)).parent.parent/'Info.plist','rb') as f:return str(plistlib.load(f).get('CFBundleShortVersionString','5.08+'))
+    except (OSError,ValueError):return '5.08+'
+def module_store508(root):
+    p=root/'module508'
+    if p.is_symlink():raise ValueError('module directory symlink')
+    p.mkdir(mode=0o700,exist_ok=True);p.chmod(0o700);return p
+def module_selection508(store):
+    d=read(store/'selection.json',{})
+    if not isinstance(d,dict):return {'active':'builtin','previous':None}
+    def valid(x):return x=='builtin' or isinstance(x,str) and re.fullmatch(r'[0-9a-f]{64}',x) is not None
+    return {'active':d.get('active') if valid(d.get('active')) else 'builtin','previous':d.get('previous') if valid(d.get('previous')) else None}
+def module_version508(data):
+    m=re.search(rb'(?m)^MODULE_VERSION508="([0-9]+[.][0-9]+[.][0-9]+)"$',data)
+    if not m or not re.search(rb'(?m)^MODULE_ABI508=1$',data):raise ValueError('module ABI')
+    return m[1].decode()
+def module_file508(store,selection):
+    if selection=='builtin':return pathlib.Path(os.environ.get('ALLSELF_MODULE_BUILTIN508',__file__))
+    if not isinstance(selection,str) or not re.fullmatch(r'[0-9a-f]{64}',selection):raise ValueError('module id')
+    p=store/(selection+'.py')
+    if p.is_symlink() or p.stat().st_size>MODULE_MAX508:raise ValueError('module file')
+    data=p.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=selection:raise ValueError('module checksum')
+    module_version508(data)
+    return p
+def module_validate508(data,manifest):
+    if not isinstance(manifest,dict) or manifest.get('abi')!=MODULE_ABI508:raise ValueError('manifest ABI')
+    if not isinstance(data,bytes) or not 0<len(data)<=MODULE_MAX508:raise ValueError('module size')
+    digest=hashlib.sha256(data).hexdigest();version=module_version508(data)
+    if manifest.get('sha256')!=digest or manifest.get('version')!=version:raise ValueError('manifest checksum/version')
+    compile(data,'telegram-module.py','exec')
+    return digest,version
+def module_download508(commit,name,limit):
+    if not re.fullmatch(r'[0-9a-f]{40}',commit) or name not in ('manifest.json','telegram_bot.py'):raise ValueError('source')
+    url='https://raw.githubusercontent.com/trisanghy/open-media-player/'+commit+'/tools/allself/module/'+name
+    with OPENER.open(urllib.request.Request(url,headers={'User-Agent':'AllSelf-Module/1'}),timeout=20) as response:
+        data=response.read(limit+1)
+    if len(data)>limit:raise ValueError('download size')
+    return data
+def module_update508(store):
+    line=subprocess.run(['/usr/bin/git','ls-remote','--exit-code',MODULE_REPO508,MODULE_REF508],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=20,check=True).stdout.decode().strip().split()
+    if len(line)!=2 or line[1]!=MODULE_REF508 or not re.fullmatch(r'[0-9a-f]{40}',line[0]):raise ValueError('release ref')
+    commit=line[0]
+    manifest=json.loads(module_download508(commit,'manifest.json',8192))
+    data=module_download508(commit,'telegram_bot.py',MODULE_MAX508)
+    digest,version=module_validate508(data,manifest)
+    current=module_selection508(store)
+    if current['active']==digest or hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()==digest:return False,version
+    if tuple(map(int,version.split('.')))<=tuple(map(int,MODULE_VERSION508.split('.'))):raise ValueError('non-increasing module version')
+    fd,tmp=tempfile.mkstemp(prefix='candidate-',suffix='.py',dir=store)
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(data)
+        subprocess.run([sys.executable,tmp,'selftest'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
+        os.replace(tmp,store/(digest+'.py'))
+        write(store/'selection.json',{'active':digest,'previous':current['active']})
+    finally:
+        with contextlib.suppress(FileNotFoundError):os.unlink(tmp)
+    return True,version
+def module_rollback508(store):
+    current=module_selection508(store)
+    previous=current['previous']
+    if not previous or previous==current['active']:return False
+    module_file508(store,previous)
+    write(store/'selection.json',{'active':previous,'previous':current['active']})
+    return True
+def module_supervise508(root,session):
+    store=module_store508(root);builtin=pathlib.Path(__file__).resolve()
+    env={**os.environ,'ALLSELF_MODULE_CHILD508':'1','ALLSELF_MODULE_BUILTIN508':str(builtin)}
+    stopped=False;recovered=False;child=None
+    def stop(sig,frame):
+        nonlocal stopped
+        stopped=True
+    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+    while not stopped:
+        selected=module_selection508(store)
+        try:path=module_file508(store,selected['active'])
+        except (OSError,ValueError):
+            path=builtin;write(store/'selection.json',{'active':'builtin','previous':None})
+        start=time.monotonic()
+        child=subprocess.Popen([sys.executable,str(path),'run',str(root),str(session)],env=env)
+        while not stopped and child.poll() is None:time.sleep(.2)
+        if stopped:
+            if child.poll() is None:
+                child.terminate()
+                try:child.wait(timeout=8)
+                except subprocess.TimeoutExpired:child.kill();child.wait()
+            return 0
+        rc=child.returncode
+        if rc==75:continue
+        if path!=builtin and not recovered and time.monotonic()-start<20:
+            recovered=True
+            write(store/'selection.json',{'active':'builtin','previous':None})
+            continue
+        return rc or 0
+    return 0
+'''+w[at:]
+    w=once(w,"    elif len(sys.argv)==4 and sys.argv[1]=='run':\n        root=pathlib.Path(sys.argv[2]);session=pathlib.Path(sys.argv[3]);",r'''    elif len(sys.argv)==4 and sys.argv[1]=='run':
+        root=pathlib.Path(sys.argv[2]);session=pathlib.Path(sys.argv[3]);
+        if os.environ.get('ALLSELF_MODULE_CHILD508')!='1':sys.exit(module_supervise508(root,session))''')
+    w=once(w,"        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==6",r'''        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==6
+        assert rtmp_command497('/rtmpopen')=='open'
+        assert [x['callback_data'] for x in menu_keyboard502('main')['inline_keyboard'][0]]==['as502:rtmpopen','as502:rtmpoff']
+        assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502
+        sample=b'MODULE_VERSION508="1.0.1"\nMODULE_ABI508=1\n'
+        checksum=hashlib.sha256(sample).hexdigest()
+        assert module_validate508(sample,{'abi':1,'version':'1.0.1','sha256':checksum})==(checksum,'1.0.1')
+        try:module_validate508(sample,{'abi':1,'version':'1.0.1','sha256':'0'*64})
+        except ValueError:pass
+        else:raise AssertionError('invalid module hash')
+        store=module_store508(root)
+        (store/(checksum+'.py')).write_bytes(sample)
+        write(store/'selection.json',{'active':checksum,'previous':'builtin'})
+        assert module_file508(store,checksum).read_bytes()==sample
+        assert module_rollback508(store) and module_selection508(store)['active']=='builtin'
+        assert module_rollback508(store) and module_selection508(store)['active']==checksum''')
+    return w
+edit('telegram_bot.py',telegram508)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.07').replace('allself-457.','allself-507.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_507_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_507_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'507'")
-fd,tmp=tempfile.mkstemp(prefix='.allself507-',dir=out.parent)
+s=s.replace('4.57','5.08').replace('allself-457.','allself-508.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_508_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_508_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'508'")
+fd,tmp=tempfile.mkstemp(prefix='.allself508-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
