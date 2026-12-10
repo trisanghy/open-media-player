@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.96. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.97. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.96.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.97.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.96')
+    return w.replace('4.57','4.97')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2624,13 +2624,220 @@ if ! "$PY" "$STAGE/telegram_bot.py" stream-setup487 "$ROOT/telegram"; then
   echo 'Chưa chuẩn bị được Live View; app vẫn cài bình thường, /st sẽ tự thử lại.'
 fi''')
 
+
+# 4.97: Telegram RTMPS publishing, independent of WebRTC and public tunnels.
+def telegram497(w):
+    w=once(w,'self.stream_provider493="auto"','self.stream_provider493="auto";self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None;self.rtmp_height497=720;self.rtmp_fps497=15')
+    w=once(w,"        stream=stream_command486(text)","        rtmp=rtmp_command497(text)\n        if rtmp is not None:self.rtmp_control497(rtmp);return\n        stream=stream_command486(text)")
+    w=once(w,r'Link riêng hết hạn sau 10 phút.',r'Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff')
+    w=once(w,'    def stream_control486(self,cmd):','    def stream_control486(self,cmd):\n        if cmd not in ("off","status") and self.rtmp_proc497 and self.rtmp_proc497.poll() is None:self.send("RTMP đang phát. Dùng /rtmpoff trước khi mở /st.");return')
+    w=once(w,'    def snapshot(self):',r'''    def rtmp_stop497(self):
+        p=self.rtmp_proc497
+        if p is not None and p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=10)
+            except subprocess.TimeoutExpired:return False
+        if self.rtmp_dir497:shutil.rmtree(self.rtmp_dir497,ignore_errors=True)
+        self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None
+        return True
+    def rtmp_control497(self,cmd):
+        if cmd=='off':
+            self.send('Đã dừng phát RTMP.' if self.rtmp_stop497() else 'Đang dừng RTMP; thử lại /rtmpoff.');return
+        if cmd=='status':
+            d=read(self.rtmp_dir497/'rtmp-state.json',{}) if self.rtmp_dir497 else {}
+            self.send('RTMP '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS: '+(d.get('message','Đang chuẩn bị') if self.rtmp_proc497 and self.rtmp_proc497.poll() is None else 'đã tắt'));return
+        if self.stream_proc and self.stream_proc.poll() is None:self.send('WebRTC đang chạy. Dùng /stoff trước khi mở /rtmp.');return
+        try:rtmp_destination497(read(self.root/'rtmp.json',{}))
+        except ValueError:self.send('Chưa cấu hình RTMP hợp lệ. Trên Mac bấm Cấu hình RTMP trong All Self; nhập Server URL và Stream Key của kênh Telegram riêng. Không gửi key vào bot.');return
+        old=(self.rtmp_height497,self.rtmp_fps497)
+        if cmd in ('480','720','1080'):self.rtmp_height497=int(cmd)
+        elif cmd in ('fps15','fps30'):self.rtmp_fps497=int(cmd[3:])
+        if self.rtmp_proc497 and self.rtmp_proc497.poll() is None and old==(self.rtmp_height497,self.rtmp_fps497):
+            self.send('RTMP đang hoạt động. Dùng /rtmpstatus để xem trạng thái.');return
+        if not self.rtmp_stop497():self.send('RTMP cũ đang dừng; thử lại sau.');return
+        folder=pathlib.Path(tempfile.mkdtemp(prefix='rtmp-',dir=self.root))
+        try:
+            self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.rtmp_dir497=folder
+            self.send('Đang chuẩn bị phát RTMP '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
+        except OSError:
+            shutil.rmtree(folder,ignore_errors=True);self.send('Không khởi động được RTMP.')
+    def rtmp_tick497(self):
+        if not self.rtmp_proc497:return
+        d=read(self.rtmp_dir497/'rtmp-state.json',{})
+        event=(d.get('phase'),d.get('message'))
+        if event!=self.rtmp_last497 and event[0] in ('installing','publishing','error','ended'):
+            self.send(event[1]);self.rtmp_last497=event
+        if self.rtmp_proc497.poll() is not None:
+            if event[0] not in ('error','ended'):self.send('RTMP đã thoát. Kiểm tra quyền ghi màn hình, mạng hoặc phiên livestream Telegram.')
+            self.rtmp_stop497()
+    def snapshot(self):''')
+    w=once(w,'        self.stream_tick486()\n        if self.pending:','        self.stream_tick486()\n        self.rtmp_tick497()\n        if self.pending:')
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+# RTMPS destination restricted to Telegram. Never accept keys from bot messages.
+from urllib.parse import urlsplit
+def rtmp_command497(text):
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30)?',text)
+    return (m[1] or 'start') if m else None
+def rtmp_destination497(cfg):
+    try:
+        if not isinstance(cfg,dict):raise ValueError()
+        server=cfg['server'];key=cfg['key']
+        if not isinstance(server,str) or not isinstance(key,str):raise ValueError()
+        u=urlsplit(server.strip())
+        if u.scheme!='rtmps' or not re.fullmatch(r'[a-z0-9-]+\.rtmp\.t\.me',u.hostname or '') or u.username or u.password or u.port not in (None,443) or u.query or u.fragment or u.path.rstrip('/')!='/s':raise ValueError()
+        if not re.fullmatch(r'[A-Za-z0-9:_-]{8,256}',key.strip()):raise ValueError()
+        return server.strip().rstrip('/')+'/'+key.strip()
+    except (KeyError,TypeError,ValueError):raise ValueError('RTMPS Telegram hoặc Stream Key không hợp lệ.') from None
+def rtmp_args497(ffmpeg,index,height,fps,destination):
+    if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
+    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf','scale=-2:'+str(height),'-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize','4000k','-g',str(fps*2),'-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
+def rtmp_state497(folder,phase,message):
+    write(folder/'rtmp-state.json',{'phase':phase,'message':message})
+def rtmp_ffmpeg497(root,folder,stopping):
+    # Reuse bundled stream FFmpeg or install just the wheel; never need a tunnel.
+    check="import imageio_ffmpeg,pathlib,os; p=pathlib.Path(imageio_ffmpeg.__file__).resolve().parent/'binaries'; xs=[x for x in p.glob('ffmpeg-macos-*') if x.is_file() and os.access(x,os.X_OK)]; assert len(xs)==1; print(xs[0])"
+    def run(args,seconds):
+        p=subprocess.Popen([str(x) for x in args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        deadline=time.monotonic()+seconds
+        try:
+            while True:
+                if stopping() or time.monotonic()>=deadline:raise RuntimeError('RTMP đã dừng hoặc chuẩn bị quá thời gian.')
+                try:
+                    out,_=p.communicate(timeout=.5)
+                    if p.returncode:raise RuntimeError('Không chuẩn bị được FFmpeg cho RTMP.')
+                    return out.decode(errors='replace')
+                except subprocess.TimeoutExpired:pass
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                try:p.wait(timeout=3)
+                except subprocess.TimeoutExpired:p.kill();p.wait()
+    runtime=root/'rtmp-runtime497'
+    for py in (root/'stream-runtime487'/'venv'/'bin'/'python',runtime/'venv'/'bin'/'python'):
+        if py.is_file():
+            try:
+                ff=run([py,'-I','-c',check],20).strip()
+                if 'rtmps' in run([ff,'-hide_banner','-protocols'],15):return ff
+            except RuntimeError:
+                if stopping():raise
+    rtmp_state497(folder,'installing','Đang tự cài FFmpeg cho RTMP; không cần Homebrew.')
+    runtime.mkdir(mode=0o700,exist_ok=True)
+    py=runtime/'venv'/'bin'/'python'
+    if not py.is_file():run([sys.executable,'-m','venv',str(runtime/'venv')],120)
+    run([py,'-m','pip','--isolated','--disable-pip-version-check','install','--only-binary=:all:','--index-url','https://pypi.org/simple','--timeout','20','--retries','2','imageio-ffmpeg==0.6.0'],240)
+    ff=run([py,'-I','-c',check],20).strip()
+    if 'rtmps' not in run([ff,'-hide_banner','-protocols'],15):raise RuntimeError('FFmpeg không hỗ trợ RTMPS.')
+    return ff
+def rtmp_worker497(folder,height,fps):
+    parent=os.getppid();stopped=False;capture=None
+    def stop(sig,frame):
+        nonlocal stopped
+        stopped=True
+    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+    def stopping():return stopped or os.getppid()!=parent
+    reason='RTMP đã dừng.'
+    try:
+        destination=rtmp_destination497(read(folder.parent/'rtmp.json',{}))
+        ff=rtmp_ffmpeg497(folder.parent,folder,stopping)
+        if stopping():return
+        result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
+        found=SCREEN486.search(result.stderr.decode(errors='replace'))
+        if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
+        start=time.monotonic();last_frame=0;last_progress=start;announced=False
+        with open(folder/'progress','wb') as progress:
+            capture=subprocess.Popen(rtmp_args497(ff,found[1],height,fps,destination),stdin=subprocess.DEVNULL,stdout=progress,stderr=subprocess.DEVNULL)
+            while not stopping():
+                now=time.monotonic()
+                if capture.poll() is not None:raise RuntimeError('FFmpeg đã ngắt RTMPS. Kiểm tra phiên Live Stream, URL/key, quyền màn hình hoặc TLS/mạng.')
+                if now-start>=600:reason='RTMP tự dừng sau 10 phút.';break
+                content=tunnel_log490(folder/'progress')
+                matches=re.findall(r'(?m)^frame=(\d+)\s*$',content)
+                count=int(matches[-1]) if matches else 0
+                if count>last_frame:
+                    last_frame=count;last_progress=now
+                    if not announced:
+                        announced=True;rtmp_state497(folder,'publishing','FFmpeg đang gửi video RTMPS tới Telegram. Mở kênh riêng để xác nhận có hình; chưa xác minh phía người xem.')
+                if now-last_progress>30:raise RuntimeError('RTMPS không có khung hình mới trong 30 giây; đã dừng.')
+                time.sleep(.5)
+        rtmp_state497(folder,'ended',reason)
+    except Exception as e:
+        rtmp_state497(folder,'error',str(e) if isinstance(e,RuntimeError) else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
+    finally:
+        if capture is not None and capture.poll() is None:
+            capture.terminate()
+            try:capture.wait(timeout=3)
+            except subprocess.TimeoutExpired:capture.kill();capture.wait()
+        if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
+'''+w[at:]
+    w=once(w,"    elif len(sys.argv)==5 and sys.argv[1]=='stream486':","    elif len(sys.argv)==5 and sys.argv[1]=='rtmp497':rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))\n    elif len(sys.argv)==5 and sys.argv[1]=='stream486':")
+    w=once(w,"        assert stream_command486('/st720p') is None",r'''        assert stream_command486('/st720p') is None
+        calls=[];b.rtmp_control497=lambda cmd:calls.append(cmd)
+        for suffix in ('','off','status','480','720','1080','fps15','fps30'):b.handle(msg(8,'/rtmp'+suffix,n=19))
+        b.handle(msg(7,'/rtmp'));b.handle(msg(8,'/rtmp','group'))
+        assert calls==['start','off','status','480','720','1080','fps15','fps30']
+        dest=rtmp_destination497({'server':'rtmps://dc1-1.rtmp.t.me/s/','key':'12345678:testkey'})
+        assert dest=='rtmps://dc1-1.rtmp.t.me/s/12345678:testkey'
+        for bad in ('rtmp://dc1-1.rtmp.t.me/s/','rtmps://dc1-1.rtmp.t.me.evil/s/','rtmps://dc1-1.rtmp.t.me/s/?x=y'):
+            try:rtmp_destination497({'server':bad,'key':'12345678:testkey'})
+            except ValueError:pass
+            else:raise AssertionError('invalid RTMP destination')
+        args=rtmp_args497('ffmpeg','2',720,15,dest)
+        assert args[-1]==dest and '2:none' in args and 'anullsrc=r=44100:cl=stereo' in args
+        assert 'h264_videotoolbox' in args and 'aac' in args and '-tls_verify' in args''')
+    return w
+edit('telegram_bot.py',telegram497)
+
+def swift497(w):
+    w=once(w,'views:[resendButton,telegramButton]','views:[resendButton,telegramButton,button("Cấu hình RTMP",#selector(configureRTMP497))]')
+    w=once(w,'    @objc func configureTelegram(){',r'''    @objc func configureRTMP497(){
+        let file=telegramRoot.appendingPathComponent("rtmp.json")
+        let existing=telegramRead(file)
+        let alert=NSAlert()
+        alert.messageText="Telegram RTMP · màn hình Mac"
+        alert.informativeText="Chỉ dùng kênh/nhóm riêng do bạn quản lý. Trong Telegram chọn Live Stream → Stream With…, sao chép Server URL và Stream Key vào đây. /rtmp sẽ phát toàn màn hình; không thu micro. Khóa chỉ lưu cục bộ. Dùng /rtmpoff trước khi đổi cấu hình."
+        let server=NSTextField(string:existing["server"] as? String ?? "")
+        server.placeholderString="rtmps://dc…rtmp.t.me/s/"
+        let key=NSSecureTextField(string:"")
+        key.placeholderString=existing["key"] != nil ? "Để trống để giữ khóa cũ":"Stream Key"
+        let stack=NSStackView(views:[server,key]);stack.orientation = .vertical;stack.alignment = .width;stack.spacing=8
+        stack.frame=NSRect(x:0,y:0,width:420,height:56)
+        server.widthAnchor.constraint(equalToConstant:420).isActive=true
+        alert.accessoryView=stack
+        alert.addButton(withTitle:"Lưu");alert.addButton(withTitle:"Hủy");alert.addButton(withTitle:"Xóa cấu hình")
+        let response=alert.runModal()
+        if response == .alertThirdButtonReturn {
+            try? FileManager.default.removeItem(at:file)
+            status.stringValue="Đã xóa cấu hình RTMP · dùng /rtmpoff nếu đang phát.";return
+        }
+        guard response == .alertFirstButtonReturn else{return}
+        let url=server.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let secret=key.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let chosen=secret.isEmpty ? (existing["key"] as? String ?? ""):secret
+        guard let parts=URLComponents(string:url),parts.scheme=="rtmps",let host=parts.host,host.range(of:#"^[a-z0-9-]+\.rtmp\.t\.me$"#,options:.regularExpression) != nil,
+              parts.user==nil,parts.password==nil,parts.query==nil,parts.fragment==nil,(parts.port==nil || parts.port==443),
+              parts.path=="/s" || parts.path=="/s/",chosen.range(of:#"^[A-Za-z0-9:_-]{8,256}$"#,options:.regularExpression) != nil else {
+            status.stringValue="Server URL hoặc Stream Key Telegram không hợp lệ.";return
+        }
+        do{
+            try FileManager.default.createDirectory(at:telegramRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try telegramWrite(["server":url,"key":chosen],to:file)
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+            status.stringValue="Đã lưu RTMP cục bộ · mở Live Stream Telegram rồi gửi /rtmp."
+        }catch{status.stringValue="Không lưu được cấu hình RTMP."}
+    }
+    @objc func configureTelegram(){''')
+    return w
+edit('main.swift',swift497)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.96').replace('allself-457.','allself-496.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_496_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_496_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'496'")
-fd,tmp=tempfile.mkstemp(prefix='.allself496-',dir=out.parent)
+s=s.replace('4.57','4.97').replace('allself-457.','allself-497.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_497_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_497_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'497'")
+fd,tmp=tempfile.mkstemp(prefix='.allself497-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
