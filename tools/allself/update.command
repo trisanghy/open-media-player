@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.77. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.78. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.77.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.78.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.77')
+    return w.replace('4.57','4.78')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,7 +952,7 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
-# 4.77: foreground send can race the idle single-tab/cleanup helpers.
+# 4.78: foreground send can race the idle single-tab/cleanup helpers.
 # Wait for both existing OS locks, without ever unlinking a lock or
 # replaying a submit. Only the pre-submit lock acquisition is retried.
 def lock473(w):
@@ -1009,7 +1009,7 @@ edit('web.py',lock473)
 
 
 
-# 4.77: explicit Chrome visibility is independent of delivery locks.
+# 4.78: explicit Chrome visibility is independent of delivery locks.
 # Both the GUI and all Python minimize paths honor the same bounded lease.
 def visibility474(w):
     w=once(w,'def keep_hidden():','''def show_lease474():
@@ -1024,7 +1024,7 @@ def keep_hidden():
     if show_lease474():return''')
     # Guard direct minimize calls as well as the periodic visibility helper.
     hits=list(re.finditer(r'(?m)^def minimize_owned\([^\n]*\):\n',w))
-    if len(hits)!=1:raise SystemExit('4.77 minimize_owned anchor')
+    if len(hits)!=1:raise SystemExit('4.78 minimize_owned anchor')
     p=hits[0].end();w=w[:p]+'    if show_lease474():return\n'+w[p:]
     w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reveal_chrome474():
     # No controller/delivery lock: only verify and reveal an existing window.
@@ -1106,7 +1106,7 @@ def swift474(w):
 edit('main.swift',swift474)
 
 
-# 4.77: the app chat is the report surface. Explicit re-send is prepared
+# 4.78: the app chat is the report surface. Explicit re-send is prepared
 # as a normal prompt + TXT attachment and delivered by sendManual().
 # Automatic benchmark transactions retain their existing ACK journal.
 def chat_report475(w):
@@ -1146,7 +1146,7 @@ def manual_action(action,prompt='',files=None):''')
     # Every pre-submit route must stay inside OMP, even if Chrome navigated
     # while the composer was being loaded.
     anchor="state=manual_js(t,prompt,'stage')"
-    if w.count(anchor)!=1:raise SystemExit('4.77 stage anchor')
+    if w.count(anchor)!=1:raise SystemExit('4.78 stage anchor')
     pos=w.index(anchor);line=w.rfind('\n',0,pos)+1;indent=w[line:pos]
     w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Chat đích chưa xác minh là OMP; chưa gửi báo cáo.')\n"+w[line:]
     w=once(w,"    if sys.argv[1:] == ['show-474']:","""    if sys.argv[1:] == ['report-draft-475']:
@@ -1231,7 +1231,7 @@ def swift475(w):
 edit('main.swift',swift475)
 
 
-# 4.77: a pending receipt must not freeze the local composer. A bounded
+# 4.78: a pending receipt must not freeze the local composer. A bounded
 # read-only receipt probe recognizes completed replies on role-less DOMs.
 def receipt476(w):
     w=once(w,"        deadline=time.monotonic()+90\n        for _ in range(150):","        deadline=time.monotonic()+12\n        for _ in range(12):")
@@ -1289,7 +1289,7 @@ def swift476(w):
 edit('main.swift',swift476)
 
 
-# 4.77: manual send receipts can use a composer transition on the exact
+# 4.78: manual send receipts can use a composer transition on the exact
 # document in addition to transcript role parsing. Never use this for ACKs.
 def receipt477(w):
     w=once(w,"def manual_action(action,prompt='',files=None):",'''WATCH477_JS=r"""(function(route,prompt,token,action,home){
@@ -1413,13 +1413,115 @@ def swift477(w):
     return w
 edit('main.swift',swift477)
 
+
+# 4.78: the visible user message is a receipt, even before any assistant reply.
+# Use both the rendered transcript text and the role-independent text walker.
+def receipt478(w):
+    w=once(w,"def manual_action(action,prompt='',files=None):",'''LABEL_RECEIPT_478_JS=r"""(function(route,prompt,names){
+__CHAT_TURNS__
+__LABEL_PARSER__
+if(!sameRoute(location.href,route))return '{}';
+const root=scope();if(!root)return '{}';
+const preferred=[...document.querySelectorAll('#prompt-textarea')].filter(readable);
+const editors=preferred.length?preferred:[...document.querySelectorAll('main form [contenteditable=true],main form textarea,main [contenteditable=true][role=textbox]')].filter(e=>readable(e)&&!e.parentElement?.closest('[contenteditable=true]'));
+const empty=editors.length===1&&!clean(editors[0].value??editors[0].innerText??editors[0].textContent??'');
+return JSON.stringify({empty,rendered:userLabels478(root.innerText??'',prompt,names),walked:userLabels478(plainThread(),prompt,names)});
+})(ROUTE,PROMPT,NAMES)""".replace('__CHAT_TURNS__',CHAT_TURNS_JS).replace('__LABEL_PARSER__',r"""function userLabels478(raw,prompt,names=[]){
+ const clean=x=>String(x??'').replace(/[\\u200B-\\u200D\\uFEFF]/g,'').replace(/\\s+/g,' ').trim();
+ const needle=clean(prompt), sections=[];let section=null;
+ const label=/^(Bạn đã nói|Bạn nói|You said|ChatGPT đã nói|ChatGPT trả lời|ChatGPT said)(?:\\s*:\\s*(.*)|\\s*)$/i;
+ const chromeFooter=/^(?:ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response|Hỏi ChatGPT|Ask ChatGPT)(?:[ .:!]|$)/i;
+ for(const rawLine of String(raw??'').split(/\\r?\\n/)){
+   const line=clean(rawLine);if(!line)continue;
+   const m=line.match(label);
+   if(m){section={role:/^(?:Bạn|You)/i.test(m[1])?'user':'assistant',lines:[]};sections.push(section);if(m[2])section.lines.push(clean(m[2]));continue}
+   if(chromeFooter.test(line)){section=null;continue}
+   if(section)section.lines.push(line);
+ }
+ const users=sections.filter(x=>x.role==='user');
+ const matches=x=>{
+   if(!needle)return false;
+   const fileNames=names.map(clean);
+   if(fileNames.some(n=>!x.lines.includes(n)))return false;
+   return clean(x.lines.filter(l=>!fileNames.includes(l)).join(' '))===needle;
+ };
+ return {count:users.filter(matches).length,latest:!!users.length&&matches(users.at(-1)),users:users.length};
+}""")
+
+def label_probe478(t,prompt,names):
+    try:
+        code=LABEL_RECEIPT_478_JS.replace('})(ROUTE,PROMPT,NAMES)','})('+','.join(json.dumps(x) for x in (t[2],prompt,names))+')')
+        value=json.loads(js(t,code))
+        return value if isinstance(value,dict) else {}
+    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired,TypeError,AttributeError):return {}
+
+def label_baseline478(t,prompt,names):
+    data=label_probe478(t,prompt,names);base={}
+    for source in ('rendered','walked'):
+        x=data.get(source,{})
+        if isinstance(x,dict) and type(x.get('count')) is int and type(x.get('users')) is int and (x['users']>0 or manual_home(t[2])):
+            base[source]=x['count']
+    return base
+
+def label_delta478(data,base):
+    if not isinstance(data,dict) or data.get('empty') is not True or not isinstance(base,dict):return False
+    for source in ('rendered','walked'):
+        old=base.get(source);new=data.get(source,{})
+        if type(old) is int and isinstance(new,dict) and type(new.get('count')) is int and new.get('latest') is True and new['count']>old:return True
+    return False
+
+def label_receipt478(t,rec):
+    if not rec.get('label_baseline478') or not same_manual_chat(t,rec):return False
+    if rec.get('submit_requested477') is not True:return False
+    return label_delta478(label_probe478(t,rec['prompt'],rec.get('files',[])),rec['label_baseline478'])
+
+def manual_action(action,prompt='',files=None):''')
+    a=w.index('def reconcile_manual(t,rec):');b=w.index('def manual_receipt_status(',a)
+    section=w[a:b]
+    section=once(section,"    if watch_receipt477(t,rec):return True","    if label_receipt478(t,rec):return True\n    if watch_receipt477(t,rec):return True")
+    w=w[:a]+section+w[b:]
+    a=w.index("def manual_action(action,prompt='',files=None):");b=w.index("\ndef reset_tests",a)
+    section=w[a:b]
+    section=once(section,"            token=rec.get('attempt') or uuid.uuid4().hex\n            if watch477(t,prompt,token,'arm')=='ARMED':rec['watch477']=token","            base478=label_baseline478(t,prompt,names)\n            if base478:rec['label_baseline478']=base478\n            token=rec.get('attempt') or uuid.uuid4().hex\n            if watch477(t,prompt,token,'arm')=='ARMED':rec['watch477']=token")
+    w=w[:a]+section+w[b:]
+    w=once(w,"patch.object(me,'watch477',return_value=''):","patch.object(me,'watch477',return_value=''),patch.object(me,'label_probe478',return_value={}):")
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['report-draft-475']:","""def receipt_478_selftest():
+    from unittest.mock import patch
+    me=sys.modules[__name__];t=('1','2',PREFIX+'/c/current')
+    base={'rendered':1}
+    data=dict(empty=True,rendered=dict(count=2,latest=True,users=2))
+    assert label_delta478(data,base)
+    assert not label_delta478(dict(data,empty=False),base)
+    assert not label_delta478(dict(data,rendered=dict(count=1,latest=True)),base)
+    assert not label_delta478(dict(data,rendered=dict(count=2,latest=False)),base)
+    assert not label_delta478(data,{})
+    rec=dict(wid='1',tid='2',route=t[2],prompt='alo',files=[],label_baseline478=base,submit_requested477=True)
+    with patch.object(me,'label_probe478',return_value=data) as probe:
+        assert label_receipt478(t,rec)
+        assert not label_receipt478(('1','2',PREFIX+'/c/other'),rec)
+        assert not label_receipt478(t,dict(rec,submit_requested477=False))
+        probe.assert_called_once_with(t,'alo',[])
+    print('ALLSELF_LABEL_RECEIPT_478_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['report-draft-475']:""")
+    w=once(w,"chat_report_475_selftest();receipt_477_selftest()","chat_report_475_selftest();receipt_477_selftest();receipt_478_selftest()")
+    return w
+edit('web.py',receipt478)
+
+def swift478(w):
+    # A positive user-turn receipt can arrive while the assistant is streaming.
+    w=once(w,'self.manualMode && state=="chat" && data["busy"] as? Bool != true && self.testMirrorMode.isEmpty','self.manualMode && state=="chat" && self.testMirrorMode.isEmpty')
+    return w
+edit('main.swift',swift478)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.77').replace('allself-457.','allself-477.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_477_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_477_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'477'")
-fd,tmp=tempfile.mkstemp(prefix='.allself477-',dir=out.parent)
+s=s.replace('4.57','4.78').replace('allself-457.','allself-478.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_478_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_478_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'478'")
+fd,tmp=tempfile.mkstemp(prefix='.allself478-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
