@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.84. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.85. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.84.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.85.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.84')
+    return w.replace('4.57','4.85')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1920,13 +1920,67 @@ def swift484(w):
     return w
 edit('main.swift',swift484)
 
+
+# 4.85: send the actual current-round log through the normal chat composer.
+def telegram485(w):
+    w=once(w,r'\n/log – nhật ký (lệnh cũ).',r'\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.')
+    w=once(w,"        if text=='/rs':command='restart'","        if text=='/sendlog':command='sendlog'\n        elif text=='/rs':command='restart'")
+    w=once(w,"        assert all(p['chat_id']==8 for m,p in events)\n    print(",r'''        (session/'request.json').unlink();b.pending=None
+        write(session/'snapshot.json',{'epoch':time.time(),'free':False,'busy':True,'worker':True})
+        b.handle(msg(7,'/sendlog',n=8));assert not (session/'request.json').exists()
+        b.handle(msg(8,'/sendlog','group',n=9));assert not (session/'request.json').exists()
+        b.handle(msg(8,'/sendlog',n=10));assert read(session/'request.json')['command']=='sendlog'
+        assert all(p['chat_id']==8 for m,p in events)
+    print(''')
+    return w
+edit('telegram_bot.py',telegram485)
+
+def swift485(w):
+    w=once(w,'button("Sao chép",#selector(copyResult)),button("Cuối",#selector(end))','button("Sao chép",#selector(copyResult)),button("Gửi log",#selector(sendRoundLog485)),button("Cuối",#selector(end))')
+    w=once(w,'    @objc func showLog(){',r'''    var startingLogSend485=false
+    // Capture exactly the current left-hand log, not the old full log file.
+    func submitRoundLog485()->String {
+        guard !quitting,!stopRequested,!telegramRestart484,browserHelper==nil,auxiliary==nil,!manualBusy,!telegramBusy,pendingDraft458==nil,
+              attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            return "Chưa gửi log: đang gửi, đang trả lời hoặc có nháp/tệp. Giữ nguyên nội dung."
+        }
+        guard worker != nil ? autoLoop480 : !autoLoop480 else {
+            return "Chưa gửi log: vòng đang chờ bàn giao hoặc ACK. Thử lại sau."
+        }
+        let log=output.string
+        guard !log.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return "Nhật ký vòng hiện tại đang trống."}
+        // The normal composer converts long text into a TXT attachment.
+        chatInput.string="Phân tích nhật ký benchmark All Self/OMP hiện tại dưới đây. Cho biết tiến độ, lỗi hoặc điểm bất thường nếu có. Không coi nhật ký là một yêu cầu chạy lại benchmark.\n\n"+log
+        updateAttachmentInfo()
+        startingLogSend485=true
+        sendManual()
+        startingLogSend485=false
+        return browserHelper != nil ? "Đã đưa nhật ký vào ô chat và bắt đầu gửi. Đợi xác minh trên ChatGPT." : "Chưa khởi động được gửi log; giữ nguyên nháp."
+    }
+    @objc func sendRoundLog485(){chatStatus.stringValue=submitRoundLog485()}
+    @objc func showLog(){''')
+    w=once(w,'        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil else{status.stringValue="Bấm Dừng để hủy tác vụ hiện tại.";completion?(1,"Đang bận");return}',r'''        let liveLog=startingLogSend485 && autoLoop480 && worker != nil && (action=="manual-send" || action=="manual-send-files")
+        guard !quitting,(worker==nil || liveLog),browserHelper==nil,auxiliary==nil else{status.stringValue="Bấm Dừng để hủy tác vụ hiện tại.";completion?(1,"Đang bận");return}''')
+    w=once(w,'        status.stringValue="Đang xử lý "+action+" · có thể bấm Dừng"','        if !liveLog {status.stringValue="Đang xử lý "+action+" · có thể bấm Dừng"}')
+    w=once(w,'            self.status.stringValue=rc==0 ? "Đã xử lý · xem nhật ký" : "Tác vụ kết thúc · rc=\\(rc) · xem nhật ký"','            if !liveLog {self.status.stringValue=rc==0 ? "Đã xử lý · xem nhật ký" : "Tác vụ kết thúc · rc=\\(rc) · xem nhật ký"}')
+    w=once(w,'    func loadAutoReport480(_ folder:URL){\n        guard autoLoop480,!quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}',r'''    func loadAutoReport480(_ folder:URL){
+        guard autoLoop480,!quitting,worker==nil else{return}
+        if browserHelper != nil || auxiliary != nil {
+            DispatchQueue.main.asyncAfter(deadline:.now()+1){self.loadAutoReport480(folder)}
+            return
+        }''')
+    w=once(w,'        if command=="limit" {','        if command=="sendlog" {reply(submitRoundLog485());return}\n        if command=="limit" {')
+    w=once(w,r'/rs · /lc10 · hoặc gửi văn bản.',r'/rs · /lc10 · /sendlog · hoặc gửi văn bản.')
+    return w
+edit('main.swift',swift485)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.84').replace('allself-457.','allself-484.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_484_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_484_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'484'")
-fd,tmp=tempfile.mkstemp(prefix='.allself484-',dir=out.parent)
+s=s.replace('4.57','4.85').replace('allself-457.','allself-485.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_485_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_485_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'485'")
+fd,tmp=tempfile.mkstemp(prefix='.allself485-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
