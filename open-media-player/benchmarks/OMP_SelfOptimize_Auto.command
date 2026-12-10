@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.254: 50 local library videos with three seconds of verified PiP playback.
+# Unified supervisor V13.255: normalized PiP pinch and vertical swipe checks during the real library audit.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2481,7 +2481,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=pip_next_transition
-Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Mặc định OMP_PIP_REAL_LIBRARY=1: 50 video thật trong thư viện OMP, PiP giữ mở, mỗi video xác nhận tối thiểu 3 giây clock và wall time trước Next; chỉ IPC và cửa sổ, không xác nhận pixels, không gửi ảnh/tên/đường dẫn. OMP_PIP_REAL_LIBRARY=0: ma trận tổng hợp ngang/dọc, màu mẫu, tỷ lệ, animation ticks, Next/Previous. Kiểm tra crash, clock và trở về cửa sổ chính. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
+Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Mặc định OMP_PIP_REAL_LIBRARY=1: 50 video thật trong thư viện OMP, PiP giữ mở, mỗi video xác nhận tối thiểu 3 giây clock và wall time trước Next; chỉ IPC và cửa sổ, không xác nhận pixels, không gửi ảnh/tên/đường dẫn. Mỗi video test pinch phóng to/thu nhỏ, khôi phục kích thước, đúng tỷ lệ và drawable; cuối playlist test vuốt xuống ẩn PiP, mở lại, vuốt lên trở về cửa sổ chính. Gesture qua handler chuẩn hóa của app, không giả lập phần cứng trackpad. OMP_PIP_REAL_LIBRARY=0: ma trận tổng hợp ngang/dọc, màu mẫu, tỷ lệ, animation ticks, Next/Previous. Kiểm tra crash, clock và trở về cửa sổ chính. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_PIP_NEXT_HANDOFF
     return 0
@@ -10482,7 +10482,7 @@ def pip_next_suite():
 
 def pip_real_library_suite():
  # Real media: private local IPC only; no captures, paths, names or hashes in reports.
- planned=50;rows=[];pid=None;proc=None;loaded=False;error=None;exit_ok=False
+ planned=50;rows=[];pid=None;proc=None;loaded=False;error=None;exit_ok=False;swipes={}
  quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
  candidate_count=0;selected_count=0;permission=False
  def receipt(d,cmd,seconds=7,cleanup=False):
@@ -10506,7 +10506,7 @@ def pip_real_library_suite():
  def ready(q,idx,pip):
   return q.get('benchmarkPiPPlaylistIndex')==idx and q.get('pip') is pip and real_output(q)
  def dwell(d,idx,t0):
-  deadline=t0+18;first=None;start_clock=None;last_clock=None;samples=0;bad=0;animation=[];mode=''
+  deadline=t0+18;first=None;start_clock=None;last_clock=None;samples=0;bad=0;animation=[];mode='';pinch=None
   while time.monotonic()<deadline:
    q=receipt(d,'status',seconds=2);now=time.monotonic()
    good=ready(q,idx,True) and bool(out([helper,'pipwindow',pid]))
@@ -10517,12 +10517,19 @@ def pip_real_library_suite():
     last_clock=clock;samples+=1
     if idx>0:
      animation=q.get('benchmarkPiPAnimationSamples',[]);mode=q.get('benchmarkPiPAnimationMode','')
+    if pinch is None and now-first>=.6:
+     response=receipt(d,'video_pip_pinch_cycle',seconds=3)
+     z=response.get('benchmarkPiPPinch',{})
+     if response.get('result')!='ok':pinch={'result':'COMMAND_FAILED'}
+     elif z.get('ready') is True:
+      pinch={k:z[k] for k in ('expand','contract','restored','initial_width','middle_width','final_width','duration_ms') if k in z}
+      pinch['result']='PASS' if all(z.get(k) is True for k in ('expand','contract','restored')) else 'FAIL'
     if now-first>=3 and clock-start_clock>=3:
-     return {'result':'IPC_OK_VISUAL_UNVERIFIED','first_output_s':first-t0,'playback_wall_s':now-first,'clock_advance_s':clock-start_clock,'output_samples':samples,'invalid_samples':bad,'animation_mode':mode,'animation_samples':animation}
+     return {'result':'IPC_OK_VISUAL_UNVERIFIED','first_output_s':first-t0,'playback_wall_s':now-first,'clock_advance_s':clock-start_clock,'output_samples':samples,'invalid_samples':bad,'animation_mode':mode,'animation_samples':animation,'pinch':pinch or {'result':'NOT_READY'}}
    else:
     bad+=1;first=None;start_clock=None;last_clock=None
    time.sleep(.08)
-  return {'result':'PLAYBACK_NOT_CONFIRMED','output_samples':samples,'invalid_samples':bad}
+  return {'result':'PLAYBACK_NOT_CONFIRMED','output_samples':samples,'invalid_samples':bad,'pinch':pinch or {'result':'NOT_READY'}}
  try:
   run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
   permission=out([helper,'permission'])=='yes'
@@ -10562,10 +10569,13 @@ def pip_real_library_suite():
       if not (w>0 and h>0 and 8<=duration<1e9):continue
       codec=str(v.get('codec_name','unknown'))
       if not codec.isascii() or not codec.replace('_','').isalnum() or len(codec)>32:codec='unknown'
-      selected.append(idx);metadata.append({'width':w,'height':h,'codec':codec})
+      selected.append(idx);metadata.append({'width':w,'height':h,'codec':codec,'duration_s':duration})
      except (OSError,ValueError,TypeError,KeyError,StopIteration,s.SubprocessError):continue
     selected_count=len(selected)
     if not selected:raise RuntimeError('no_eligible_library_video')
+    # Reserve the longest selected clip for the two close/reopen gesture checks.
+    longest=max(range(selected_count),key=lambda i:metadata[i]['duration_s'])
+    selected.append(selected.pop(longest));metadata.append(metadata.pop(longest))
     atomic_json(d/'pip-library-selection.json',selected)
     q=receipt(d,'video_pip_library_load',seconds=10)
     if q.get('result')!='ok':raise RuntimeError('library_load_failed')
@@ -10591,12 +10601,36 @@ def pip_real_library_suite():
      print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
      if row['result']!='IPC_OK_VISUAL_UNVERIFIED':break
     if len(rows)==selected_count and all(r['result']=='IPC_OK_VISUAL_UNVERIFIED' for r in rows):
-     q=receipt(d,'video_pip_exit');end=time.monotonic()+8
-     if q.get('result')=='ok':
+     idx=selected_count-1
+     print('OMP_PROGRESS 91 Kiểm tra vuốt xuống, mở lại và vuốt lên PiP',flush=True)
+     q=receipt(d,'video_pip_swipe_down')
+     swipes['down']={'result':'PASS' if q.get('result')=='ok' and q.get('benchmarkPiPSwipeHidden') is True and q.get('pip') is False and q.get('benchmarkPiPPlaylistIndex')==idx and not out([helper,'pipwindow',pid]) else 'FAIL'}
+     if swipes['down']['result']=='PASS':
+      end=time.monotonic()+5;reopened=False
       while time.monotonic()<end:
        q=receipt(d,'status')
-       if ready(q,selected_count-1,False) and out([helper,'window',pid]):exit_ok=True;break
+       if q.get('benchmarkPiPPlaylistIndex')==idx and q.get('playing') and not q.get('pip'):
+        q=receipt(d,'video_pip_enter')
+        if q.get('result')=='ok':reopened=True;break
        time.sleep(.08)
+      if reopened:
+       end=time.monotonic()+5
+       while time.monotonic()<end:
+        q=receipt(d,'status')
+        if ready(q,idx,True) and out([helper,'pipwindow',pid]):break
+        time.sleep(.08)
+       else:reopened=False
+      swipes['reopen']={'result':'PASS' if reopened else 'FAIL'}
+      if reopened:
+       q=receipt(d,'video_pip_swipe_up');end=time.monotonic()+8
+       if q.get('result')=='ok' and q.get('benchmarkPiPSwipeHidden') is False:
+        while time.monotonic()<end:
+         q=receipt(d,'status')
+         if ready(q,idx,False) and out([helper,'window',pid]) and not out([helper,'pipwindow',pid]):exit_ok=True;break
+         time.sleep(.08)
+       swipes['up']={'result':'PASS' if exit_ok else 'FAIL'}
+     if not exit_ok and receipt(d,'status').get('pip'):
+      receipt(d,'video_pip_exit')
    finally:
     if loaded and proc is not None and proc.poll() is None:
      try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
@@ -10609,8 +10643,9 @@ def pip_real_library_suite():
   error=type(e).__name__
   print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
  counts=dict(collections.Counter(r['result'] for r in rows))
- complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
- summary={'policy':'pip-real-library-v1','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ pinch_counts=dict(collections.Counter(x.get('pinch',{}).get('result','NOT_RUN') for x in rows))
+ complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and pinch_counts.get('PASS')==planned and all(swipes.get(k,{}).get('result')=='PASS' for k in ('down','reopen','up')) and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
+ summary={'policy':'pip-real-library-v2','gesture_policy':'normalized_production_handlers_not_physical_trackpad','pinch_counts':pinch_counts,'swipes':swipes,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
  atomic_json(root/'pip-library-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1

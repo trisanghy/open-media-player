@@ -8461,50 +8461,56 @@ private final class OMPPiPRoot:NSView{
     // Pinch resizes the actual window; the native/CPU drawable still fits
     // the entire video. Anchor the resize at the initial trackpad pointer.
     func handlePinch(_ event:NSEvent)->Bool{
+        applyPinch(phase:event.phase,magnification:event.magnification,mouse:NSEvent.mouseLocation)
+    }
+    fileprivate func applyPinch(phase:NSEvent.Phase,magnification:CGFloat,mouse:NSPoint)->Bool{
         guard let window,resizeStart==nil,moveStart==nil else{return false}
         swipeActive=false;swipeAxis=0;swipeDelta = .zero
-        let ended=event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        let ended=phase.contains(.ended) || phase.contains(.cancelled)
         if ended{
             guard pinchAnchor != nil else{return false}
             pinchAnchor=nil;syncGeometry();onManualResize?(window.frame.size)
             return true
         }
-        let old=window.frame,mouse=NSEvent.mouseLocation
-        if event.phase.contains(.began){pinchAnchor=nil}
+        let old=window.frame
+        if phase.contains(.began){pinchAnchor=nil}
         if pinchAnchor==nil{
             guard old.contains(mouse),old.width>0,old.height>0 else{return false}
             pinchAnchor=CGPoint(x:(mouse.x-old.minX)/old.width,y:(mouse.y-old.minY)/old.height)
         }
         guard let anchor=pinchAnchor,let screen=window.screen ?? NSScreen.main else{pinchAnchor=nil;return false}
-        let scale=1+event.magnification
+        let scale=1+magnification
         if scale.isFinite,scale>0,scale != 1{
             let target=OMPPiPGeometry.zoomFrame(old,scale:scale,aspect:resizeAspect,anchor:anchor,screen:screen.visibleFrame)
             if target != old{window.setFrame(target,display:true);syncGeometry()}
         }
         // Some discrete gesture events have no phase.
-        if event.phase.isEmpty{pinchAnchor=nil;onManualResize?(window.frame.size)}
+        if phase.isEmpty{pinchAnchor=nil;onManualResize?(window.frame.size)}
         return true
     }
     override func magnify(with event:NSEvent){
         if !handlePinch(event){super.magnify(with:event)}
     }
-    private func swipeRegion(_ point:NSPoint)->Bool{
+    fileprivate func swipeRegion(_ point:NSPoint)->Bool{
         let edge=edges(point)
         guard bounds.contains(point),edge.0==0,edge.1==0 else{return false}
         if let controls,!controls.isHidden,controls.frame.contains(point){return false}
         return true
     }
     func handleVerticalScroll(_ event:NSEvent)->Bool{
-        guard event.hasPreciseScrollingDeltas,let window else{return false}
-        if !event.momentumPhase.isEmpty{return suppressSwipeMomentum}
-        let phase=event.phase
+        guard let window else{return false}
+        let sign:CGFloat=event.isDirectionInvertedFromDevice ? -1:1
+        return applyVerticalScroll(phase:event.phase,momentum:event.momentumPhase,precise:event.hasPreciseScrollingDeltas,dx:event.scrollingDeltaX*sign,dy:event.scrollingDeltaY*sign,point:convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil))
+    }
+    fileprivate func applyVerticalScroll(phase:NSEvent.Phase,momentum:NSEvent.Phase,precise:Bool,dx:CGFloat,dy:CGFloat,point:NSPoint)->Bool{
+        guard precise,window != nil else{return false}
+        if !momentum.isEmpty{return suppressSwipeMomentum}
         if phase.contains(.mayBegin){
             swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
             return false
         }
         if phase.contains(.began){
             swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
-            let point=convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)
             guard resizeStart==nil,moveStart==nil,pinchAnchor==nil,swipeRegion(point) else{return false}
             swipeActive=true
         }
@@ -8520,8 +8526,7 @@ private final class OMPPiPRoot:NSView{
             return consumed
         }
         guard phase.contains(.began) || phase.contains(.changed),swipeAxis != -1 else{return false}
-        let sign:CGFloat=event.isDirectionInvertedFromDevice ? -1:1
-        swipeDelta.x+=event.scrollingDeltaX*sign;swipeDelta.y+=event.scrollingDeltaY*sign
+        swipeDelta.x+=dx;swipeDelta.y+=dy
         if swipeAxis==0{
             if abs(swipeDelta.y)>=12,abs(swipeDelta.y)>abs(swipeDelta.x)*1.5{swipeAxis=1}
             else if abs(swipeDelta.x)>=12,abs(swipeDelta.x)>=abs(swipeDelta.y){swipeAxis = -1}
@@ -8776,6 +8781,49 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     func windowDidResize(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
         (window.contentView as? OMPPiPRoot)?.syncGeometry()
+    }
+    // Benchmark normalized gesture input through the same production handlers.
+    // No system input injection and no claims of physical trackpad coverage.
+    fileprivate func benchmarkPinchCycle()->[String:Any]{
+        guard OMPBenchmark.active,let panel,let root=panel.contentView as? OMPPiPRoot,
+              let host,let screen=panel.screen ?? NSScreen.main,aspectTimer==nil,!root.isResizingVideo else{return ["ready":false]}
+        let initial=panel.frame,limits=OMPPiPGeometry.widthLimits(aspect,screen:screen.visibleFrame)
+        guard abs(initial.width/initial.height-aspect)<0.015 else{return ["ready":false]}
+        let saved=UserDefaults.standard.object(forKey:sizeKey)
+        defer{
+            if let saved{UserDefaults.standard.set(saved,forKey:sizeKey)}else{UserDefaults.standard.removeObject(forKey:sizeKey)}
+        }
+        let shrinkFirst=initial.width*0.8>=limits.min || initial.width>=limits.max*0.95
+        let firstScale:CGFloat=shrinkFirst ? 0.8:1.25
+        func gesture(_ scale:CGFloat)->Bool{
+            let frame=panel.frame,point=NSPoint(x:frame.midX,y:frame.midY)
+            let began=root.applyPinch(phase:.began,magnification:0,mouse:point)
+            let changed=root.applyPinch(phase:.changed,magnification:scale-1,mouse:point)
+            let ended=root.applyPinch(phase:.ended,magnification:0,mouse:point)
+            root.layoutSubtreeIfNeeded();root.syncGeometry()
+            return began && changed && ended && abs(panel.frame.width/panel.frame.height-aspect)<0.015 &&
+                abs(panel.frame.width/min(limits.max,max(limits.min,frame.width*scale))-1)<0.02 &&
+                host.frame==root.bounds && host.native.frame==host.bounds && host.frames.frame==host.bounds
+        }
+        let start=ProcessInfo.processInfo.systemUptime
+        let firstOK=gesture(firstScale),middle=panel.frame.width
+        let secondOK=gesture(initial.width/max(1,middle)),final=panel.frame.width
+        let inOK=shrinkFirst ? secondOK && final>middle+1:firstOK && middle>initial.width+1
+        let outOK=shrinkFirst ? firstOK && middle<initial.width-1:secondOK && final<middle-1
+        let restored=abs(final-initial.width)<=2
+        return ["ready":true,"expand":inOK,"contract":outOK,"restored":restored,
+                "initial_width":Double(initial.width),"middle_width":Double(middle),"final_width":Double(final),
+                "duration_ms":(ProcessInfo.processInfo.systemUptime-start)*1000]
+    }
+    fileprivate func benchmarkVerticalSwipe(up:Bool)->Bool{
+        guard OMPBenchmark.active,let panel,let root=panel.contentView as? OMPPiPRoot,!root.isResizingVideo else{return false}
+        let b=root.bounds
+        let points=[NSPoint(x:b.midX,y:b.midY),NSPoint(x:b.midX,y:b.minY+b.height*0.75),NSPoint(x:b.midX,y:b.minY+b.height*0.25)]
+        guard let point=points.first(where:{root.swipeRegion($0)}) else{return false}
+        _=root.applyVerticalScroll(phase:.began,momentum:[],precise:true,dx:0,dy:0,point:point)
+        let changed=root.applyVerticalScroll(phase:.changed,momentum:[],precise:true,dx:0,dy:up ? 96:-96,point:point)
+        let ended=root.applyVerticalScroll(phase:.ended,momentum:[],precise:true,dx:0,dy:0,point:point)
+        return changed && ended
     }
     // Exercise real panel and drawable bounds in the existing surface smoke
     // test; this is not a simulated rendered-FPS or physical drag test.
@@ -20795,6 +20843,22 @@ struct PlayerView: View {
                         pipController.benchmarkResetTransition()
                         if command=="video_pip_next"{state.next()}else{state.previous()}
                     }
+                case "video_pip_pinch_cycle":
+                    if pipSwitchPrepared && pipActive{
+                        uiReport["benchmarkPiPPinch"]=pipController.benchmarkPinchCycle()
+                    }else{result="pip_switch_not_ready"}
+                case "video_pip_swipe_up","video_pip_swipe_down":
+                    if pipSwitchPrepared && pipActive{
+                        let up=command=="video_pip_swipe_up"
+                        if !pipController.benchmarkVerticalSwipe(up:up){result="pip_swipe_not_recognized"}
+                        else{
+                            let deadline=ProcessInfo.processInfo.systemUptime+2
+                            while pipActive && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
+                                try? await Task.sleep(nanoseconds:50_000_000)
+                            }
+                            if pipActive || state.videoHostInPiP || pipSwipeHidden != !up{result="pip_swipe_effect_unverified"}
+                        }
+                    }else{result="pip_switch_not_ready"}
                 case "video_pip_fixture_finish":
                     if pipSwitchPrepared{
                         pipController.benchmarkTrackTransitions=false
@@ -20923,6 +20987,7 @@ struct PlayerView: View {
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
                 if pipSwitchPrepared{
+                    payload["benchmarkPiPSwipeHidden"]=pipSwipeHidden
                     payload["benchmarkPiPPlaylistIndex"]=pipSwitchFixtures.firstIndex(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}) ?? -1
                     payload["benchmarkPiPAnimationMode"]=pipController.benchmarkAnimationMode
                     payload["benchmarkPiPAnimationSamples"]=pipController.benchmarkAnimationSamples
