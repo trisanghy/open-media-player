@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.241: two local ACKs, 180/600s retry, independent HEAD watcher.
+# Unified supervisor V13.242: two-ACK retry cleanup, busy composer support and exact route recovery.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -1528,111 +1528,12 @@ archive_report_not_required(){
 # Read the exact saved conversation/tab, never navigate, paste, click or
 # execute commands extracted from AI output. Only a verified HEAD can
 # substantiate a self-reported COMMITTED result.
-omp_execution_poll(){
-  local head="$1" root="$STATE_DIR/execution-v1" marker source route tab js observed key prev pct label commit
-  [ -s "$root/active" ] || return 0
-  { IFS= read -r marker && IFS= read -r source && IFS= read -r route && IFS= read -r tab; } < "$root/active" || return 0
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ && "$tab" =~ ^[0-9]+$ ]] || return 0
-  chat_route_key "$route" >/dev/null || return 0
-  # The new chat route is written only after the exact replay user turn is
-  # observed; never overwrite the original active receipt.
-  local replay_route_file="$root/$marker.replay-route-v1" replay_tab replay_route
-  if [ -f "$replay_route_file" ] && [ -O "$replay_route_file" ] && [ ! -L "$replay_route_file" ] &&
-     [ "$(sed -n '1p' "$replay_route_file")" = "$source" ]; then
-    replay_tab=$(sed -n '2p' "$replay_route_file")
-    replay_route=$(sed -n '3p' "$replay_route_file")
-    if [[ "$replay_tab" =~ ^[0-9]+$ ]] && chat_route_key "$replay_route" >/dev/null; then
-      tab="$replay_tab"; route="$replay_route"
-    fi
-  fi
-  [ ! -e "$root/$marker.terminal" ] || return 0
-  js=$(cat <<'OMP_EXECUTION_JS'
-((marker)=>{
-  const turns=[...document.querySelectorAll('main [data-message-author-role]')].filter(e=>!e.parentElement?.closest('[data-message-author-role]'));
-  const lines=e=>{const ps=[...e.querySelectorAll('p,[role=paragraph]')].filter(p=>!p.closest('pre,code,blockquote'));const roots=ps.length?ps:(!e.querySelector('pre,code,blockquote')?[e]:[]);return roots.flatMap(p=>(p.innerText||p.textContent||'').split(/\r?\n/)).map(s=>s.trim());};
-  const ack='OMP_ACK: '+marker, prefix='OMP_STAGE: '+marker+' ', result='OMP_RESULT: '+marker+' ';
-  let paired=false,stage='ACK',found=false;
-  const results=new Set();
-  for(const e of turns){
-    const role=e.getAttribute('data-message-author-role');
-    if(role==='user'){
-      const t=e.innerText||e.textContent||'';
-      paired=t.includes(marker+' - Analyze this OMP Self Optimize benchmark')&&t.includes('OMP_EXECUTION_V1:');
-      if(paired){stage='ACK';found=false;results.clear();}
-      continue;
-    }
-    if(role!=='assistant'||!paired)continue;
-    const ls=lines(e);
-    // Streamed ACK and terminal can occupy separate assistant turns.
-    if(ls.includes(ack))found=true;
-    if(!found)continue;
-    for(const s of ls){
-      if(s.startsWith(prefix)&&/^(ANALYZING|EDITING|TESTED|COMMITTING)$/.test(s.slice(prefix.length)))stage=s.slice(prefix.length);
-      if(s.startsWith(result)&&/^(NO_CHANGE|BLOCKED|COMMITTED [0-9a-f]{40})$/.test(s.slice(result.length)))results.add(s.slice(result.length));
-    }
-  }
-  if(!found||results.size>1)return 'UNOBSERVED';
-  return results.size===1?[...results][0].replace(' ','~'):stage;
-})("__OMP_MARKER__")
-OMP_EXECUTION_JS
-  ) || return 0
-  js="${js//__OMP_MARKER__/$marker}"
-  observed=$(bounded 6 /usr/bin/osascript - "$route" "$tab" "$js" 2>/dev/null <<'OMP_EXECUTION_APPLE'
-on run argv
-  set wantedURL to item 1 of argv
-  set wantedID to item 2 of argv
-  set jsCode to item 3 of argv
-  tell application "Google Chrome"
-    repeat with wi from 1 to count of windows
-      repeat with ti from 1 to count of tabs of window wi
-        set t to tab ti of window wi
-        if ((id of t) as text) is wantedID then
-          if ((URL of t) as text) is not wantedURL then return "UNOBSERVED"
-          tell t to set resultText to execute javascript jsCode
-          return resultText
-        end if
-      end repeat
-    end repeat
-  end tell
-  return "UNOBSERVED"
-end run
-OMP_EXECUTION_APPLE
-  ) || observed=UNOBSERVED
-  case "$observed" in
-    ACK) pct=96; label='AI đã ACK; chưa có tín hiệu chỉnh sửa';;
-    ANALYZING) pct=97; label='AI báo đang phân tích mã nguồn';;
-    EDITING) pct=98; label='AI báo đang chỉnh sửa';;
-    TESTED) pct=98; label='AI báo đã kiểm thử; chưa xác minh độc lập';;
-    COMMITTING) pct=99; label='AI báo đang commit; chưa xác minh HEAD';;
-    COMMITTED~*)
-      commit="${observed#*~}"
-      [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
-      if [ "$commit" = "$head" ] && [ "$commit" != "$source" ]; then
-        pct=100; label="GitHub HEAD đã xác minh khớp commit AI báo ($commit)"
-        printf '%s\n' "$observed" > "$root/$marker.terminal.tmp.$$" && mv "$root/$marker.terminal.tmp.$$" "$root/$marker.terminal" || true
-      else
-        pct=99; label="AI báo commit $commit; chưa xác minh khớp HEAD"
-      fi;;
-    NO_CHANGE|BLOCKED)
-      pct=99; label="AI báo $observed; không xác nhận có commit mới"
-      printf '%s\n' "$observed" > "$root/$marker.terminal.tmp.$$" && mv "$root/$marker.terminal.tmp.$$" "$root/$marker.terminal" || true;;
-    *) return 0;;
-  esac
-  key="$observed:$head"
-  prev=$(cat "$root/$marker.last" 2>/dev/null) || prev=""
-  [ "$key" != "$prev" ] || return 0
-  printf '%s\n' "$key" > "$root/$marker.last.tmp.$$" && mv "$root/$marker.last.tmp.$$" "$root/$marker.last" || true
-  echo "OMP_EXECUTION_STATUS marker=$marker observed=$observed source=$source head=$head"
-  # Do not let stale task stages overwrite a new benchmark display.
-  if [ "$source" = "$head" ] || [ "$pct" = 100 ]; then echo "OMP_PROGRESS $pct $label"; fi
-  return 0
-}
 # OMP_ACK_PROTOCOL=2: durable timestamps, exact report binding, no Git ACK gate.
 omp_ack2_is(){
   local d="$1" marker
   [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] && [ -r "$d/payload.txt" ] || return 1
   grep -Fxq 'OMP_TASK_MODE=execution' "$d/payload.txt" || return 1
-  if grep -Fxq 'OMP_ACK_PROTOCOL=2' "$d/payload.txt"; then return 0; fi
+  if grep -Fxq 'OMP_ACK_PROTOCOL=2' "$d/payload.txt" || [ -s "$d/ack2-adopted" ]; then return 0; fi
   # Legacy only: recover genuinely pending production, never replay historical completed receipts.
   case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|RETIRED_TEST_UNVERIFIED|ABORTED_PREMUTATION) return 1;; esac
   marker=$(cat "$d/marker" 2>/dev/null) || return 1
@@ -1659,7 +1560,7 @@ omp_ack2_due(){
   backoff=$(cat "$d/last-retry-attempt" 2>/dev/null) || backoff=0
   [[ "$backoff" =~ ^[0-9]{1,12}$ ]] || backoff=0
   [ "$now" -ge "$start" ] && [ "$((now-start))" -ge "$delay" ] &&
-    [ "$now" -ge "$backoff" ] && [ "$((now-backoff))" -ge 15 ]
+    { [ "${3:-}" = ignore-attempt ] || { [ "$now" -ge "$backoff" ] && [ "$((now-backoff))" -ge 15 ]; }; }
 }
 omp_ack2_probe(){
   local marker="$1" tab="$2" route="$3" js observed
@@ -1683,12 +1584,13 @@ omp_ack2_probe(){
     const ls=lines(e.innerText||clone.textContent);
     const paras=[...e.querySelectorAll('p,[role=paragraph]')].filter(p=>!p.closest('pre,code,blockquote')).flatMap(p=>lines(p.innerText||p.textContent));
     const first=paras[0]||ls[0],last=paras.at(-1)||ls.at(-1);
-    if(first===a||paras.includes(a))ack=true;
+    if(first===a)ack=true;
     if(ack&&last===z)done=true;
   }
   if(!turns.length){
     // Fallback only after an identifiable user prompt and a separate assistant heading.
-    const ls=lines(document.querySelector('main')?.innerText||'');
+    const main=document.querySelector('main');
+    const ls=lines(main?.innerText||'');
     let inReport=false,inAssistant=false,answer=[];
     const finish=()=>{if(answer[0]===a)ack=true;if(ack&&answer.at(-1)===z)done=true;};
     for(const l of ls){
@@ -1698,8 +1600,24 @@ omp_ack2_probe(){
       if(inAssistant)answer.push(l);
     }
     finish();
+    // The compact protocol-2 user prompt has both ACK names embedded inline.
+    // On role-less mirrors require a separate exact ACK after that prompt;
+    // never count the instruction itself, a draft, or a generic page match.
+    if(!ack){
+      const starts=ls.map((l,i)=>l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')&&l.includes('OMP_ACK_PROTOCOL=2')&&l.includes(a)&&l.includes(z)?i:-1).filter(i=>i>=0);
+      const start=starts.at(-1);
+      if(start!==undefined){
+        const tail=ls.slice(start+1);
+        const at=tail.indexOf(a);
+        if(at>=0){
+          ack=true;
+          const after=tail.slice(at+1);
+          done=after.includes(z);
+        }
+      }
+    }
   }
-  return done?'DONE':ack?'ACK':'NONE';
+  return done?'DONE':ack?'ACK':paired?'USER':'NONE';
 })("__OMP_MARKER__")
 OMP_ACK2_JS
   ) || return 1
@@ -1708,7 +1626,7 @@ OMP_ACK2_JS
   # Chrome tabs are inspected without activation or navigation.
   if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ] && [ -f "${OMP_ALLSELF_WEB_HELPER:-/nonexistent}" ]; then
     observed=$(bounded 5 python3 "$OMP_ALLSELF_WEB_HELPER" background-js "$tab" "$route" "$js" 2>/dev/null) || observed=""
-    case "$observed" in ACK|DONE|NONE) printf '%s\n' "$observed"; return 0;; esac
+    case "$observed" in ACK|DONE|USER|NONE) printf '%s\n' "$observed"; return 0;; esac
   fi
   bounded 6 /usr/bin/osascript - "$route" "$tab" "$js" 2>/dev/null <<'OMP_ACK2_APPLE'
 on run argv
@@ -1734,17 +1652,66 @@ omp_ack2_remember_route(){
   entry="$tab|$route"
   grep -Fxq "$entry" "$d/ack2-routes" 2>/dev/null || printf '%s\n' "$entry" >> "$d/ack2-routes"
 }
+# A project composer may acquire its conversation URL after dispatch.
+# Resolve only the same saved tab and exact project, never navigate.
+omp_ack2_live_route(){
+  local tab="$1" saved="$2" actual="" bound="" project=""
+  [[ "$tab" =~ ^[0-9]+$ ]] || return 1
+  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ] && [ -f "${OMP_ALLSELF_WEB_HELPER:-/nonexistent}" ]; then
+    bound=$(bounded 5 python3 "$OMP_ALLSELF_WEB_HELPER" bound 2>/dev/null) || bound=""
+    if [ "${bound%%|*}" = "$tab" ]; then actual="${bound#*|}"; fi
+  fi
+  if [ -z "$actual" ]; then
+    actual=$(bounded 5 /usr/bin/osascript - "$tab" 2>/dev/null <<'OMP_ACK2_ROUTE_APPLE'
+on run argv
+  tell application "Google Chrome"
+    repeat with wi from 1 to count of windows
+      repeat with ti from 1 to count of tabs of window wi
+        set t to tab ti of window wi
+        if ((id of t) as text) is item 1 of argv then return (URL of t) as text
+      end repeat
+    end repeat
+  end tell
+  return ""
+end run
+OMP_ACK2_ROUTE_APPLE
+    ) || return 1
+  fi
+  chat_route_key "$actual" >/dev/null || return 1
+  if same_chat_route "$saved" "$actual"; then printf '%s\n' "$actual"; return 0; fi
+  if [[ "$saved" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/project)?/?$ ]]; then
+    project="${BASH_REMATCH[1]}/project"
+    [[ "$actual" = "${project%/project}"/c/* ]] && chat_route_key "$actual" >/dev/null || return 1
+    printf '%s\n' "$actual"; return 0
+  fi
+  return 1
+}
 omp_ack2_poll(){
-  local d="$1" marker tab route result now
+  local d="$1" marker tab route result now live
   omp_ack2_is "$d" || return 1
   [ ! -s "$d/ack2-epoch" ] || return 0
   omp_report_ack_line "$d" >/dev/null || return 1
   marker=$(cat "$d/marker") || return 1
-  now=$(date +%s)
+  if ! grep -Fxq 'OMP_ACK_PROTOCOL=2' "$d/payload.txt"; then
+    omp_ack2_stamp "$d/ack2-adopted" "$(date +%s)" || return 1
+  fi
   while IFS='|' read -r tab route; do
-    [[ "$tab" =~ ^[0-9]+$ ]] && chat_route_key "$route" >/dev/null || continue
-    result=$(omp_ack2_probe "$marker" "$tab" "$route") || continue
+    [[ "$tab" =~ ^[0-9]+$ ]] || continue
+    if chat_route_key "$route" >/dev/null; then
+      result=$(omp_ack2_probe "$marker" "$tab" "$route") || result=UNKNOWN
+    else
+      result=UNKNOWN
+    fi
+    if [ "$result" = UNKNOWN ] || [ -z "$result" ]; then
+      live=$(omp_ack2_live_route "$tab" "$route") || continue
+      route="$live"
+      result=$(omp_ack2_probe "$marker" "$tab" "$route") || continue
+    fi
+    case "$result" in ACK|DONE|USER)
+      omp_ack2_remember_route "$d" "$tab" "$route" || true;;
+    esac
     case "$result" in ACK|DONE)
+      now=$(date +%s)
       if [ ! -s "$d/ack1-epoch" ]; then
         omp_ack2_stamp "$d/ack1-epoch" "$now" || continue
         echo "OMP_ACK1_RECEIVED marker=$marker epoch=$now timeout=600"
@@ -1848,277 +1815,6 @@ omp_ack_in_loaded(){
   rc=$?
   case "$rc" in 0|1) return "$rc";; *) return 2;; esac
 }
-omp_ack_on_latest(){
-  local d="$1" sha="$2" line tmp rc
-  line=$(omp_report_ack_line "$d") || return 2
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 2
-  tmp=$(mktemp /tmp/OMP-ack-head-XXXXXX) || return 2
-  if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$sha/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$tmp" ||
-     ! /bin/bash -n "$tmp" || ! grep -Fxq '# OMP_UNIFIED_PROTOCOL=1' "$tmp" ||
-     [ "$(latest_head)" != "$sha" ]; then rm -f "$tmp"; return 2; fi
-  rc=0; omp_ack_in_loaded "$line" "$sha" "$tmp" || rc=$?
-  rm -f "$tmp"; return "$rc"
-}
-# Recover execution ownership from an exact remote ACK when Chrome never
-# supplied a paired receipt. Match the queued source and immutable evidence.
-omp_adopt_pending_remote_ack(){
-  local d="$1" head="$2" line="$3" marker source pending evidence route tab root="$STATE_DIR/execution-v1" prior
-  marker=$(cat "$d/marker") && source=$(cat "$d/source") || return 1
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]] || return 1
-  local payload_digest
-  payload_digest=$(cat "$d/payload-sha256") || return 1
-  [[ "$payload_digest" =~ ^[0-9a-f]{64}$ ]] && [ "$d" = "$STATE_DIR/delivery-tx-v1/$payload_digest" ] || return 1
-  [ "$(omp_report_ack_line "$d")" = "$line" ] || return 1
-  omp_ack_in_loaded "$line" "$head" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" || return 1
-  [ -s "$OMP_PENDING_REPORT_FILE" ] && [ ! -L "$OMP_PENDING_REPORT_FILE" ] || return 1
-  pending=$(cat "$OMP_PENDING_REPORT_FILE") || return 1
-  case "$pending" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) return 1;; esac
-  [ -f "$pending" ] && [ -O "$pending" ] && [ ! -L "$pending" ] || return 1
-  grep -Fxq "Target commit: $source" "$pending" || return 1
-  evidence=$(shasum -a 256 "$pending" | awk '{print $1}') || return 1
-  [ "$line" = "# OMP_REPORT_ACK $marker $evidence" ] || return 1
-  grep -Fxq "OMP_EVIDENCE_SHA256=$evidence" "$d/payload.txt" &&
-    grep -Fxq 'OMP_TASK_MODE=execution' "$d/payload.txt" || return 1
-  # Exact remote receipt is sufficient; a Chrome route is optional telemetry.
-  # Keep a real route if available; never synthesize a tab or chat ID.
-  route=$(cat "$d/route" 2>/dev/null) || route=""
-  tab=$(cat "$d/tab" 2>/dev/null) || tab=""
-  if ! [[ "$tab" =~ ^[0-9]+$ ]] || ! chat_route_key "$route" >/dev/null; then
-    route=""; tab=""
-  fi
-  prior=$(sed -n '1p' "$root/active" 2>/dev/null) || prior=""
-  if [ -n "$prior" ] && [ "$prior" != "$marker" ]; then
-    [[ "$prior" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
-    [ "$(printf '%s\n%s\n' "$prior" "$marker" | sort -t- -k3,3n -k4,4n | tail -1)" = "$marker" ] || return 1
-  fi
-  mkdir -p "$root" || return 1
-  printf '%s\n' "$marker" "$source" "$route" "$tab" > "$root/active.tmp.$$" &&
-    mv "$root/active.tmp.$$" "$root/active" || return 1
-  # Retain the sealed outbox file; clear only its pending pointer after ACK.
-  if [ "$(cat "$OMP_PENDING_REPORT_FILE" 2>/dev/null)" = "$pending" ]; then
-    rm -f "$OMP_PENDING_REPORT_FILE" || return 1
-  fi
-  echo "OMP_REMOTE_EXECUTION_ADOPTED marker=$marker head=$head; no browser or automatic-send credit"
-}
-# Migrate intact legacy production journals without changing payload bytes,
-# route, submit intent or receipt. The marker encodes report creation time.
-# Never fabricate an ACK or infer receipt from an unrelated new HEAD.
-omp_migrate_report_epoch(){
-  local d="$1" marker created now embedded shared
-  [ ! -e "$d/report-created-epoch" ] || return 0
-  omp_report_ack_line "$d" >/dev/null || return 1
-  grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$d/payload.txt" || return 1
-  marker=$(cat "$d/marker") || return 1
-  [[ "$marker" =~ ^OMP-SELFOPT3-([0-9]{10})-[0-9]+$ ]] || return 1
-  created=$(printf '%s\n' "$marker" | cut -d- -f3)
-  embedded=$(sed -n 's/^OMP_REPORT_CREATED_EPOCH=\([0-9][0-9]*\)$/\1/p' "$d/payload.txt" | head -1)
-  [ -z "$embedded" ] || created="$embedded"
-  now=$(date +%s)
-  [[ "$created" =~ ^[1-9][0-9]{9}$ ]] && [ "$created" -le "$now" ] || return 1
-  shared="$HOME/Library/Application Support/AllSelfOptimize"
-  mkdir -p "$shared" || return 1
-  (
-    exec 9>>"$shared/chrome-delivery.lock" || exit 1
-    python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' || exit 1
-    [ ! -e "$d/report-created-epoch" ] || exit 0
-    omp_report_ack_line "$d" >/dev/null || exit 1
-    case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) exit 1;; esac
-    printf '%s\n' "$created" > "$d/report-created-epoch.tmp.$$" &&
-      mv "$d/report-created-epoch.tmp.$$" "$d/report-created-epoch" || exit 1
-    echo "OMP_LEGACY_REPORT_MIGRATED marker=$marker created=$created; original payload retained"
-  )
-}
-# A production rotation intent is persisted only after a positive length
-# rejection, before opening another composer. It is not a successful send.
-omp_rejected_rotation_ready(){
-  local d="$1" marker previous
-  [ "$(cat "$d/state" 2>/dev/null)" = ROTATION_INTENT ] &&
-    [ ! -e "$d/quota-observed" ] &&
-    [ ! -e "$d/rejected-submit-intent" ] &&
-    [ -s "$d/rotation-intent" ] || return 1
-  omp_report_ack_line "$d" >/dev/null || return 1
-  marker=$(cat "$d/marker") || return 1
-  [ "$(cat "$d/submit-intent" 2>/dev/null)" = "$marker" ] &&
-    grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$d/payload.txt" || return 1
-  previous=$(cat "$d/rotation-intent") || return 1
-  same_chat_route "$previous" "$(cat "$d/route" 2>/dev/null)"
-}
-omp_report_due(){
-  local d="$1" created now delay=180
-  if [ "$(cat "$d/state" 2>/dev/null)" = PICKER_WAIT ] && [ ! -e "$d/submit-intent" ] && [ ! -e "$d/user-receipt" ]; then
-    created=$(cat "$d/picker-retry-epoch" 2>/dev/null) || return 1
-    delay=180
-  else
-    created=$(cat "$d/ack-cycle-epoch" 2>/dev/null || cat "$d/report-created-epoch" 2>/dev/null) || return 1
-  fi
-  [[ "$created" =~ ^[0-9]{1,12}$ ]] || return 1
-  now=$(date +%s)
-  [ "$now" -ge "$created" ] && [ "$((now-created))" -ge "$delay" ]
-}
-# Receipt-only changes are not a new benchmark. Compare actual changed paths
-# and the full launcher text after removing only exact receipt-comment lines.
-omp_ack_only_commit(){
-  # 0 ACK-only, 1 proven non-ACK change, 2 unavailable/invalid evidence.
-  local base="$1" head="$2" tmp a rc
-  [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]] || return 2
-  [ "$base" != "$head" ] || return 1
-  tmp=$(mktemp -d /tmp/OMP-ack-diff-XXXXXX) || return 2
-  (
-    trap 'rm -rf "$tmp"' EXIT
-    /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 25 "https://api.github.com/repos/trisanghy/open-media-player/compare/$base...$head" -o "$tmp/compare" || exit 2
-    python3 - "$tmp/compare" "$base" <<'OMP_ACK_COMPARE_PY'
-import json,sys
-try:
-    d=json.load(open(sys.argv[1]))
-    f=d.get("files")
-    if d.get("status")!="ahead" or d.get("merge_base_commit",{}).get("sha")!=sys.argv[2] or not isinstance(f,list) or not f or len(f)>=300:
-        sys.exit(2)
-    if not all(isinstance(x,dict) and isinstance(x.get("filename"),str) and isinstance(x.get("status"),str) for x in f):
-        sys.exit(2)
-    allowed={"open-media-player/benchmarks/OMP_SelfOptimize_Auto.command":{"modified"},"open-media-player/benchmarks/OMP_ACK_Ledger.txt":{"added","modified"}}
-    sys.exit(0 if all(x["filename"] in allowed and x["status"] in allowed[x["filename"]] for x in f) else 1)
-except (OSError,ValueError,TypeError,AttributeError):
-    sys.exit(2)
-OMP_ACK_COMPARE_PY
-    rc=$?
-    case "$rc" in 0) ;; 1) exit 1;; *) exit 2;; esac
-    for a in "$base" "$head"; do
-      /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$a/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command" -o "$tmp/$a" || exit 2
-      sed -E '/^# OMP_REPORT_ACK OMP-SELFOPT3-[0-9]+-[0-9]+ [0-9a-f]{64}$/d; /^# OMP_REPORT_TERMINAL OMP-SELFOPT3-[0-9]+-[0-9]+ [0-9a-f]{64} (NO_CHANGE|BLOCKED)$/d' "$tmp/$a" > "$tmp/$a.clean" || exit 2
-    done
-    if ! cmp -s "$tmp/$base.clean" "$tmp/$head.clean"; then
-      # Exactly this owner-requested delivery-only revision can resume an old
-      # measurement without running it again. Any later code change breaks
-      # the content fingerprint and is handled as a functional HEAD.
-      local transport_base transport_hash actual_hash
-      transport_base=$(sed -n '1,12s/^# OMP_TRANSPORT_ONLY_BASE=//p' "$tmp/$head.clean")
-      transport_hash=$(sed -n '1,12s/^# OMP_TRANSPORT_ONLY_FINGERPRINT=//p' "$tmp/$head.clean")
-      [ "$transport_base" = "$base" ] && [[ "$transport_hash" =~ ^[0-9a-f]{64}$ ]] || exit 1
-      actual_hash=$(sed -E '/^# OMP_TRANSPORT_ONLY_FINGERPRINT=[0-9a-f]{64}$/d' "$tmp/$head.clean" | /usr/bin/shasum -a 256 | awk '{print $1}') || exit 2
-      [ "$actual_hash" = "$transport_hash" ] || exit 1
-    fi
-    # The archive is receipt data, not a functional change. Prove that the
-    # combined live/archive receipt set did not lose or alter an old receipt.
-    for a in "$base" "$head"; do
-      if grep -Fxq '# OMP_ACK_RETENTION=5' "$tmp/$a"; then
-        if [ "$a" = "${OMP_ACK_LEDGER_SHA:-}" ] && [ -r "${OMP_ACK_LEDGER_FILE:-/nonexistent}" ]; then
-          cp "$OMP_ACK_LEDGER_FILE" "$tmp/$a.ledger" || exit 2
-        else
-          /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$a/open-media-player/benchmarks/OMP_ACK_Ledger.txt" -o "$tmp/$a.ledger" || exit 2
-        fi
-      else
-        printf '%s\n' '# OMP_ACK_LEDGER_V1' > "$tmp/$a.ledger" || exit 2
-      fi
-    done
-    python3 - "$tmp/$base" "$tmp/$head" <<'OMP_ACK_SET_COMPARE_PY'
-import pathlib,re,sys
-pattern=re.compile(r'# OMP_REPORT_ACK (OMP-SELFOPT3-[0-9]+-[0-9]+) [0-9a-f]{64}')
-def receipts(path):
-    launcher=pathlib.Path(path).read_text().splitlines()
-    archive=pathlib.Path(path+'.ledger').read_text().splitlines()
-    if not archive or archive[0]!='# OMP_ACK_LEDGER_V1':raise ValueError('ledger header')
-    live=[l for l in launcher if l.startswith('# OMP_REPORT_ACK ')]
-    if '# OMP_ACK_RETENTION=5' in launcher and len(live)>5:raise ValueError('retention')
-    lines=live+archive[1:]
-    if not all(pattern.fullmatch(l) for l in lines):raise ValueError('receipt format')
-    if len({pattern.fullmatch(l).group(1) for l in lines})!=len(lines):raise ValueError('duplicate marker')
-    return set(lines)
-try:
-    old,new=map(receipts,sys.argv[1:])
-    sys.exit(0 if old<=new else 2)
-except (OSError,ValueError):sys.exit(2)
-OMP_ACK_SET_COMPARE_PY
-  )
-}
-# A durable terminal is bound to the exact verified receipt and loaded HEAD.
-# Browser DOM is optional legacy telemetry, not a completion dependency.
-omp_terminal_in_loaded(){
-  local ack="$1" launcher="$2" prefix
-  prefix="# OMP_REPORT_TERMINAL ${ack#\# OMP_REPORT_ACK }"
-  [ -r "$launcher" ] || return 1
-  if grep -Fxq "$prefix BLOCKED" "$launcher"; then
-    if grep -Fxq "$prefix NO_CHANGE" "$launcher"; then return 2; fi
-    printf '%s\n' BLOCKED
-  elif grep -Fxq "$prefix NO_CHANGE" "$launcher"; then
-    printf '%s\n' NO_CHANGE
-  else
-    return 1
-  fi
-}
-# A verified receipt closes delivery, not the AI task. Resolve the measurement
-# plan immediately; only a confirmed NO_CHANGE may authorize a risk follow-up.
-omp_ack_followup_plan(){
-  local head="$1" d marker source ack terminal root="$STATE_DIR/execution-v1" active
-  [ -s "$root/active" ] || return 1
-  marker=$(sed -n '1p' "$root/active")
-  source=$(sed -n '2p' "$root/active")
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]] || return 1
-  d="$STATE_DIR/delivery-tx-v1/$marker"
-  # Journal directory names may differ; select the exact active marker only.
-  if [ ! -d "$d" ]; then
-    d=""
-    for active in "$STATE_DIR"/delivery-tx-v1/*; do
-      [ -d "$active" ] && [ "$(cat "$active/marker" 2>/dev/null)" = "$marker" ] || continue
-      [ -z "$d" ] || return 1
-      d="$active"
-    done
-  fi
-  [ -n "$d" ] && [ "$(cat "$d/source" 2>/dev/null)" = "$source" ] || return 1
-  local receipt_head
-  receipt_head=$(cat "$d/remote-ack-head" 2>/dev/null) || return 1
-  [[ "$receipt_head" =~ ^[0-9a-f]{40}$ ]] || return 1
-  [ "${ACK_CLASSIFIED_KEY:-}" = "$head:$marker:$source:0" ] || return 1
-  case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) return 1;; esac
-  ack=$(omp_report_ack_line "$d") || return 1
-  omp_ack_in_loaded "$ack" "$head" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" || return 1
-  local durable terminal_rc=0
-  durable=$(omp_terminal_in_loaded "$ack" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}") || terminal_rc=$?
-  case "$terminal_rc" in
-    0) terminal="$durable";;
-    1) terminal="";; # Browser telemetry is not a durable terminal.
-    *) echo 'STOP EVIDENCE_UNAVAILABLE'; return 0;;
-  esac
-  if [ "$terminal" = "COMMITTED~$head" ]; then echo 'STOP WAIT_NEW_HEAD'; return 0; fi
-  python3 - "$d/payload.txt" "$terminal" "${OMP_TEST_SCOPE:-video}" <<'OMP_ACK_FOLLOWUP_PY'
-import json,re,sys
-payload,terminal,scope=sys.argv[1:]
-if terminal=='BLOCKED':
-    print('STOP BLOCKED');sys.exit()
-# Wait for a durable result or a new HEAD; never replay an acknowledged report.
-if terminal not in ('NO_CHANGE','BLOCKED'):
-    print('STOP WAIT_TERMINAL');sys.exit()
-if scope!='video':
-    print('STOP WAIT_NEW_HEAD');sys.exit()
-try:
-    body=open(payload,encoding='utf-8').read()
-    if any(re.fullmatch(r'VIDEO_RUNNER_EXIT=[1-9][0-9]*',line) for line in body.splitlines()) and not any(line.startswith('VIDEO_PHASE_GATE ') for line in body.splitlines()):
-        print('STOP BLOCKED');sys.exit()
-    def read(tag):
-        rows=[json.loads(line[len(tag)+1:]) for line in body.splitlines() if line.startswith(tag+' ')]
-        if not rows or any(r!=rows[0] for r in rows) or not isinstance(rows[0],dict):raise ValueError(tag)
-        return rows[0]
-    gate=read('VIDEO_PHASE_GATE');summary=read('VIDEO_SUMMARY');real=read('VIDEO_REAL_SUMMARY')
-    sha=gate.get('installed_sha','')
-    if not re.fullmatch('[0-9a-f]{40}',sha) or ('Installed source: '+sha) not in body.splitlines():raise ValueError('sha')
-    if gate.get('ready') is True: print('STOP GATE_READY');sys.exit()
-    if gate.get('ready') is not False:raise ValueError('gate')
-    if summary.get('completion_state')=='BLOCKED_QUIT':
-        if 'synthetic_quit_unverified' not in gate.get('reasons',[]) or real.get('completion_state')!='NOT_RUN_SYNTHETIC_BLOCKED' or real.get('measured')!=0:raise ValueError('blocked_quit_provenance')
-        print('STOP BLOCKED');sys.exit()
-    if real.get('completion_state')=='BLOCKED_QUIT':
-        if gate.get('ready') is not False:raise ValueError('real_quit_provenance')
-        print('STOP BLOCKED');sys.exit()
-    # Cold latency failures alone need a functional improvement, not endless remeasurement.
-    pixels=gate.get('synthetic_pip_pixel_evidence',{})
-    risk=gate.get('known_real_risk_pending',0)
-    if not isinstance(pixels,dict) or type(risk) is not int or risk<0:raise ValueError('risk')
-    if risk>0 or any(v=='pending' for v in pixels.values()) or bool(summary.get('remaining_pip')) or real.get('known_gap_pending',0)>0 or real.get('known_pip_latency_pending',0)>0:
-        if terminal=='NO_CHANGE':print('RETEST '+sha)
-        else:print('STOP WAIT_TERMINAL')
-    else: print('STOP NEED_OPTIMIZATION')
-except (OSError,ValueError,TypeError,AttributeError): print('STOP EVIDENCE_UNAVAILABLE')
-OMP_ACK_FOLLOWUP_PY
-}
 # Only a verified final review and same-binary regression evidence can finish a loop.
 # The review is inert data, fetched by immutable Git SHA; never execute it.
 omp_verify_final_completion(){
@@ -2208,77 +1904,6 @@ OMP_FINAL_VERIFY_PY
 # A delivered report is never replayed just because a timer expires.
 # All Self owns transport; the exact durable Git receipt and new HEAD drive
 # execution. Preserve existing journals and the verified NO_CHANGE follow-up.
-omp_park_completed_round(){
-  local head="$1" reason="$2" marker root="$STATE_DIR/execution-v1" file next failed=0
-  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
-  case "$reason" in GATE_READY|BLOCKED|NEED_OPTIMIZATION|FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE|EVIDENCE_UNAVAILABLE|WAIT_NEW_HEAD|WAIT_TERMINAL|RECEIPT_UNVERIFIED|ACK_RECEIVED) ;; *) return 1;; esac
-  marker=$(sed -n '1p' "$root/active" 2>/dev/null) || marker=""
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || marker=none
-  file="$root/parked-head-v2"
-  mkdir -p "$root" || return 1
-  if [ "$(cat "$file" 2>/dev/null)" != "$(printf '%s\n' "$head" "$reason" "$marker")" ]; then
-    printf '%s\n' "$head" "$reason" "$marker" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file" || return 1
-    echo "OMP_ROUND_WAIT_EVENT state=$reason head=$head marker=$marker; no post-ACK replay"
-    echo "OMP_PROGRESS 95 Báo cáo giữ nguyên ($reason); HEAD watcher chạy độc lập"
-  fi
-  if [ "$marker" = none ]; then
-    wait_for_head_or_timeout "$head" 180
-    if [ "$(latest_head)" = "$head" ]; then
-      rm -f "$file" "$OMP_HOLD_SHA_FILE" "$OMP_CONFIRMED_SHA_FILE"
-    fi
-    return 0
-  fi
-  # Unknown delivery is not ACK. Yield periodically to the original
-  # transaction reconciler; never generate a duplicate report from this wait.
-  if [ "$reason" = RECEIPT_UNVERIFIED ] &&
-     ! omp_find_local_receipt "$marker" >/dev/null &&
-     [ -z "${active_ack_dir:-}" ]; then
-    wait_for_head_or_timeout "$head" 180
-    return 0
-  fi
-  while :; do
-    if next=$(omp_observed_head 2>/dev/null) && [[ "$next" =~ ^[0-9a-f]{40}$ ]]; then
-      if [ "$next" != "$head" ]; then
-        rm -f "$file"
-        echo "OMP_ROUND_RESUME old=$head head=$next"
-        if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ]; then
-          echo "OMP_HEAD_RELOAD old=$head head=$next reason=allself_event"
-          exit 46
-        fi
-        return 0
-      fi
-      if [ "$failed" -ge 3 ]; then echo "OMP_HEAD_LOOKUP_RESTORED head=$head"; fi
-      failed=0
-    else
-      failed=$((failed+1))
-      if [ "$failed" = 3 ]; then echo "OMP_HEAD_LOOKUP_UNAVAILABLE head=$head; retaining report"; fi
-    fi
-    /bin/sleep 2
-  done
-}
-# A browser-visible send is not a remote ACK. Bound this separate wait and
-# retain the report when its receipt cannot be verified; never claim completion.
-omp_receipt_wait_plan(){
-  local head="$1" root="$STATE_DIR/execution-v1" file first now
-  file="$root/receipt-wait-v2"
-  now=$(date +%s)
-  [[ "$now" =~ ^[0-9]{1,12}$ ]] || { echo 'STOP RECEIPT_UNVERIFIED'; return; }
-  if [ "$(sed -n '1p' "$file" 2>/dev/null)" = "$head" ]; then
-    first=$(sed -n '2p' "$file")
-    if [[ "$first" =~ ^[0-9]{1,12}$ ]] && [ "$now" -ge "$first" ] && [ "$((now-first))" -lt 180 ]; then
-      echo WAIT_REMOTE_ACK
-    else
-      echo 'STOP RECEIPT_UNVERIFIED'
-    fi
-  elif mkdir -p "$root" &&
-       printf '%s\n' "$head" "$now" > "$file.tmp.$$" &&
-       mv "$file.tmp.$$" "$file"; then
-    echo WAIT_REMOTE_ACK
-  else
-    rm -f "$file.tmp.$$"
-    echo 'STOP RECEIPT_UNVERIFIED'
-  fi
-}
 # Interrupt backoff as soon as a different HEAD is observed; no Chrome dependency.
 wait_for_head_or_timeout(){
   local old="$1" duration="$2" deadline=$((SECONDS+$2)) next
@@ -2373,7 +1998,10 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # No status, timeout or individual benchmark can signal global completion.
-    if omp_verify_final_completion "$CURRENT" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}"; then exit 48; fi
+    if omp_verify_final_completion "$CURRENT" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}"; then
+      echo "OMP_REVIEW_COMPLETE_HEAD_WATCH_CONTINUES head=$CURRENT"
+      wait_for_head_or_timeout "$CURRENT" 30; continue
+    fi
     # New functional HEAD must never wait for browser execution telemetry.
     # Reuse a running agent; start the windowless service when absent.
     if [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] && [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
@@ -5141,6 +4769,13 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     return 'EMPTY';
   };
   if(action==='inspect-empty')return done(emptyDraft());
+  if(action==='inspect-ack2-ready'){
+    if(!button)return done('SEND_CONTROL_UNAVAILABLE');
+    if(cards.length||composerTiles().length)return done('ATTACHMENT_PRESENT');
+    if(emptyDraft()==='EMPTY')return done('EMPTY');
+    const prior=window[key];
+    return done(prior&&prior.marker===marker&&prior.digest===digest&&prior.token===token&&equal(prior.instruction)?'OWNED_TEXT':'UNRELATED_DRAFT');
+  }
   if(action==='inspect-focus')return done(document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'FOCUSED':'NOT_FOCUSED');
   if(action==='retire-proof'){
     const state=emptyDraft();if(state!=='EMPTY')return done(state);
@@ -5250,7 +4885,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     const restoring=action==='restore-inline', restaging=action==='restage-empty';
     let previous=window[key];
-    if(action==='stage-replay'&&previous&&previous.marker===marker&&previous.token===token&&previous.digest===digest&&emptyDraft()==='EMPTY'&&(!previous.name||!fileHits(previous.name).length)){
+    if(action==='stage-replay'&&previous&&previous.marker===marker&&previous.token===token&&previous.digest===digest&&(emptyDraft()==='EMPTY'||(!cards.length&&!composerTiles().length&&equal(previous.instruction)))&&(!previous.name||!fileHits(previous.name).length)){
       // Exact acknowledged/replayed proof only; never clear another draft.
       delete window[key];previous=null;
     }
@@ -5305,7 +4940,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
         !previous.instruction?.includes('ONE-TIME DELIVERY TEST ONLY.')||
         (previous.name&&fileHits(previous.name).length))return done('STAGE_CONFLICT');
     }
-    const proof={marker,token,digest,original:'',expected:value,instruction,mode:'inline',clicked:false,instructionAttempted:false,replay:action==='stage-replay'};
+    const proof={marker,token,digest,original:'',expected:value,instruction,mode:'inline',clicked:false,instructionAttempted:false,replay:action==='stage-replay',ack2:fullExecution};
     window[key]=proof;
     if(!restoring){
       // Short unique filename avoids the truncated long-marker card problem.
@@ -5320,7 +4955,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
         // Clear only the verified text editor, not an attachment or transcript.
         // Do this in the same JS transaction, after payload and picker validation.
         if(cards.length||tile.length||e.querySelector('img,[contenteditable=false],table,pre'))return done('DRAFT_CLEAR_UNCERTAIN');
-        if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('DRAFT_CLEAR_UNCERTAIN');
+        if(action==='stage-replay'&&(!fullExecution||!original.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')))return done('DRAFT_CLEAR_UNCERTAIN');
         e.focus();
         if(document.activeElement!==e&&!e.contains(document.activeElement))return done('DRAFT_CLEAR_UNCERTAIN');
         if(e.tagName==='TEXTAREA'){
@@ -5405,7 +5040,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     // representation after the instruction expands the composer.
     if(!cardMatches(p.name))return done('WAIT_FILE_TILE');
     p.fileObserved=true;
-    if(p.replay&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('SEND_DISABLED');
+    if(p.replay&&!p.ack2&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('SEND_DISABLED');
     if(!read().trim()&&action==='chrome-send-first'&&!p.chromeFirst){
       insert(p.instruction);return done('FILE_AND_INSTRUCTION_STAGED');
     }
@@ -6259,7 +5894,12 @@ tx_verify_submit(){
         verify_delivery_head || return 1
         ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
         case "$ui" in READY|DRAFT_EXISTS) ;; BUSY) [ -n "${OMP_ACK2_RETRY_DIR:-}" ] || return 1;; EDITOR_DISABLED|NO_EDITOR) sleep 1; continue;; *) echo "OMP_REPLAY_BLOCK ui=$ui"; return 1;; esac
-        if [ -n "${OMP_ACK2_RETRY_DIR:-}" ] && [ -s "$OMP_ACK2_RETRY_DIR/ack2-epoch" ]; then return 0; fi
+        if [ -n "${OMP_ACK2_RETRY_DIR:-}" ]; then
+          if [ ! -e "$TX_DIR/chrome-first-attempt" ]; then
+            omp_ack2_poll "$TX_DIR" || true
+            omp_ack2_due "$TX_DIR" "$(date +%s)" ignore-attempt || return 0
+          fi
+        fi
       fi
       # Record intent before the browser click, retaining the same payload.
       if [ ! -e "$TX_DIR/submit-intent" ]; then
@@ -6378,346 +6018,6 @@ tx_verify_submit(){
 }
 # Owner-authorized one replay after 180 seconds, only after fresh remote
 # ACK check and safe old-route inspection. Never switch profile on quota.
-tx_retry_after_360(){
-  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
-  local marker="$1" oldroute="$2" oldtab project fresh ui observed i ack_rc=0 cycle destination picker_wait=0
-  if [ "$(cat "$TX_DIR/state" 2>/dev/null)" = PICKER_WAIT ] &&
-     [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/user-receipt" ] &&
-     grep -Eq '^FILE_PICKER_UNAVAILABLE(_|$)' "$TX_DIR/pre-mutation-rejection"; then picker_wait=1; fi
-  # Quota history is not a permanent stop; the live bound composer is checked below.
-  omp_report_ack_line "$TX_DIR" >/dev/null || return 1
-  [[ "${OMP_RETRY_CYCLE_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$(cat "$TX_DIR/ack-cycle-epoch" 2>/dev/null)" = "$OMP_RETRY_CYCLE_EPOCH" ] || return 1
-  omp_ack_on_latest "$TX_DIR" "$REV" || ack_rc=$?
-  case "$ack_rc" in
-    0) tx_state RECEIVED_EXTERNAL; return $?;;
-    1) ;;
-    *) echo 'OMP_RETRY_360_BLOCK remote ACK unknown'; return 1;;
-  esac
-  [ "$(shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}')" = "$(cat "$TX_DIR/payload-sha256")" ] || return 1
-  oldtab=$(cat "$TX_DIR/tab") || return 1
-  # Bind the original conversation for a timeout replay; do not send to an
-  # unrelated active tab. A verified full/archived conversation can rotate.
-  if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
-    omp_rejected_rotation_ready "$TX_DIR" || return 1
-    [ ! -e "$TX_DIR/active-recovery-v13147" ] || return 1
-  fi
-  project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || project=""
-  if [[ "$oldroute" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/c/[^/]+|/project)?/?$ ]]; then project="${BASH_REMATCH[1]}/project"; fi
-  destination="https://chatgpt.com/"
-  if project_url_valid "$project" && { project_chat_scope_ok "$oldroute" "$project" || project_composer_url_ok "$oldroute" "$project"; }; then destination="$project"; fi
-  if [ "$picker_wait" = 1 ]; then
-    project_url_valid "$project" && [ "$destination" = "$project" ] || return 1
-  fi
-  # One attempt per cycle. Preserve the exact original route and draft.
-  cycle="$OMP_RETRY_CYCLE_EPOCH"
-  fresh=1
-  CHROME_URL="$oldroute"; CHROME_TAB="$oldtab"
-  if refresh_bound_route && { same_chat_route "$CHROME_URL" "$oldroute" || { [ "$picker_wait" = 1 ] && project_composer_url_ok "$CHROME_URL" "$project" && project_composer_url_ok "$oldroute" "$project"; }; }; then
-    # Scan the active conversation for this exact marker before considering
-    # any new send, even if it is busy or contains a draft.
-    observed=$(chrome_js "$TX_RECEIPT_JS('$marker',true)" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$observed" in
-      ACK~*|BODY_ACK~*|DUPLICATE_ACK~*) save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || return 1; tx_receipt "$marker" external; return $?;;
-      USER~*|DUPLICATE~*) [ "$picker_wait" != 1 ] || { echo 'OMP_PICKER_RETRY_BLOCK: existing user receipt'; return 1; }; echo 'OMP_RETRY_360_OWNER_REPLAY: existing user report without ACK; same marker';;
-      NOT_YET~*) ;;
-      *) echo 'OMP_ACTIVE_CHAT_RECEIPT_UNKNOWN: no mutation'; return 1;;
-    esac
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-    case "$ui" in
-      QUOTA_OR_RATE_LIMIT) touch "$TX_DIR/quota-observed"; return 1;;
-      THREAD_FULL|CHAT_ARCHIVED) echo "OMP_ACTIVE_CHAT_UNAVAILABLE $ui";;
-      READY|DRAFT_EXISTS)
-        if chat_route_key "$CHROME_URL" >/dev/null || [[ "${CHROME_URL%/}" =~ ^https://(chatgpt\.com|chat\.openai\.com)(/g/g-p-[A-Za-z0-9_-]+(/project)?)?$ ]]; then
-          fresh=0
-          echo 'OMP_RETRY_ORIGINAL_CHAT: same route, no reload'
-        else echo 'OMP_ACTIVE_CHAT_NO_COMPOSER_ROUTE'; fi;;
-      *) echo "OMP_RETRY_360_BLOCK active ui=$ui; preserve draft"; return 1;;
-    esac
-  else
-    if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" != 1 ] && [ "$picker_wait" != 1 ]; then
-      # No original tab: rotate only an unsent transaction in the known
-      # project, never an ambiguous click or a different active account.
-      [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/chrome-first-attempt" ] &&
-        project_url_valid "$project" && [ "$destination" = "$project" ] || {
-          echo 'OMP_RETRY_180_BLOCK original tab unavailable and submit uncertain'; return 1;
-        }
-      chrome_bind || return 1
-      { project_composer_url_ok "$CHROME_URL" "$project" || project_chat_scope_ok "$CHROME_URL" "$project"; } || return 1
-      ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-      case "$ui" in READY|DRAFT_EXISTS|THREAD_FULL|CHAT_ARCHIVED) ;; *) return 1;; esac
-      echo 'OMP_RETRY_180_NEW_PROJECT_COMPOSER: original unsent tab unavailable'
-    fi
-  fi
-  # A nonempty old composer must not trap the same report forever.
-  # Resume a proven staged file without re-pasting; otherwise preserve the
-  # old window and use a new composer in the exact verified OMP project.
-  local preflight old_proof
-  if [ "$fresh" = 0 ]; then
-    CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || CHROME_DOC_TOKEN=UNKNOWN
-    preflight=UNKNOWN
-    if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
-      preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || preflight=BRIDGE_ERROR
-    fi
-    echo "OMP_RETRY_180_OLD_COMPOSER ${preflight%%~*}" | tee -a "$DIR/chrome-error.txt"
-    if [ "${preflight%%~*}" != EMPTY ]; then
-      if [ ! -e "$TX_DIR/submit-intent" ] && [ ! -e "$TX_DIR/chrome-first-attempt" ] &&
-         [ "$CHROME_DOC_TOKEN" = "$(cat "$TX_DIR/document" 2>/dev/null)" ]; then
-        old_proof=$(tx_bridge mouse-fallback-ready "$marker") || old_proof=UNKNOWN
-        if [ "$old_proof" = DRAFT_VERIFIED ]; then
-          echo 'OMP_RETRY_180_RESUME_EXACT_DRAFT: original verified attachment and instruction; no paste'
-          unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_EXPECT_CHAT_URL
-          export OMP_GENERATED_REPORT=1
-          ROTATED_CHAT=0; ROTATED_PROJECT=""; ROTATED_FROM="$oldroute"
-          if project_url_valid "$project" && project_composer_url_ok "$CHROME_URL" "$project"; then
-            ROTATED_CHAT=1; ROTATED_PROJECT="$project"
-          fi
-          tx_verify_submit "$marker"; return $?
-        fi
-      fi
-      project_url_valid "$project" && [ "$destination" = "$project" ] || {
-        echo 'OMP_RETRY_180_BLOCK project_unverified; retain old draft'; return 1;
-      }
-      ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
-      case "$ui" in READY|DRAFT_EXISTS) ;; *) echo "OMP_RETRY_180_BLOCK live_ui=$ui"; return 1;; esac
-      echo 'OMP_RETRY_180_NEW_PROJECT_COMPOSER: old draft retained; same payload, same profile'
-      fresh=1
-    fi
-  fi
-  (set -C; printf '%s\n' "$oldroute" > "$TX_DIR/retry-360-intent.$cycle") || return 1
-  if [ "${OMP_RETRY_IMMEDIATE_ROTATION:-0}" = 1 ]; then
-    (set -C; printf '%s\n' "$cycle" > "$TX_DIR/active-recovery-v13147") || return 1
-  fi
-  if [ "$fresh" = 1 ]; then
-    # Never fall back to an unrelated/global conversation for OMP retries.
-    project_url_valid "$project" && [ "$destination" = "$project" ] || return 1
-    echo "OMP_PROGRESS 95 Mở ô nhập mới trong dự án OMP; giữ nguyên cửa sổ cũ"
-    omp_profile_open "$destination" --new-window || return 1
-    for i in $(seq 1 45); do
-      check_superseded
-      if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; }; then
-        ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
-        [ "$ui" != QUOTA_OR_RATE_LIMIT ] || { touch "$TX_DIR/quota-observed"; return 1; }
-        if [ "$ui" = READY ] || [ "$ui" = DRAFT_EXISTS ]; then break; fi
-      fi
-      sleep 1
-    done
-    [ "$i" -lt 45 ] && { [ "$ui" = READY ] || [ "$ui" = DRAFT_EXISTS ]; } && [ "$CHROME_TAB" != "$oldtab" ] && { [ "$CHROME_URL" = "$destination" ] || project_composer_url_ok "$CHROME_URL" "$destination"; } || return 1
-  fi
-  [ "$(chrome_js '(()=>document.querySelector("[data-testid=stop-button],button[aria-label=\"Stop generating\"]")?"BUSY":"IDLE")()')" = IDLE ] || return 1
-  # Recheck latest ACK after opening, before any paste.
-  ack_rc=0; omp_ack_on_latest "$TX_DIR" "$REV" || ack_rc=$?
-  case "$ack_rc" in 0) tx_state RECEIVED_EXTERNAL; return $?;; 1) ;; *) return 1;; esac
-  unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_EXPECT_CHAT_URL
-  export OMP_GENERATED_REPORT=1
-  ROTATED_CHAT=0; ROTATED_PROJECT=""; ROTATED_FROM="$oldroute"
-  if [[ "$CHROME_URL" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)(/project)?/?$ ]]; then
-    ROTATED_CHAT=1; ROTATED_PROJECT="${BASH_REMATCH[1]}/project"
-  fi
-  CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
-  [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
-  preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || preflight=BRIDGE_ERROR
-  case "${preflight%%~*}" in EMPTY) ;; *) echo "OMP_RETRY_180_BLOCK composer=${preflight%%~*}; retained, no mutation"; return 1;; esac
-  for fresh in submit-intent user-receipt chrome-first-attempt; do
-    if [ -e "$TX_DIR/$fresh" ]; then mv "$TX_DIR/$fresh" "$TX_DIR/retry-360-old-$fresh.$cycle" || return 1; fi
-  done
-  save_private_route "$TX_DIR/route" "$CHROME_URL" &&
-    save_private_route "$TX_DIR/tab" "$CHROME_TAB" &&
-    save_private_route "$TX_DIR/document" "$CHROME_DOC_TOKEN" || return 1
-  tx_state PREPARED || return 1
-  printf '%s\n' 'same payload; 180s replay; Chrome first' > "$TX_DIR/launcher-file-send" || return 1
-  tx_stage "$marker" || return 1
-  tx_verify_submit "$marker"
-}
-# Explicit operator recovery. Never re-stage, navigate, or repeat a click unless the bounded 180s policy authorizes it.
-# Owner-authorized repeat of an acknowledged report with no terminal.
-# Keep a separate attempt journal; original ACK, payload and receipt are immutable.
-omp_replay_fail(){
-  printf 'OMP_REPLAY_BLOCK reason=%s\n' "$1" | tee -a "$DIR/chrome-error.txt"
-  return 1
-}
-tx_replay_acknowledged(){
-  [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] || { echo "OMP_BG_NO_FOREGROUND: keep report and journal" >&2; return 1; }
-  local marker="$OMP_ACK_REPLAY_MARKER" epoch="${OMP_ACK_REPLAY_EPOCH:-}" root="$STATE_DIR/execution-v1" d original="" ack rc=0 route tab ui empty actual terminal replay_root
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ && "$epoch" =~ ^[0-9]{1,12}$ ]] || { omp_replay_fail invalid_marker_or_epoch; return 1; }
-  echo "OMP_REPLAY_PREFLIGHT marker=$marker epoch=$epoch" | tee -a "$DIR/chrome-error.txt"
-  local mode="${OMP_ACK_REPLAY_MODE:-timeout}" epoch_file="$root/$marker.replay-epoch-v1" prior
-  case "$mode" in
-    blocked) epoch_file="$root/$marker.blocked-replay-epoch-v1";;
-    timeout) [ ! -s "$root/$marker.terminal" ] || { omp_replay_fail terminal_present; return 1; };;
-    continuous) :;;
-    *) omp_replay_fail invalid_mode; return 1;;
-  esac
-  [ "$(sed -n '1p' "$root/active" 2>/dev/null)" = "$marker" ] &&
-    [ "$(cat "$epoch_file" 2>/dev/null)" = "$epoch" ] || { omp_replay_fail active_epoch_or_terminal; return 1; }
-  for d in "$STATE_DIR"/delivery-tx-v1/*; do
-    [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] || continue
-    if [ "$(cat "$d/marker" 2>/dev/null)" = "$marker" ]; then
-      [ -z "$original" ] || { omp_replay_fail duplicate_original_journal; return 1; }
-      original="$d"
-    else
-      case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL|ABORTED_PREMUTATION|RETIRED_TEST_UNVERIFIED) ;; *) omp_replay_fail another_unresolved_transaction; return 1;; esac
-    fi
-  done
-  [ -n "$original" ] || { omp_replay_fail original_missing; return 1; }
-  # A past quota observation is retained; require live READY before replay.
-  case "$(cat "$original/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) ;; *) omp_replay_fail original_state_not_acknowledged; return 1;; esac
-  [ "$(cat "$original/source")" = "$(sed -n '2p' "$root/active")" ] || { omp_replay_fail source_mismatch; return 1; }
-  ack=$(omp_report_ack_line "$original") || { omp_replay_fail report_integrity; return 1; }
-  local remote_rc=0
-  omp_ack_on_latest "$original" "$REV" || remote_rc=$?
-  case "$remote_rc" in
-    0) :;;
-    1) omp_local_receipt_matches "$original" || { omp_replay_fail local_receipt_mismatch; return 1; };;
-    *) omp_replay_fail github_receipt_unverified; return 1;;
-  esac
-  [ -r "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ] || { omp_replay_fail launcher_unreadable; return 1; }
-  terminal=$(omp_terminal_in_loaded "$ack" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}") || rc=$?
-  if [ "$mode" = blocked ]; then
-    [ "$remote_rc" = 0 ] && [ "$rc" = 0 ] && [ "$terminal" = BLOCKED ] || { omp_replay_fail durable_blocked_required; return 1; }
-    case "$(cat "$root/$marker.terminal" 2>/dev/null)" in ''|BLOCKED) ;; *) omp_replay_fail terminal_conflict; return 1;; esac
-  elif [ "$mode" = continuous ]; then
-    case "$rc" in 0|1) ;; *) omp_replay_fail conflicting_terminal; return 1;; esac
-  else
-    [ "$rc" = 1 ] || { omp_replay_fail terminal_present_or_conflicting; return 1; }
-    omp_execution_poll "$REV"
-    [ ! -s "$root/$marker.terminal" ] || { omp_replay_fail terminal_observed; return 1; }
-  fi
-  actual=$(/usr/bin/shasum -a 256 "$original/payload.txt" | awk '{print $1}')
-  [ "$actual" = "$(cat "$original/payload-sha256")" ] || { omp_replay_fail payload_hash_mismatch; return 1; }
-  grep -Fq 'OMP_TASK_MODE=execution' "$original/payload.txt" || { omp_replay_fail missing_execution_mode; return 1; }
-  route=$(cat "$original/route") && tab=$(cat "$original/tab") || { omp_replay_fail saved_route_missing; return 1; }
-  chat_route_key "$route" >/dev/null && [[ "$tab" =~ ^[0-9]+$ ]] || { omp_replay_fail invalid_saved_route; return 1; }
-  [ "$route" = "$(sed -n '3p' "$root/active")" ] && [ "$tab" = "$(sed -n '4p' "$root/active")" ] || { omp_replay_fail active_route_mismatch; return 1; }
-  unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_GENERATED_REPORT
-  # Owner requests the existing verified project-home transport for replay.
-  # Do not reopen the old conversation or stage into its composer.
-  local project="" attempt current_ui prior_route=""
-  if [[ "$route" =~ ^(https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+)/c/ ]]; then
-    project="${BASH_REMATCH[1]}/project"
-  else
-    project=$(cat "$PROJECT_URL_FILE" 2>/dev/null) || { omp_replay_fail project_missing; return 1; }
-    project_chat_scope_ok "$route" "$project" || { omp_replay_fail project_scope; return 1; }
-  fi
-  project_url_valid "$project" || { omp_replay_fail project_invalid; return 1; }
-  # Recover exact prior replay journals; never repeat an unverified submit.
-  local prior_state prior_saved prior_tab prior_probe earlier
-  for prior in "$root/replay-attempts-v1/$marker"/*; do
-    [ -d "$prior" ] || continue
-    [ -O "$prior" ] && [ ! -L "$prior" ] &&
-      [ "$(cat "$prior/marker" 2>/dev/null)" = "$marker" ] &&
-      [ "$(cat "$prior/source" 2>/dev/null)" = "$(cat "$original/source")" ] &&
-      [ "$(cat "$prior/payload-sha256" 2>/dev/null)" = "$actual" ] &&
-      [ "$(shasum -a 256 "$prior/payload.txt" 2>/dev/null | awk '{print $1}')" = "$actual" ] ||
-        { omp_replay_fail prior_integrity; return 1; }
-    [ ! -s "$prior/confirmed-route" ] || continue
-    prior_state=$(cat "$prior/state" 2>/dev/null) || prior_state=UNKNOWN
-    if [ ! -e "$prior/submit-intent" ] && [ ! -e "$prior/user-receipt" ] && [ ! -e "$prior/chrome-first-attempt" ]; then
-      case "$prior_state" in
-        PREPARED|ABORTED_PREMUTATION) echo "OMP_PRIOR_REPLAY_RETRY_SAFE state=$prior_state"; continue;;
-        PICKER_WAIT)
-          if grep -Eq '^FILE_PICKER_UNAVAILABLE(_|$)' "$prior/pre-mutation-rejection"; then
-            echo 'OMP_PRIOR_REPLAY_RETRY_SAFE state=PICKER_WAIT'; continue
-          fi;;
-      esac
-    fi
-    prior_tab=$(cat "$prior/tab" 2>/dev/null) || prior_tab=""
-    prior_saved=$(cat "$prior/route" 2>/dev/null) || prior_saved=""
-    [[ "$prior_tab" =~ ^[0-9]+$ ]] &&
-      project_composer_url_ok "$prior_saved" "$project" &&
-      chrome_bind && [ "$CHROME_TAB" = "$prior_tab" ] &&
-      project_chat_scope_ok "$CHROME_URL" "$project" &&
-      ! same_chat_route "$CHROME_URL" "$route" ||
-        { omp_replay_fail prior_replay_unresolved; return 1; }
-    for earlier in "$root/replay-attempts-v1/$marker"/*/confirmed-route; do
-      [ -s "$earlier" ] || continue
-      if same_chat_route "$CHROME_URL" "$(cat "$earlier")"; then
-        omp_replay_fail prior_route_already_claimed; return 1
-      fi
-    done
-    prior_probe=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || prior_probe=UNKNOWN
-    case "$prior_probe" in
-      USER~*|ACK~*|BODY_ACK~*|DUPLICATE_ACK~*)
-        printf '%s\n' "$(cat "$original/source")" "$CHROME_TAB" "$CHROME_URL" > "$root/$marker.replay-route-v1.tmp.$$" &&
-          mv "$root/$marker.replay-route-v1.tmp.$$" "$root/$marker.replay-route-v1" &&
-          save_private_route "$prior/confirmed-route" "$CHROME_URL" ||
-            { omp_replay_fail prior_receipt_write; return 1; }
-        echo 'OMP_PRIOR_REPLAY_RECEIPT_RECOVERED: exact user turn; no duplicate click'
-        return 0;;
-      *) omp_replay_fail prior_replay_receipt_unknown; return 1;;
-    esac
-  done
-  if chrome_bind; then
-    # Do not navigate an unrelated frontmost chat, even if its editor is empty.
-    if [ -s "$root/$marker.replay-route-v1" ]; then
-      [ "$(sed -n '1p' "$root/$marker.replay-route-v1")" = "$(cat "$original/source")" ] || { omp_replay_fail replay_route_source_mismatch; return 1; }
-      prior_route=$(sed -n '3p' "$root/$marker.replay-route-v1")
-      chat_route_key "$prior_route" >/dev/null || { omp_replay_fail invalid_prior_replay_route; return 1; }
-      same_chat_route "$CHROME_URL" "$prior_route" || { omp_replay_fail previous_replay_not_frontmost; return 1; }
-    elif ! same_chat_route "$CHROME_URL" "$route" && ! project_composer_url_ok "$CHROME_URL" "$project"; then
-      omp_replay_fail wrong_frontmost_chat; return 1
-    fi
-    current_ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail current_ui_unknown; return 1; }
-    case "$current_ui" in READY) ;; *) omp_replay_fail "current_ui_$current_ui"; return 1;; esac
-  else
-    omp_replay_fail current_ui_unverified; return 1
-  fi
-  save_private_route "$PROJECT_URL_FILE" "$project" || { omp_replay_fail save_project; return 1; }
-  verify_delivery_head || { omp_replay_fail head_changed; return 1; }
-  echo 'OMP_REPLAY_NEW_CHAT: reuse existing verified project-home delivery' | tee -a "$DIR/chrome-error.txt"
-  ensure_project_home_test || { omp_replay_fail project_home_unavailable; return 1; }
-  for attempt in $(seq 1 45); do
-    verify_delivery_head || { omp_replay_fail head_changed; return 1; }
-    project_composer_url_ok "$CHROME_URL" "$project" || { omp_replay_fail wrong_project_composer; return 1; }
-    ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=LOADING
-    case "$ui" in
-      READY) break;;
-      QUOTA_OR_RATE_LIMIT|CONVERSATION_LOAD_TEMPORARY|DRAFT_EXISTS|BUSY) omp_replay_fail "ui_$ui"; return 1;;
-    esac
-    sleep 1
-  done
-  [ "$ui" = READY ] || { omp_replay_fail new_composer_not_ready; return 1; }
-  echo 'OMP_REPLAY_NEW_CHAT_READY' | tee -a "$DIR/chrome-error.txt"
-  CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail document_probe_failed; return 1; }
-  [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || { omp_replay_fail invalid_document_token; return 1; }
-  empty=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || { omp_replay_fail composer_probe_failed; return 1; }
-  [ "${empty%%~*}" = EMPTY ] || { omp_replay_fail composer_not_empty; return 1; }
-  verify_delivery_head || { omp_replay_fail head_changed; return 1; }
-  replay_root="$root/replay-attempts-v1/$marker"
-  mkdir -p "$replay_root" && [ -O "$replay_root" ] && [ ! -L "$replay_root" ] || { omp_replay_fail replay_root_invalid; return 1; }
-  TX_DIR="$replay_root/$epoch"
-  mkdir "$TX_DIR" || { omp_replay_fail replay_epoch_exists_or_unwritable; return 1; }
-  for d in payload.txt payload-sha256 marker source; do
-    cp "$original/$d" "$TX_DIR/$d" || { omp_replay_fail copy_original_payload; return 1; }
-  done
-  save_private_route "$TX_DIR/route" "$CHROME_URL" && save_private_route "$TX_DIR/tab" "$CHROME_TAB" || { omp_replay_fail save_rebound_route; return 1; }
-  printf '%s\n' "$CHROME_DOC_TOKEN" > "$TX_DIR/document" &&
-    printf '%s\n' "owner-authorized $mode replay; no clean-send credit" > "$TX_DIR/launcher-file-send" &&
-    tx_state PREPARED || { omp_replay_fail journal_prepare; return 1; }
-  tx_stage "$marker" || { omp_replay_fail stage_failed; return 1; }
-  tx_verify_submit "$marker" || { omp_replay_fail submit_failed_or_uncertain; return 1; }
-  # The original ACK and original payload stay immutable. Observe only the
-  # new user turn and persist its actual route separately for terminal polling.
-  export OMP_GENERATED_REPORT=1
-  local receipt_probe replay_route_file="$root/$marker.replay-route-v1"
-  for attempt in $(seq 1 25); do
-    verify_delivery_head || return 1
-    if refresh_bound_route && chat_route_key "$CHROME_URL" >/dev/null &&
-       ! same_chat_route "$CHROME_URL" "$route"; then
-      receipt_probe=$(chrome_js "$TX_RECEIPT_JS('$marker',false)" 2>>"$DIR/chrome-error.txt") || receipt_probe=UNKNOWN
-      case "$receipt_probe" in
-        USER~*|ACK~*|BODY_ACK~*|DUPLICATE_ACK~*)
-          printf '%s\n' "$(cat "$original/source")" "$CHROME_TAB" "$CHROME_URL" > "$replay_route_file.tmp.$$" &&
-            mv "$replay_route_file.tmp.$$" "$replay_route_file" || { omp_replay_fail persist_new_route; return 1; }
-          save_private_route "$TX_DIR/confirmed-route" "$CHROME_URL" || return 1
-          echo "OMP_REPLAY_NEW_CHAT_RECEIVED marker=$marker; original ACK retained" | tee -a "$DIR/chrome-error.txt"
-          return 0;;
-      esac
-    fi
-    sleep 1
-  done
-  omp_replay_fail new_chat_receipt_unconfirmed
-  return 1
-}
 # Protocol 2 owns replay on the exact immutable transaction, under the
 # existing cross-runner Chrome lock. A busy old chat never blocks choosing
 # a fresh verified OMP composer; no quota bypass or clicking Stop.
@@ -6740,30 +6040,45 @@ tx_ack2_retry(){
   if ! project_chat_scope_ok "$oldroute" "$project" && ! project_composer_url_ok "$oldroute" "$project"; then return 1; fi
   save_private_route "$PROJECT_URL_FILE" "$project" || return 1
   verify_delivery_head || return 1
-  if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
-    [ -f "${OMP_ALLSELF_WEB_HELPER:-/nonexistent}" ] || return 1
-    fresh=$(bounded 90 python3 "$OMP_ALLSELF_WEB_HELPER" prepare) || return 1
-    [[ "$fresh" =~ ^[0-9]+$ ]] && chrome_bind && [ "$CHROME_TAB" = "$fresh" ] || return 1
-  else
-    # Do not wait for the previous response to finish; open another OMP composer.
-    omp_profile_open "$project" --new-window || return 1
-    for fresh in $(seq 1 30); do
-      verify_delivery_head || return 1
-      if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && project_composer_url_ok "$CHROME_URL" "$project"; then break; fi
-      sleep 1
-    done
+  # Prefer the exact old chat if its normal Send control exists, even while
+  # another answer streams. Otherwise obtain a fresh composer in the same project.
+  local reuse=0 digest
+  digest=$(cat "$d/payload-sha256") || return 1
+  if chrome_bind && [ "$CHROME_TAB" = "$oldtab" ] && same_chat_route "$CHROME_URL" "$oldroute"; then
+    ui=$(chrome_js "$CHROME_UI_JS" 2>/dev/null) || ui=UNKNOWN
+    case "$ui" in READY|BUSY|DRAFT_EXISTS)
+      CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>/dev/null) || CHROME_DOC_TOKEN=""
+      if [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]]; then
+        preflight=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','inspect-ack2-ready','$digest')" 2>/dev/null) || preflight=UNKNOWN
+        case "${preflight%%~*}" in EMPTY|OWNED_TEXT) reuse=1;; esac
+      fi;;
+    esac
   fi
-  project_composer_url_ok "$CHROME_URL" "$project" || return 1
+  if [ "$reuse" = 0 ]; then
+    if [ "${OMP_ALLSELF_BACKGROUND:-0}" = 1 ]; then
+      [ -f "${OMP_ALLSELF_WEB_HELPER:-/nonexistent}" ] || return 1
+      fresh=$(bounded 90 python3 "$OMP_ALLSELF_WEB_HELPER" prepare) || return 1
+      [[ "$fresh" =~ ^[0-9]+$ ]] && chrome_bind && [ "$CHROME_TAB" = "$fresh" ] || return 1
+    else
+      omp_profile_open "$project" --new-window || return 1
+      for fresh in $(seq 1 30); do
+        verify_delivery_head || return 1
+        if chrome_bind && [ "$CHROME_TAB" != "$oldtab" ] && project_composer_url_ok "$CHROME_URL" "$project"; then break; fi
+        sleep 1
+      done
+    fi
+    project_composer_url_ok "$CHROME_URL" "$project" || return 1
+  fi
   ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || return 1
   case "$ui" in READY|BUSY|DRAFT_EXISTS) ;; *) echo "OMP_ACK2_RETRY_DEFER ui=$ui"; return 1;; esac
   CHROME_DOC_TOKEN=$(chrome_js "$CHROME_LOAD_JS" 2>>"$DIR/chrome-error.txt") || return 1
   [[ "$CHROME_DOC_TOKEN" =~ ^[0-9]{10,}$ ]] || return 1
   # The verified dedicated composer may receive runner-owned text while another
   # chat is busy. Existing unexplained attachments are never overwritten.
-  preflight=$(chrome_js "$TX_JS('probe','$CHROME_DOC_TOKEN','inspect-empty','probe')" 2>>"$DIR/chrome-error.txt") || return 1
-  [ "${preflight%%~*}" = EMPTY ] || { echo "OMP_ACK2_RETRY_DEFER composer=${preflight%%~*}"; return 1; }
+  preflight=$(chrome_js "$TX_JS('$marker','$CHROME_DOC_TOKEN','inspect-ack2-ready','$digest')" 2>>"$DIR/chrome-error.txt") || return 1
+  case "${preflight%%~*}" in EMPTY|OWNED_TEXT) ;; *) echo "OMP_ACK2_RETRY_DEFER composer=${preflight%%~*}"; return 1;; esac
   omp_ack2_poll "$d" || return 1
-  [ ! -s "$d/ack2-epoch" ] || return 0
+  omp_ack2_due "$d" "$(date +%s)" ignore-attempt || return 0
   # Preserve original bytes and previous submit records, reuse the marker.
   TX_DIR="$d"
   for field in submit-intent user-receipt chrome-first-attempt; do
@@ -6774,7 +6089,8 @@ tx_ack2_retry(){
     save_private_route "$d/document" "$CHROME_DOC_TOKEN" || return 1
   unset OMP_DELIVERY_TEST_ONLY OMP_DELIVERY_TEST_RECOVERY OMP_EXPECT_CHAT_URL
   export OMP_GENERATED_REPORT=1 OMP_RETRY_AFTER_360=1 OMP_ACK2_RETRY_DIR
-  ROTATED_CHAT=1; ROTATED_PROJECT="$project"; ROTATED_FROM="$oldroute"
+  ROTATED_CHAT=0; ROTATED_PROJECT="$project"; ROTATED_FROM="$oldroute"
+  if [ "$reuse" = 0 ]; then ROTATED_CHAT=1; fi
   tx_state PREPARED || return 1
   printf '%s\n' 'protocol 2 exact payload retry' > "$d/launcher-file-send" || return 1
   echo "OMP_ACK2_RETRY_SEND marker=$marker old_chat_busy_allowed=true"
@@ -6797,8 +6113,7 @@ tx_reconcile(){
   marker=$(cat "$TX_DIR/marker" 2>/dev/null) || return 1
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
   if [ "${OMP_RETRY_AFTER_360:-0}" = 1 ]; then
-    route=$(cat "$TX_DIR/route") || return 1
-    tx_retry_after_360 "$marker" "$route"; return $?
+    echo 'OMP_LEGACY_RETRY_RETIRED: protocol 2 worker owns retry timing'; return 1
   fi
   if [ "$state" = PREPARED ] && [ ! -e "$TX_DIR/submit-intent" ]; then
     # STAGE_INTENT must precede every composer mutation.
