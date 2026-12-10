@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.74. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.75. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.74.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.75.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.74')
+    return w.replace('4.57','4.75')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,7 +952,7 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
-# 4.74: foreground send can race the idle single-tab/cleanup helpers.
+# 4.75: foreground send can race the idle single-tab/cleanup helpers.
 # Wait for both existing OS locks, without ever unlinking a lock or
 # replaying a submit. Only the pre-submit lock acquisition is retried.
 def lock473(w):
@@ -1009,7 +1009,7 @@ edit('web.py',lock473)
 
 
 
-# 4.74: explicit Chrome visibility is independent of delivery locks.
+# 4.75: explicit Chrome visibility is independent of delivery locks.
 # Both the GUI and all Python minimize paths honor the same bounded lease.
 def visibility474(w):
     w=once(w,'def keep_hidden():','''def show_lease474():
@@ -1024,7 +1024,7 @@ def keep_hidden():
     if show_lease474():return''')
     # Guard direct minimize calls as well as the periodic visibility helper.
     hits=list(re.finditer(r'(?m)^def minimize_owned\([^\n]*\):\n',w))
-    if len(hits)!=1:raise SystemExit('4.74 minimize_owned anchor')
+    if len(hits)!=1:raise SystemExit('4.75 minimize_owned anchor')
     p=hits[0].end();w=w[:p]+'    if show_lease474():return\n'+w[p:]
     w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reveal_chrome474():
     # No controller/delivery lock: only verify and reveal an existing window.
@@ -1105,13 +1105,138 @@ def swift474(w):
     return w
 edit('main.swift',swift474)
 
+
+# 4.75: the app chat is the report surface. Explicit re-send is prepared
+# as a normal prompt + TXT attachment and delivered by sendManual().
+# Automatic benchmark transactions retain their existing ACK journal.
+def chat_report475(w):
+    w=once(w,"def manual_action(action,prompt='',files=None):",'''def report_target475(t):
+    if not t:return False
+    if project_home(t[2]) or explicit_omp_chat(t[2]):return True
+    # Canonical /c/ is allowed only when the benchmark ownership pin proves it.
+    try:return bound_tab()==t
+    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired):return False
+
+def report_draft475():
+    import resend
+    report,sha=resend.choose_report(STATE)
+    data=report.read_bytes()
+    if len(data)>1048576 or len(data.splitlines())<2 or data.splitlines()[1]!=('Target commit: '+sha).encode():
+        raise RuntimeError('Báo cáo đã thay đổi hoặc vượt giới hạn 1 MiB.')
+    digest=__import__('hashlib').sha256(data).hexdigest()
+    token='OMP_MANUAL_RESEND_'+uuid.uuid4().hex
+    folder=ROOT/'chat-report-drafts'/token
+    folder.mkdir(parents=True,exist_ok=False)
+    file=folder/(token+'.txt')
+    with file.open('xb') as f:f.write(data)
+    file.chmod(0o600)
+    prompt=resend.prompt_for(token,sha,digest)
+    save(folder/'draft.json',dict(token=token,source=str(report),sha=sha,sha256=digest,filename=file.name))
+    return dict(text=prompt,files=[str(file)],sha256=digest)
+
+def manual_action(action,prompt='',files=None):''')
+    w=once(w,"        acquire_manual_locks473(ctl,delivery)\n        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})",'''        acquire_manual_locks473(ctl,delivery)
+        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})
+        report_send=action=='manual-send' and prompt.startswith('OMP_MANUAL_RESEND_')
+        if report_send:
+            target=manual_target()
+            if target and not report_target475(target):raise RuntimeError('Không xác minh được chat OMP; giữ nguyên báo cáo, chọn đúng dự án trước khi gửi.')
+            if rec and (rec.get('prompt')!=prompt or (target and not same_manual_chat(target,rec))):
+                raise RuntimeError('Có lượt gửi khác chưa xác minh; giữ nguyên báo cáo và kiểm tra lượt trước.')''')
+    # Every pre-submit route must stay inside OMP, even if Chrome navigated
+    # while the composer was being loaded.
+    anchor="state=manual_js(t,prompt,'stage')"
+    if w.count(anchor)!=1:raise SystemExit('4.75 stage anchor')
+    pos=w.index(anchor);line=w.rfind('\n',0,pos)+1;indent=w[line:pos]
+    w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Chat đích chưa xác minh là OMP; chưa gửi báo cáo.')\n"+w[line:]
+    w=once(w,"    if sys.argv[1:] == ['show-474']:","""    if sys.argv[1:] == ['report-draft-475']:
+        try:print(json.dumps(report_draft475(),ensure_ascii=False),flush=True)
+        except (RuntimeError,ValueError,OSError) as e:log(str(e));raise SystemExit(1)
+        except Exception as e:log(str(e));raise SystemExit(1)
+    elif sys.argv[1:] == ['show-474']:""")
+    w=once(w,"elif sys.argv[1:] == ['selftest']:isolated_selftest465();visibility_474_selftest()","elif sys.argv[1:] == ['selftest']:isolated_selftest465();visibility_474_selftest();chat_report_475_selftest()")
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['report-draft-475']:",'''def chat_report_475_selftest():
+    import tempfile,hashlib,resend
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'app'),patch.object(me,'STATE',Path(d)/'state'):
+        sha='a'*40
+        f=STATE/'outbox'/'test'/'report-sanitized.txt';f.parent.mkdir(parents=True)
+        raw=('===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====\\nTarget commit: '+sha+'\\n'+('test\\n'*10000)).encode();f.write_bytes(raw)
+        draft=report_draft475();p=Path(draft['files'][0])
+        assert p.read_bytes()==raw and f.read_bytes()==raw and draft['sha256']==hashlib.sha256(raw).hexdigest()
+        assert draft['text'].startswith('OMP_MANUAL_RESEND_') and 'không ghi ACK' in draft['text']
+        assert report_target475(('1','2',PROJECT))
+        generic=('1','2','https://chatgpt.com/c/unrelated')
+        with patch.object(me,'bound_tab',side_effect=RuntimeError('no pin')):assert not report_target475(generic)
+        with patch.object(me,'bound_tab',return_value=generic):assert report_target475(generic)
+    print('ALLSELF_CHAT_REPORT_475_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['report-draft-475']:''')
+    return w
+edit('web.py',chat_report475)
+
+def mirror475(w):
+    w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):",'''def report_preview475(t):
+    # Read only the live, pinned browser composer; never infer a report from
+    # a stale outbox or expose arbitrary personal draft text.
+    source=r"""(()=>{const e=document.querySelector('#prompt-textarea');if(!e)return '';const v=e.value??e.innerText??e.textContent??'';const m=v.match(/\\bOMP-SELFOPT3-\\d+-\\d+\\b/);if(!m)return '';return v.slice(0,1800)})()"""
+    try:return web.js(t,source)[:1800]
+    except (RuntimeError,ValueError,OSError,sp.TimeoutExpired):return ''
+
+def snapshot(auto=False,last='',manual=False,test='',resend=False):''')
+    w=once(w,"    if web.project_home(t[2]):return {'state':'composer','route':t[2], 'confirmed_turns':0}","""    if web.project_home(t[2]):
+        data={'state':'composer','route':t[2],'confirmed_turns':0}
+        if not manual and not test and not resend:data['report_draft']=report_preview475(t)
+        return data""")
+    w=once(w,"assert snapshot()['state']=='composer';j.assert_not_called()","j.return_value='';assert snapshot()['state']=='composer';j.assert_called_once()")
+    # The same rich chat renderer can show a pinned benchmark transcript
+    # even when the site's role attributes are unavailable.
+    return w
+edit('mirror.py',mirror475)
+
+def swift475(w):
+    w=once(w,'    @objc func resendLatest(){ launchRunner(resend:true) }',r'''    @objc func resendLatest(){
+        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil,pendingDraft458==nil else{chatStatus.stringValue="Có tác vụ đang chạy hoặc lượt gửi chưa xác minh";return}
+        guard chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,attachedFiles.isEmpty else{chatStatus.stringValue="Hãy gửi hoặc xóa nháp hiện tại trước khi gửi báo cáo";return}
+        runBrowser("report-draft-475",text:"",manual:true){rc,result in
+            guard rc==0,let line=result.split(separator:"\n").last,let bytes=String(line).data(using:.utf8),let req=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],let prompt=req["text"] as? String,let paths=req["files"] as? [String],!paths.isEmpty else{return}
+            guard self.chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.attachedFiles.isEmpty,self.pendingDraft458==nil else{self.chatStatus.stringValue="Giữ nháp hiện tại; chưa gửi báo cáo";return}
+            self.chatInput.string=prompt
+            self.attachedFiles=paths.map{URL(fileURLWithPath:$0)}
+            self.updateAttachmentInfo()
+            self.append("ALLSELF_CHAT_REPORT Báo cáo TXT chuyển vào ô chat chung; dùng Gửi như tin nhắn bình thường.\n")
+            self.sendManual()
+        }
+    }''')
+    w=once(w,'["manual-send","manual-send-files","manual-new","manual-check"].contains(activeBrowserAction)','["manual-send","manual-send-files","manual-new","manual-check","report-draft-475"].contains(activeBrowserAction)')
+    w=once(w,'    var chromeRevealRunning474=false','    var chromeRevealRunning474=false\n    var autoReportPreview475:String?')
+    w=once(w,'    func pollChat(){',r'''    func clearAutoReportPreview475(){
+        if let preview=autoReportPreview475,chatInput.string==preview {chatInput.string=""}
+        autoReportPreview475=nil
+    }
+    func updateAutoReportPreview475(_ data:[String:Any]){
+        guard worker != nil,allowMirror,let draft=data["report_draft"] as? String,!draft.isEmpty else{clearAutoReportPreview475();return}
+        guard attachedFiles.isEmpty && (chatInput.string.isEmpty || chatInput.string==autoReportPreview475) else{return}
+        chatInput.string=draft;autoReportPreview475=draft
+    }
+    func pollChat(){''')
+    w=once(w,'        guard worker==nil || allowMirror else{chatStatus.stringValue="Đang đo benchmark · bấm Dừng để chat thử";return}','        // Keep the same chat panel live while measuring; switch only the verified source during report delivery.')
+    w=once(w,'(resendMirrorMode ? "resend" : (manualMode ? "manual":"benchmark"))','(worker != nil && allowMirror ? "benchmark":"manual")')
+    w=once(w,'            guard generation==self.mirrorGeneration,self.worker==nil || self.allowMirror else{return}','            guard generation==self.mirrorGeneration else{return}\n            self.updateAutoReportPreview475(data)')
+    w=once(w,'self.worker=nil;self.stopRequested=false;self.refreshControls();self.status.stringValue=resend','self.worker=nil;self.manualMode=true;self.resendMirrorMode=false;self.clearAutoReportPreview475();self.stopRequested=false;self.refreshControls();self.pollChat();self.status.stringValue=resend')
+    w=once(w,'            if manual{','            if manual{') if False else w
+    return w
+edit('main.swift',swift475)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.74').replace('allself-457.','allself-474.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_474_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_474_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'474'")
-fd,tmp=tempfile.mkstemp(prefix='.allself474-',dir=out.parent)
+s=s.replace('4.57','4.75').replace('allself-457.','allself-475.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_475_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_475_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'475'")
+fd,tmp=tempfile.mkstemp(prefix='.allself475-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
