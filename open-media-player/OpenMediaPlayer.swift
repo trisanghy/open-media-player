@@ -6151,10 +6151,14 @@ final class PlayerState: ObservableObject {
             fieldStartupDecoderPolicy = !localVideoSession ? 0 : !firstLocalVideo ? 2 : pauseOnOpen ? 3 : videoHostAway ? 4 : (OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil) ? 5 : startupSoftwareDecoder ? 1 : 6
             if localVideoSession{NSLog("%@","OMP_FIELD_TRACE startup_decoder policy=\(fieldStartupDecoderPolicy)")}
         }
-        // Field-only renderer A/B: use the same software decoder, attach the
-        // callback surface before assigning media, and leave normal launches unchanged.
-        if startupSoftwareDecoder && Self.fieldTraceEnabled &&
-            ProcessInfo.processInfo.arguments.contains("--omp-field-startup-cpu"){
+        // The matched software-decoder field A/B found a native marker gap
+        // but no gap with callbacks. Limit the workaround to the first eligible
+        // local video; subsequent media retain the normal native path.
+        let fieldArgs=ProcessInfo.processInfo.arguments
+        let fieldNative=Self.fieldTraceEnabled && fieldArgs.contains("--omp-field-startup-native")
+        let fieldCPU=Self.fieldTraceEnabled && fieldArgs.contains("--omp-field-startup-cpu")
+        let legacyNative=UserDefaults.standard.bool(forKey:"media.startup.legacyStartupNativeOutput")
+        if startupSoftwareDecoder && !fieldNative && (fieldCPU || !legacyNative){
             softwareDecode=true
         }
         let leavingFrameSession = !casting && useFrameOutput
@@ -6169,7 +6173,7 @@ final class PlayerState: ObservableObject {
                             forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode)
         if startupSoftwareDecoder{
             recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
-            NSLog("OMP first local video: software decoder with native presentation")
+            NSLog("OMP first local video: software decoder selected")
         }
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
@@ -6193,6 +6197,9 @@ final class PlayerState: ObservableObject {
         if item.kind != .music && !casting {
             if softwareDecode{useFrameOutput=frameOutput.attach(player)}
             if !useFrameOutput{player.drawable=nativeDrawable;softwareDecode=false}
+            if startupSoftwareDecoder{
+                NSLog("%@","OMP first local video: software decoder with \(useFrameOutput ? "CPU" : "native") presentation")
+            }
         }
         OMPVideoSwipePhases.mark("loadPresentation",&phase)
         player.media = makeMedia(item)

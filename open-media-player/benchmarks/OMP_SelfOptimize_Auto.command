@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.299: compare cold CPU presentation against native with the same decoder.
+# Unified supervisor V13.300: validate default cold CPU presentation and retain native controls.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8712,7 +8712,7 @@ def field_black_screen_suite():
    elif disabled: observed=False
   return dict(observed=observed,statuses=statuses,scoped_message=scoped_message,merged_message=merged_message,conflict=conflict,scoped_samples=has_scoped_samples)
  def startup_software_decoder_observed(raw,has_samples):
-  return True if 'OMP first local video: software decoder with native presentation' in raw else False if has_samples else None
+  return True if ('OMP first local video: software decoder with native presentation' in raw or 'OMP first local video: software decoder with CPU presentation' in raw) else False if has_samples else None
  def startup_decoder_policies(raw,ss):
   import re
   labels={0:'not_local_session',1:'software_selected',2:'not_first_local',3:'pause_on_open',4:'host_away',5:'ci_or_layout',6:'hardware_override'}
@@ -8761,11 +8761,21 @@ def field_black_screen_suite():
   active=[x for x in ss if x.get('running') and x.get('clock',0)>0]
   frames=[x.get('frames',0) for x in active]
   return dict(active_samples=len(active),first_active_clock_s=active[0]['clock'] if active else 99,cpu_modes=sorted({int(x.get('cpu',-1)) for x in active}),native_active_samples=sum(bool(x.get('native')) for x in active),frame_delta=max(frames)-min(frames) if frames else 0,intervention=bool('OMP_FIELD_TRACE seek ' in scoped or any(x.get('recovery') or x.get('seek') for x in ss)))
- field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off')
+ def default_startup_result(rows):
+  untraced=next((x for x in rows if x['arm']=='early_capture_no_trace'),{})
+  traced=next((x for x in rows if x['arm']=='early_trace_default'),{})
+  def observed(x):
+   f=x.get('before_seek',[])
+   return bool(x.get('source_verified') and x.get('process_stopped') and not x.get('seek_requested') and x.get('moving_before_seek') and len(f)>=10 and f[0]['t_s']<2 and f[-1]['t_s']>=8)
+  trace=traced.get('renderer_trace_scoped',{})
+  valid=bool(observed(untraced) and observed(traced) and untraced.get('fixture_sha256') and untraced.get('fixture_sha256')==traced.get('fixture_sha256') and traced.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('active_samples',0)>=3 and trace.get('first_active_clock_s',99)<=1 and trace.get('cpu_modes')==[1] and trace.get('frame_delta',0)>0 and not trace.get('intervention') and traced.get('startup_refresh_evidence',{}).get('statuses')==['ineligible_external'] and not traced.get('startup_refresh_evidence',{}).get('scoped_message'))
+  missing={x.get('arm'):sum(not f.get('fixture_colors') for f in x.get('before_seek',[])) for x in (untraced,traced) if x}
+  return dict(state=('MARKERS_CONTINUOUS_IN_SAMPLES' if not any(missing.values()) else 'MARKER_MISSING') if valid else 'INCONCLUSIVE',missing_samples=missing,trace=trace,visual_pass=False)
+ field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v9-renderer-ab',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v10-default-cpu',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8988,13 +8998,13 @@ def field_black_screen_suite():
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
   for index,arm in enumerate(field_arms):
-   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off')
-   early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off')
+   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+   early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
    check()
-   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*7,arm),flush=True)
+   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*6,arm),flush=True)
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
    startup_ev=None
@@ -9008,6 +9018,7 @@ def field_black_screen_suite():
     cmd=['/usr/bin/open','-a',app,fixture]
     if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
     if arm in ('early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off'):cmd.append('--omp-field-disable-startup-refresh')
+    if arm in ('early_trace_refresh_on','early_trace_refresh_off'):cmd.append('--omp-field-startup-native')
     if arm=='early_trace_cpu_refresh_off':cmd.append('--omp-field-startup-cpu')
     # Foundation argument-domain override for this launch only; never write user defaults.
     # The comparison remains inconclusive unless scoped traces confirm policy=6.
