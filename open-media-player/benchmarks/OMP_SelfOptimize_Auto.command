@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.300: validate default cold CPU presentation and retain native controls.
+# Unified supervisor V13.301: isolate launch trace and report real-media callback progression.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8704,7 +8704,7 @@ def field_black_screen_suite():
   scoped_message=message in scoped
   merged_message=message in raw
   requested='requested' in statuses
-  disabled='diagnostic_disabled' in statuses
+  disabled='diagnostic_disabled' in statuses or statuses==['ineligible_external']
   conflict=(requested and disabled) or (disabled and scoped_message)
   observed=None
   if has_scoped_samples and not conflict:
@@ -8760,7 +8760,12 @@ def field_black_screen_suite():
  def renderer_trace_evidence(ss,scoped):
   active=[x for x in ss if x.get('running') and x.get('clock',0)>0]
   frames=[x.get('frames',0) for x in active]
-  return dict(active_samples=len(active),first_active_clock_s=active[0]['clock'] if active else 99,cpu_modes=sorted({int(x.get('cpu',-1)) for x in active}),native_active_samples=sum(bool(x.get('native')) for x in active),frame_delta=max(frames)-min(frames) if frames else 0,intervention=bool('OMP_FIELD_TRACE seek ' in scoped or any(x.get('recovery') or x.get('seek') for x in ss)))
+  cpu_modes=sorted({int(x.get('cpu',-1)) for x in active})
+  intervention=bool('OMP_FIELD_TRACE seek ' in scoped or any(x.get('recovery') or x.get('seek') for x in ss))
+  span=active[-1]['uptime']-active[0]['uptime'] if len(active)>1 else 0
+  monotonic=all(b>=a for a,b in zip(frames,frames[1:]))
+  callback_rate=round((frames[-1]-frames[0])/span,2) if cpu_modes==[1] and span>0 and monotonic and not intervention else None
+  return dict(active_samples=len(active),first_active_clock_s=active[0]['clock'] if active else 99,cpu_modes=cpu_modes,native_active_samples=sum(bool(x.get('native')) for x in active),frame_delta=max(frames)-min(frames) if frames else 0,callback_frames_per_wall_s=callback_rate,callback_rate_not_display_fps=True,intervention=intervention)
  def default_startup_result(rows):
   untraced=next((x for x in rows if x['arm']=='early_capture_no_trace'),{})
   traced=next((x for x in rows if x['arm']=='early_trace_default'),{})
@@ -8775,7 +8780,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v10-default-cpu',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v11-launch-scoped',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8961,6 +8966,8 @@ def field_black_screen_suite():
      time.sleep(.4)
     raw=trace_text(trace);ss=unique_samples(raw)
     row['trace_samples']=len(ss)
+    row['renderer_trace_scoped']=renderer_trace_evidence(ss,raw)
+    row['startup_refresh_evidence']=startup_refresh_evidence(raw,raw,bool(ss))
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(ss))
     row['startup_native_refresh_statuses']=startup_refresh_statuses(raw)
     row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(raw,bool(ss))
@@ -9034,7 +9041,7 @@ def field_black_screen_suite():
       pid=current
      elif pid is not None:raise RuntimeError('process_exited')
      elapsed=time.monotonic()-start
-     signal_reason=detect(unique_samples(trace_text(trace,stderr_trace))) if traced else None
+     signal_reason=detect(unique_samples(trace_text(stderr_trace))) if traced else None
      if capture_started is None and ((early and pid and win) or signal_reason or elapsed>=8):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
@@ -9089,21 +9096,22 @@ def field_black_screen_suite():
      if seek_at is None and capture_started is not None and (elapsed>=18 if early else time.monotonic()-capture_started>=8):break
      time.sleep(.3)
     raw=trace_text(trace,stderr_trace)
-    row['trace_samples']=unique_samples(raw)[-60:]
-    row['trace_stream_samples']=len(samples(trace_text(trace)))
-    row['trace_stderr_samples']=len(samples(trace_text(stderr_trace)))
-    row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(row['trace_samples'])) if traced else None
-    row['startup_native_refresh_statuses']=startup_refresh_statuses(raw) if traced else []
-    # The system log stream is process-name filtered, not launch-specific.
-    # Preserve merged evidence but only compare statuses from this launch's stderr.
+    # The process-name log stream is supplemental only; never use it to
+    # trigger a seek/capture or classify this launch's renderer and refresh.
     scoped=trace_text(stderr_trace) if traced else ''
     scoped_samples=unique_samples(scoped)
+    row['trace_samples']=scoped_samples[-60:]
+    row['trace_stream_samples']=len(samples(trace_text(trace)))
+    row['trace_stderr_samples']=len(samples(scoped))
     row['startup_refresh_evidence']=startup_refresh_evidence(raw,scoped,bool(scoped_samples)) if traced else {}
+    row['startup_native_refresh_log_observed']=startup_refresh_observed(scoped,bool(scoped_samples)) if traced else None
+    row['startup_native_refresh_statuses']=startup_refresh_statuses(scoped) if traced else []
+    row['startup_native_refresh_log_merged_observed']=startup_refresh_observed(raw,bool(unique_samples(raw))) if traced else None
     row['startup_decoder_policy_scoped']=startup_decoder_policies(scoped,scoped_samples) if traced else []
     row['renderer_trace_scoped']=renderer_trace_evidence(scoped_samples,scoped) if traced else {}
-    row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(raw,bool(row['trace_samples'])) if traced else None
-    row['startup_decoder_policy_observed']=startup_decoder_policies(raw,row['trace_samples']) if traced else []
-    row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
+    row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(scoped,bool(scoped_samples)) if traced else None
+    row['startup_decoder_policy_observed']=row['startup_decoder_policy_scoped']
+    row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in scoped
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
     row['first_fixture_color_observed_s']=next((frame['t_s'] for frame in row['before_seek'] if frame['fixture_colors']),None)
