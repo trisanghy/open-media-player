@@ -1464,8 +1464,9 @@ def label_baseline478(t,prompt,names):
     return base
 
 def label_delta478(data,base):
-    if not isinstance(data,dict) or data.get('empty') is not True or not isinstance(base,dict):return False
-    for source in ('rendered','walked'):
+    if not isinstance(data,dict) or not isinstance(base,dict):return False
+    for source in ('walked','rendered'):
+        if source=='rendered' and data.get('empty') is not True:continue
         old=base.get(source);new=data.get(source,{})
         if type(old) is int and isinstance(new,dict) and type(new.get('count')) is int and new.get('latest') is True and new['count']>old:return True
     return False
@@ -1473,7 +1474,9 @@ def label_delta478(data,base):
 def label_receipt478(t,rec):
     if not rec.get('label_baseline478') or not same_manual_chat(t,rec):return False
     if rec.get('submit_requested477') is not True:return False
-    return label_delta478(label_probe478(t,rec['prompt'],rec.get('files',[])),rec['label_baseline478'])
+    ok=label_delta478(label_probe478(t,rec['prompt'],rec.get('files',[])),rec['label_baseline478'])
+    if ok:log('ALLSELF_RECEIPT_478 Tin mới đã xuất hiện trong hội thoại; giải phóng nháp.')
+    return ok
 
 def manual_action(action,prompt='',files=None):''')
     a=w.index('def reconcile_manual(t,rec):');b=w.index('def manual_receipt_status(',a)
@@ -1492,6 +1495,7 @@ def manual_action(action,prompt='',files=None):''')
     data=dict(empty=True,rendered=dict(count=2,latest=True,users=2))
     assert label_delta478(data,base)
     assert not label_delta478(dict(data,empty=False),base)
+    assert label_delta478(dict(empty=False,walked=dict(count=2,latest=True)),{'walked':1})
     assert not label_delta478(dict(data,rendered=dict(count=1,latest=True)),base)
     assert not label_delta478(dict(data,rendered=dict(count=2,latest=False)),base)
     assert not label_delta478(data,{})
