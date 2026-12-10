@@ -29,6 +29,12 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]
           installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V${version}.command"
           test -s "$installer"
+          # Regression: a user's existing /lc30 must not change selftest expectations.
+          testhome="$RUNNER_TEMP/allself-lc30"
+          mkdir -p "$testhome/Library/Application Support/AllSelfWeb420"
+          printf '%s\n' '{"limit":30}' > "$testhome/Library/Application Support/AllSelfWeb420/chat-limit.json"
+          HOME="$testhome" bash "$installer" --selftest
+          grep -Fx '{"limit":30}' "$testhome/Library/Application Support/AllSelfWeb420/chat-limit.json"
           # Verify the same managed wheels and official cloudflared used on Macs without Homebrew.
           bash "$installer" --stream-selftest
           mkdir -p "$RUNNER_TEMP/fast"
