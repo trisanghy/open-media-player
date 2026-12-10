@@ -3192,6 +3192,11 @@ final class PlayerState: ObservableObject {
         return true
     }
     private var startupRestored=false
+    private var startupPausedRestoreGeneration:UUID?
+    fileprivate var startupRestoreReserved:Bool{startupRestored}
+    private static func shouldPrioritizeColdDocumentAfterRestore(firstExternal:Bool,pausedRestoreCurrent:Bool,elapsed:TimeInterval)->Bool{
+        firstExternal && pausedRestoreCurrent && elapsed>=0 && elapsed<8
+    }
     @Published private(set) var externalOpenRevision=0
     @Published private(set) var externalFolderEntries:[MediaEntry]=[]{didSet{libraryRevision &+= 1}}
     private var externalFolderScan:Task<Void,Never>?
@@ -3232,7 +3237,16 @@ final class PlayerState: ObservableObject {
         defer{if measure{benchmarkStartupPhases["external_open_sync_ms"]=(ProcessInfo.processInfo.systemUptime-openBegin)*1000}}
         externalFolderEntries=selected
         setPlaybackList(selected,for:first)
-        enqueue(selected);load(first)
+        enqueue(selected)
+        // A late Finder event must not lose the cold-video policy merely
+        // because automatic restoration briefly loaded a paused old video.
+        let prioritizeDocument=first.kind == .video && first.url.isFileURL && !casting &&
+            Self.shouldPrioritizeColdDocumentAfterRestore(firstExternal:externalOpenRevision==0,
+                pausedRestoreCurrent:startupPausedRestoreGeneration==playbackGeneration,
+                elapsed:openBegin-startupVideoPriorityCreatedAt)
+        startupPausedRestoreGeneration=nil
+        if prioritizeDocument{cancelTrackTransition();loadNow(first,coldDocumentAfterPausedRestore:true)}
+        else{load(first)}
         if externalOpenRevision==0,first.kind == .video,first.url.isFileURL,
            current?.id==first.id,pendingResume==nil,!useFrameOutput,!casting{
             startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
@@ -3306,7 +3320,9 @@ final class PlayerState: ObservableObject {
         let pos=restoreLastPosition ? session.position:0
         setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item])
         cancelTrackTransition()
+        let pausedRestore = !autoplayRestoredFile && item.kind == .video
         loadNow(item,sessionPosition:pos,pauseOnOpen:!autoplayRestoredFile)
+        if pausedRestore,current?.id==item.id{startupPausedRestoreGeneration=playbackGeneration}
         saveSession()
     }
     // The media entry remains immutable between assignments to current.
@@ -5979,7 +5995,7 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false){
         defer{restoreRegularPollingAfterAction()}
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
@@ -6087,8 +6103,9 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
-        if !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil,current==nil,
-           startupVideoPriorityGeneration==nil,item.kind == .video,item.url.isFileURL,!casting,
+        if !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil,
+           (current==nil && startupVideoPriorityGeneration==nil || coldDocumentAfterPausedRestore),
+           item.kind == .video,item.url.isFileURL,!casting,
            ProcessInfo.processInfo.systemUptime-startupVideoPriorityCreatedAt<8{
             startupVideoPriorityGeneration=playbackGeneration
             startupVideoPriorityDeadline=ProcessInfo.processInfo.systemUptime+6
@@ -6105,7 +6122,7 @@ final class PlayerState: ObservableObject {
         // The field recording shows corrupted startup pictures, and same-build
         // CPU recovery restored fixture pixels. Keep native presentation and
         // later local videos on their normal path; allow a hardware A/B control.
-        let firstLocalVideo = localVideoSession && !hasOpenedLocalVideo
+        let firstLocalVideo = localVideoSession && (!hasOpenedLocalVideo || coldDocumentAfterPausedRestore)
         if localVideoSession{hasOpenedLocalVideo=true}
         let startupSoftwareDecoder = firstLocalVideo && !pauseOnOpen && !videoHostAway &&
             !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport==nil &&
@@ -19457,7 +19474,14 @@ struct PlayerView: View {
     }
     @MainActor private func restoreStartupContent() async {
             guard !OMPLaunchFlags.ci else{return}
+            // SwiftUI's startup task may run before the Finder open-document
+            // callback. Only automatic restoration waits; explicit opens do not.
+            if OMPLaunchFlags.layoutReport==nil,!state.startupRestoreReserved,state.current==nil{
+                do{try await Task.sleep(nanoseconds:500_000_000)}catch{return}
+            }
+            guard !Task.isCancelled else{return}
             if state.externalOpenRevision != 0{revealExternalMedia();return}
+            guard !state.startupRestoreReserved,state.current==nil else{return}
             if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
             if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
                 expandedPlayer=true;section="queue"
