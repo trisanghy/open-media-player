@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.288: retain local evidence of incomplete startup markers.
+# Unified supervisor V13.289: report existing native startup refresh log without extra capture.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8656,6 +8656,8 @@ def field_black_screen_suite():
   return {x['marker_phase'] for x in frames if x['marker_phase']}=={-1,1}
  def trace_text(*paths):
   return '\n'.join(p.read_text(errors='replace') for p in paths if p.exists())
+ def startup_refresh_observed(raw,has_samples):
+  return True if 'OMP startup native video same-position refresh at ' in raw else False if has_samples else None
  def unique_samples(raw):
   return sorted({x['uptime']:x for x in samples(raw)}.values(),key=lambda x:x['uptime'])
  sha=os.environ.get('OMP_VIDEO_INSTALLED_SHA','unknown')
@@ -8850,6 +8852,7 @@ def field_black_screen_suite():
      time.sleep(.4)
     raw=trace_text(trace);ss=unique_samples(raw)
     row['trace_samples']=len(ss)
+    row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(ss))
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     active=[x for x in ss if x['running'] and x['track']>=0]
     row['native_samples']=sum(bool(x['native']) for x in active)
@@ -8898,7 +8901,7 @@ def field_black_screen_suite():
    try:
     if traced:
      stream=trace.open('w')
-     logger=s.Popen(['/usr/bin/log','stream','--style','compact','--level','info','--predicate','process == "OpenMediaPlayer" AND eventMessage CONTAINS "OMP_FIELD_TRACE"'],stdout=stream,stderr=s.STDOUT)
+     logger=s.Popen(['/usr/bin/log','stream','--style','compact','--level','info','--predicate','process == "OpenMediaPlayer" AND (eventMessage CONTAINS "OMP_FIELD_TRACE" OR eventMessage CONTAINS "OMP startup native video same-position refresh at ")'],stdout=stream,stderr=s.STDOUT)
      time.sleep(.7)
     cmd=['/usr/bin/open','-a',app,fixture]
     if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
@@ -8970,6 +8973,7 @@ def field_black_screen_suite():
     row['trace_samples']=unique_samples(raw)[-60:]
     row['trace_stream_samples']=len(samples(trace_text(trace)))
     row['trace_stderr_samples']=len(samples(trace_text(stderr_trace)))
+    row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(row['trace_samples'])) if traced else None
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
