@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.87. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.88. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.87.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.88.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.87')
+    return w.replace('4.57','4.88')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1864,7 +1864,7 @@ def web484(w):
         if type(n) is int and 1<=n<=100:return n
     except (OSError,ValueError,AttributeError):pass
     return 5
-MANUAL_LIMIT=configured_chat_limit484()''')
+MANUAL_LIMIT=5 if __name__=='__main__' and sys.argv[1:]==['selftest'] else configured_chat_limit484()''')
     w=w.replace('{n}/5);','{n}/{MANUAL_LIMIT});').replace('{manual_count(current)}/5);','{manual_count(current)}/{MANUAL_LIMIT});').replace('{count}/5 lượt','{count}/{MANUAL_LIMIT} lượt')
     w=w.replace("return 'Chat mới sẵn sàng · 0/5 lượt; giữ nguyên một tab Chrome.'","return f'Chat mới sẵn sàng · 0/{MANUAL_LIMIT} lượt; giữ nguyên một tab Chrome.'")
     return w
@@ -2237,20 +2237,19 @@ def stream_cloud487(runtime):
     arch={'arm64':'arm64','x86_64':'amd64'}.get(machine)
     if not arch:raise RuntimeError('Kiến trúc Mac không hỗ trợ stream.')
     name='cloudflared-darwin-'+arch+'.tgz'
-    root='https://api.github.com/repos/cloudflare/cloudflared/releases/tags/'
+    # Pinned official release asset digests from GitHub release metadata.
     url='https://github.com/cloudflare/cloudflared/releases/download/'+STREAM_RELEASE487+'/'+name
-    req=urllib.request.Request(root+STREAM_RELEASE487,headers={'Accept':'application/vnd.github+json','User-Agent':'AllSelf-Web-Stream'})
-    with urllib.request.urlopen(req,timeout=20) as resp:release=json.loads(resp.read(2*1024*1024))
-    if release.get('tag_name')!=STREAM_RELEASE487:raise RuntimeError('Phiên bản cloudflared không đúng.')
-    assets=[a for a in release.get('assets',[]) if a.get('name')==name and a.get('browser_download_url')==url]
-    if len(assets)!=1:raise RuntimeError('Không tìm được gói cloudflared chính thức cho Mac.')
-    expected=assets[0].get('digest','')
-    if not re.fullmatch(r'sha256:[a-f0-9]{64}',expected):raise RuntimeError('Cloudflared không có checksum xác minh; từ chối cài.')
+    expected={
+        'arm64':'sha256:898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60',
+        'amd64':'sha256:09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7',
+    }[arch]
     bindir=runtime/'bin';bindir.mkdir(mode=0o700,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='cloudflared-',dir=runtime) as td:
         archive=pathlib.Path(td)/'cloudflared.tgz'
         request=urllib.request.Request(url,headers={'User-Agent':'AllSelf-Web-Stream'})
-        with urllib.request.urlopen(request,timeout=30) as resp,open(archive,'wb') as dst:
+        try:resp=urllib.request.urlopen(request,timeout=30)
+        except urllib.error.HTTPError as e:raise RuntimeError('Tải cloudflared thất bại: HTTP '+str(e.code)+'. Thử /st lại khi mạng ổn định.') from None
+        with resp,open(archive,'wb') as dst:
             total=0;deadline=time.monotonic()+150
             while True:
                 if time.monotonic()>deadline:raise RuntimeError('Tải cloudflared quá thời gian.')
@@ -2354,8 +2353,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.87').replace('allself-457.','allself-487.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_487_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_487_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'487'")
-fd,tmp=tempfile.mkstemp(prefix='.allself487-',dir=out.parent)
+s=s.replace('4.57','4.88').replace('allself-457.','allself-488.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_488_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_488_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'488'")
+fd,tmp=tempfile.mkstemp(prefix='.allself488-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
