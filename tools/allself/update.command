@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.99. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.00. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.99.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.00.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.99')
+    return w.replace('4.57','5.00')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2652,15 +2652,15 @@ def telegram497(w):
         old=(self.rtmp_height497,self.rtmp_fps497)
         if cmd in ('480','720','1080'):self.rtmp_height497=int(cmd)
         elif cmd in ('fps15','fps30'):self.rtmp_fps497=int(cmd[3:])
-        if self.rtmp_proc497 and self.rtmp_proc497.poll() is None and old==(self.rtmp_height497,self.rtmp_fps497):
+        if cmd not in ('test','start') and self.rtmp_proc497 and self.rtmp_proc497.poll() is None and old==(self.rtmp_height497,self.rtmp_fps497):
             self.send('RTMP đang hoạt động. Dùng /rtmpstatus để xem trạng thái.');return
         if not self.rtmp_stop497():self.send('RTMP cũ đang dừng; thử lại sau.');return
         folder=pathlib.Path(tempfile.mkdtemp(prefix='rtmp-',dir=self.root))
         try:
-            self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={**os.environ,'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0'})
             self.rtmp_dir497=folder
             if getattr(self,'live_thread498',None) and self.live_thread498.is_alive():self.send('Tạm ngừng Live ảnh trong khi RTMP chạy để giảm tải Mac; tự tiếp tục khi RTMP dừng nếu phiên ảnh chưa hết hạn.')
-            self.send('Đang chuẩn bị phát RTMP '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
+            self.send('Đang phát thử bảng màu chuyển động 60 giây, không thu màn hình. Mở kênh Telegram để kiểm tra.' if cmd=='test' else 'Đang chuẩn bị phát RTMP '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
         except OSError:
             shutil.rmtree(folder,ignore_errors=True);self.send('Không khởi động được RTMP.')
     def rtmp_tick497(self):
@@ -2679,7 +2679,7 @@ def telegram497(w):
 # RTMPS destination restricted to Telegram. Never accept keys from bot messages.
 from urllib.parse import urlsplit
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30)?',text)
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test)?',text)
     return (m[1] or 'start') if m else None
 def rtmp_destination497(cfg):
     try:
@@ -2691,9 +2691,14 @@ def rtmp_destination497(cfg):
         if not re.fullmatch(r'[A-Za-z0-9:_-]{8,256}',key.strip()):raise ValueError()
         return server.strip().rstrip('/')+'/'+key.strip()
     except (KeyError,TypeError,ValueError):raise ValueError('RTMPS Telegram hoặc Stream Key không hợp lệ.') from None
-def rtmp_args497(ffmpeg,index,height,fps,destination):
+def rtmp_args497(ffmpeg,index,height,fps,destination,test=False):
     if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
-    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf','scale=-2:'+str(height),'-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize','4000k','-g',str(fps*2),'-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
+    # Normalized zero-based video/audio timestamps and fixed frame cadence.
+    # Use 16:9 output with square pixels, padded rather than distorted.
+    width={480:854,720:1280,1080:1920}[height]
+    video=['-re','-f','lavfi','-i','testsrc2=size='+str(width)+'x'+str(height)+':rate='+str(fps)] if test else ['-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none']
+    vf='setpts=PTS-STARTPTS,fps='+str(fps)+',scale='+str(width)+':'+str(height)+':force_original_aspect_ratio=decrease:force_divisible_by=2,pad='+str(width)+':'+str(height)+':(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p'
+    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize','4000k','-g',str(fps*2),'-force_key_frames','expr:gte(t,n_forced*2)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
 def rtmp_state497(folder,phase,message):
     write(folder/'rtmp-state.json',{'phase':phase,'message':message})
 def rtmp_ffmpeg497(root,folder,stopping):
@@ -2766,21 +2771,25 @@ def rtmp_worker497(folder,height,fps):
         destination=rtmp_destination497(read(folder.parent/'rtmp.json',{}))
         ff=rtmp_ffmpeg497(folder.parent,folder,stopping)
         if stopping():return
-        result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
-        found=SCREEN486.search(result.stderr.decode(errors='replace'))
-        if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
-        deadline=time.monotonic()+600
+        test=os.environ.get('ALLSELF_RTMP_TEST500')=='1'
+        index='0'
+        if not test:
+            result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
+            found=SCREEN486.search(result.stderr.decode(errors='replace'))
+            if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
+            index=found[1]
+        deadline=time.monotonic()+(60 if test else 600)
         for attempt in range(3):
             if stopping() or time.monotonic()>=deadline:break
             start=time.monotonic();last_frame=0;last_progress=start;announced=False;stall=False
             # The anonymous temporary file is never sent to Telegram or kept in logs.
             with open(folder/'progress','wb') as progress,tempfile.TemporaryFile(mode='w+b',dir=folder) as errors:
                 try:
-                    capture=subprocess.Popen(rtmp_args497(ff,found[1],height,fps,destination),stdin=subprocess.DEVNULL,stdout=progress,stderr=errors)
+                    capture=subprocess.Popen(rtmp_args497(ff,index,height,fps,destination,test),stdin=subprocess.DEVNULL,stdout=progress,stderr=errors)
                     while not stopping():
                         now=time.monotonic()
                         if capture.poll() is not None:break
-                        if now>=deadline:reason='RTMP tự dừng sau 10 phút.';break
+                        if now>=deadline:reason='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.';break
                         content=tunnel_log490(folder/'progress')
                         matches=re.findall(r'(?m)^frame=\s*(\d+)\s*$',content)
                         count=int(matches[-1]) if matches else 0
@@ -2801,7 +2810,7 @@ def rtmp_worker497(folder,height,fps):
             rtmp_state497(folder,'retrying',detail+' Tự kết nối lại lần '+str(attempt+1)+'/2 sau '+str(delay)+' giây.')
             until=min(deadline,time.monotonic()+delay)
             while not stopping() and time.monotonic()<until:time.sleep(.25)
-        if time.monotonic()>=deadline:reason='RTMP tự dừng sau 10 phút.'
+        if time.monotonic()>=deadline:reason='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'
         rtmp_state497(folder,'ended',reason)
     except Exception as e:
         rtmp_state497(folder,'error',str(e) if type(e) is RuntimeError else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
@@ -2827,7 +2836,11 @@ def rtmp_worker497(folder,height,fps):
         assert 'secretkey' not in rtmp_diagnose499('unknown secretkey',1)[1]
         args=rtmp_args497('ffmpeg','2',720,15,dest)
         assert args[-1]==dest and '2:none' in args and 'anullsrc=r=44100:cl=stereo' in args
-        assert 'h264_videotoolbox' in args and 'aac' in args and '-tls_verify' in args''')
+        assert 'h264_videotoolbox' in args and 'aac' in args and '-tls_verify' in args
+        assert rtmp_command497('/rtmptest')=='test'
+        test_args=rtmp_args497('ffmpeg','0',720,15,dest,True)
+        assert 'avfoundation' not in test_args and 'testsrc2=size=1280x720:rate=15' in test_args
+        assert 'asetpts=N/SR/TB' in args and '-force_key_frames' in args and '-flush_packets' in args''')
     return w
 edit('telegram_bot.py',telegram497)
 
@@ -2874,7 +2887,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 4.99: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.00: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -2887,7 +2900,7 @@ def telegram498(w):
         if live is not None:self.live_control498(live);return
         rtmp=rtmp_command497(text)''')
     w=once(w,r'\n/rs – dừng và bắt đầu lại vòng test',r'\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test')
-    w=once(w,r'/rtmpstatus · /rtmpoff',r'/rtmpstatus · /rtmpoff\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff')
+    w=once(w,r'/rtmpstatus · /rtmpoff',r'/rtmpstatus · /rtmpoff · /rtmptest (bảng màu 60 giây)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff')
     w=once(w,'        if self.capture and self.capture.is_alive():self.send(', '        if self.capture and self.capture.is_alive():self.send(') # stable anchor
     w=once(w,'                    proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)',r'''                    with self.capture_lock498:
                         proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)''')
@@ -3091,8 +3104,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.99').replace('allself-457.','allself-499.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_499_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_499_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'499'")
-fd,tmp=tempfile.mkstemp(prefix='.allself499-',dir=out.parent)
+s=s.replace('4.57','5.00').replace('allself-457.','allself-500.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_500_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_500_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'500'")
+fd,tmp=tempfile.mkstemp(prefix='.allself500-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
