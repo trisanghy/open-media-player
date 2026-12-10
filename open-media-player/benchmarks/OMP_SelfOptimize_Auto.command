@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.275: separate music/photo cold-start IPC, app and capture timing.
+# Unified supervisor V13.276: focused normal-launch black-screen and seek evidence.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -15,6 +15,11 @@ export OMP_TEST_SCOPE=video
 export OMP_PIP_NEXT_ONLY=0
 export OMP_RESUME_MULTIMEDIA=1
 export OMP_COMBINED_UI=1
+# Temporary focused scope; set to 0 to resume the previous multimedia plan.
+export OMP_FIELD_BLACK_SCREEN_ONLY="${OMP_FIELD_BLACK_SCREEN_ONLY:-1}"
+if [ "$OMP_FIELD_BLACK_SCREEN_ONLY" = 1 ]; then
+  export OMP_RESUME_MULTIMEDIA=0 OMP_COMBINED_UI=0 OMP_PIP_NEXT_ONLY=0
+fi
 export OMP_PIP_REAL_LIBRARY=1
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -2449,6 +2454,14 @@ def read(tag):
     return rows[0]
 out={'policy':'execution-plan-v3','derived_not_measurement':True,'ack_protocol':2,'first_ack_timeout_s':180,'final_ack_timeout_s':600,'head_independent':True,'replay_policy':'same-marker-exact-payload-until-final-ack'}
 try:
+    if 'AUDIT_SUBSCOPE=field_black_screen' in body.splitlines():
+        q=read('FIELD_SUMMARY')
+        sha=q.get('installed_sha')
+        if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha) or 'Installed source: '+sha not in body.splitlines():
+            raise ValueError('field_provenance')
+        out.update(scope='field_black_screen',app_sha=sha,action='VERIFY_OR_FIX_RISK',focus='normal_launch_render_and_seek_recovery',completion=q.get('completion_state'),gate_ready=False)
+        print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
+        sys.exit(0)
     if 'AUDIT_SUBSCOPE=pip_next_transition' in body.splitlines():
         q=read('PIP_NEXT_SUMMARY')
         sha=q.get('installed_sha')
@@ -2521,6 +2534,16 @@ print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':'
 OMP_EXECUTION_PLAN_PY
 }
 write_handoff(){
+  if [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" = 1 ]; then
+    cat <<'OMP_FIELD_HANDOFF'
+===== OMP SELF-OPTIMIZE HANDOFF =====
+AUDIT_SCOPE=video_coldstart
+AUDIT_SUBSCOPE=field_black_screen
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Inspect evidence before changing app policy. Clips stay local; report only aggregate metadata. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+===== END OMP SELF-OPTIMIZE HANDOFF =====
+OMP_FIELD_HANDOFF
+    return 0
+  fi
   if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "${OMP_PIP_NEXT_ONLY:-1}" = 1 ]; then
     cat <<'OMP_PIP_NEXT_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
@@ -7180,7 +7203,7 @@ finish(){
   fi
   { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   # Freeze actual round history before sealing the report; delivery retries do not recompute it.
-  if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ]; then
+  if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ] && [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" != 1 ]; then
     if python3 - "$REPORT" "$STATE_DIR/outbox" > "$DIR/trend.txt" <<'OMP_TREND_PY'
 import sys,json,re,math,pathlib,os
 current,outbox=map(pathlib.Path,sys.argv[1:])
@@ -7326,6 +7349,10 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   OMP_CPU_REGRESSION=0; OMP_FULL_DIAGNOSTICS=0
 elif [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
 log "AUDIT_SCOPE=$AUDIT_SCOPE reason=selected_runner_scope"
+if [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" = 1 ]; then
+  log 'AUDIT_SUBSCOPE=field_black_screen'
+  log 'FIELD_POLICY=normal_launch_no_ipc_then_window_capture_and_seek; old_matrix_paused'
+fi
 COMBINED_UI=0
 if [ "$AUDIT_SCOPE" = video_coldstart ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ] && [ "${OMP_COMBINED_UI:-0}" = 1 ]; then
   COMBINED_UI=1
@@ -7628,6 +7655,22 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   if ! mkdir -p "$VIDEO_EVIDENCE"; then exec 9>&-; log 'VIDEO_EVIDENCE_DIRECTORY_FAILED'; finish; exit 1; fi
   log "VIDEO_EVIDENCE_DIR=$VIDEO_EVIDENCE"
   VIDEO_BINARY_HASH=$(shasum -a 256 "$BIN" | awk '{print $1}')
+  if [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" = 1 ]; then
+    echo 'OMP_PROGRESS 42 Kiểm tra riêng lỗi đen màn khi mở video bình thường'
+    # Both tools are fetched from this exact immutable source revision.
+    FIELD_TOOLS="$DIR/field-tools"
+    if ! mkdir -p "$FIELD_TOOLS"; then exec 9>&-; log 'FIELD_BLOCKED tool_directory'; finish; exit 1; fi
+    for _tool in screen_evidence.py omp_black_screen_ab.py; do
+      if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/tools/screen-evidence/$_tool" -o "$FIELD_TOOLS/$_tool"; then
+        exec 9>&-; log "FIELD_BLOCKED tool_download=$_tool"; finish; exit 1
+      fi
+    done
+    if ! python3 "$FIELD_TOOLS/screen_evidence.py" self-test >> "$REPORT" 2>&1 || ! python3 "$FIELD_TOOLS/omp_black_screen_ab.py" --self-test >> "$REPORT" 2>&1; then
+      exec 9>&-; log 'FIELD_BLOCKED tool_selftest'; finish; exit 1
+    fi
+    export OMP_FIELD_TOOLS="$FIELD_TOOLS"
+    check_superseded
+  fi
   OMP_VIDEO_INSTALLED_SHA="$INSTALLED_SHA" OMP_VIDEO_TARGET_SHA="$REV" /bin/bash "$VIDEO_RUNNER" "$APP" "$VIDEO_EVIDENCE" "$DIR/superseded" 2>&1 | tee "$DIR/video-console.log" "$REPORT.video"
   video_rc=${PIPESTATUS[0]}
   exec 9>&-
@@ -8591,6 +8634,135 @@ def quit_all():
   if len(live)!=1:return False
   return real_quit(live[0])['process_stopped']
  except (OSError,ValueError,RuntimeError,s.SubprocessError):return False
+def field_black_screen_suite():
+ # No benchmark IPC, personal media, full-display capture, or timing scores.
+ sys.path.insert(0,os.environ['OMP_FIELD_TOOLS'])
+ from screen_evidence import FrameEvidence
+ from omp_black_screen_ab import samples,detect
+ rows=[]
+ sha=os.environ.get('OMP_VIDEO_INSTALLED_SHA','unknown')
+ target=os.environ.get('OMP_VIDEO_TARGET_SHA','unknown')
+ def emit(row):
+  rows.append(row)
+  print('FIELD_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+ def summary(state,reason=None):
+  data=dict(policy='field-black-screen-v1',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,visual_pass=False,full_matrix_run=False)
+  (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
+  print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
+  return 0 if state=='COLLECTED' else 1
+ def snapshot():
+  ps,path,win=observer_snapshot()
+  if len(ps)>1 or (ps and path!=str(app)):raise RuntimeError('unexpected_app_identity')
+  return ps[0] if ps else None,win
+ def graceful(pid):
+  if not pid:return snapshot()[0] is None
+  current,_=snapshot()
+  if current is None:return True
+  if current!=pid:return False
+  q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
+  if q.returncode:return False
+  until=time.monotonic()+12
+  while time.monotonic()<until:
+   current,_=snapshot()
+   if current is None:return True
+   if current!=pid:return False
+   time.sleep(.25)
+  return False
+ try:
+  check()
+  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=90)
+  permission=out([helper,'permission'])=='yes'
+  prior,_=snapshot()
+  if prior is not None:return summary('BLOCKED','close_existing_omp_before_field_test')
+  fixture=root/'portrait-mp4-h264.mp4'
+  run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill','-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
+  fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
+  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed')):
+   check()
+   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*20,arm),flush=True)
+   pid=None; logger=None; stream=None
+   ev=FrameEvidence(max_frames=32)
+   trace=root/(arm+'.log')
+   row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_trace_observed=False,trigger=None,process_stopped=False)
+   try:
+    if index:
+     stream=trace.open('w')
+     logger=s.Popen(['/usr/bin/log','stream','--style','compact','--level','info','--predicate','process == "OpenMediaPlayer" AND eventMessage CONTAINS "OMP_FIELD_TRACE"'],stdout=stream,stderr=s.STDOUT)
+     time.sleep(.7)
+    cmd=['/usr/bin/open','-a',app,fixture]
+    if index:cmd+=['--args','--omp-field-trace']
+    start=time.monotonic()
+    run(cmd,check=True,capture_output=True,timeout=10)
+    first_capture=None;seek_at=None;capture_started=None;frame_no=0
+    while time.monotonic()-start<25:
+     check()
+     current,win=snapshot()
+     if current is not None:
+      if pid is not None and pid!=current:raise RuntimeError('process_replaced')
+      pid=current
+     elif pid is not None:raise RuntimeError('process_exited')
+     elapsed=time.monotonic()-start
+     signal_reason=detect(samples(trace.read_text(errors='replace'))) if index and trace.exists() else None
+     if capture_started is None and (signal_reason or elapsed>=8):
+      capture_started=time.monotonic()
+      row['trigger']=signal_reason or 'scheduled_delayed_verification'
+      row['capture_requested_s']=round(elapsed,3)
+     if capture_started is not None and permission and pid and win:
+      frame=root/(arm+'-%03d.png'%frame_no);frame_no+=1
+      try:
+       q=run(['/usr/sbin/screencapture','-x','-o','-l',win,frame],capture_output=True,timeout=2)
+       now=time.monotonic()
+       if q.returncode==0 and frame.is_file() and frame.stat().st_size>0 and snapshot()==(pid,win):
+        vals=out([helper,'transitionpixels',frame]).split()
+        if len(vals)==5:
+         mag,green,width,height,polarity=map(float,vals)
+         positive=min(mag,green)>.045 and polarity>.045
+         row['source_verified'] |= positive
+         phase='before_seek' if seek_at is None else 'after_seek'
+         row[phase].append(dict(t_s=round(now-start,3),fixture_colors=positive,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4)))
+         ev.add(frame,verified=True,stamp=now)
+         if first_capture is None:first_capture=now
+      finally:
+       frame.unlink(missing_ok=True)
+     # Do not perturb normal startup before the first delayed/triggered capture.
+     # Seek only when fixture colors were absent in at least two samples.
+     if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2:
+      if any(x['fixture_colors'] for x in row['before_seek']):break
+      if snapshot()[0]!=pid:raise RuntimeError('seek_identity_changed')
+      script='tell application "System Events"\nif unix id of first application process whose frontmost is true is not '+str(pid)+' then error "OMP not frontmost"\nkey code 124\nend tell'
+      seek_at=time.monotonic();ev.mark(seek_at)
+      row['seek_requested']=True
+      q=run(['/usr/bin/osascript','-e',script],capture_output=True,timeout=5)
+      row['seek_command_rc']=q.returncode
+     if seek_at is not None and time.monotonic()-seek_at>=3:break
+     if capture_started is not None and time.monotonic()-capture_started>=8:break
+     time.sleep(.3)
+    raw=trace.read_text(errors='replace') if trace.exists() else ''
+    row['trace_samples']=samples(raw)[-60:]
+    row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
+    row['positive_after_seek']=any(x['fixture_colors'] for x in row['after_seek'])
+    row['result']='COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] else 'COLORS_OBSERVED' if any(x['fixture_colors'] for x in row['before_seek']) else 'PIXELS_UNVERIFIED'
+    row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
+   except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
+    row['result']='INCONCLUSIVE';row['reason']=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
+   finally:
+    ev.close()
+    if logger is not None and logger.poll() is None:
+     logger.terminate()
+     try:logger.wait(timeout=3)
+     except s.TimeoutExpired:logger.kill();logger.wait()
+    if stream:stream.close()
+    try:row['process_stopped']=graceful(pid)
+    except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
+   emit(row)
+   if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
+  return summary('COLLECTED' if permission and len(rows)==2 and all(r.get('before_seek') for r in rows) and rows[1].get('trace_samples') else 'PENDING')
+ except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
+  return summary('BLOCKED',type(exc).__name__)
+
+if os.environ.get('OMP_FIELD_BLACK_SCREEN_ONLY','0')=='1':
+ sys.exit(field_black_screen_suite())
+
 formats=[('mp4-h264','mp4','libx264','yuv420p'),('mov-h264','mov','libx264','yuv420p'),('mkv-hevc','mkv','libx265','yuv420p'),('mp4-hevc10','mp4','libx265','yuv420p10le'),('webm-vp9','webm','libvpx-vp9','yuv420p'),('mkv-av1','mkv','libaom-av1','yuv420p'),('avi-mpeg4','avi','mpeg4','yuv420p'),('ts-h264','ts','libx264','yuv420p'),('m2ts-h264','m2ts','libx264','yuv420p'),('mpg-mpeg2','mpg','mpeg2video','yuv420p'),('flv-h264','flv','libx264','yuv420p'),('wmv-wmv2','wmv','wmv2','yuv420p'),('m4v-h264','m4v','libx264','yuv420p'),('mov-prores','mov','prores_ks','yuv422p10le'),('3gp-h264','3gp','libx264','yuv420p'),('ogv-theora','ogv','libtheora','yuv420p')]
 formats += [('portrait-mp4-h264','mp4','libx264','yuv420p'),('portrait-mov-hevc','mov','libx265','yuv420p'),('portrait-mp4-hevc10','mp4','libx265','yuv420p10le'),('portrait-webm-vp9','webm','libvpx-vp9','yuv420p'),('portrait-mkv-av1','mkv','libaom-av1','yuv420p'),('rotated-mov-h264','mov','libx264','yuv420p')]
 # Extra adaptive diagnostic, not a change to the explicitly requested
