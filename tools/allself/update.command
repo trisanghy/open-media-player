@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.05. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.06. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.05.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.06.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.05')
+    return w.replace('4.57','5.06')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2664,7 +2664,7 @@ def telegram497(w):
             self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={**os.environ,'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0','ALLSELF_RTMP_ENCODER501':'h264_videotoolbox' if cmd=='hw' else 'libx264'})
             self.rtmp_dir497=folder
             if getattr(self,'live_thread498',None) and self.live_thread498.is_alive():self.send('Tạm ngừng Live ảnh trong khi RTMP chạy để giảm tải Mac; tự tiếp tục khi RTMP dừng nếu phiên ảnh chưa hết hạn.')
-            self.send('Đang phát thử bảng màu chuyển động 60 giây, không thu màn hình. Mở kênh Telegram để kiểm tra.' if cmd=='test' else 'Đang chuẩn bị phát RTMP '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
+            self.send('Đang phát thử bảng màu chuyển động 60 giây qua Python TLS, không thu màn hình. Mở kênh Telegram để kiểm tra.' if cmd=='test' else 'Đang chuẩn bị phát RTMP qua Python TLS '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
         except OSError:
             shutil.rmtree(folder,ignore_errors=True);self.send('Không khởi động được RTMP.')
     def rtmp_tick497(self):
@@ -2914,7 +2914,7 @@ def rtmp_end_child499(p):
         try:p.wait(timeout=3)
         except subprocess.TimeoutExpired:p.kill();p.wait()
 def rtmp_worker497(folder,height,fps):
-    parent=os.getppid();stopped=False;capture=None;relay=None;use_relay=False
+    parent=os.getppid();stopped=False;capture=None;relay=None;use_relay=True;tried_native=False
     def stop(sig,frame):
         nonlocal stopped
         stopped=True
@@ -2959,7 +2959,7 @@ def rtmp_worker497(folder,height,fps):
                             last_frame=count;last_progress=now
                             # Avoid declaring success on a single initial progress event.
                             if not announced and count>=fps*3 and now-start>=3:
-                                announced=True;rtmp_state497(folder,'publishing','FFmpeg đang gửi video RTMPS tới Telegram ('+encoder+' · '+str(count)+' khung hình đã xử lý). Mở kênh riêng để xác nhận hình; chưa xác minh phía người xem.')
+                                announced=True;rtmp_state497(folder,'publishing','FFmpeg đang gửi video RTMPS tới Telegram ('+encoder+' · '+('Python TLS' if use_relay else 'FFmpeg TLS')+' · '+str(count)+' khung hình đã xử lý). Mở kênh riêng để xác nhận hình; chưa xác minh phía người xem.')
                         if now-last_progress>30:stall=True;break
                         time.sleep(.5)
                 finally:
@@ -2981,12 +2981,15 @@ def rtmp_worker497(folder,height,fps):
             if code=='ENCODER' and encoder=='h264_videotoolbox' and attempt<2:
                 encoder='libx264';retry=True
                 detail+=' Chuyển sang libx264 (CPU).'
-            if code=='NETWORK' and not use_relay and attempt<2:
-                use_relay=True;retry=True
-                detail+=' Thử lại qua TLS Python, giữ xác minh chứng chỉ.'
-            elif code=='NETWORK' and use_relay and last_frame<=3:
+            if code=='NETWORK' and use_relay and last_frame<=3 and not tried_native and attempt<2:
+                use_relay=False;tried_native=True;retry=True
+                detail+=' Python TLS không duy trì được phiên; thử FFmpeg TLS dự phòng một lần.'
+            elif code=='NETWORK' and not use_relay and tried_native and last_frame<=3:
                 retry=False
-                detail+=' Đã thử hai cơ chế TLS; không lặp lại vô ích. Kiểm tra phiên phát/khóa Telegram.'
+                detail+=' Cả hai cơ chế TLS đều lỗi sớm; không lặp lại vô ích. Kiểm tra phiên phát/khóa Telegram.'
+            elif code=='NETWORK' and not use_relay and attempt<2:
+                use_relay=True;retry=True
+                detail+=' Kết nối lại qua Python TLS.'
             if not retry or attempt>=2:raise RuntimeError(detail)
             delay=3*(attempt+1)
             rtmp_state497(folder,'retrying',detail+' Tự kết nối lại lần '+str(attempt+1)+'/2 sau '+str(delay)+' giây.')
@@ -3077,7 +3080,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.05: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.06: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3290,7 +3293,7 @@ def swift498(w):
 edit('main.swift',swift498)
 
 
-# 5.05: owner-only inline controls for every command group and live image settings.
+# 5.06: owner-only inline controls for every command group and live image settings.
 def telegram502(w):
     w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
     w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
@@ -3393,8 +3396,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.05').replace('allself-457.','allself-505.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_505_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_505_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'505'")
-fd,tmp=tempfile.mkstemp(prefix='.allself505-',dir=out.parent)
+s=s.replace('4.57','5.06').replace('allself-457.','allself-506.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_506_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_506_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'506'")
+fd,tmp=tempfile.mkstemp(prefix='.allself506-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
