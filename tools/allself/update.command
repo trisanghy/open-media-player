@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.58. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.59. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.58.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.59.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,15 +79,153 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.58')
+    return w.replace('4.57','4.59')
 edit('main.swift',swift)
+
+# 4.59: permit read-only mirroring throughout manual delivery, and keep a
+# single pending submit until a positive receipt or a proven pre-submit failure.
+def reliability_web(w):
+    w=once(w,"    last='UNKNOWN';deadline=time.monotonic()+22","    last='UNKNOWN';deadline=time.monotonic()+(75 if attempts>8 else 22)")
+    w=once(w,"fresh=wait_composer(open_window(PROJECT,role='manual-429'),background=True,overwrite=overwrite)","fresh=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,overwrite=overwrite)")
+    w=once(w,"fresh=wait_composer(t,background=True,overwrite=True);retire_manual_windows(fresh);return 'Đã mở chat thử mới; phiên cũ được giữ nguyên.'","fresh=wait_composer(t,attempts=80,background=True,overwrite=True);retire_manual_windows(fresh);return 'Đã mở chat thử mới; phiên cũ được giữ nguyên.'")
+    w=once(w,"        if action=='manual-send':\n            if not prompt.strip() or len(prompt)>12000:raise ValueError('Tin nhắn phải có 1–12000 ký tự')\n            deletion=",'''        if action=='manual-send':
+            if not prompt.strip() or len(prompt)>12000:raise ValueError('Tin nhắn phải có 1–12000 ký tự')
+            # An unknown previous click must never cause automatic rotation or
+            # another click. Reconcile against the original pinned chat first.
+            if rec:
+                prior=manual_candidate()
+                if prior and manual_route_key(prior[2]) and reconcile_manual(prior,rec):
+                    n=record_manual_receipt(prior,rec);pending.unlink(missing_ok=True)
+                    if rec.get('prompt')==prompt and rec.get('files',[])==[f['name'] for f in files]:
+                        return f'Đã gửi tin nhắn ({n}/5); đã xác minh lần gửi trước.'
+                    rec={}
+                    t=prior
+                else:
+                    raise RuntimeError('Lần gửi trước chưa có xác nhận; giữ journal, không gửi trùng. Dùng Kiểm tra gửi.')
+            deletion=''')
+    w=once(w,"        if not t:t=open_window(PROJECT,role='manual-429')\n        log('Đã xác định tab chat thử; đang kiểm tra ô nhập')","        if not t:t=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True)\n        log('Đã xác định tab chat thử; đang kiểm tra ô nhập')")
+    w=once(w,'''        deadline=time.monotonic()+18
+        for _ in range(12):
+            state=manual_js(t,prompt,'stage')''','''        deadline=time.monotonic()+75
+        for _ in range(100):
+            if time.monotonic()>=deadline:raise RuntimeError('Composer chưa sẵn sàng; chưa gửi tin nhắn.')
+            try:
+                # Refresh the URL of the same owned tab; do not redirect or
+                # adopt another conversation after an unexpected navigation.
+                live=manual_candidate()
+                if live and live[:2]==t[:2] and (project_home(live[2]) or manual_route_key(live[2])==manual_route_key(t[2])):
+                    t=live
+                    state=manual_js(t,prompt,'stage')
+                else:
+                    state='PIN_OR_ROUTE_NOT_READY'
+            except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+                state='COMPOSER_WAIT: '+str(e)[:100]''')
+    w=once(w,'''        for _ in range(12):
+            if result not in ('SEND_NOT_READY','WAIT_UPLOAD'):break
+            time.sleep(.45)
+            result=submit('send') if submit else manual_js(t,prompt,'submit')''','''        ready_deadline=time.monotonic()+60
+        for _ in range(100):
+            # Only retry an explicit no-click state. A timeout/unknown result
+            # remains in the journal for read-only reconciliation.
+            if result not in ('SEND_NOT_READY','WAIT_UPLOAD') or time.monotonic()>=ready_deadline:break
+            time.sleep(.6)
+            result=submit('send') if submit else manual_js(t,prompt,'submit')''')
+    w=once(w,"Lượt Gửi tiếp theo sẽ đối chiếu hoặc tự mở chat mới.","Giữ journal; tự kiểm tra xác nhận, không gửi lại.")
+    return w
+edit('web.py',reliability_web)
+
+def reliability_mirror(w):
+    w=once(w,"    if manual:return web.manual_candidate() or web.discover_omp_tab()",'''    if manual:
+        t=web.manual_candidate()
+        if t:return t
+        # Prefer the same dedicated OMP tab while a new route is loading.
+        # Never read a generic /c/ route unless the journal proves ownership.
+        j=web.load(web.ROOT/web.MANUAL_JOURNAL,{})
+        if j.get('wid') and j.get('tid'):
+            t=web.single_tab(web.snapshot_retry(),j['wid'],j['tid'])
+            if t and (web.project_home(t[2]) or web.explicit_omp_chat(t[2])):return t
+            if t:return None
+        return web.discover_omp_tab()''')
+    w=once(w,"    if not isinstance(data,dict) or data.get('state')!='chat':return {'state':'unverified','detail':str(data.get('state','unknown')) if isinstance(data,dict) else 'not_object','diagnostic':data.get('diagnostic',{}) if isinstance(data,dict) else {}}",'''    if not isinstance(data,dict) or data.get('state')!='chat':return {'state':'loading' if isinstance(data,dict) and data.get('state')=='route_changed' else 'unverified','route':t[2],'detail':str(data.get('state','unknown')) if isinstance(data,dict) else 'not_object','diagnostic':data.get('diagnostic',{}) if isinstance(data,dict) else {}}''')
+    w=once(w,"    # Snapshot never alters Chrome window visibility or ordering.\n    return data",'''    # Do not publish a transcript from a tab that was replaced while reading.
+    if manual and not test and not resend:
+        current=pinned(True)
+        if current!=t:return {'state':'loading','route':current[2] if current else ''}
+    # Snapshot never alters Chrome window visibility or ordering.
+    return data''')
+    return w
+edit('mirror.py',reliability_mirror)
+
+def reliability_swift(w):
+    w=once(w,"mirrorTimer=Timer.scheduledTimer(withTimeInterval:3.0,repeats:true)","mirrorTimer=Timer.scheduledTimer(withTimeInterval:1.5,repeats:true)")
+    w=once(w,'(browserHelper==nil || (manualMode && activeBrowserAction=="manual-send") || activeBrowserAction.hasPrefix("test-"))','(browserHelper==nil || (manualMode && ["manual-send","manual-send-files","manual-new","manual-check"].contains(activeBrowserAction)) || activeBrowserAction.hasPrefix("test-"))')
+    w=once(w,'        let text=chatInput.string,files=attachedFiles\n        guard !text.trimmingCharacters','        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}\n        let text=chatInput.string,files=attachedFiles\n        guard !text.trimmingCharacters')
+    w=once(w,'        sendChatButton.isEnabled=free;chatInput.isEditable=free;attachmentPicker.isEnabled=free && !attachedFiles.isEmpty;removeAttachButton.isEnabled=free && !attachedFiles.isEmpty','''        let draftFree=free && pendingDraft458==nil
+        sendChatButton.isEnabled=draftFree;chatInput.isEditable=draftFree;attachButton.isEnabled=draftFree
+        attachmentPicker.isEnabled=draftFree && !attachedFiles.isEmpty;removeAttachButton.isEnabled=draftFree && !attachedFiles.isEmpty''')
+    w=once(w,'self.chatStatus.stringValue=String(last.prefix(240));self.refreshControls();self.pollChat();completion?(rc,result)','self.chatStatus.stringValue=String(last.prefix(240));completion?(rc,result);self.refreshControls();self.pollChat()')
+    w=once(w,'        if chatInput.string==text {chatInput.string="";discardFiles(files);updateAttachmentInfo()}\n    }','        if chatInput.string==text {chatInput.string="";discardFiles(files);updateAttachmentInfo()}\n        refreshControls()\n    }')
+    w=once(w,'                if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}\n','')
+    w=once(w,'            switch state{\n            case "chat":','''            // Reconcile even if the mirror is offline, loading, or streaming.
+            // This also unlocks a retained draft after a proven no-submit error.
+            defer {
+                if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
+            }
+            let observedRoute=data["route"] as? String ?? ""
+            if !observedRoute.isEmpty && observedRoute != self.chatRoute && state != "chat" {self.setChat("",route:observedRoute)}
+            switch state{
+            case "chat":''')
+    w=once(w,'if !self.manualMode{self.setChat("",route:data["route"] as? String ?? "")}','self.setChat("",route:data["route"] as? String ?? "")')
+    w=once(w,'self.chatStatus.stringValue=(busy ? "Đang phản hồi" : "Đã đồng bộ nội dung")','self.chatStatus.stringValue=(self.pendingDraft458 != nil ? "Đang xác minh gửi · giữ nguyên nháp" : (busy ? "Đang phản hồi" : "Đã đồng bộ nội dung"))')
+    w=once(w,'const s=window.getSelection();if(!reset&&s&&!s.isCollapsed)return false;','')
+    return w
+edit('main.swift',reliability_swift)
+
+# Image uploads may be rendered as thumbnails without a filename. Use only a
+# bounded, visible user-message container, exact prompt, and matching image count.
+# Count the same evidence before submit so identical earlier turns cannot pass.
+def reliability_attach(w):
+    old="    if(!names.every(n=>evidence.includes(clean(n))))continue;"
+    new=r'''    if(!names.every(n=>evidence.includes(clean(n))))continue;'''
+    # Keep the named proof, but exclude the assistant reply from file evidence.
+    w=once(w,"    const evidence=lines.slice(Math.max(lo,found-8),hi).join(' ');","    const evidence=lines.slice(Math.max(lo,found-8),i).join(' ');")
+    proof=r''' const imageProof=(()=>{
+  if(!names.length||!clean(prompt)||!names.every(n=>/\.(?:png|jpe?g|webp|gif)$/i.test(n)))return {total:0,latest:false};
+  const needle=clean(prompt), containers=new Set();
+  const nodes=[...root.querySelectorAll('p,div,span')].filter(e=>readable(e)&&clean(e.innerText||e.textContent)===needle&&!Array.from(e.children).some(c=>clean(c.innerText||c.textContent)===needle));
+  for(const node of nodes){
+   if(node.closest('[data-message-author-role="assistant"],[data-turn="assistant"]'))continue;
+   let e=node;
+   for(let d=0;e&&e!==root&&d<8;d++,e=e.parentElement){
+    const t=clean(e.innerText||e.textContent);
+    if(t!==needle&&t!==clean('Bạn đã nói: '+needle)&&t!==clean('You said: '+needle)&&t!==clean('Bạn đã nói '+needle)&&t!==clean('You said '+needle))break;
+    if(e.querySelector('[data-message-author-role="assistant"],[data-turn="assistant"]'))break;
+    const imgs=[...e.querySelectorAll('img')].filter(x=>readable(x)&&Math.max(x.naturalWidth||0,x.width||0)>=32&&Math.max(x.naturalHeight||0,x.height||0)>=32&&!/avatar|profile picture/i.test(x.alt||''));
+    if(imgs.length===names.length){containers.add(e);break;}
+   }
+  }
+  const lines=plainThread().split(/\r?\n/).map(clean).filter(Boolean);
+  const h=lines.map((v,i)=>/^(?:ChatGPT said|ChatGPT đã nói|ChatGPT trả lời)\s*:?$/i.test(v)?i:-1).filter(i=>i>=0);
+  const last=h.at(-1)??-1, prev=h.length>1?h.at(-2):-1;
+  let boundary=false;
+  if(last>=0)for(let i=Math.max(prev+1,last-24);i<last;i++)if(lines[i]===needle&&lines.slice(i+1,last).every(v=>names.some(n=>v===clean(n))))boundary=true;
+  const latestUser=users.at(-1);
+  const semantic=!!latestUser&&clean(latestUser.text)===needle&&[...containers].some(e=>e.closest('[data-message-author-role="user"],[data-turn="user"]'));
+  return {total:containers.size,latest:containers.size>0&&(semantic||(!users.length&&boundary))};
+ })();
+'''
+    w=once(w," if(action==='count')return String(Math.max(count,plainProof.total));",proof+" if(action==='count')return String(Math.max(count,plainProof.total,imageProof.total));")
+    w=once(w,"(!users.length&&plainProof.latest&&plainProof.total>Number(action)?'SENT_PLAIN':'UNKNOWN');","((!users.length&&plainProof.latest&&plainProof.total>Number(action))||(imageProof.latest&&imageProof.total>Number(action))?'SENT_PLAIN':'UNKNOWN');")
+    return w
+edit('attachments.py',reliability_attach)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.58').replace('allself-457.','allself-458.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_458_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_458_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'458'")
-fd,tmp=tempfile.mkstemp(prefix='.allself458-',dir=out.parent)
+s=s.replace('4.57','4.59').replace('allself-457.','allself-459.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_459_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_459_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'459'")
+fd,tmp=tempfile.mkstemp(prefix='.allself459-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
