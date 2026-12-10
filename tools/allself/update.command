@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.90. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.91. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.90.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.91.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.90')
+    return w.replace('4.57','4.91')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1998,8 +1998,12 @@ def telegram486(w):
             if self.stream_stop486():self.send('Đã tắt Live View.')
             return
         if cmd=='status':
+            remaining=tunnel_cooldown491(self.root)
+            if remaining:self.send(tunnel_cooldown_message491(remaining));return
             d=read(self.stream_dir/'stream-state.json',{}) if self.stream_dir else {}
             self.send('Live View '+str(self.stream_height)+' · '+str(self.stream_fps)+' FPS: '+(d.get('message','Đang khởi động') if self.stream_proc and self.stream_proc.poll() is None else 'đã tắt'));return
+        remaining=tunnel_cooldown491(self.root)
+        if remaining:self.send(tunnel_cooldown_message491(remaining));return
         old=(self.stream_height,self.stream_fps)
         if cmd in ('480','720','1080'):self.stream_height=int(cmd)
         if cmd in ('fps15','fps30'):self.stream_fps=int(cmd[3:])
@@ -2050,6 +2054,16 @@ def telegram486(w):
         assert 'location.pathname.match' in STREAM_PAGE486 and 'history.replaceState' not in STREAM_PAGE486
         assert tunnel_args490('cloudflared',12345,'http2')[-4:]==['--protocol','http2','--url','http://127.0.0.1:12345']
         assert '429' in tunnel_diagnosis490('HTTP 429')
+        assert tunnel_rate_limited491('HTTP 429') and not tunnel_rate_limited491('HTTP 200')
+        assert tunnel_cooldown_seconds491('HTTP 429')==600
+        assert tunnel_cooldown_seconds491('Retry-After: 1200')==1200
+        with tempfile.TemporaryDirectory() as cd:
+            cr=pathlib.Path(cd)
+            assert tunnel_cooldown491(cr,100)==0
+            write(cr/'stream-cooldown.json',{'until':700})
+            assert tunnel_cooldown491(cr,100)==600
+            assert tunnel_cooldown491(cr,701)==0
+            assert '10 phút' in tunnel_cooldown_message491(600)
         assert 'DNS' in tunnel_diagnosis490('lookup example: no such host')
         assert '7844' in tunnel_diagnosis490('dial tcp port 7844')
         assert 'rc=1' in tunnel_diagnosis490('secret token abc',1) and 'secret token' not in tunnel_diagnosis490('secret token abc',1)
@@ -2113,9 +2127,27 @@ def tunnel_log490(path):
             f.seek(max(0,os.fstat(f.fileno()).st_size-65536))
             return f.read(65536).decode(errors='replace')
     except OSError:return ''
+def tunnel_rate_limited491(log):
+    t=log.lower()
+    return bool(re.search(r'(?<!\d)429(?!\d)',t) or 'too many requests' in t or 'rate limit' in t)
+def tunnel_cooldown_seconds491(log):
+    # A numeric Retry-After in seconds is respected when cloudflared exposes it.
+    matches=re.findall(r'retry[- ]after["\x27]?\s*[:=]\s*["\x27]?(\d+)',log,re.I)
+    return max([600]+[int(n) for n in matches if len(n)<=10])
+def tunnel_cooldown491(root,now=None):
+    now=time.time() if now is None else now
+    d=read(root/'stream-cooldown.json',{})
+    until=d.get('until',0)
+    return max(0,int(until-now+0.999)) if type(until) in (int,float) and 0<until<1e12 else 0
+def tunnel_cooldown_message491(seconds):
+    return 'Cloudflare đang giới hạn yêu cầu (429). All Self tạm ngừng tạo tunnel; thử /st sau khoảng '+str((seconds+59)//60)+' phút. Có thể dùng /s hoặc /r5 để xem màn hình.'
+def tunnel_record_cooldown491(root,log):
+    seconds=tunnel_cooldown_seconds491(log)
+    write(root/'stream-cooldown.json',{'until':time.time()+seconds})
+    return tunnel_cooldown_message491(seconds)
 def tunnel_diagnosis490(log,rc=None):
     t=log.lower()
-    if '429' in t or 'too many requests' in t or 'rate limit' in t:return 'Cloudflare giới hạn yêu cầu (429). Thử lại sau.'
+    if tunnel_rate_limited491(log):return 'Cloudflare giới hạn yêu cầu (429). Thử lại sau.'
     if 'no such host' in t or 'lookup ' in t or 'dns lookup' in t:return 'Mac không phân giải được DNS Cloudflare.'
     if 'x509:' in t or 'certificate signed by' in t:return 'Không xác minh được chứng chỉ TLS Cloudflare; kiểm tra đồng hồ hoặc proxy Mac.'
     if '7844' in t or 'quic handshake' in t or 'dial tcp' in t or 'connection refused' in t or 'i/o timeout' in t:return 'Không kết nối được Cloudflare (TCP/UDP 7844 hoặc mạng Mac).'
@@ -2204,6 +2236,8 @@ async def stream_run486(folder,height,fps):
         site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
         port=runner.addresses[0][1]
         diagnostics=[]
+        remaining=tunnel_cooldown491(folder.parent)
+        if remaining:raise RuntimeError(tunnel_cooldown_message491(remaining))
         for attempt,protocol in enumerate(('auto','http2'),1):
             if stop.is_set() or os.getppid()!=parent:break
             logpath=folder/('tunnel-'+str(attempt)+'.log');logfile=open(logpath,'wb')
@@ -2214,7 +2248,9 @@ async def stream_run486(folder,height,fps):
             start=time.monotonic();base=None;next_probe=0
             while not stop.is_set() and time.monotonic()-start<40 and os.getppid()==parent:
                 if tunnel.poll() is not None:break
-                log=tunnel_log490(logpath);m=TUNNEL486.search(log)
+                log=tunnel_log490(logpath)
+                if tunnel_rate_limited491(log):break
+                m=TUNNEL486.search(log)
                 if m:base=m[0]
                 if base and time.monotonic()>=next_probe:
                     next_probe=time.monotonic()+3
@@ -2222,8 +2258,11 @@ async def stream_run486(folder,height,fps):
                         ready_at=time.monotonic();stream_state486(folder,'ready','Đang chờ người xem ('+protocol+').',url=watch_url489(base,token));break
                 await asyncio.sleep(.5)
             if ready_at:break
-            diagnostics.append(tunnel_diagnosis490(tunnel_log490(logpath),tunnel.poll()))
+            log=tunnel_log490(logpath)
+            diagnostics.append(tunnel_diagnosis490(log,tunnel.poll()))
+            limited=tunnel_rate_limited491(log)
             await stop_child486(tunnel);logfile.close();logfile=None;tunnel=None
+            if limited:raise RuntimeError(tunnel_record_cooldown491(folder.parent,log))
             if attempt==1 and not stop.is_set():await asyncio.sleep(2)
         if not ready_at:
             if stop.is_set() or os.getppid()!=parent:return
@@ -2232,7 +2271,10 @@ async def stream_run486(folder,height,fps):
             now=time.monotonic()
             if now>=deadline:reason='Live View hết hạn sau 10 phút.';break
             if os.getppid()!=parent:reason='All Self đã tắt.';break
-            if tunnel.poll() is not None:reason=tunnel_diagnosis490(tunnel_log490(logpath),tunnel.poll())+' Gửi /st để mở link mới.';break
+            if tunnel.poll() is not None:
+                log=tunnel_log490(logpath)
+                reason=tunnel_record_cooldown491(folder.parent,log) if tunnel_rate_limited491(log) else tunnel_diagnosis490(log,tunnel.poll())+' Gửi /st để mở link mới.'
+                break
             if capture is not None and capture.poll() is not None:reason='Mất video màn hình Mac.';break
             if not connected and now-(offer_at or ready_at)>90:reason='Không có kết nối người xem sau 90 giây.';break
             await asyncio.sleep(.5)
@@ -2418,8 +2460,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.90').replace('allself-457.','allself-490.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_490_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_490_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'490'")
-fd,tmp=tempfile.mkstemp(prefix='.allself490-',dir=out.parent)
+s=s.replace('4.57','4.91').replace('allself-457.','allself-491.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_491_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_491_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'491'")
+fd,tmp=tempfile.mkstemp(prefix='.allself491-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
