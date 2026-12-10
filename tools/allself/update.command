@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.79. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.80. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.79.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.80.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.79')
+    return w.replace('4.57','4.80')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1520,7 +1520,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.79: recover read-only mirror when Chrome navigates mid-read.
+# 4.80: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1567,13 +1567,146 @@ def swift479(w):
 edit('main.swift',swift479)
 
 
+
+# 4.80: one transport only in the native app. The runner measures and exits.
+# The actual NSButton is clicked after the validated report is in the app composer.
+def supervisor480(w):
+    w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
+    w=once(w,"            args=['--loop','--reuse-first']","            args=['--once'] if app_mode else ['--loop','--reuse-first']")
+    w=once(w,"            else:say('ALLSELF_STAGE Bắt đầu runner OMP · Chrome Profile 6 · chat mới')","            else:say('ALLSELF_STAGE Đo benchmark; bàn giao TXT cho khung chat app' if app_mode else 'ALLSELF_STAGE Bắt đầu runner OMP · Chrome Profile 6 · chat mới')")
+    w=once(w,"            rc=child.returncode\n            if resend_mode:","            rc=child.returncode\n            if app_mode:\n                say(f'ALLSELF_APP_HANDOFF Runner kết thúc rc={rc}; app sở hữu gửi chat')\n                sys.exit(rc if rc>=0 else 128-rc)\n            if resend_mode:")
+    return w
+edit('supervise.py',supervisor480)
+
+def launcher480(w):
+    anchor='  mv -f "$dest.tmp.$" "$dest"'
+    return once(w,anchor,'''  if [ "$path" = OMP_SelfOptimize_Auto.command ] && [ -n "${OMP_APP_CHAT_HANDOFF_DIR:-}" ] && ! /usr/bin/grep -Fxq '# OMP_APP_CHAT_HANDOFF_PROTOCOL=1' "$dest.tmp.$"; then
+    rm -f "$dest.tmp.$"; echo 'OMP_APP_CHAT_PROTOCOL_MISSING: không chạy cơ chế gửi Chrome cũ' >&2; return 1
+  fi
+'''+anchor)
+edit('runner.command',launcher480)
+
+def web480(w):
+    w=once(w,"report_send=action=='manual-send' and prompt.startswith('OMP_MANUAL_RESEND_')","report_send=action=='manual-send' and prompt.startswith(('OMP_MANUAL_RESEND_','OMP-SELFOPT3-'))")
+    return w
+edit('web.py',web480)
+
+def swift480(w):
+    w=once(w,'    var autoReportPreview475:String?','''    var autoReportPreview475:String?
+    var autoLoop480=false, autoAccepted480=false, autoNextScheduled480=false
+    var autoMarker480="", autoPrompt480=""''')
+    w=once(w,'    @objc func start(){ launchRunner(resend:false) }',r'''    @objc func start(){
+        guard !autoLoop480,pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            chatStatus.stringValue="Gửi hoặc dọn nháp hiện tại trước khi tối ưu";return
+        }
+        autoLoop480=true;launchRunner(resend:false)
+    }''')
+    a=w.index('    func launchRunner(resend:Bool){')
+    b=w.index('    func runAux(',a)
+    w=w[:a]+r'''    func loadAutoReport480(_ folder:URL){
+        guard autoLoop480,!quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}
+        let request=folder.appendingPathComponent("request.json")
+        guard let bytes=try? Data(contentsOf:request),bytes.count<=65536,
+              let req=(try? JSONSerialization.jsonObject(with:bytes)) as? [String:Any],
+              req["protocol"] as? Int==1,
+              let marker=req["marker"] as? String,marker.range(of:"^OMP-SELFOPT3-[0-9]+-[0-9]+$",options:.regularExpression) != nil,
+              let prompt=req["text"] as? String,prompt.hasPrefix(marker+" - "),
+              let paths=req["files"] as? [String],paths.count==1,
+              URL(fileURLWithPath:paths[0]).standardizedFileURL==folder.appendingPathComponent(marker+".txt").standardizedFileURL,
+              FileManager.default.fileExists(atPath:paths[0]) else {
+            autoLoop480=false;status.stringValue="Runner chưa bàn giao TXT hợp lệ; không gửi";refreshControls();return
+        }
+        guard pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            autoLoop480=false;append("ALLSELF_APP_HANDOFF Giữ báo cáo tại "+folder.path+"; không ghi đè nháp\n")
+            status.stringValue="Có nháp của người dùng; báo cáo vẫn lưu trên máy";refreshControls();return
+        }
+        autoMarker480=marker;autoPrompt480=prompt;autoAccepted480=false;autoNextScheduled480=false
+        manualMode=true;resendMirrorMode=false;testMirrorMode="";clearAutoReportPreview475()
+        chatInput.string=prompt
+        attachedFiles=paths.map{URL(fileURLWithPath:$0)}
+        updateAttachmentInfo();refreshControls()
+        status.stringValue="95% · Báo cáo đã vào ô chat; tự bấm Gửi"
+        append("ALLSELF_APP_HANDOFF Đã điền lời nhắc và TXT vào khung chat; gọi đúng nút Gửi\n")
+        DispatchQueue.main.async {
+            guard self.autoLoop480,!self.quitting,self.autoMarker480==marker,
+                  self.chatInput.string==prompt,self.attachedFiles.map({$0.path})==paths,
+                  self.sendChatButton.isEnabled else{return}
+            self.sendChatButton.performClick(nil)
+        }
+    }
+    func advanceAutoRound480(_ data:[String:Any]){
+        guard autoLoop480,autoAccepted480,!autoNextScheduled480,!autoMarker480.isEmpty,
+              worker==nil,browserHelper==nil,auxiliary==nil,pendingDraft458==nil,
+              data["state"] as? String=="chat",data["busy"] as? Bool != true,
+              let transcript=data["text"] as? String else{return}
+        // The completion marker must be an exact standalone line after the
+        // report request. Do not trigger old ACK replay or duplicate sending.
+        let done="OMP_ACK_DONE: "+autoMarker480
+        guard transcript.components(separatedBy:.newlines).contains(where:{$0.trimmingCharacters(in:.whitespacesAndNewlines)==done}) else{return}
+        autoNextScheduled480=true;status.stringValue="100% · Phản hồi hoàn tất; vòng đo tiếp theo"
+        progressBar.doubleValue=100;progressLabel.stringValue="100%"
+        let marker=autoMarker480
+        DispatchQueue.main.asyncAfter(deadline:.now()+10){
+            guard self.autoLoop480,!self.quitting,self.autoMarker480==marker else{return}
+            self.autoNextScheduled480=false
+            guard self.worker==nil,self.browserHelper==nil,self.auxiliary==nil,self.pendingDraft458==nil,
+                  self.attachedFiles.isEmpty,self.chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+            self.launchRunner(resend:false)
+        }
+    }
+    func launchRunner(resend:Bool){
+        guard !resend,autoLoop480,!quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}
+        let folder=root.appendingPathComponent("app-chat-rounds",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
+        do{try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
+        catch{autoLoop480=false;append("ALLSELF_APP_HANDOFF Không tạo được thư mục: \(error)\n");refreshControls();return}
+        autoMarker480="";autoPrompt480="";autoAccepted480=false;autoNextScheduled480=false
+        cancelMirror();stopRequested=false;testMirrorMode="";resendMirrorMode=false;manualMode=true
+        setExpanded(true);writeSplitFrame()
+        let profile=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Google/Chrome/Profile 6")
+        guard FileManager.default.fileExists(atPath:profile.path),FileManager.default.fileExists(atPath:"/Applications/Google Chrome.app") else{
+            autoLoop480=false;append("Không tìm thấy Chrome hoặc Profile 6.\n");refreshControls();return
+        }
+        let p=Process();p.executableURL=URL(fileURLWithPath:py)
+        p.arguments=["-u",resources.appendingPathComponent("supervise.py").path]
+        var env=ProcessInfo.processInfo.environment
+        env["OMP_APP_CHAT_HANDOFF_DIR"]=folder.path;p.environment=env
+        p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
+        do{
+            p.terminationHandler={proc in DispatchQueue.main.async{
+                self.poll();self.freezeRoundClock();self.trackingRound=false
+                self.worker=nil;self.stopRequested=false;self.manualMode=true;self.refreshControls()
+                guard self.autoLoop480,!self.quitting else{return}
+                if proc.terminationStatus==0{self.loadAutoReport480(folder)}
+                else{self.autoLoop480=false;self.status.stringValue="Runner kết thúc rc=\(proc.terminationStatus); không dùng luồng gửi cũ";self.refreshControls()}
+                self.pollChat()
+            }}
+            try p.run();trackingRound=true;beginRoundClock();mirrorGeneration+=1;allowMirror=false
+            output.string="";roundLog=RoundLogDisplay();worker=p
+            status.stringValue="Đang đo benchmark · gửi qua khung chat app";refreshControls()
+        }catch{autoLoop480=false;append("Không chạy được: \(error.localizedDescription)\n");refreshControls()}
+    }
+'''+w[b:]
+    w=once(w,'startButton.isEnabled=free;resendButton.isEnabled=free','startButton.isEnabled=free && !autoLoop480;resendButton.isEnabled=free && !autoLoop480')
+    w=once(w,'(worker != nil || browserHelper != nil || auxiliary != nil)','(worker != nil || browserHelper != nil || auxiliary != nil || autoLoop480)')
+    w=once(w,'    @objc func stop(){\n        stopRequested=true;','    @objc func stop(){\n        autoLoop480=false;autoNextScheduled480=false\n        stopRequested=true;')
+    w=once(w,'    func finishDraft458(_ text:String,_ files:[URL]){\n        pendingDraft458=nil','''    func finishDraft458(_ text:String,_ files:[URL]){
+        if autoLoop480 && !autoMarker480.isEmpty && text==autoPrompt480 {
+            autoAccepted480=true
+            status.stringValue="96% · Báo cáo đã gửi qua khung chat; chờ phản hồi"
+        }
+        pendingDraft458=nil''')
+    w=once(w,'(worker != nil && allowMirror ? "benchmark":"manual")','"manual"')
+    w=once(w,'            self.updateAutoReportPreview475(data)','            self.advanceAutoRound480(data)')
+    return w
+edit('main.swift',swift480)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.79').replace('allself-457.','allself-479.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_479_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_479_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'479'")
-fd,tmp=tempfile.mkstemp(prefix='.allself479-',dir=out.parent)
+s=s.replace('4.57','4.80').replace('allself-457.','allself-480.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_480_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_480_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'480'")
+fd,tmp=tempfile.mkstemp(prefix='.allself480-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
