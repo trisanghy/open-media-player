@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.282: bounded real-media trace-only field diagnostics.
+# Unified supervisor V13.283: honor configured OMP library roots and report scan limits.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8698,39 +8698,70 @@ def field_black_screen_suite():
   if not limit:return [],dict(state='DISABLED',visited=0)
   home=P.home().resolve()
   override=os.environ.get('OMP_REAL_VIDEO_ROOTS','')
-  roots=[P(x).expanduser() for x in override.split(':') if x] if override else [home/x for x in ('Movies','Downloads','Desktop','Documents')]
+  # OMP stores its actual scan roots and hidden folders in UserDefaults.
+  # Read only this app's domain; explicit environment roots still take priority.
+  import plistlib
+  settings={};settings_status='unavailable'
+  try:
+   q=run(['/usr/bin/defaults','export',bundle,'-'],capture_output=True,timeout=3)
+   if q.returncode==0:
+    value=plistlib.loads(q.stdout)
+    if isinstance(value,dict):settings=value;settings_status='read'
+  except (OSError,ValueError,s.SubprocessError,plistlib.InvalidFileException):pass
+  def configured(key):
+   value=settings.get(key,[])
+   return [P(x).expanduser() for x in value if isinstance(x,str) and x and P(x).expanduser().is_absolute()] if isinstance(value,list) else []
+  hidden=[]
+  for p in configured('media.hiddenFolders'):
+   try:hidden.append(p.resolve())
+   except (OSError,RuntimeError):continue
+  def excluded(p):return any(p==x or x in p.parents for x in hidden)
+  saved=configured('media.scanFolders')
+  roots=[P(x).expanduser() for x in override.split(':') if x] if override else saved or [home/x for x in ('Movies','Downloads','Desktop','Documents')]
+  root_source='explicit' if override else 'omp_configured' if saved else 'default_folders'
   ledger_path=home/'Library/Application Support/Open Media Player/BenchmarkSelfOptimize/video-ledger-v1/real-ipc-v1.json'
   try:
    ledger=json.loads(ledger_path.read_text())
    if not isinstance(ledger,dict):ledger={}
   except (OSError,ValueError):ledger={}
   exts={'.mp4','.mov','.mkv','.avi','.webm','.m4v','.flv','.ts','.m2ts','.mts','.mpg','.mpeg','.wmv','.3gp','.ogv','.vob','.mxf','.asf','.rmvb'}
-  candidates=[];visited=0;folders=0;deadline=time.monotonic()+5
+  candidates=[];visited=0;folders=0;deadline=time.monotonic()+12
+  stats=collections.Counter();seen_roots=set();seen_files=set()
+  def walk_error(_):stats['scan_errors']+=1
   for raw in roots:
    try:
-    if raw.is_symlink() or not raw.is_dir():continue
+    if raw.is_symlink() or not raw.is_dir():stats['unavailable_roots']+=1;continue
     folder=raw.resolve();dev=folder.stat().st_dev
-    if folder in (home,P('/'),home/'Library') or home/'Library' in folder.parents:continue
-    for current,dirs,names in os.walk(folder,followlinks=False):
+    if folder in (home,P('/'),home/'Library') or home/'Library' in folder.parents or excluded(folder):stats['excluded_roots']+=1;continue
+    if folder in seen_roots:continue
+    seen_roots.add(folder);stats['scanned_roots']+=1
+    for current,dirs,names in os.walk(folder,followlinks=False,onerror=walk_error):
      check();folders+=1
      if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
-     dirs[:]=sorted(x for x in dirs if not x.startswith('.') and not x.endswith(('.app','.photoslibrary','.bundle','.library')) and not (P(current)/x).is_symlink())[:128]
+     dirs[:]=sorted(x for x in dirs if not x.startswith('.') and not x.endswith(('.app','.photoslibrary','.bundle','.library')) and not (P(current)/x).is_symlink() and not excluded(P(current)/x))[:128]
      for name in sorted(names):
       visited+=1
       if visited>=3000 or time.monotonic()>=deadline:break
       p=P(current)/name
       if name.startswith('.') or p.suffix.lower() not in exts:continue
+      stats['video_extensions']+=1
       try:
        st=p.stat()
-       if p.is_symlink() or not p.is_file() or st.st_dev!=dev or st.st_size<4096 or getattr(st,'st_blocks',1)==0 or getattr(st,'st_flags',0)&0x40000000:continue
+       if p.is_symlink() or not p.is_file() or st.st_dev!=dev or excluded(p):stats['excluded_files']+=1;continue
+       if st.st_size<4096:stats['small_files']+=1;continue
+       if getattr(st,'st_blocks',1)==0 or getattr(st,'st_flags',0)&0x40000000:stats['offline_files']+=1;continue
+       identity=(st.st_dev,st.st_ino)
+       if identity in seen_files:continue
+       seen_files.add(identity)
        key=hashlib.sha256(os.fsencode(str(p))+str((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)).encode()).hexdigest()
        old=ledger.get(key,{})
        if not isinstance(old,dict):old={}
        failed=bool(old) and (old.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or old.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or old.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED','QUIT_FORCED') or bool(old.get('gap_pending')))
        candidates.append((not failed,-st.st_mtime_ns,p,failed))
-      except (OSError,ValueError):continue
-   except OSError:continue
+      except (OSError,ValueError):stats['file_errors']+=1;continue
+   except (OSError,RuntimeError):stats['scan_errors']+=1;continue
    if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
+  capped=folders>300 or visited>=3000 or time.monotonic()>=deadline
   chosen=[];profiles=set();probed=0;short=0
   # Prefer known failures, then recent files; cap probes and deduplicate shapes.
   for _,__,p,failed in sorted(candidates)[:16]:
@@ -8750,7 +8781,7 @@ def field_black_screen_suite():
     chosen.append((p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed)))
     if len(chosen)>=limit:break
    except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):continue
-  return chosen,dict(state='PLANNED' if chosen else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True)
+  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats))
  def real_trace_trials():
   chosen,plan=real_candidates()
   results=[]
