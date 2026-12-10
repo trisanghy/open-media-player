@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.04. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.05. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.04.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.05.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.04')
+    return w.replace('4.57','5.05')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3030,7 +3030,7 @@ def rtmp_worker497(folder,height,fps):
         assert 'asetpts=N/SR/TB' in args and '-force_key_frames' in args and '-flush_packets' in args
         relay_args=rtmp_relay_args504(args,dest,12345)
         assert relay_args[-1]=='rtmp://127.0.0.1:12345/s/12345678:testkey' and '-tls_verify' not in relay_args
-        assert relay_args[relay_args.index('-rtmp_tcurl')+1]=='rtmps://dc1-1.rtmp.t.me/s'''')
+        assert relay_args[relay_args.index('-rtmp_tcurl')+1]=="rtmps://dc1-1.rtmp.t.me/s"''')
     return w
 edit('telegram_bot.py',telegram497)
 
@@ -3077,7 +3077,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.04: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.05: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3290,7 +3290,7 @@ def swift498(w):
 edit('main.swift',swift498)
 
 
-# 5.04: owner-only inline controls for every command group and live image settings.
+# 5.05: owner-only inline controls for every command group and live image settings.
 def telegram502(w):
     w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
     w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
@@ -3393,8 +3393,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.04').replace('allself-457.','allself-504.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_504_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_504_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'504'")
-fd,tmp=tempfile.mkstemp(prefix='.allself504-',dir=out.parent)
+s=s.replace('4.57','5.05').replace('allself-457.','allself-505.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_505_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_505_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'505'")
+fd,tmp=tempfile.mkstemp(prefix='.allself505-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
