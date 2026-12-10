@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.59. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.60. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.59.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.60.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,10 +79,10 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.59')
+    return w.replace('4.57','4.60')
 edit('main.swift',swift)
 
-# 4.59: permit read-only mirroring throughout manual delivery, and keep a
+# 4.60: permit read-only mirroring throughout manual delivery, and keep a
 # single pending submit until a positive receipt or a proven pre-submit failure.
 def reliability_web(w):
     w=once(w,"        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        # An explicit new-chat request","        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        if action=='manual-check' and not rec:return 'Không có tin nhắn chờ xác minh.'\n        # An explicit new-chat request")
@@ -111,16 +111,20 @@ def reliability_web(w):
         for _ in range(100):
             if time.monotonic()>=deadline:raise RuntimeError('Composer chưa sẵn sàng; chưa gửi tin nhắn.')
             try:
-                # Refresh the URL of the same owned tab; do not redirect or
-                # adopt another conversation after an unexpected navigation.
-                live=manual_candidate()
-                if live and live[:2]==t[:2] and (project_home(live[2]) or manual_route_key(live[2])==manual_route_key(t[2])):
-                    t=live
-                    state=manual_js(t,prompt,'stage')
-                else:
-                    state='PIN_OR_ROUTE_NOT_READY'
+                # Stage against the freshly verified tab. The JS itself
+                # checks its route before touching the editor.
+                state=manual_js(t,prompt,'stage')
             except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
-                state='COMPOSER_WAIT: '+str(e)[:100]''')
+                state='COMPOSER_WAIT: '+str(e)[:100]
+            if state=='WRONG_ROUTE' or state.startswith('COMPOSER_WAIT:'):
+                try:
+                    live=manual_candidate()
+                    if live and live[:2]==t[:2]:
+                        oldkey=manual_route_key(t[2])
+                        if (project_home(t[2]) and project_home(live[2])) or (oldkey and oldkey==manual_route_key(live[2])):
+                            t=live
+                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):
+                    pass''')
     w=once(w,'''        for _ in range(12):
             if result not in ('SEND_NOT_READY','WAIT_UPLOAD'):break
             time.sleep(.45)
@@ -132,6 +136,19 @@ def reliability_web(w):
             time.sleep(.6)
             result=submit('send') if submit else manual_js(t,prompt,'submit')''')
     w=once(w,"Lượt Gửi tiếp theo sẽ đối chiếu hoặc tự mở chat mới.","Giữ journal; tự kiểm tra xác nhận, không gửi lại.")
+    # Update the legacy recovery tests to assert the new at-most-once
+    # contract. The five-turn rotation assertion remains unchanged.
+    w=once(w,'''            assert 'Đã gửi' in manual_action('manual-send','uncertain')
+            op.assert_called_once();assert send.call_count==2;assert not (ROOT/MANUAL_PENDING).exists()
+        assert len(list((ROOT/'manual-history').glob('*.json')))==2''','''            try:
+                manual_action('manual-send','uncertain')
+            except RuntimeError as e:
+                assert 'chưa có xác nhận' in str(e)
+            else:
+                raise AssertionError('uncertain send must not be retried')
+            op.assert_not_called();send.assert_not_called();assert (ROOT/MANUAL_PENDING).exists()
+        assert len(list((ROOT/'manual-history').glob('*.json')))==1''')
+    w=once(w,"            assert 'Đã gửi' in manual_action('manual-send','alo');assert send.call_count==2;assert manual_count(t)==3","            assert 'Đã gửi' in manual_action('manual-send','alo');send.assert_not_called();assert manual_count(t)==2;assert not (ROOT/MANUAL_PENDING).exists()")
     return w
 edit('web.py',reliability_web)
 
@@ -226,8 +243,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.59').replace('allself-457.','allself-459.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_459_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_459_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'459'")
-fd,tmp=tempfile.mkstemp(prefix='.allself459-',dir=out.parent)
+s=s.replace('4.57','4.60').replace('allself-457.','allself-460.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_460_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_460_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'460'")
+fd,tmp=tempfile.mkstemp(prefix='.allself460-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
