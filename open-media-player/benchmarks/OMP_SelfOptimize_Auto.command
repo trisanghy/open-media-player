@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.277: focused normal-launch black-screen and seek evidence.
+# Unified supervisor V13.278: close verified installed app before field cold starts.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8655,17 +8655,21 @@ def field_black_screen_suite():
   if len(ps)>1 or (ps and path!=str(app)):raise RuntimeError('unexpected_app_identity')
   return ps[0] if ps else None,win
  def graceful(pid):
-  if not pid:return snapshot()[0] is None
   current,_=snapshot()
-  if current is None:return True
-  if current!=pid:return False
-  q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
-  if q.returncode:return False
+  if current is not None and current!=pid:return False
+  if current is not None:
+   # A rejected request can race with normal termination; verify the result.
+   try:run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
+   except (OSError,s.SubprocessError):pass
   until=time.monotonic()+12
+  empty=0
   while time.monotonic()<until:
    current,_=snapshot()
-   if current is None:return True
-   if current!=pid:return False
+   if current is None:
+    empty+=1
+    if empty>=2:return True
+   elif current!=pid:return False
+   else:empty=0
    time.sleep(.25)
   return False
  try:
@@ -8673,11 +8677,21 @@ def field_black_screen_suite():
   run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=90)
   permission=out([helper,'permission'])=='yes'
   prior,_=snapshot()
-  if prior is not None:return summary('BLOCKED','close_existing_omp_before_field_test')
+  # The signed installer intentionally launches OMP. Close only the verified
+  # installed bundle gracefully; a pre-existing user session is not ours to kill.
+  print('FIELD_PREFLIGHT existing_app='+('present' if prior is not None else 'absent'),flush=True)
+  if not graceful(prior):
+   print('FIELD_PREFLIGHT result=quit_unverified',flush=True)
+   return summary('BLOCKED','preexisting_omp_quit_unverified')
+  print('FIELD_PREFLIGHT result=verified_closed',flush=True)
+  check()
   fixture=root/'portrait-mp4-h264.mp4'
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill','-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
   for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed')):
+   check()
+   # Never launch into an externally reopened session or mix the A/B arms.
+   if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
    check()
    print('OMP_PROGRESS %d Field black-screen %s'%(48+index*20,arm),flush=True)
    pid=None; logger=None; stream=None
