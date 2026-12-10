@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.238: event-driven ACK lifecycle; launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.239: atomic benchmark handoff and retained-report recovery.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -627,6 +627,43 @@ latest_head(){
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   printf '%s\n' "$sha"
 }
+# Same-directory temporary file; never rename a different pathname.
+omp_publish_report_pointer(){
+  local dest="$1" report="$2" tmp
+  case "$report" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) return 1;; esac
+  [ -s "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] || return 1
+  tmp=$(mktemp "$dest.tmp.XXXXXX") || return 1
+  if printf '%s\n' "$report" > "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
+  echo "OMP_POINTER_RETAINED tmp=$tmp report=$report" >&2
+  return 1
+}
+# Recover only a pointer left before delivery, never guess from the outbox.
+omp_orphan_handoff(){
+  local pointer="$1" report parent measured digest journal
+  [ -f "$pointer" ] && [ -O "$pointer" ] && [ ! -L "$pointer" ] || return 1
+  report=$(cat "$pointer") || return 1
+  case "$report" in "$STATE_DIR"/outbox/round-*/report-sanitized.txt) ;; *) return 1;; esac
+  parent=$(dirname "$report")
+  [ -d "$parent" ] && [ -O "$parent" ] && [ ! -L "$parent" ] &&
+    [ -s "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] || return 1
+  measured=$(cat "$parent/source-sha.txt" 2>/dev/null) || return 1
+  [[ "$measured" =~ ^[0-9a-f]{40}$ ]] &&
+    grep -Fxq "Target commit: $measured" "$report" &&
+    grep -Fxq '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 =====' "$report" || return 1
+  [ ! -e "$parent/send-marker.txt" ] || return 1
+  digest=$(shasum -a 256 "$report" | awk '{print $1}') || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  for journal in "$STATE_DIR"/delivery-tx-v1/*; do
+    [ -d "$journal" ] || continue
+    [ -r "$journal/payload.txt" ] || return 1
+    if grep -Fxq "OMP_EVIDENCE_SHA256=$digest" "$journal/payload.txt"; then return 1; fi
+  done
+  for journal in "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" "${OMP_ACK_LEDGER_FILE:-/nonexistent}"; do
+    [ -r "$journal" ] || return 1
+    if grep -Eq "^# OMP_REPORT_ACK OMP-SELFOPT3-[0-9]+-[0-9]+ $digest$" "$journal"; then return 1; fi
+  done
+  printf '%s\n%s\n' "$report" "$measured"
+}
 # Fetch a fresh runner for EVERY iteration, pinned to the same commit as the app.
 run_remote_iteration(){
   local sha="$1" rc send_rc handoff console report cache_status retained generated=1
@@ -665,13 +702,14 @@ run_remote_iteration(){
   # Measurement and delivery have separate ownership. A functional HEAD may
   # be measured while an older submit is unresolved; never touch its journal.
   if [ -n "${OMP_DEFERRED_HEAD_FILE:-}" ]; then
-    printf '%s\n' "$report" > "$OMP_DEFERRED_HEAD_FILE.tmp.$" &&
-      mv "$OMP_DEFERRED_HEAD_FILE.tmp.$" "$OMP_DEFERRED_HEAD_FILE" || return 1
+    omp_publish_report_pointer "$OMP_DEFERRED_HEAD_FILE" "$report" || return 43
     echo "OMP_HEAD_MEASUREMENT_RETAINED head=$sha report=$report worker_rc=$rc; no browser mutation"
     return 0
   fi
-  printf '%s\n' "$report" > "$OMP_PENDING_REPORT_FILE.tmp.$" &&
-    mv "$OMP_PENDING_REPORT_FILE.tmp.$$" "$OMP_PENDING_REPORT_FILE" || return 1
+  if ! omp_publish_report_pointer "$OMP_PENDING_REPORT_FILE" "$report"; then
+    echo "OMP_HANDOFF_PERSIST_FAILED report=$report; retained, no delivery attempted"
+    return 43
+  fi
   echo 'OMP_PROGRESS 95 Launcher nhận báo cáo; bắt đầu gửi'
   OMP_AUTO_REPORT_SHA="$sha" OMP_GENERATED_REPORT="$generated" OMP_CACHE_RESEND_STATUS="$cache_status" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --resend "$report"
   send_rc=$?
@@ -2285,10 +2323,10 @@ if [ "${1:-}" = "--loop" ]; then
         exec 9>>"$shared/chrome-delivery.lock" || exit 1
         python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX|fcntl.LOCK_NB)' || exit 1
         [ "$(cat "$tx_candidate/state" 2>/dev/null)" = SUBMIT_INTENT ] || exit 1
-        printf '%s\n' 'method=CHAT_OBSERVED_EXACT_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$digest" 'automatic_send=false' > "$tx_candidate/external-receipt.tmp.$" &&
-          mv "$tx_candidate/external-receipt.tmp.$" "$tx_candidate/external-receipt" &&
-          printf '%s\n' RECEIVED_EXTERNAL > "$tx_candidate/state.tmp.$" &&
-          mv "$tx_candidate/state.tmp.$" "$tx_candidate/state" || exit 1
+        printf '%s\n' 'method=CHAT_OBSERVED_EXACT_REPORT_AND_ACK' "marker=$marker" "payload_sha256=$digest" 'automatic_send=false' > "$tx_candidate/external-receipt.tmp.$$" &&
+          mv "$tx_candidate/external-receipt.tmp.$$" "$tx_candidate/external-receipt" &&
+          printf '%s\n' RECEIVED_EXTERNAL > "$tx_candidate/state.tmp.$$" &&
+          mv "$tx_candidate/state.tmp.$$" "$tx_candidate/state" || exit 1
         echo "OMP_TX_EXTERNAL_ACK_RECONCILED marker=$marker; no replay, no automatic credit"
       ); then continue; fi
       # Sang ended synthetic transport testing and requested production.
@@ -2324,6 +2362,25 @@ if [ "${1:-}" = "--loop" ]; then
       case " $tx_old_sources " in *" $tx_source "*) ;; *) tx_old_sources="$tx_old_sources $tx_source";; esac
       echo "OMP_TX_PENDING state=$tx_old_state marker=$(cat "$tx_candidate/marker" 2>/dev/null)"
     done
+    # Restore failed pre-delivery handoff before starting another benchmark.
+    if [ "$tx_pending" = 0 ] && [ ! -s "$OMP_PENDING_REPORT_FILE" ]; then
+      for orphan_pointer in "$STATE_DIR/"'pending-report.tmp.$' "$STATE_DIR"/pending-report.tmp.??????; do
+        orphan_data=$(omp_orphan_handoff "$orphan_pointer") || continue
+        orphan_report=$(printf '%s\n' "$orphan_data" | sed -n '1p')
+        orphan_sha=$(printf '%s\n' "$orphan_data" | sed -n '2p')
+        [ "$(latest_head)" = "$CURRENT" ] || exit 46
+        echo "OMP_HANDOFF_RECOVERY measured=$orphan_sha head=$CURRENT report=$orphan_report"
+        OMP_ORPHAN_POINTER="$orphan_pointer" OMP_RECOVERY_MEASURED_SHA="$orphan_sha" OMP_AUTO_REPORT_SHA="$CURRENT" OMP_GENERATED_REPORT=1 /bin/bash "$OMP_LAUNCHER_COORDINATOR" --resend "$orphan_report"
+        orphan_rc=$?
+        case "$orphan_rc" in
+          0) rm -f "$orphan_pointer"; printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"; printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE";;
+          44|46) exit 46;;
+          130|143) exit 130;;
+          *) echo "OMP_HANDOFF_RECOVERY_RETAINED rc=$orphan_rc"; wait_for_head_or_timeout "$CURRENT" 10;;
+        esac
+        continue 2
+      done
+    fi
     # Only one measured report per functional HEAD while old transport is
     # pending. ACK-only/unknown comparisons remain delivery-only.
     deferred_root="$STATE_DIR/deferred-head-v1"
@@ -2348,11 +2405,11 @@ if [ "${1:-}" = "--loop" ]; then
         now=$(date +%s); last=$(cat "$deferred_retry" 2>/dev/null) || last=0
         [[ "$last" =~ ^[0-9]{1,12}$ ]] || last=0
         if [ "$((now-last))" -ge 60 ]; then
-          printf '%s\n' "$now" > "$deferred_retry.tmp.$" &&
-            mv "$deferred_retry.tmp.$" "$deferred_retry" || exit 1
+          printf '%s\n' "$now" > "$deferred_retry.tmp.$$" &&
+            mv "$deferred_retry.tmp.$$" "$deferred_retry" || exit 1
           ROUND=$((ROUND+1)); DISPLAY_ROUND=$((DISPLAY_ROUND+1))
-          printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$" &&
-            mv "$ROUTE_DIR/round-count.tmp.$" "$ROUTE_DIR/round-count" || exit 1
+          printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$$" &&
+            mv "$ROUTE_DIR/round-count.tmp.$$" "$ROUTE_DIR/round-count" || exit 1
           echo "OMP_ROUND $DISPLAY_ROUND"
           echo "OMP_HEAD_MEASURE_WHILE_DELIVERY_PENDING head=$CURRENT"
           echo 'OMP_PROGRESS 0 HEAD chức năng mới; đo ngay, giữ riêng báo cáo cũ'
@@ -2373,8 +2430,7 @@ if [ "${1:-}" = "--loop" ]; then
         # Hand the retained current-HEAD report to the existing coordinator.
         # Keep old files on disk; promotion does not claim a successful send.
         if [ "$(latest_head)" != "$CURRENT" ]; then exit 46; fi
-        printf '%s\n' "$deferred_report" > "$OMP_PENDING_REPORT_FILE.tmp.$" &&
-          mv "$OMP_PENDING_REPORT_FILE.tmp.$" "$OMP_PENDING_REPORT_FILE" || exit 1
+        omp_publish_report_pointer "$OMP_PENDING_REPORT_FILE" "$deferred_report" || { wait_for_head_or_timeout "$CURRENT" 10; continue; }
         echo 'OMP_PROGRESS 95 Gửi báo cáo HEAD mới đã đo; không chạy lại benchmark'
         OMP_AUTO_REPORT_SHA="$CURRENT" OMP_GENERATED_REPORT=1 /bin/bash "$OMP_LAUNCHER_COORDINATOR" --resend "$deferred_report"
         deferred_rc=$?
@@ -6302,7 +6358,7 @@ tx_prepare(){
   printf '%s\n' "$CHROME_URL" > "$TX_DIR/route" &&
   printf '%s\n' "$CHROME_TAB" > "$TX_DIR/tab" &&
   printf '%s\n' "$CHROME_DOC_TOKEN" > "$TX_DIR/document" &&
-  printf '%s\n' "${REV:-${OMP_RUNNER_SHA:-unknown}}" > "$TX_DIR/source" &&
+  printf '%s\n' "${OMP_RECOVERY_MEASURED_SHA:-${REV:-${OMP_RUNNER_SHA:-unknown}}}" > "$TX_DIR/source" &&
   (set -o pipefail; /usr/bin/shasum -a 256 "$TX_DIR/payload.txt" | awk '{print $1}' > "$TX_DIR/payload-sha256") || return 1
   wc -c < "$TX_DIR/payload.txt" > "$TX_DIR/payload-bytes" || return 1
   local created
@@ -7473,6 +7529,17 @@ if [ "${1:-}" = "--resend" ]; then
       [ "$(cat "$recovery_parent/send-marker.txt" 2>/dev/null)" = "$OMP_RECOVERY_THREAD_FULL_MARKER" ] || exit 1
       grep -Fxq "Target commit: $OMP_RECOVERY_MEASURED_SHA" "$SOURCE" && grep -q '^VIDEO_SUMMARY ' "$SOURCE" || exit 1
       chat_route_key "${OMP_RECOVERY_THREAD_FULL_ROUTE:-}" >/dev/null || exit 1
+    elif [ -n "${OMP_ORPHAN_POINTER:-}" ]; then
+      case "$OMP_ORPHAN_POINTER" in "$STATE_DIR/"'pending-report.tmp.$'|"$STATE_DIR"/pending-report.tmp.??????) ;; *) exit 1;; esac
+      [ -f "$OMP_ORPHAN_POINTER" ] && [ -O "$OMP_ORPHAN_POINTER" ] && [ ! -L "$OMP_ORPHAN_POINTER" ] &&
+        [ "$(cat "$OMP_ORPHAN_POINTER")" = "$SOURCE" ] || exit 1
+      case "$SOURCE" in "$STATE_DIR"/outbox/round-*/report-sanitized.txt) ;; *) exit 1;; esac
+      recovery_parent=$(dirname "$SOURCE")
+      [ -O "$SOURCE" ] && [ ! -L "$SOURCE" ] && [ -O "$recovery_parent" ] && [ ! -L "$recovery_parent" ] &&
+        [ ! -e "$recovery_parent/send-marker.txt" ] || exit 1
+      [[ "${OMP_RECOVERY_MEASURED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
+        [ "$(cat "$recovery_parent/source-sha.txt")" = "$OMP_RECOVERY_MEASURED_SHA" ] &&
+        grep -Fxq "Target commit: $OMP_RECOVERY_MEASURED_SHA" "$SOURCE" || exit 1
     elif [ -n "${OMP_RECOVERY_MEASURED_SHA:-}" ]; then
       [[ "$OMP_RECOVERY_MEASURED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
       case "$SOURCE" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) exit 1;; esac
@@ -11430,8 +11497,8 @@ if [ "${OMP_ONECLICK_WORKER:-0}" = 1 ]; then
   # Refresh a single bounded local cache slot per generation; never trust a
   # ledger from another HEAD, never interpret its contents as commands.
   ACK_LEDGER="$WORK/ack-ledger-current.txt"
-  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$ROOT/OMP_ACK_Ledger.txt" -o "$ACK_LEDGER.tmp.$" || { rm -f "$ACK_LEDGER.tmp.$"; echo 'OMP_ACK_LEDGER_UNAVAILABLE: retry without sending'; exit 45; }
-  python3 - "$0" "$ACK_LEDGER.tmp.$" <<'OMP_ACK_LEDGER_VERIFY_PY'
+  /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$SHA/$ROOT/OMP_ACK_Ledger.txt" -o "$ACK_LEDGER.tmp.$$" || { rm -f "$ACK_LEDGER.tmp.$$"; echo 'OMP_ACK_LEDGER_UNAVAILABLE: retry without sending'; exit 45; }
+  python3 - "$0" "$ACK_LEDGER.tmp.$$" <<'OMP_ACK_LEDGER_VERIFY_PY'
 import pathlib,re,sys
 pattern=re.compile(r'# OMP_REPORT_ACK (OMP-SELFOPT3-([0-9]+)-([0-9]+)) [0-9a-f]{64}')
 try:
@@ -11458,8 +11525,8 @@ try:
 except (OSError,ValueError) as exc:
     print('OMP_ACK_LEDGER_INVALID: '+str(exc),file=sys.stderr);sys.exit(1)
 OMP_ACK_LEDGER_VERIFY_PY
-  if [ "$?" != 0 ]; then rm -f "$ACK_LEDGER.tmp.$"; exit 45; fi
-  mv -f "$ACK_LEDGER.tmp.$" "$ACK_LEDGER" || exit 45
+  if [ "$?" != 0 ]; then rm -f "$ACK_LEDGER.tmp.$$"; exit 45; fi
+  mv -f "$ACK_LEDGER.tmp.$$" "$ACK_LEDGER" || exit 45
   export OMP_ACK_LEDGER_FILE="$ACK_LEDGER" OMP_ACK_LEDGER_SHA="$SHA"
   AUTO="$WORK/oneclick-auto-$SHA.sh"
   EMBED="$WORK/embedded-runner-$SHA.sh"
