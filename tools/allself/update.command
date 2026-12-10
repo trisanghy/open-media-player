@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.09. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.10. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.09.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.10.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.09')
+    return w.replace('4.57','5.10')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3720,13 +3720,185 @@ SWIFTWATCHDOG
     swiftc "$STAGE/watchdog-test509.swift" -o "$STAGE/watchdog-test509"
     "$STAGE/watchdog-test509"''')
 
+
+# 5.10: all new OMP composers share one project-scoped archive policy.
+def web510(w):
+    # Keep the old explicit single-chat test helpers intact. Production
+    # automatic rotation must never call them (especially legacy Delete).
+    w=once(w,'''def rotation_cleanup(name,t,action):
+    try:return action(t)
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+        defer_rotation_cleanup(name,e)
+        return None''','''def rotation_cleanup(name,t,action):
+    # Old delete/archive journals may describe a click from a previous app
+    # version. Preserve the record, never resume the old destructive action.
+    defer_legacy_rotation510(name)
+    return None''')
+    w=once(w,'''    if old and not load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):archive_before_new(old)
+    elif load(ROOT/ROTATION_ARCHIVE,{}).get('state') in ('PREPARED','CLICK_PENDING'):
+        raise RuntimeError('Archive chat cũ chưa xác minh; chưa mở chat mới')''','''    for name in (ROTATION_ARCHIVE,ROTATION_DELETE):defer_legacy_rotation510(name)''')
+    w=once(w,"        if load(ROOT/ROTATION_ARCHIVE,{}).get('state') in ('PREPARED','CLICK_PENDING'):t=archive_before_new(t)","        defer_legacy_rotation510(ROTATION_ARCHIVE)")
+    w=once(w,"    fresh=archive_before_new(t)\n    if len(markers)>=5:","    fresh=rotation_home510(t)\n    if len(markers)>=5:")
+    w=once(w,"t=prepare_new_manual('five-confirmed-turns-delete',overwrite=True)","t=prepare_new_manual('limit-retain-two-archive',overwrite=True)")
+    # Explicit Chat mới no longer deletes the conversation that was open.
+    a=w.index('            if key:\n                audit=ROOT/')
+    b=w.index('            fresh=wait_composer(home,',a)
+    w=w[:a]+'''            if key:
+                apple(NAV_TAB_BG,*t,PROJECT)
+                home=wait_destination(*t[:2],PROJECT)
+                minimize_owned(home)
+            for name in (ROTATION_ARCHIVE,ROTATION_DELETE):defer_legacy_rotation510(name)
+'''+w[b:]
+    w=once(w,"        else:enforce_manual_single(t)\n        log('Đã xác định tab chat thử",'''        else:enforce_manual_single(t)
+        # An already-open project home can also create a new conversation on
+        # its first submit. Apply the same policy before staging the message.
+        if project_home(t[2]):retain_project_chats510(t)
+        log('Đã xác định tab chat thử''')
+    # Existing helper verifies a blank composer. Wrap its successful return
+    # outside the polling retry loop so a failed archive is never replayed.
+    w=once(w,'def wait_composer(t,attempts=8,background=True,overwrite=False,allow_shared=False):','def wait_composer_base510(t,attempts=8,background=True,overwrite=False,allow_shared=False):')
+    w=once(w,'def bound_tab():',r'''def wait_composer(t,attempts=8,background=True,overwrite=False,allow_shared=False):
+    actual=wait_composer_base510(t,attempts,background,overwrite,allow_shared)
+    retain_project_chats510(actual)
+    return actual
+
+def bound_tab():''')
+    w=once(w,'def bulk_project(action):',r'''# The existing bulk UI verifies exact project routes and row IDs, never
+# sidebar/global chats. Count all expanded rows before mutating any of them.
+PROJECT_RETAIN_DONE510=set()
+def defer_legacy_rotation510(name):
+    if name not in (ROTATION_ARCHIVE,ROTATION_DELETE):raise ValueError('rotation journal')
+    record=load(ROOT/name,{})
+    if record.get('state') in ('PREPARED','DIALOG_PENDING','CONFIRM_PENDING','CLICK_PENDING'):
+        defer_rotation_cleanup(name,RuntimeError('5.10: chỉ Archive theo danh sách dự án, không chạy lại thao tác cũ'))
+
+def rotation_home510(t):
+    if not t or not (manual_route_key(t[2]) or project_home(t[2])):raise RuntimeError('Không xác minh được chat OMP')
+    defer_legacy_rotation510(ROTATION_ARCHIVE)
+    if project_home(t[2]):return t
+    apple(NAV_TAB_BG,*t,PROJECT)
+    return wait_destination(*t[:2],PROJECT)
+
+def project_rows510(t,deadline):
+    if not project_home(t[2]):raise RuntimeError('Không ở trang dự án OMP; không Archive')
+    prefix=[];last=None;stable=0;pages=0
+    for _ in range(240):
+        if time.monotonic()>=deadline:break
+        raw=bulk_js(t,'list','list')
+        if raw=='PROJECT_LOADING':time.sleep(.5);continue
+        d=json.loads(raw)
+        if not isinstance(d,dict) or d.get('unknown'):raise RuntimeError('Danh sách có chat ngoài phạm vi OMP hoặc không xác minh được')
+        if not d.get('ready'):last=None;stable=0;time.sleep(.5);continue
+        rows=d.get('rows')
+        more=d.get('more')
+        if not isinstance(rows,list) or any(not isinstance(k,str) or not re.fullmatch(r'[a-zA-Z0-9_-]+',k) for k in rows) or len(rows)!=len(set(rows)) or type(more) is not int or more not in (0,1):
+            raise RuntimeError('Danh sách chat OMP không hợp lệ; dừng Archive')
+        if prefix and (len(rows)<len(prefix) or rows[:len(prefix)]!=prefix):
+            # Expansion must preserve the top rows and their display order.
+            # A transient shorter list is allowed to settle, not to mutate.
+            last=None;stable=0;time.sleep(.5);continue
+        state=(tuple(rows),more,bool(d.get('empty')))
+        if state==last:stable+=1
+        else:last=state;stable=1
+        if stable<(2 if rows or d.get('empty') else 8):time.sleep(.5);continue
+        if not more:return rows
+        if pages>=40 or (prefix and rows==prefix):raise RuntimeError('Không đọc đủ các trang chat OMP')
+        if bulk_js(t,'list','more')!='MORE_CLICKED':raise RuntimeError('Không xác minh được nút xem thêm')
+        prefix=list(rows);pages+=1;last=None;stable=0;time.sleep(1)
+    raise RuntimeError('Không đọc đủ danh sách chat OMP; không Archive theo suy đoán')
+
+def retain_project_chats510(t):
+    if not project_home(t[2]):raise RuntimeError('Không ở trang dự án OMP')
+    # Each helper is one chat operation. Avoid scanning twice when
+    # wait_composer and the first manual stage share the same project page.
+    token=tuple(t)
+    if token in PROJECT_RETAIN_DONE510:return
+    deadline=time.monotonic()+3500
+    original=project_rows510(t,deadline)
+    keep=original[:2];expected=list(original);archived=0
+    log('ALLSELF_PROJECT_RETAIN_510 Đếm '+str(len(original))+' chat · giữ '+str(len(keep))+' chat đầu · Archive '+str(max(0,len(original)-2)))
+    for key in reversed(original[2:]):
+        if time.monotonic()>=deadline:raise RuntimeError('Hết thời gian Archive; giữ nguyên chat mới chưa gửi')
+        # Re-read after every mutation. Do not touch a newly appeared chat,
+        # a reordered list or either of the two originally protected IDs.
+        if key in keep or expected[-1]!=key:raise RuntimeError('Sai thứ tự Archive')
+        bulk_row(t,key,'archive')
+        archived+=1;expected.pop()
+        current=project_rows510(t,deadline)
+        if current!=expected:raise RuntimeError('Danh sách chat đổi ngoài dự kiến; dừng Archive, không gửi chat mới')
+        log('ALLSELF_PROJECT_RETAIN_510 Archive UI VERIFIED '+str(archived)+'/'+str(len(original)-len(keep))+' · '+key)
+    log('ALLSELF_PROJECT_RETAIN_510 Hoàn tất · giữ '+str(len(keep))+' chat · Archive '+str(archived)+' · sẵn sàng chat mới')
+    PROJECT_RETAIN_DONE510.add(token)
+
+def bulk_project(action):''')
+    # Update old expectations to reflect the intentional removal of automatic
+    # deletion. Direct legacy helper tests still verify their own UI guards.
+    w=once(w,"delete.assert_called_once_with(old);archive.assert_not_called();op.assert_called_once()","delete.assert_not_called();archive.assert_not_called();op.assert_called_once()")
+    w=once(w,"delete.assert_called_once_with(old);assert send.call_count==2;","delete.assert_not_called();assert send.call_count==2;")
+    w=once(w,"patch.object(me,'archive_before_new',return_value=k) as ap,patch.object(me,'prune_other_tabs')","patch.object(me,'rotation_home510',return_value=k) as ap,patch.object(me,'prune_other_tabs')")
+    w=once(w,'''        with patch.object(me,'archive_before_new',side_effect=RuntimeError('not verified')),patch.object(me,'open_window') as op:
+            try:prepare_new_manual('test',t);raise AssertionError('opened before archive')
+            except RuntimeError:pass
+            op.assert_not_called()''','''        with patch.object(me,'open_window',return_value=home) as op,patch.object(me,'wait_composer',side_effect=RuntimeError('list not verified')):
+            try:prepare_new_manual('test',t);raise AssertionError('unverified list accepted')
+            except RuntimeError:pass
+            op.assert_called_once()''')
+    w=once(w,"nav.assert_called_once_with(NAV_TAB_BG,*old,PROJECT);delete.assert_called_once_with(home,'current','delete');","nav.assert_called_once_with(NAV_TAB_BG,*old,PROJECT);delete.assert_not_called();")
+    w=once(w,"            assert load(next((ROOT/'manual-reset-history').glob('*.json')),{})['state']=='DELETED'","            assert not (ROOT/'manual-reset-history').exists()")
+    w=once(w,"patch.object(me,'bulk_row',side_effect=RuntimeError('unverified delete')),patch.object(me,'wait_composer') as wait","patch.object(me,'bulk_row') as delete,patch.object(me,'wait_composer',side_effect=RuntimeError('unverified project list')) as wait")
+    w=once(w,"try:explicit_chat_reset470();raise AssertionError('unverified delete accepted')","try:explicit_chat_reset470();raise AssertionError('unverified list accepted')")
+    w=once(w,"            wait.assert_not_called();op.assert_not_called()\n    print('ALLSELF_RESET_470_SELFTEST_OK')","            wait.assert_called_once();delete.assert_not_called();op.assert_not_called()\n    print('ALLSELF_RESET_470_SELFTEST_OK')")
+    # Legacy tests are testing composer/receipt mechanics, not the project
+    # list. Isolate their real Chrome reads; run the new actual policy tests
+    # separately with deterministic simulated project rows and pagination.
+    w=once(w,"patch.object(sp,'run',side_effect=no_real_process):\n        selftest();","patch.object(sp,'run',side_effect=no_real_process),patch.object(me,'retain_project_chats510'):\n        selftest();")
+    w=once(w,"    print('ALLSELF_ISOLATED_465_SELFTEST_OK')","    retention_510_selftest()\n    print('ALLSELF_ISOLATED_465_SELFTEST_OK')")
+    w=once(w,"def bulk_project(action):",r'''def retention_510_selftest():
+    from unittest.mock import patch
+    me=sys.modules[__name__];t=('1','2',PROJECT)
+    for initial in ([],['a'],['a','b'],['a','b','c','d','e']):
+        rows=list(initial);expanded=[False];clicks=[]
+        PROJECT_RETAIN_DONE510.clear()
+        def ui(tab,key,action):
+            assert tab==t
+            if action=='more':expanded[0]=True;return 'MORE_CLICKED'
+            assert action=='list'
+            visible=rows if expanded[0] else rows[:3]
+            return json.dumps(dict(rows=visible,more=int(len(rows)>3 and not expanded[0]),empty=not rows,ready=True,unknown=False))
+        def archive(tab,key,action):
+            assert tab==t and action=='archive' and key not in initial[:2]
+            clicks.append(key);rows.remove(key);expanded[0]=False
+        with patch.object(me,'bulk_js',side_effect=ui),patch.object(me,'bulk_row',side_effect=archive),patch.object(time,'sleep'):
+            retain_project_chats510(t);retain_project_chats510(t)
+            assert rows==initial[:2] and clicks==list(reversed(initial[2:]))
+    PROJECT_RETAIN_DONE510.clear()
+    with patch.object(me,'bulk_js',return_value=json.dumps(dict(rows=['a','b','c'],more=0,empty=False,ready=True,unknown=True))),patch.object(me,'bulk_row') as archive:
+        try:retain_project_chats510(t);raise AssertionError('foreign row accepted')
+        except RuntimeError:pass
+        archive.assert_not_called()
+    PROJECT_RETAIN_DONE510.clear()
+    with patch.object(me,'bulk_js',side_effect=[json.dumps(dict(rows=['a','b','c'],more=0,ready=True,unknown=False))]*2+[json.dumps(dict(rows=['b','a'],more=0,ready=True,unknown=False))]*2),patch.object(me,'bulk_row') as archive,patch.object(time,'sleep'):
+        try:retain_project_chats510(t);raise AssertionError('unexpected reorder accepted')
+        except RuntimeError:pass
+        archive.assert_called_once_with(t,'c','archive')
+    PROJECT_RETAIN_DONE510.clear()
+    with patch.object(me,'wait_composer_base510',return_value=t),patch.object(me,'retain_project_chats510',side_effect=RuntimeError('unknown list')) as policy:
+        try:wait_composer(t);raise AssertionError('unverified composer returned')
+        except RuntimeError:pass
+        policy.assert_called_once_with(t)
+    print('ALLSELF_PROJECT_RETAIN_510_SELFTEST_OK')
+
+def bulk_project(action):''')
+    return w
+edit('web.py',web510)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.09').replace('allself-457.','allself-509.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_509_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_509_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'509'")
-fd,tmp=tempfile.mkstemp(prefix='.allself509-',dir=out.parent)
+s=s.replace('4.57','5.10').replace('allself-457.','allself-510.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_510_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_510_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'510'")
+fd,tmp=tempfile.mkstemp(prefix='.allself510-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
