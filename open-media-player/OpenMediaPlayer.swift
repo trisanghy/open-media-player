@@ -2499,12 +2499,16 @@ private struct OMPStartupNativeLoss {
     private var lossClock:Double=0
     private var samples=0
     private var lastClock:Double?
+    // Temporary ineligibility breaks continuity, not the evidence that
+    // this same playback session has already produced native output.
+    mutating func interrupt(output:Bool=false){
+        sawOutput = sawOutput || output
+        lossSince=nil;samples=0;lastClock=nil
+    }
     mutating func observe(now:Double,clock:Double,output:Bool)->Bool{
-        guard now.isFinite,clock.isFinite,clock>=0 else{self=Self();return false}
-        if output{sawOutput=true;lossSince=nil;samples=0;lastClock=nil;return false}
-        // Before the first vout, require sustained audio-clock progress.
-        // Normal opening with a stationary clock is not native output loss.
-        if !sawOutput && clock<0.5{lossSince=nil;samples=0;lastClock=nil;return false}
+        guard now.isFinite,clock.isFinite,clock>=0 else{interrupt();return false}
+        if output{interrupt(output:true);return false}
+        if !sawOutput && clock<0.5{interrupt();return false}
         let previousClock=lastClock
         lastClock=clock
         if lossSince==nil || now<(lossSince ?? now) || clock<(previousClock ?? lossClock){
@@ -4706,18 +4710,25 @@ final class PlayerState: ObservableObject {
               !userPausedPlayback,!startupPausePending,pendingResume==nil,
               seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
               videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil,
-              suspendedVideo==nil,videoRestoreRetry==nil,now>=videoRestoreGraceUntil,
-              localVideoDemand,videoSurfaceVisible else{
+              suspendedVideo==nil,videoRestoreRetry==nil,now>=videoRestoreGraceUntil else{
             disarmStartupNativeLoss();return false
         }
-        // The running/length/track state may not yet be valid during opening.
-        // Reset continuity rather than attributing buffering to output loss.
-        guard !pendingVideo,running,player.state == .playing,
-              player.currentVideoTrackIndex>=0,actual.isFinite,actual>=0,
-              length.isFinite,length>3,actual<length-1.5 else{
-            startupNativeLoss=OMPStartupNativeLoss();return false
+        // A SwiftUI drawable can temporarily detach during startup. Keep
+        // the bounded watchdog armed, but never count invisible samples.
+        guard localVideoDemand,videoSurfaceVisible else{
+            startupNativeLoss.interrupt();return false
         }
-        guard startupNativeLoss.observe(now:now,clock:actual,output:player.hasVideoOut) else{return false}
+        let nativeOutput=player.hasVideoOut
+        let selectedVideo=player.currentVideoTrackIndex>=0
+        // VLCKit may report buffering while isPlaying and its clock advances.
+        // A stationary clock cannot satisfy the observer's progress guard.
+        // Retain prior vout evidence across transient state/length changes.
+        guard !pendingVideo,running,(player.state == .playing || player.state == .buffering),
+              selectedVideo,actual.isFinite,actual>=0,
+              length.isFinite,length>3,actual<length-1.5 else{
+            startupNativeLoss.interrupt(output:running && selectedVideo && nativeOutput);return false
+        }
+        guard startupNativeLoss.observe(now:now,clock:actual,output:nativeOutput) else{return false}
         disarmStartupNativeLoss()
         recordStartupElapsed("startup_native_loss_recovery_elapsed_ms")
         return true
