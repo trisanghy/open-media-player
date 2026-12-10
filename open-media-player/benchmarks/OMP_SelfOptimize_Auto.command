@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.271: retain bounded pre-vout and terminal clock evidence for slow or recovered startup.
+# Unified supervisor V13.272: report fixed recovery log markers for synthetic startup trials.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9092,6 +9092,17 @@ def startup_phase_metrics(v):
  raw=v.get('benchmarkStartupPhasesMs')
  if not isinstance(raw,dict):return {}
  return {k:raw[k] for k in STARTUP_PHASE_KEYS if k in raw and type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0}
+def startup_recovery_log_evidence(path):
+ markers={'zero_clock':'OMP local video startup zero-clock watchdog requested recovery','native_loss':'OMP local video startup native-output-loss watchdog requested recovery','recovery_attempt':'OMP video recovery attempt ','bounded_failure':'OMP video startup failed after bounded recovery:'}
+ counts={key:0 for key in markers}
+ try:
+  with path.open('r',encoding='utf-8',errors='replace') as stream:
+   for line in stream:
+    for key,marker in markers.items():
+     if marker in line:counts[key]=min(counts[key]+1,1000)
+ except OSError:return {'status':'unavailable'}
+ return {'status':'collected','marker_counts':counts}
+
 def synthetic_source_matches(st,extension):
  return bool(st and st.get('command')=='status' and st.get('benchmarkSyntheticSourceMatches') is True and st.get('extension','').lower()==extension)
 def startup_quit_fields(proof):
@@ -9517,7 +9528,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
    # clock or slow PiP even if screenshot detection itself succeeded.
    clock_suspicious=(len(clock_samples)<2 or clock_samples[-1][1]-clock_samples[0][1]<.05)
    pip_suspicious=any(x['format']==name and x['scenario']==mode and x['repeat']==rep and (x['result']!='PASS' or (x.get('exit_request_to_main_frame_s') or 0)>.5) for x in piprows)
-   if pid and (not stopped or err or first is None or first>1 or black_count>=2 or not last or clock_suspicious or pip_suspicious):
+   if pid and (not stopped or err or first is None or first>1 or black_count>=2 or not last or clock_suspicious or pip_suspicious or last.get('recoveryCount') in (1,2)):
     try:
      with (td/'unified.log').open('w') as lf:
       log_run=run(['/usr/bin/log','show','--last','2m','--style','compact','--predicate','processID == '+str(pid)],stdout=lf,stderr=s.STDOUT,timeout=12)
@@ -9561,6 +9572,8 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
   row['clock_samples_tail_s']=[list(x) for x in clock_samples[-16:]]
   row['clock_samples_before_first_vout_tail_s']=[list(x) for x in [sample for sample in clock_samples if first_vout is None or sample[0]<=first_vout][-16:]]
  row['unified_log_status']=log_status
+ if log_status=='collected' and source_verified:
+  row['startup_recovery_log_evidence']=startup_recovery_log_evidence(td/'unified.log')
  row['quit_sample_status']=quit_sample
  row['quit_diagnostic']=quit_proof
  (td/'result.json').write_text(json.dumps(row));return row
