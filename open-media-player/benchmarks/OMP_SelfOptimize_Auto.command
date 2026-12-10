@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.272: report fixed recovery log markers for synthetic startup trials.
+# Unified supervisor V13.273: retain verified warm recovery risk across app builds.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8780,8 +8780,10 @@ def warm_pass_cache(name,record):
  batch=[r for r in cached_cold_rows.get(record.get('evidence'),[]) if isinstance(r,dict) and r.get('format')==name]
  if len(batch)!=record.get('expected') or len({(r.get('scenario'),r.get('repeat')) for r in batch})!=len(batch):return None
  return make_warm_cache(batch,record.get('measured_sha'),record.get('runner_sha'),record.get('verified_at'),record.get('evidence'),recent_warm_failure.get(name,0))
-def warm_recovery_retest_needed(record,rows,sha,name):
- if record.get('measured_sha')!=sha:return False
+def warm_recovery_retest_needed(record,rows,name):
+ # A new app build must confirm a known recovery risk, not erase it.
+ # The ledger identifies the previous measured app; rows are local evidence.
+ if not isinstance(record.get('measured_sha'),str) or not record['measured_sha']:return False
  for row in rows:
   if not isinstance(row,dict) or row.get('format')!=name or row.get('scenario')!='app_then_file' or row.get('result')!='SLOW':continue
   state=row.get('state')
@@ -8843,13 +8845,13 @@ for name,*_ in ([] if pip_next_mode else formats):
  modes=adaptive_modes(count,cached_warm,pip_needed,cold_crashed,cold_unstable)
  # A measured warm startup SLOW with renderer recovery needs two warm attempts
  # on the same binary before attributing a one-off delay to the player.
- warm_recovery_retest=bool(cold_needed and not cached_warm and warm_recovery_retest_needed(cold_record,cached_cold_rows.get(cold_record.get('evidence'),[]),installed_sha,name))
+ warm_recovery_retest=bool(cold_needed and not cached_warm and warm_recovery_retest_needed(cold_record,cached_cold_rows.get(cold_record.get('evidence'),[]),name))
  # The same H264 binary produced NO_FRAME and PASS in consecutive warm trials.
  # Retain the cold-document trial; require three warm trials for this risk.
  warm_no_frame_retest=bool(cold_needed and not cached_warm and warm_no_frame_retest_needed(cold_record,cached_cold_rows.get(cold_record.get('evidence'),[]),installed_sha,name))
  modes=add_warm_recovery_confirmation(modes,warm_recovery_retest or warm_no_frame_retest,3 if warm_no_frame_retest else 2)
  warm_skipped=bool(cached_warm and not any(mode=='app_then_file' for mode,rep in modes))
- plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable,'warm_recovery_retest':warm_recovery_retest,'warm_no_frame_retest':warm_no_frame_retest,'warm_cached_skip':warm_skipped,'warm_pass_cache':cached_warm if warm_skipped else None}
+ plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable,'warm_recovery_retest':warm_recovery_retest,'warm_recovery_retest_source_sha':cold_record.get('measured_sha') if warm_recovery_retest else None,'warm_no_frame_retest':warm_no_frame_retest,'warm_cached_skip':warm_skipped,'warm_pass_cache':cached_warm if warm_skipped else None}
 if not pip_next_mode:
  print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
