@@ -1,12 +1,10 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.236: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.237: launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
-# OMP_TRANSPORT_ONLY_BASE=d1d70d59b8a9e19ed0135e3888c957dae7461661
-# OMP_TRANSPORT_ONLY_FINGERPRINT=ef307f327743346e75c098ffeace52218ce1ea3ac9292c0b3c62b144c75013c1
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
@@ -664,7 +662,15 @@ run_remote_iteration(){
   [ -s "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] &&
     grep -Fxq "Target commit: $sha" "$report" || return 1
   [ "$(latest_head)" = "$sha" ] || return 44
-  printf '%s\n' "$report" > "$OMP_PENDING_REPORT_FILE.tmp.$$" &&
+  # Measurement and delivery have separate ownership. A functional HEAD may
+  # be measured while an older submit is unresolved; never touch its journal.
+  if [ -n "${OMP_DEFERRED_HEAD_FILE:-}" ]; then
+    printf '%s\n' "$report" > "$OMP_DEFERRED_HEAD_FILE.tmp.$" &&
+      mv "$OMP_DEFERRED_HEAD_FILE.tmp.$" "$OMP_DEFERRED_HEAD_FILE" || return 1
+    echo "OMP_HEAD_MEASUREMENT_RETAINED head=$sha report=$report worker_rc=$rc; no browser mutation"
+    return 0
+  fi
+  printf '%s\n' "$report" > "$OMP_PENDING_REPORT_FILE.tmp.$" &&
     mv "$OMP_PENDING_REPORT_FILE.tmp.$$" "$OMP_PENDING_REPORT_FILE" || return 1
   echo 'OMP_PROGRESS 95 Launcher nhận báo cáo; bắt đầu gửi'
   OMP_AUTO_REPORT_SHA="$sha" OMP_GENERATED_REPORT="$generated" OMP_CACHE_RESEND_STATUS="$cache_status" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --resend "$report"
@@ -2086,7 +2092,7 @@ omp_park_completed_round(){
     FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án hoặc bằng chứng mới; gửi lại sau 600 giây';;
     *) echo 'OMP_PROGRESS 95 Đang khôi phục điều kiện tiếp tục; gửi lại sau 600 giây';;
   esac
-  # Persistent delivery-only cycles every 600s after ACK; restart idle clock on new reply content.
+  # Persistent recovery attempts every 600s after ACK; live READY guards replay.
   # No single-phase terminal is global completion.
   local failed=0 terminal_probe=0 replay_now replay_start replay_file replay_rc activity_epoch receipt_epoch receipt_path
   replay_file="$root/$marker.replay-epoch-v1"
@@ -2156,9 +2162,9 @@ omp_park_completed_round(){
         omp_execution_poll "$head"
         activity_epoch=$(omp_ack_reply_activity_epoch "$marker") || activity_epoch=""
         if [[ "$activity_epoch" =~ ^[0-9]{1,12}$ ]] && [ "$activity_epoch" -gt "$replay_start" ]; then
-          replay_start="$activity_epoch"
-          printf '%s\n' "$replay_start" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
-          echo "OMP_ACK_ACTIVITY marker=$marker; new reply content, idle wait reset to ${replay_delay}s"
+          # Reply changes can be streaming/status noise. They must not reset
+          # the persistent recovery deadline forever; live READY still gates send.
+          echo "OMP_ACK_ACTIVITY marker=$marker; reply changed, recovery deadline unchanged"
         fi
       fi
       # A terminal for one analysis is not global optimization completion.
@@ -2167,11 +2173,8 @@ omp_park_completed_round(){
         # Reserve the next cycle before starting Chrome, including on reload.
         [ "$(latest_head)" = "$head" ] || { rm -f "$file"; return 0; }
         activity_epoch=$(omp_ack_reply_activity_epoch "$marker") || activity_epoch=""
-        if [[ "$activity_epoch" =~ ^[0-9]{1,12}$ ]] && [ "$activity_epoch" -gt "$replay_start" ]; then
-          replay_start="$activity_epoch"
-          printf '%s\n' "$replay_start" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
-          continue
-        fi
+        # Do not extend the hard recovery deadline here. The coordinator
+        # independently checks READY, quota, route, draft and prior submission.
         printf '%s\n' "$replay_now" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
         replay_start="$replay_now"
         if [ "$marker" = none ]; then
@@ -2410,6 +2413,7 @@ if [ "${1:-}" = "--loop" ]; then
     fi
     # Delivery-only unresolved transactions are never a reason to rerun a benchmark.
     tx_pending=0; tx_pending_count=0; tx_pending_route=""; tx_pending_dir=""
+    tx_old_sources=""
     for tx_candidate in "$STATE_DIR"/delivery-tx-v1/*; do
       [ -d "$tx_candidate" ] || continue
       tx_old_state=$(cat "$tx_candidate/state" 2>/dev/null) || tx_old_state=UNKNOWN
@@ -2467,11 +2471,83 @@ if [ "${1:-}" = "--loop" ]; then
         echo "OMP_SYNTHETIC_RETIRED marker=$marker; original report retained, no ACK credit"
       ); then continue; fi
       tx_pending=1; tx_pending_count=$((tx_pending_count+1)); tx_pending_dir="$tx_candidate"; tx_pending_route=$(cat "$tx_candidate/route" 2>/dev/null) || tx_pending_route=""
+      tx_source=$(cat "$tx_candidate/source" 2>/dev/null) || tx_source=unknown
+      case " $tx_old_sources " in *" $tx_source "*) ;; *) tx_old_sources="$tx_old_sources $tx_source";; esac
       echo "OMP_TX_PENDING state=$tx_old_state marker=$(cat "$tx_candidate/marker" 2>/dev/null)"
     done
+    # Only one measured report per functional HEAD while old transport is
+    # pending. ACK-only/unknown comparisons remain delivery-only.
+    deferred_root="$STATE_DIR/deferred-head-v1"
+    deferred_file="$deferred_root/$CURRENT"
+    if [ "$tx_pending" = 1 ] && [ ! -s "$deferred_file" ]; then
+      functional_head=1
+      for tx_source in $tx_old_sources; do
+        if ! [[ "$tx_source" =~ ^[0-9a-f]{40}$ ]] || [ "$tx_source" = "$CURRENT" ]; then functional_head=0; break; fi
+        diff_key="$tx_source:$CURRENT"
+        case " ${OMP_FUNCTIONAL_DIFF_CACHE:-} " in
+          *" $diff_key "*) continue;;
+        esac
+        diff_rc=0; omp_ack_only_commit "$tx_source" "$CURRENT" || diff_rc=$?
+        if [ "$diff_rc" != 1 ]; then functional_head=0; break; fi
+        OMP_FUNCTIONAL_DIFF_CACHE="${OMP_FUNCTIONAL_DIFF_CACHE:-} $diff_key"
+      done
+      if [ "$functional_head" = 1 ] && mkdir -p "$deferred_root" &&
+         [ "$(latest_head)" = "$CURRENT" ]; then
+        # Backoff transient errors without hiding a new HEAD. The saved
+        # report pointer is the durable proof of completed worker handoff.
+        deferred_retry="$deferred_file.retry"
+        now=$(date +%s); last=$(cat "$deferred_retry" 2>/dev/null) || last=0
+        [[ "$last" =~ ^[0-9]{1,12}$ ]] || last=0
+        if [ "$((now-last))" -ge 60 ]; then
+          printf '%s\n' "$now" > "$deferred_retry.tmp.$" &&
+            mv "$deferred_retry.tmp.$" "$deferred_retry" || exit 1
+          ROUND=$((ROUND+1)); DISPLAY_ROUND=$((DISPLAY_ROUND+1))
+          printf '%s\n' "$DISPLAY_ROUND" > "$ROUTE_DIR/round-count.tmp.$" &&
+            mv "$ROUTE_DIR/round-count.tmp.$" "$ROUTE_DIR/round-count" || exit 1
+          echo "OMP_ROUND $DISPLAY_ROUND"
+          echo "OMP_HEAD_MEASURE_WHILE_DELIVERY_PENDING head=$CURRENT"
+          echo 'OMP_PROGRESS 0 HEAD chức năng mới; đo ngay, giữ riêng báo cáo cũ'
+          OMP_DEFERRED_HEAD_FILE="$deferred_file" run_remote_iteration "$CURRENT"
+          deferred_rc=$?
+          case "$deferred_rc" in 44|46) exit 46;; 130|143) exit 130;; esac
+          echo "OMP_DEFERRED_MEASURE_RESULT head=$CURRENT rc=$deferred_rc"
+          continue
+        fi
+      fi
+    fi
+    if [ "$tx_pending" = 0 ] && [ -s "$deferred_file" ]; then
+      deferred_report=$(cat "$deferred_file") || deferred_report=""
+      case "$deferred_report" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) deferred_report="";; esac
+      if [ -n "$deferred_report" ] && [ -s "$deferred_report" ] &&
+         [ -O "$deferred_report" ] && [ ! -L "$deferred_report" ] &&
+         grep -Fxq "Target commit: $CURRENT" "$deferred_report"; then
+        # Hand the retained current-HEAD report to the existing coordinator.
+        # Keep old files on disk; promotion does not claim a successful send.
+        if [ "$(latest_head)" != "$CURRENT" ]; then exit 46; fi
+        printf '%s\n' "$deferred_report" > "$OMP_PENDING_REPORT_FILE.tmp.$" &&
+          mv "$OMP_PENDING_REPORT_FILE.tmp.$" "$OMP_PENDING_REPORT_FILE" || exit 1
+        echo 'OMP_PROGRESS 95 Gửi báo cáo HEAD mới đã đo; không chạy lại benchmark'
+        OMP_AUTO_REPORT_SHA="$CURRENT" OMP_GENERATED_REPORT=1 /bin/bash "$OMP_LAUNCHER_COORDINATOR" --resend "$deferred_report"
+        deferred_rc=$?
+        case "$deferred_rc" in
+          0)
+            printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
+            printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
+            rm -f "$OMP_PENDING_REPORT_FILE" "$deferred_file";;
+          44|46) exit 46;;
+          130|143) exit 130;;
+          *) # Keep the report in the ordinary pending queue. Any uncertain
+             # submission is now governed by the original transaction guard.
+             rm -f "$deferred_file"
+             wait_for_head_or_timeout "$CURRENT" 10;;
+        esac
+        continue
+      fi
+      echo "OMP_DEFERRED_REPORT_INVALID head=$CURRENT; retained for inspection"
+    fi
     if [ "$tx_pending" = 1 ]; then
       if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:pending-delivery:$tx_pending_count" ]; then
-        echo "OMP_HEAD_BLOCKED_PENDING_DELIVERY head=$CURRENT count=$tx_pending_count; unresolved submission; no duplicate send"
+        echo "OMP_PENDING_DELIVERY head=$CURRENT count=$tx_pending_count; preserve prior journal; no duplicate send"
         WAIT_DISPLAY_KEY="$CURRENT:pending-delivery:$tx_pending_count"
       fi
       # First wait starts at log creation; each verified retry reload starts a new 180s cycle.
