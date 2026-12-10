@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.286: bounded extra metadata probes for real-video diversity.
+# Unified supervisor V13.287: distinguish first observed fixture color from first capture.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8966,6 +8966,7 @@ def field_black_screen_suite():
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None
+    row['first_fixture_color_observed_s']=next((frame['t_s'] for frame in row['before_seek'] if frame['fixture_colors']),None)
     seen=set()
     row['first_motion_observed_s']=None
     for frame in row['before_seek']:
