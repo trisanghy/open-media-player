@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.249: native app chat handoff; expose cached main-thread profile summaries.
+# Unified supervisor V13.250: native app chat handoff; preserve cached startup profile measurement context.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9154,6 +9154,18 @@ def cached_startup_profiles(state_dir,sha):
    verified=prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL'
    item['source_and_quit_verified']=verified
    d=prior.get('diagnostic')
+   if verified:
+    # Preserve the measurement context; sampled launches are not scored trials.
+    if prior.get('format') in tuple(name for name,*_ in formats):item['format']=prior['format']
+    if prior.get('scenario')=='cold_document':item['scenario']='cold_document'
+    if prior.get('instrumented_not_comparable') is True:item['instrumented_not_comparable']=True
+    if prior.get('power_source') in ('AC_Power','Battery_Power','unknown'):item['power_source']=prior['power_source']
+    for k in ('earliest_attach_s','sample_duration_s','launch_to_window_s','open_to_visible_s'):
+     v=prior.get(k)
+     if type(v) in (int,float) and 0<=v<=60 and math.isfinite(v):item[k]=v
+    if isinstance(d,dict):
+     v=d.get('start_s')
+     if type(v) in (int,float) and 0<=v<=60 and math.isfinite(v):item['sample_start_s']=v
    if verified and isinstance(d,dict):
     for k in ('main_thread_root_samples','main_stack_lines','weighted_frame_root_samples','terminal_frame_root_samples'):
      n=d.get(k)
