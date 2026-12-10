@@ -20686,12 +20686,17 @@ struct PlayerView: View {
         var benchmarkVideo:MediaEntry?
         var benchmarkCandidateCount=0
         let pipSwitchFiles=["pip-switch-landscape.mp4","pip-switch-portrait.mp4"].map{directory.appendingPathComponent($0)}
-        let pipSwitchFixtures=pipSwitchFiles.map{$0.resolvingSymlinksInPath().standardizedFileURL}
+        var pipSwitchFixtures=pipSwitchFiles.map{$0.resolvingSymlinksInPath().standardizedFileURL}
+        var pipLibraryCandidates:[MediaEntry]=[]
+        var pipLibraryOriginalRepeat:OMPRepeatMode?
+        var pipLibraryOriginalResume:Bool?
         var pipSwitchPrepared=false
         var pipSwitchOriginalShuffle:Bool?
         defer{
             pipController.benchmarkTrackTransitions=false
             if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+            if let original=pipLibraryOriginalRepeat{state.repeatMode=original}
+            if let original=pipLibraryOriginalResume{state.resumeUnfinishedVideos=original}
         }
         while !Task.isCancelled && OMPBenchmark.active{
             if let data=try? Data(contentsOf:request),data.count<=128,
@@ -20729,6 +20734,44 @@ struct PlayerView: View {
                         NSApp.activate(ignoringOtherApps:true)
                         state.select(item,context:[item]);revealExternalMedia()
                     }else{selected=nil;selectedKind="";result="no_media"}
+                case "video_pip_library_candidates":
+                    if pipSwitchPrepared || pipActive{result="pip_switch_not_ready"}else{
+                        var seen=Set<URL>()
+                        pipLibraryCandidates=[]
+                        for item in state.library{
+                            guard item.kind == .video, item.url.isFileURL, state.isVisibleInLibrary(item),
+                                  let values=try? item.url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isUbiquitousItemKey]),
+                                  values.isRegularFile == true, values.isSymbolicLink != true, values.isUbiquitousItem != true else{continue}
+                            if seen.insert(item.url.resolvingSymlinksInPath().standardizedFileURL).inserted{
+                                pipLibraryCandidates.append(item)
+                                if pipLibraryCandidates.count>=1000{break}
+                            }
+                        }
+                        do{
+                            let bytes=try JSONSerialization.data(withJSONObject:pipLibraryCandidates.map{$0.url.path})
+                            try bytes.write(to:directory.appendingPathComponent("pip-library-candidates.json"),options:.atomic)
+                            uiReport["benchmarkLibraryCandidateCount"]=pipLibraryCandidates.count
+                        }catch{result="library_candidates_unavailable"}
+                    }
+                case "video_pip_library_load":
+                    let selection=directory.appendingPathComponent("pip-library-selection.json")
+                    if !pipSwitchPrepared && !pipActive,
+                       let bytes=try? Data(contentsOf:selection),bytes.count<=8192,
+                       let indices=try? JSONDecoder().decode([Int].self,from:bytes),
+                       !indices.isEmpty,indices.count<=50,Set(indices).count==indices.count,
+                       indices.allSatisfy({pipLibraryCandidates.indices.contains($0)}){
+                        let pair=indices.map{pipLibraryCandidates[$0]}
+                        if pair.allSatisfy({state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}){
+                            pipSwitchFixtures=pair.map{$0.url.resolvingSymlinksInPath().standardizedFileURL}
+                            pipSwitchOriginalShuffle=state.shuffle;state.shuffle=false
+                            pipLibraryOriginalRepeat=state.repeatMode;state.repeatMode = .off
+                            pipLibraryOriginalResume=state.resumeUnfinishedVideos;state.resumeUnfinishedVideos=false
+                            pipSwitchPrepared=true;pipController.benchmarkTrackTransitions=true
+                            pipController.benchmarkResetTransition()
+                            state.benchmarkPreferNativeVideo=false
+                            state.select(pair[0],context:pair);revealExternalMedia()
+                        }else{result="library_selection_unavailable"}
+                    }else{result="library_selection_invalid"}
                 case "video_pip_fixture_load":
                     if pipSwitchPrepared || pipActive || !pipSwitchFiles.allSatisfy({url in
                         let attrs=try? FileManager.default.attributesOfItem(atPath:url.path)
@@ -20758,6 +20801,9 @@ struct PlayerView: View {
                         if pipActive{pipController.close(returnToMain:true)}
                         state.stop()
                         if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+                        if let original=pipLibraryOriginalRepeat{state.repeatMode=original}
+                        if let original=pipLibraryOriginalResume{state.resumeUnfinishedVideos=original}
+                        pipLibraryOriginalRepeat=nil;pipLibraryOriginalResume=nil
                         pipSwitchOriginalShuffle=nil;pipSwitchPrepared=false
                     }
                 case "video_pip_enter":

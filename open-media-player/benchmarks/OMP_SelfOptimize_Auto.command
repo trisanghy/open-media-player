@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.253: multi-resolution PiP transitions and scoped animation samples.
+# Unified supervisor V13.254: 50 local library videos with three seconds of verified PiP playback.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -13,6 +13,7 @@ export OMP_RUNNER_VERSION
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
 # Owner 2026-12-10: suspend cold-start scoring, benchmark PiP navigation first.
 export OMP_PIP_NEXT_ONLY="${OMP_PIP_NEXT_ONLY:-1}"
+export OMP_PIP_REAL_LIBRARY="${OMP_PIP_REAL_LIBRARY:-1}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
 export OMP_REAL_VIDEO_COUNT="${OMP_REAL_VIDEO_COUNT:-16}"
@@ -2480,7 +2481,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=pip_next_transition
-Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY: mở PiP, Next/Previous khi PiP đang mở, ngang/dọc, đúng nguồn và màu mẫu, tỷ lệ cửa sổ, thời gian hình mới và ổn định kích thước, mẫu hình đen, clock, crash, trở về cửa sổ chính, animation ticks thực tế. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
+Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Mặc định OMP_PIP_REAL_LIBRARY=1: 50 video thật trong thư viện OMP, PiP giữ mở, mỗi video xác nhận tối thiểu 3 giây clock và wall time trước Next; chỉ IPC và cửa sổ, không xác nhận pixels, không gửi ảnh/tên/đường dẫn. OMP_PIP_REAL_LIBRARY=0: ma trận tổng hợp ngang/dọc, màu mẫu, tỷ lệ, animation ticks, Next/Previous. Kiểm tra crash, clock và trở về cửa sổ chính. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_PIP_NEXT_HANDOFF
     return 0
@@ -10479,8 +10480,143 @@ def pip_next_suite():
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if summary['completion_state']=='COMPLETE' else 1
 
+def pip_real_library_suite():
+ # Real media: private local IPC only; no captures, paths, names or hashes in reports.
+ planned=50;rows=[];pid=None;proc=None;loaded=False;error=None;exit_ok=False
+ quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+ candidate_count=0;selected_count=0;permission=False
+ def receipt(d,cmd,seconds=7,cleanup=False):
+  deadline=time.monotonic()+seconds;req=d/'request';resp=d/'response.json'
+  while req.exists() and time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   time.sleep(.025)
+  if req.exists():raise TimeoutError('ipc_busy')
+  resp.unlink(missing_ok=True);tmp=d/'request.tmp';tmp.write_text(cmd+'\n');tmp.replace(req)
+  while time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   if resp.exists():
+    try:
+     q=json.loads(resp.read_text());resp.unlink()
+     if q.get('command')==cmd:return q
+    except (OSError,ValueError):pass
+   time.sleep(.025)
+  raise TimeoutError('ipc_timeout')
+ def ready(q,idx,pip):
+  return q.get('benchmarkPiPPlaylistIndex')==idx and q.get('pip') is pip and real_output(q)
+ def dwell(d,idx,t0):
+  deadline=t0+18;first=None;start_clock=None;last_clock=None;samples=0;bad=0;animation=[];mode=''
+  while time.monotonic()<deadline:
+   q=receipt(d,'status',seconds=2);now=time.monotonic()
+   good=ready(q,idx,True) and bool(out([helper,'pipwindow',pid]))
+   clock=float(q.get('elapsed') or 0)
+   if good and math.isfinite(clock) and clock>=0:
+    if first is None or (last_clock is not None and clock<last_clock-.1):
+     first=now;start_clock=clock
+    last_clock=clock;samples+=1
+    if idx>0:
+     animation=q.get('benchmarkPiPAnimationSamples',[]);mode=q.get('benchmarkPiPAnimationMode','')
+    if now-first>=3 and clock-start_clock>=3:
+     return {'result':'IPC_OK_VISUAL_UNVERIFIED','first_output_s':first-t0,'playback_wall_s':now-first,'clock_advance_s':clock-start_clock,'output_samples':samples,'invalid_samples':bad,'animation_mode':mode,'animation_samples':animation}
+   else:
+    bad+=1;first=None;start_clock=None;last_clock=None
+   time.sleep(.08)
+  return {'result':'PLAYBACK_NOT_CONFIRMED','output_samples':samples,'invalid_samples':bad}
+ try:
+  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  permission=out([helper,'permission'])=='yes'
+  if not quit_all():raise RuntimeError('existing_app_quit_unverified')
+  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
+   d=P(raw);os.chmod(d,0o700)
+   try:
+    proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=s.DEVNULL,stderr=s.DEVNULL)
+    pid=proc.pid;end=time.monotonic()+25
+    while time.monotonic()<end:
+     check()
+     if proc.poll() is not None:raise RuntimeError('process_exited')
+     if checked_quit_pids()==[pid] and out([helper,'path',pid])==str(app) and out([helper,'window',pid]):break
+     time.sleep(.1)
+    else:raise RuntimeError('app_identity_or_window_unverified')
+    end=time.monotonic()+15
+    while True:
+     q=receipt(d,'video_pip_library_candidates')
+     if q.get('result')!='ok':raise RuntimeError('library_candidates_unavailable')
+     candidates=json.loads((d/'pip-library-candidates.json').read_text())
+     if not isinstance(candidates,list) or len(candidates)>1000:raise RuntimeError('library_candidates_invalid')
+     candidate_count=len(candidates)
+     if candidate_count>=planned or time.monotonic()>=end:break
+     time.sleep(.5)
+    selected=[];metadata=[]
+    for idx,name in enumerate(candidates):
+     check()
+     if len(selected)>=planned:break
+     if not isinstance(name,str):continue
+     try:
+      f=P(name)
+      if not f.is_absolute() or f.is_symlink() or not f.is_file():continue
+      rawmeta=out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,duration:stream_disposition=attached_pic:format=duration','-of','json',f],timeout=4)
+      obj=json.loads(rawmeta)
+      v=next(x for x in obj.get('streams',[]) if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
+      w,h=int(v['width']),int(v['height']);duration=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
+      if not (w>0 and h>0 and 8<=duration<1e9):continue
+      codec=str(v.get('codec_name','unknown'))
+      if not codec.isascii() or not codec.replace('_','').isalnum() or len(codec)>32:codec='unknown'
+      selected.append(idx);metadata.append({'width':w,'height':h,'codec':codec})
+     except (OSError,ValueError,TypeError,KeyError,StopIteration,s.SubprocessError):continue
+    selected_count=len(selected)
+    if not selected:raise RuntimeError('no_eligible_library_video')
+    atomic_json(d/'pip-library-selection.json',selected)
+    q=receipt(d,'video_pip_library_load',seconds=10)
+    if q.get('result')!='ok':raise RuntimeError('library_load_failed')
+    loaded=True;end=time.monotonic()+18
+    while time.monotonic()<end:
+     q=receipt(d,'status')
+     if ready(q,0,False):break
+     time.sleep(.08)
+    else:raise RuntimeError('initial_library_video_not_ready')
+    for idx,m in enumerate(metadata):
+     check()
+     print('OMP_PROGRESS %d PiP video thư viện %d/%d'%(50+40*idx//planned,idx+1,planned),flush=True)
+     if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
+     cmd='video_pip_enter' if idx==0 else 'video_pip_next'
+     t0=time.monotonic();row=dict(m,index=idx+1,step='enter' if idx==0 else 'next-'+str(idx),visual_verified=False,result='INCONCLUSIVE')
+     try:
+      q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0
+      if q.get('result')!='ok':row['result']='COMMAND_FAILED'
+      else:row.update(dwell(d,idx,t0))
+     except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError):
+      row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE'
+     rows.append(row);atomic_json(root/'pip-library-results.json',rows)
+     print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+     if row['result']!='IPC_OK_VISUAL_UNVERIFIED':break
+    if len(rows)==selected_count and all(r['result']=='IPC_OK_VISUAL_UNVERIFIED' for r in rows):
+     q=receipt(d,'video_pip_exit');end=time.monotonic()+8
+     if q.get('result')=='ok':
+      while time.monotonic()<end:
+       q=receipt(d,'status')
+       if ready(q,selected_count-1,False) and out([helper,'window',pid]):exit_ok=True;break
+       time.sleep(.08)
+   finally:
+    if loaded and proc is not None and proc.poll() is None:
+     try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
+     except (OSError,RuntimeError,TimeoutError):pass
+    if pid is not None:
+     quit_proof=real_quit(pid,d)
+     try:proc.wait(timeout=3)
+     except s.TimeoutExpired:quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
+ except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
+  error=type(e).__name__
+  print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
+ counts=dict(collections.Counter(r['result'] for r in rows))
+ complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
+ summary={'policy':'pip-real-library-v1','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ atomic_json(root/'pip-library-summary.json',summary)
+ print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
+ return 0 if complete else 1
+
 if pip_next_mode:
- sys.exit(pip_next_suite())
+ sys.exit(pip_real_library_suite() if os.environ.get('OMP_PIP_REAL_LIBRARY','1')=='1' else pip_next_suite())
 
 
 try:
