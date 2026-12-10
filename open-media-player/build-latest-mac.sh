@@ -223,11 +223,40 @@ test ! -e dist
 # Refuse tracked source modifications in the cache.
 /usr/bin/git diff --quiet HEAD --
 echo "BUILD_TIMING source_sync_seconds=$((SECONDS-source_started))"
-printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
+printf '%s\n' "Preparing source $sha; local build is the default, verified preview payload is opt-in."
 # The shared build script downloads VLCKit, compiles Swift/Obj-C, signs the bundle.
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
 build_started=$SECONDS
-GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
+# Opt-in preview packages: never substitute a CI executable for a local benchmark.
+used_package=0
+if [[ "$mode" == install && "${OMP_PREBUILT_UPDATE:-0}" == 1 && -d "$destination" && ! -L "$destination" ]] && command -v gh >/dev/null; then
+  payload="$work/fast-payload"
+  mkdir -p "$payload"
+  run="$(gh run list -R trisanghy/open-media-player --workflow omp-fast-preview.yml --commit "$sha" --status success --limit 1 --json databaseId,headSha --jq '.[] | select(.headSha=="'"$sha"'") | .databaseId' 2>/dev/null || true)"
+  if [[ "$run" =~ ^[0-9]+$ ]] && gh run download "$run" -R trisanghy/open-media-player -n "omp-fast-$sha-$(uname -m)" -D "$payload" &&
+     (cd "$payload" && /usr/bin/shasum -a 256 -c SHA256SUMS) &&
+     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$destination/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] &&
+     /usr/bin/codesign --verify --deep --strict "$destination" &&
+     cmp -s "$payload/VLCKIT-ARCHIVE-SHA256.txt" "$destination/Contents/Resources/VLCKIT-ARCHIVE-SHA256.txt" &&
+     /usr/bin/file "$destination/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit" | grep -q "$(uname -m)"; then
+    mkdir -p dist
+    if /usr/bin/ditto -x -k "$payload/app.zip" dist; then
+      preview="$PWD/dist/Open Media Player.app"
+      if [[ "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$preview/Contents/Info.plist")" == "$sha" &&
+            "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$preview/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] &&
+         /usr/bin/file "$preview/Contents/MacOS/OpenMediaPlayer" | grep -q "$(uname -m)" &&
+         /usr/bin/ditto "$destination/Contents/Frameworks" "$preview/Contents/Frameworks" &&
+         /usr/bin/codesign --force --sign - "$preview" && /usr/bin/codesign --verify --deep --strict "$preview"; then
+        used_package=1
+        echo "OMP_FAST_PAYLOAD_OK: $sha"
+      fi
+    fi
+    if [[ "$used_package" != 1 ]]; then rm -rf dist; fi
+  fi
+fi
+if [[ "$used_package" != 1 ]]; then
+  GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
+fi
 echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
 sign_started=$SECONDS
 test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
