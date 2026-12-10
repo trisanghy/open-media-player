@@ -158,6 +158,7 @@ class Bot:
         markup={'inline_keyboard':[[{'text':'▶ Mở kênh xem LIVE','url':url}],[{'text':'Thông tin','callback_data':'as502:rtmpstatus'},{'text':'Dừng phát','callback_data':'as502:rtmpoff'}]]}
         web=rtmp_web_url509(cfg)
         if web:markup['inline_keyboard'].insert(1,[{'text':'🌐 Xem bằng Telegram Web','url':web}])
+        if web:markup['inline_keyboard'].insert(2,[{'text':'Web dự phòng · tìm ASO','url':'https://web.telegram.org/k/'}])
         self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh. Web: đăng nhập tài khoản có quyền xem ASO.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
     def rtmp_open508(self):
         active=self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None
@@ -169,7 +170,13 @@ class Bot:
         web=rtmp_web_url509(read(self.root/'rtmp.json',{}))
         if not web:
             self.send('Chưa có link bài đăng riêng hợp lệ. Mở Cấu hình RTMP trên Mac để bổ sung.');return
-        self.call('sendMessage',{'chat_id':self.owner,'text':'Mở Telegram Web K, đăng nhập tài khoản đã tham gia kênh ASO rồi bấm LIVE. Nếu mở trong trình duyệt Telegram, có thể chọn mở bằng Safari. Lệnh này chỉ mở đường xem, không tự khởi động luồng.','reply_markup':{'inline_keyboard':[[{'text':'🌐 Xem LIVE trên web','url':web}],[{'text':'Bật RTMP','callback_data':'as502:rtmpopen'},{'text':'Tắt RTMP','callback_data':'as502:rtmpoff'}]]},'link_preview_options':{'is_disabled':True}})
+        if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:
+            self.rtmp_control497('start')
+            if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:return
+        d=read(self.rtmp_dir497/'rtmp-state.json',{}) if self.rtmp_dir497 else {}
+        ready=d.get('phase')=='publishing'
+        status='RTMP đang gửi dữ liệu.' if ready else 'RTMP đang chuẩn bị phát; bot sẽ gửi link lại khi bắt đầu gửi dữ liệu.'
+        self.call('sendMessage',{'chat_id':self.owner,'text':status+'\nMở bằng Safari/Chrome, đăng nhập Telegram Web K với tài khoản đã tham gia ASO, rồi bấm LIVE trong kênh. Nếu link không vào kênh, dùng nút Web dự phòng và tìm ASO trong danh sách chat. Nếu không thấy LIVE, kiểm tra livestream đã được bắt đầu trong kênh Telegram.','reply_markup':{'inline_keyboard':[[{'text':'🌐 Mở kênh trên web','url':web}],[{'text':'Web dự phòng · tìm ASO','url':'https://web.telegram.org/k/'}],[{'text':'Trạng thái','callback_data':'as502:rtmpstatus'},{'text':'Tắt RTMP','callback_data':'as502:rtmpoff'}]]},'link_preview_options':{'is_disabled':True}})
     def rtmp_control497(self,cmd):
         if cmd=='web':self.rtmp_web509();return
         if cmd=='open':self.rtmp_open508();return
@@ -562,6 +569,36 @@ def selftest():
         assert rtmp_web_url509({'watch':'https://t.me/c/123456789/1','key':'secret'})=='https://web.telegram.org/k/#-123456789'
         assert rtmp_web_url509({'watch':'https://t.me/c/9007199254740992/1'}) is None
         assert rtmp_web_url509({'watch':'https://t.me/+secret'}) is None
+        # Web action starts an inactive publisher, never restarts an active one,
+        # and never advertises a live link after a failed start.
+        class WebProc510:
+            def poll(self):return None
+        web_events=[]
+        wb=Bot(root,session,lambda m,p=None:web_events.append((m,p)))
+        wb.owner=8
+        write(root/'rtmp.json',{'watch':'https://t.me/c/123456789/1'})
+        starts=[]
+        def web_start510(cmd):
+            starts.append(cmd)
+            wb.rtmp_proc497=WebProc510()
+        wb.rtmp_control497=web_start510
+        wb.rtmp_web509()
+        assert starts==['start']
+        rows=web_events[-1][1]['reply_markup']['inline_keyboard']
+        assert rows[0][0]['url']=='https://web.telegram.org/k/#-123456789'
+        assert rows[1][0]['url']=='https://web.telegram.org/k/'
+        wb.rtmp_web509()
+        assert starts==['start']
+        wb.rtmp_proc497=None
+        wb.rtmp_control497=lambda cmd:starts.append(cmd)
+        before=len(web_events)
+        wb.rtmp_web509()
+        assert starts==['start','start'] and len(web_events)==before
+        wb.rtmp_control497=web_start510
+        write(root/'rtmp.json',{})
+        wb.rtmp_web509()
+        assert starts==['start','start']
+        (root/'rtmp.json').unlink()
         for bad in ('https://t.me/+secret','https://t.me/public?livestream','https://t.me.evil/c/123/1','https://t.me/c/123/1?x=y','https://t.me/c/123/1#key'):
             assert rtmp_watch_url507({'watch':bad}) is None
         args=rtmp_args497('ffmpeg','2',720,15,dest)
@@ -1557,7 +1594,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.1"
+MODULE_VERSION508="1.0.2"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
