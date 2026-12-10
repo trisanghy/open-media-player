@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.289: report existing native startup refresh log without extra capture.
+# Unified supervisor V13.290: report native startup refresh eligibility from existing trace.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8658,6 +8658,10 @@ def field_black_screen_suite():
   return '\n'.join(p.read_text(errors='replace') for p in paths if p.exists())
  def startup_refresh_observed(raw,has_samples):
   return True if 'OMP startup native video same-position refresh at ' in raw else False if has_samples else None
+ def startup_refresh_statuses(raw):
+  import re
+  allowed={'armed','not_first_external','ineligible_external','resume_pending','expired','generation_changed','session_excluded','interaction','suspended','waiting_playing','waiting_seekable','waiting_native','waiting_surface','waiting_clock','seek_committed','requested'}
+  return list(dict.fromkeys(v for v in re.findall(r'OMP_FIELD_TRACE startup_refresh status=([a-z_]+)\b',raw) if v in allowed))
  def unique_samples(raw):
   return sorted({x['uptime']:x for x in samples(raw)}.values(),key=lambda x:x['uptime'])
  sha=os.environ.get('OMP_VIDEO_INSTALLED_SHA','unknown')
@@ -8853,6 +8857,7 @@ def field_black_screen_suite():
     raw=trace_text(trace);ss=unique_samples(raw)
     row['trace_samples']=len(ss)
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(ss))
+    row['startup_native_refresh_statuses']=startup_refresh_statuses(raw)
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     active=[x for x in ss if x['running'] and x['track']>=0]
     row['native_samples']=sum(bool(x['native']) for x in active)
@@ -8974,6 +8979,7 @@ def field_black_screen_suite():
     row['trace_stream_samples']=len(samples(trace_text(trace)))
     row['trace_stderr_samples']=len(samples(trace_text(stderr_trace)))
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(row['trace_samples'])) if traced else None
+    row['startup_native_refresh_statuses']=startup_refresh_statuses(raw) if traced else []
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['moving_before_seek']=moving(row['before_seek'])
     row['first_sample_s']=row['before_seek'][0]['t_s'] if row['before_seek'] else None

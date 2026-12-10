@@ -3230,7 +3230,10 @@ final class PlayerState: ObservableObject {
         if externalOpenRevision==0,first.kind == .video,first.url.isFileURL,
            current?.id==first.id,pendingResume==nil,!useFrameOutput,!casting{
             startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
-        }
+            noteStartupNativeRefresh("armed")
+        }else if externalOpenRevision != 0{noteStartupNativeRefresh("not_first_external")}
+        else if pendingResume != nil{noteStartupNativeRefresh("resume_pending")}
+        else{noteStartupNativeRefresh("ineligible_external")}
         let initialVideoScan=externalOpenRevision==0 && first.kind == .video && !legacyEagerExternalFolderScan
         externalOpenRevision &+= 1
         externalFolderScan=Task{@MainActor [weak self] in
@@ -3896,6 +3899,7 @@ final class PlayerState: ObservableObject {
     }
     private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
     private func commitSeek(_ target:Double){
+        if startupNativeRefresh != nil{noteStartupNativeRefresh("seek_committed")}
         startupNativeRefresh=nil
         disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
@@ -4766,23 +4770,46 @@ final class PlayerState: ObservableObject {
         return true
     }
     private var startupNativeRefresh:OMPStartupNativeRefresh?
+    private var startupNativeRefreshTraceStatus=""
+    private func noteStartupNativeRefresh(_ status:String){
+        guard Self.fieldTraceEnabled,status != startupNativeRefreshTraceStatus else{return}
+        startupNativeRefreshTraceStatus=status
+        NSLog("%@","OMP_FIELD_TRACE startup_refresh status="+status)
+    }
     private func refreshStartupNativeDrawable(actual:Double,length:Double,running:Bool){
         guard let probe=startupNativeRefresh else{return}
         let now=ProcessInfo.processInfo.systemUptime
-        guard now<probe.deadline,probe.generation==playbackGeneration,
-              let item=current,item.kind == .video,item.url.isFileURL,
-              videoRecoveryAttempts==0,!useFrameOutput,!casting,!videoHostAway,tvPresentationWindow==nil,
-              !userPausedPlayback,!startupPausePending,pendingResume==nil,
-              seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
-              videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil,
-              suspendedVideo==nil,videoRestoreRetry==nil else{
-            startupNativeRefresh=nil;return
+        guard now<probe.deadline else{
+            noteStartupNativeRefresh("expired");startupNativeRefresh=nil;return
         }
-        guard !pendingVideo,running,player.state == .playing,player.isSeekable,player.hasVideoOut,
-              player.currentVideoTrackIndex>=0,localVideoDemand,videoSurfaceVisible,
-              now>=videoRestoreGraceUntil,let drawable=nativeDrawable,
-              (player.drawable as? NSView) === drawable,
-              let position=probe.target(now:now,actual:actual,length:length) else{return}
+        guard probe.generation==playbackGeneration else{
+            noteStartupNativeRefresh("generation_changed");startupNativeRefresh=nil;return
+        }
+        guard let item=current,item.kind == .video,item.url.isFileURL,
+              videoRecoveryAttempts==0,!useFrameOutput,!casting,!videoHostAway,tvPresentationWindow==nil,
+              !userPausedPlayback,!startupPausePending else{
+            noteStartupNativeRefresh("session_excluded");startupNativeRefresh=nil;return
+        }
+        guard pendingResume==nil else{
+            noteStartupNativeRefresh("resume_pending");startupNativeRefresh=nil;return
+        }
+        guard seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
+              videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil else{
+            noteStartupNativeRefresh("interaction");startupNativeRefresh=nil;return
+        }
+        guard suspendedVideo==nil,videoRestoreRetry==nil else{
+            noteStartupNativeRefresh("suspended");startupNativeRefresh=nil;return
+        }
+        guard !pendingVideo,running,player.state == .playing else{noteStartupNativeRefresh("waiting_playing");return}
+        guard player.isSeekable else{noteStartupNativeRefresh("waiting_seekable");return}
+        guard player.hasVideoOut,player.currentVideoTrackIndex>=0 else{noteStartupNativeRefresh("waiting_native");return}
+        guard localVideoDemand,videoSurfaceVisible,now>=videoRestoreGraceUntil,
+              let drawable=nativeDrawable,(player.drawable as? NSView) === drawable else{
+            noteStartupNativeRefresh("waiting_surface");return
+        }
+        guard let position=probe.target(now:now,actual:actual,length:length) else{
+            noteStartupNativeRefresh("waiting_clock");return
+        }
         // Native vout existence does not prove that its pixels are visible.
         // A single same-position seek uses the path that restored the field
         // symptom without restarting the player or publishing a fake clock.
@@ -4791,6 +4818,7 @@ final class PlayerState: ObservableObject {
         player.position=position
         debugEvent("Startup native video: one same-position seek refresh")
         NSLog("OMP startup native video same-position refresh at %.3f s",actual)
+        noteStartupNativeRefresh("requested")
     }
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
