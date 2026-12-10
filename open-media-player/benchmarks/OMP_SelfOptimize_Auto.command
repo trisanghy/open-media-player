@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.257: alternating real video aspect geometry and rapid switch regression audit.
+# Unified supervisor V13.258: exclusive PiP frame switching regression with pixel coverage and interrupted animation.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10,10 +10,10 @@ OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.
 export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
-export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
-# Owner 2026-12-10: suspend cold-start scoring, benchmark PiP navigation first.
-export OMP_PIP_NEXT_ONLY="${OMP_PIP_NEXT_ONLY:-1}"
-export OMP_PIP_REAL_LIBRARY="${OMP_PIP_REAL_LIBRARY:-1}"
+export OMP_TEST_SCOPE=video
+# Owner 2026-12-10: exclusively audit PiP frame switching; retain old code/checkpoint.
+export OMP_PIP_NEXT_ONLY=1
+export OMP_PIP_REAL_LIBRARY=0
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
 export OMP_REAL_VIDEO_COUNT="${OMP_REAL_VIDEO_COUNT:-16}"
@@ -2481,7 +2481,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=pip_next_transition
-Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Mặc định OMP_PIP_REAL_LIBRARY=1: 50 video thật trong thư viện OMP, PiP giữ mở, mỗi video xác nhận tối thiểu 3 giây clock và wall time trước Next; chỉ IPC và cửa sổ, không xác nhận pixels, không gửi ảnh/tên/đường dẫn. Mỗi video test pinch phóng to/thu nhỏ, khôi phục kích thước, đúng tỷ lệ và drawable; cuối playlist test vuốt xuống ẩn PiP, mở lại, vuốt lên trở về cửa sổ chính. Gesture qua handler chuẩn hóa của app, không giả lập phần cứng trackpad. OMP_PIP_REAL_LIBRARY=0: ma trận tổng hợp ngang/dọc, màu mẫu, tỷ lệ, animation ticks, Next/Previous. Kiểm tra crash, clock và trở về cửa sổ chính. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
+Sang chốt 10/12/2026: CHỈ TEST lỗi chuyển khung PiP khi đổi video. Không chạy cold-start, UI, 50 video thư viện, pinch, swipe hay chấm điểm mở/đóng PiP. Giữ checkpoint 9535e7438be7da17eba3328b4a0daec2955eb5dc và ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận; phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY. Dùng 6 cặp video màu tổng hợp, Next/Previous bình thường và hai burst 7 lệnh với khoảng nghỉ 60/150 ms sau ACK, xác nhận nguồn cuối, tỷ lệ sai lệch tối đa 3%, màu phủ tối thiểu 80% khi khung ổn định, settle <=1.5s, không sai hình hoặc khung trở lại sau ổn định; ghi khoảng đen, animation ticks và độ trôi kích thước. Mở PiP chỉ để setup; đóng app chỉ để cleanup an toàn. Ảnh mẫu gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS, không chạy bài cũ khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Giữ quyền/chữ ký, ACK chính xác, tiếng Việt, không Git ACK/terminal commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_PIP_NEXT_HANDOFF
     return 0
@@ -7536,8 +7536,8 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
     log 'VIDEO_RETRY: installed binary changed while waiting; retry safely'
     exit 75
   fi
-  if [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then log '===== PIP NEXT TRANSITION MATRIX V1 ====='; else log '===== VIDEO COLDSTART MATRIX V2 ====='; fi
-  echo 'OMP_PROGRESS 41 Đang chuẩn bị bài kiểm thử phát video và đóng mở app'
+  if [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then log '===== PIP FRAME SWITCH ONLY V3 ====='; else log '===== VIDEO COLDSTART MATRIX V2 ====='; fi
+  echo 'OMP_PROGRESS 41 Chuẩn bị bài kiểm thử chuyển khung PiP'
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
   VIDEO_EVIDENCE="$STATE_DIR/video-runs/$REV-$(date +%Y%m%d-%H%M%S)-$$"
@@ -10334,7 +10334,7 @@ def pip_next_suite():
  # Dedicated synthetic mode: never update old cold-start or PiP ledgers.
  matrix=[('sd-16x9-9x16','640x360','360x640',3),('hd-16x9-9x16','1280x720','720x1280',1),('fhd-16x9-9x16','1920x1080','1080x1920',1),('classic-4x3-3x4','1024x768','768x1024',1),('wide-square','2520x1080','1080x1080',1),('uhd-16x9-9x16','3840x2160','2160x3840',1)]
  planned=sum(2+2*cycles for _,_,_,cycles in matrix)
- result_rows=[];profile_quits={};pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+ result_rows=[];profile_quits={};setups={};pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
  loaded=False;permission=False
  checkpoint=state_dir.parent/'checkpoints'/'before-pip-next-67416476'
  def receipt(d,cmd,seconds=7,cleanup=False):
@@ -10356,13 +10356,15 @@ def pip_next_suite():
    time.sleep(.025)
   raise TimeoutError(cmd)
  def observe(d,profile,step,idx,pip,t0,expected_ratio):
-  samples=[];first=None;settled=None;previous=None;correct_clock=None;streak=0;animation=[];animation_mode=''
+  samples=[];first=None;settled=None;previous=None;correct_clock=None;streak=0;animation=[];animation_mode='';late_bad=0;after=0;first_pixels=None
   end=t0+5;png=root/('pip-next-'+profile+'-'+step+'.png')
   while time.monotonic()<end:
    check()
    st=receipt(d,'status',seconds=2)
-   if step.startswith(('next-','previous-')):
-    animation=st.get('benchmarkPiPAnimationSamples',[]);animation_mode=st.get('benchmarkPiPAnimationMode','')
+   if step.startswith(('next-','previous-','burst-')):
+    candidate=st.get('benchmarkPiPAnimationSamples',[]);candidate_mode=st.get('benchmarkPiPAnimationMode','')
+    if (candidate_mode=='animated',len(candidate))>(animation_mode=='animated',len(animation)):
+     animation=candidate;animation_mode=candidate_mode
    wid=out([helper,'pipwindow' if pip else 'window',pid])
    capture_start=time.monotonic();sig=None
    if wid:
@@ -10377,26 +10379,32 @@ def pip_next_suite():
    else:capture_end=time.monotonic()
    clock=float(st.get('elapsed') or 0)
    playback=st.get('benchmarkPiPPlaylistIndex')==idx and st.get('playing') is True and st.get('videoOutput') is True and st.get('pip') is pip
-   ratio=None;geometry=False;visible=False;target=False;delta=None
+   ratio=None;geometry=False;visible=False;target=False;delta=None;fill=None
    if sig:
     mag,green,w,h,pol=sig;ratio=w/h
-    geometry=not pip or abs(ratio/expected_ratio-1)<=.12
+    geometry=not pip or abs(ratio/expected_ratio-1)<=.03
+    fill=mag+green
     visible=min(mag,green)>.045
     target=visible and (pol>.10 if idx==0 else pol<-.10)
     if previous is not None:delta=max(abs(w-previous[0]),abs(h-previous[1]))
     previous=(w,h)
-   samples.append({'capture_start_s':capture_start-t0,'capture_complete_s':capture_end-t0,'source_index':st.get('benchmarkPiPPlaylistIndex'),'pip':st.get('pip'),'playing':st.get('playing'),'video_output':st.get('videoOutput'),'clock_s':clock,'window_ratio':ratio,'window_width_px':sig[2] if sig else None,'window_height_px':sig[3] if sig else None,'pixels_present':visible if sig else None,'target_pixels':target if sig else None,'geometry_ok':geometry if sig else None,'delta_px':delta})
-   if playback and target:
+   samples.append({'capture_start_s':capture_start-t0,'capture_complete_s':capture_end-t0,'source_index':st.get('benchmarkPiPPlaylistIndex'),'pip':st.get('pip'),'playing':st.get('playing'),'video_output':st.get('videoOutput'),'clock_s':clock,'window_ratio':ratio,'window_width_px':sig[2] if sig else None,'window_height_px':sig[3] if sig else None,'pixels_present':visible if sig else None,'target_pixels':target if sig else None,'fixture_color_coverage':fill,'geometry_ok':geometry if sig else None,'delta_px':delta})
+   if target and first_pixels is None:first_pixels=capture_end-t0
+   stable_now=playback and target and geometry and fill is not None and fill>=.80
+   if settled is not None:
+    if not stable_now:late_bad+=1
+    else:after+=1
+    if capture_end-t0-settled>=.6 and after>=2:break
+   elif playback and target:
     if first is None:first=capture_end-t0;correct_clock=clock
-    if geometry and (delta is None or delta<=3):streak+=1
+    if stable_now and (delta is None or delta<=3):streak+=1
     else:streak=0
-    if streak>=2 and correct_clock is not None and clock-correct_clock>=.05:
-     settled=capture_end-t0;break
+    if streak>=2 and correct_clock is not None and clock-correct_clock>=.05: settled=capture_end-t0
    else:streak=0
    time.sleep(.025)
   valid=[x for x in samples if x['pixels_present'] is not None]
   gaps=[b['t_ms']-a['t_ms'] for a,b in zip(animation,animation[1:]) if isinstance(a,dict) and isinstance(b,dict) and 't_ms' in a and 't_ms' in b]
-  return {'first_target_frame_s':first,'stable_geometry_and_clock_s':settled,'sampled_dark_or_wrong_pixels':sum(x['pixels_present'] is False for x in valid),'sampled_wrong_target':sum(x['target_pixels'] is False for x in valid),'capture_samples':len(valid),'samples':samples,'animation_mode':animation_mode,'animation_samples':animation,'animation_callback_max_gap_ms':max(gaps) if gaps else None,'animation_callback_median_gap_ms':statistics.median(gaps) if gaps else None,'result':'PASS' if settled is not None else 'INCONCLUSIVE' if not valid else 'FAIL'}
+  return {'first_target_frame_s':first,'first_target_pixels_s':first_pixels,'stable_geometry_and_clock_s':settled,'late_bad_samples':late_bad,'post_settle_good_samples':after,'min_target_fill':min((x['fixture_color_coverage'] for x in valid if x['target_pixels']),default=None),'target_wrong_geometry_samples':sum(x['target_pixels'] is True and x['geometry_ok'] is False for x in valid),'sampled_dark_or_wrong_pixels':sum(x['pixels_present'] is False for x in valid),'sampled_wrong_target':sum(x['target_pixels'] is False for x in valid),'capture_samples':len(valid),'samples':samples,'animation_mode':animation_mode,'animation_samples':animation,'animation_callback_max_gap_ms':max(gaps) if gaps else None,'animation_callback_median_gap_ms':statistics.median(gaps) if gaps else None,'result':'PASS' if settled is not None and (step=='setup' or settled<=1.5) and after>=2 and late_bad==0 else 'INCONCLUSIVE' if not valid else 'FAIL'}
  try:
   checkpoint.mkdir(parents=True,exist_ok=True,mode=0o700)
   for old_name in ('results.json','last-complete.json','real-ipc-v1.json'):
@@ -10438,19 +10446,44 @@ def pip_next_suite():
       if q.get('benchmarkPiPPlaylistIndex')==0 and q.get('playing') and q.get('videoOutput'):break
       time.sleep(.05)
      else:raise RuntimeError('initial_landscape_not_ready')
-     steps=[('enter','video_pip_enter',0,True)]
+     setup_start=time.monotonic();q=receipt(d,'video_pip_enter')
+     if q.get('result')!='ok':raise RuntimeError('pip_setup_failed')
+     w,h=map(int,wide.split('x'))
+     setup=observe(d,profile,'setup',0,True,setup_start,w/h)
+     setups[profile]={'result':setup['result'],'settle_s':setup['stable_geometry_and_clock_s']}
+     print('PIP_NEXT_SETUP '+json.dumps({'profile':profile,**setups[profile]}),flush=True)
+     if setup['result']!='PASS':raise RuntimeError('pip_setup_geometry_unverified')
+     baseline=next(x for x in reversed(setup['samples']) if x['geometry_ok'] and x['target_pixels'])
+     baseline_long=max(baseline['window_width_px'],baseline['window_height_px'])
+     steps=[]
      for i in range(1,cycles+1):
       steps.extend([('next-'+str(i),'video_pip_next',1,True),('previous-'+str(i),'video_pip_previous',0,True)])
-     steps.append(('exit','video_pip_exit',0,False))
+     steps.extend([('burst-60','burst',1,True),('burst-150','burst',0,True)])
      for step,cmd,idx,pip in steps:
       check();t0=time.monotonic()
       dims=(wide,tall)[idx];w,h=map(int,dims.split('x'));ratio=w/h
       row={'profile':profile,'step':step,'command':cmd,'target_index':idx,'expected_aspect':'portrait' if w<h else 'landscape' if w>h else 'square','expected_dimensions':dims,'expected_ratio':ratio,'result':'INCONCLUSIVE'}
       try:
        if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
-       q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0;row['ipc_result']=q.get('result')
-       if q.get('result')!='ok':row['result']='FAIL'
-       else:row.update(observe(d,profile,step,idx,pip,t0,ratio))
+       if cmd=='burst':
+        pause=int(step.split('-')[1])/1000
+        accepted=[];ack_times=[]
+        for j in range(7):
+         sub='video_pip_next' if (j%2==0)==(idx==1) else 'video_pip_previous'
+         t0=time.monotonic();q=receipt(d,sub);accepted.append(q.get('result')=='ok');ack_times.append(time.monotonic()-t0)
+         if not accepted[-1]:break
+         if j<6:time.sleep(pause)
+        row.update(burst_commands=len(accepted),burst_accepted=sum(accepted),burst_pause_after_ack_s=pause,burst_ack_s=ack_times)
+        ok=len(accepted)==7 and all(accepted)
+       else:
+        q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0;row['ipc_result']=q.get('result');ok=q.get('result')=='ok'
+       if not ok:row['result']='FAIL'
+       else:
+        row.update(observe(d,profile,step,idx,pip,t0,ratio))
+        if idx==0 and row['result']=='PASS':
+         last=next(x for x in reversed(row['samples']) if x['geometry_ok'] and x['target_pixels'])
+         row['long_edge_drift_relative']=abs(max(last['window_width_px'],last['window_height_px'])/baseline_long-1)
+         if row['long_edge_drift_relative']>.03:row['result']='FAIL'
       except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
        row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE';row['error']=type(e).__name__
       result_rows.append(row);atomic_json(root/'pip-next-results.json',result_rows)
@@ -10472,10 +10505,10 @@ def pip_next_suite():
   error=type(e).__name__+':'+str(e)[:100]
   print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
  counts=dict(collections.Counter(x['result'] for x in result_rows));groups={}
- for kind in ('enter','next','previous','exit'):
+ for kind in ('next','previous','burst'):
   vals=[x['stable_geometry_and_clock_s'] for x in result_rows if x['step'].split('-')[0]==kind and x.get('stable_geometry_and_clock_s') is not None]
   groups[kind]={'n':len(vals),'median_s':statistics.median(vals) if vals else None,'max_s':max(vals) if vals else None}
- summary={'policy':'pip-next-orientation-v2','matrix':[{'profile':name,'dimensions':[a,b],'cycles':cycles} for name,a,b,cycles in matrix],'profile_quits':profile_quits,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and len(profile_quits)==len(matrix) and all(q.get('quit_result')=='GRACEFUL' and q.get('process_stopped') for q in profile_quits.values()) else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.12}
+ summary={'policy':'pip-frame-switch-only-v3','setups':setups,'matrix':[{'profile':name,'dimensions':[a,b],'cycles':cycles} for name,a,b,cycles in matrix],'profile_quits':profile_quits,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and len(profile_quits)==len(matrix) and all(q.get('quit_result')=='GRACEFUL' and q.get('process_stopped') for q in profile_quits.values()) else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.03,'minimum_stable_fixture_fill':.80,'settle_limit_s':1.5,'long_edge_drift_tolerance':.03,'burst_commands_per_case':7,'old_tests_disabled':True}
  atomic_json(root/'pip-next-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if summary['completion_state']=='COMPLETE' else 1
@@ -10721,7 +10754,7 @@ def pip_real_library_suite():
  return 0 if complete else 1
 
 if pip_next_mode:
- sys.exit(pip_real_library_suite() if os.environ.get('OMP_PIP_REAL_LIBRARY','1')=='1' else pip_next_suite())
+ sys.exit(pip_next_suite())
 
 
 try:
