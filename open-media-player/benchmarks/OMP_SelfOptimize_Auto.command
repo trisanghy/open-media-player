@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.237: launcher delivery coordinator and isolated benchmark worker.
+# Unified supervisor V13.238: event-driven ACK lifecycle; launcher delivery coordinator and isolated benchmark worker.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -1672,13 +1672,12 @@ omp_adopt_pending_remote_ack(){
   [ "$line" = "# OMP_REPORT_ACK $marker $evidence" ] || return 1
   grep -Fxq "OMP_EVIDENCE_SHA256=$evidence" "$d/payload.txt" &&
     grep -Fxq 'OMP_TASK_MODE=execution' "$d/payload.txt" || return 1
-  route=$(cat "$d/route") && tab=$(cat "$d/tab") || return 1
-  [[ "$tab" =~ ^[0-9]+$ ]] || return 1
-  # A project-home route can be stale after submit; never invent a chat ID.
-  # A durable NO_CHANGE needs no replay. Other results require a chat route.
-  if ! chat_route_key "$route" >/dev/null; then
-    [ "$(omp_terminal_in_loaded "$line" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}")" = NO_CHANGE ] &&
-      [[ "$route" =~ ^https://(chatgpt\.com|chat\.openai\.com)/g/g-p-[A-Za-z0-9_-]+(/project)?/?$ ]] || return 1
+  # Exact remote receipt is sufficient; a Chrome route is optional telemetry.
+  # Keep a real route if available; never synthesize a tab or chat ID.
+  route=$(cat "$d/route" 2>/dev/null) || route=""
+  tab=$(cat "$d/tab" 2>/dev/null) || tab=""
+  if ! [[ "$tab" =~ ^[0-9]+$ ]] || ! chat_route_key "$route" >/dev/null; then
+    route=""; tab=""
   fi
   prior=$(sed -n '1p' "$root/active" 2>/dev/null) || prior=""
   if [ -n "$prior" ] && [ "$prior" != "$marker" ]; then
@@ -1869,7 +1868,7 @@ omp_ack_followup_plan(){
   durable=$(omp_terminal_in_loaded "$ack" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}") || terminal_rc=$?
   case "$terminal_rc" in
     0) terminal="$durable";;
-    1) terminal=$(cat "$root/$marker.terminal" 2>/dev/null) || terminal="";;
+    1) terminal="";; # Browser telemetry is not a durable terminal.
     *) echo 'STOP EVIDENCE_UNAVAILABLE'; return 0;;
   esac
   if [ "$terminal" = "COMMITTED~$head" ]; then echo 'STOP WAIT_NEW_HEAD'; return 0; fi
@@ -1878,8 +1877,7 @@ import json,re,sys
 payload,terminal,scope=sys.argv[1:]
 if terminal=='BLOCKED':
     print('STOP BLOCKED');sys.exit()
-# Owner permits same-payload replay after 600s without further reply or a terminal.
-# A replay is delivery only; never authorize a fresh measurement here.
+# Wait for a durable result or a new HEAD; never replay an acknowledged report.
 if terminal not in ('NO_CHANGE','BLOCKED'):
     print('STOP WAIT_TERMINAL');sys.exit()
 if scope!='video':
@@ -1996,204 +1994,55 @@ OMP_FINAL_VERIFY_PY
 }
 # Terminal lifecycle: park only on the verified HEAD, keeping supervisor lock.
 # Persist non-sensitive state; never mutate sealed reports or delivery journals.
-# Post-ACK idle budget; read only the verified All Self mirror.
-# Only a digest and epoch are retained, never response text.
-omp_ack_replay_due(){
-  local now="$1" started="$2" delay="$3"
-  [[ "$now" =~ ^[0-9]{1,12}$ && "$started" =~ ^[0-9]{1,12}$ && "$delay" =~ ^[0-9]{1,6}$ ]] || return 1
-  [ "$now" -ge "$started" ] && [ "$((now-started))" -ge "$delay" ]
-}
-omp_ack_reply_activity_epoch(){
-  local marker="$1" root="$STATE_DIR/execution-v1" helper="" route source rr raw sig old epoch now af
-  [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || return 1
-  [ "$(sed -n '1p' "$root/active" 2>/dev/null)" = "$marker" ] || return 1
-  af="$root/$marker.reply-activity-v1"
-  old=$(sed -n '1p' "$af" 2>/dev/null) || old=""
-  epoch=$(sed -n '2p' "$af" 2>/dev/null) || epoch=""
-  if ! [[ "$old" =~ ^[0-9a-f]{64}$ && "$epoch" =~ ^[0-9]{1,12}$ ]]; then old=""; epoch=""; fi
-  if [ -n "${OMP_ALLSELF_WEB_HELPER:-}" ]; then
-    helper="$(dirname "$OMP_ALLSELF_WEB_HELPER")/mirror.py"
-  fi
-  route=$(sed -n '3p' "$root/active" 2>/dev/null) || route=""
-  source=$(sed -n '2p' "$root/active" 2>/dev/null) || source=""
-  rr="$root/$marker.replay-route-v1"
-  if [ -f "$rr" ] && [ -O "$rr" ] && [ ! -L "$rr" ] &&
-     [ "$(sed -n '1p' "$rr")" = "$source" ] &&
-     chat_route_key "$(sed -n '3p' "$rr")" >/dev/null; then
-    route=$(sed -n '3p' "$rr")
-  fi
-  sig=""
-  if [ -n "$helper" ] && [ -f "$helper" ] && chat_route_key "$route" >/dev/null; then
-    raw=$(bounded 15 python3 "$helper" snapshot 0 '' 2>/dev/null) || raw=""
-    sig=$(printf '%s' "$raw" | python3 -c '
-import sys,json,re,hashlib
-try:
- d=json.load(sys.stdin)
- if d.get("state")!="chat" or d.get("marker")!=sys.argv[1] or d.get("route")!=sys.argv[2] or d.get("ack") is not True:raise ValueError()
- text=d.get("text","")
- parts=re.split(r"(?m)^(CHATGPT|BẠN / BÁO CÁO)\s*$",text)
- replies="\n".join(parts[i+1] for i in range(1,len(parts)-1,2) if parts[i]=="CHATGPT")
- lines=[]
- for line in replies.splitlines():
-  t=" ".join(line.split())
-  if not t or re.match(r"^(?:Đang suy nghĩ|Thinking|ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response)",t,re.I):continue
-  lines.append(t)
- if not lines:raise ValueError()
- print(hashlib.sha256("\n".join(lines).encode()).hexdigest())
-except (ValueError,TypeError,AttributeError):sys.exit(1)
-' "$marker" "$route" 2>/dev/null) || sig=""
-  fi
-  if [[ "$sig" =~ ^[0-9a-f]{64}$ ]] && [ "$sig" != "$old" ]; then
-    now=$(date +%s)
-    [[ "$now" =~ ^[0-9]{1,12}$ ]] || return 1
-    printf '%s\n%s\n' "$sig" "$now" > "$af.tmp.$$" && mv "$af.tmp.$$" "$af" || return 1
-    epoch="$now"
-  fi
-  [[ "$epoch" =~ ^[0-9]{1,12}$ ]] || return 1
-  printf '%s\n' "$epoch"
-}
+# A delivered report is never replayed just because a timer expires.
+# All Self owns transport; the exact durable Git receipt and new HEAD drive
+# execution. Preserve existing journals and the verified NO_CHANGE follow-up.
 omp_park_completed_round(){
-  local head="$1" reason="$2" marker root="$STATE_DIR/execution-v1" file next
+  local head="$1" reason="$2" marker root="$STATE_DIR/execution-v1" file next failed=0
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
   case "$reason" in GATE_READY|BLOCKED|NEED_OPTIMIZATION|FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE|EVIDENCE_UNAVAILABLE|WAIT_NEW_HEAD|WAIT_TERMINAL|RECEIPT_UNVERIFIED) ;; *) return 1;; esac
   marker=$(sed -n '1p' "$root/active" 2>/dev/null) || marker=""
   [[ "$marker" =~ ^OMP-SELFOPT3-[0-9]+-[0-9]+$ ]] || marker=none
   file="$root/parked-head-v2"
-  local already=0
-  if [ "$(cat "$file" 2>/dev/null)" = "$(printf '%s\n' "$head" "$reason" "$marker")" ]; then already=1; fi
-  if mkdir -p "$root"; then
-    printf '%s\n' "$head" "$reason" "$marker" > "$file.tmp.$$" &&
-      mv "$file.tmp.$$" "$file" || rm -f "$file.tmp.$$"
+  mkdir -p "$root" || return 1
+  if [ "$(cat "$file" 2>/dev/null)" != "$(printf '%s\n' "$head" "$reason" "$marker")" ]; then
+    printf '%s\n' "$head" "$reason" "$marker" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file" || return 1
+    echo "OMP_ROUND_WAIT_EVENT state=$reason head=$head marker=$marker; no post-ACK replay"
+    echo "OMP_PROGRESS 95 Chờ kết quả từ All Self / HEAD mới ($reason); không gửi trùng"
   fi
-  local replay_enabled=1 replay_receipt="" replay_delay=600 replay_mode=continuous
-  if [ "$already" = 0 ]; then
-    echo "OMP_ROUND_RECOVERING state=$reason head=$head marker=$marker retry_s=$replay_delay"
-  fi
-  # Every unfinished phase remains eligible for repeated delivery.
   if [ "$marker" = none ]; then
-    replay_enabled=0
-  else
-    replay_enabled=1
-    if omp_find_local_receipt "$marker" >/dev/null; then
-      replay_receipt="$STATE_DIR/delivery-receipts/$marker.receipt"
-    fi
-  fi
-  case "$reason" in
-    RECEIPT_UNVERIFIED)
-      if [ -n "$replay_receipt" ]; then
-        echo 'OMP_PROGRESS 95 Tạm dừng vòng — đã ACK trong chat; chờ GitHub, gửi lại sau 600 giây nếu chưa có kết quả'
-      else
-        echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh ACK GitHub; thiếu receipt cục bộ hợp lệ'
-      fi;;
-    WAIT_TERMINAL) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ kết quả tối đa 600 giây, sau đó gửi lại báo cáo';;
-    GATE_READY) echo 'OMP_PROGRESS 95 Đạt gate giai đoạn; tiếp tục chuyển giai đoạn, gửi lại sau 600 giây';;
-    BLOCKED) echo 'OMP_PROGRESS 95 AI báo BLOCKED; giữ báo cáo, thử gửi lại sau 600 giây';;
-    NEED_OPTIMIZATION) echo 'OMP_PROGRESS 95 Còn mục tiêu tối ưu; gửi lại sau 600 giây';;
-    FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án hoặc bằng chứng mới; gửi lại sau 600 giây';;
-    *) echo 'OMP_PROGRESS 95 Đang khôi phục điều kiện tiếp tục; gửi lại sau 600 giây';;
-  esac
-  # Persistent recovery attempts every 600s after ACK; live READY guards replay.
-  # No single-phase terminal is global completion.
-  local failed=0 terminal_probe=0 replay_now replay_start replay_file replay_rc activity_epoch receipt_epoch receipt_path
-  replay_file="$root/$marker.replay-epoch-v1"
-  if [ "$replay_mode" = blocked ]; then replay_file="$root/$marker.blocked-replay-epoch-v1"; fi
-  if [ "$replay_enabled" != 1 ]; then
-    # Without an active marker, return control to the loop after a bounded wait.
     wait_for_head_or_timeout "$head" 180
     if [ "$(latest_head)" = "$head" ]; then
       rm -f "$file" "$OMP_HOLD_SHA_FILE" "$OMP_CONFIRMED_SHA_FILE"
     fi
     return 0
   fi
-  if [ "$replay_enabled" = 1 ]; then
-    replay_start=$(cat "$replay_file" 2>/dev/null) || replay_start=""
-    if ! [[ "$replay_start" =~ ^[0-9]{1,12}$ ]]; then
-      replay_start=$(date +%s)
-      if [ "$replay_mode" != blocked ] && [ -n "${active_ack_dir:-}" ] && [ -s "$active_ack_dir/remote-ack-head" ]; then
-        replay_start=$(/usr/bin/stat -f %m "$active_ack_dir/remote-ack-head" 2>/dev/null) || replay_start=$(date +%s)
-      fi
-      if [ -n "$replay_receipt" ]; then
-        replay_start=$(/usr/bin/stat -f %m "$replay_receipt" 2>/dev/null) || replay_start=$(date +%s)
-      fi
-      [[ "$replay_start" =~ ^[0-9]{1,12}$ ]] || replay_start=$(date +%s)
-      printf '%s\n' "$replay_start" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
-    fi
+  # Unknown delivery is not ACK. Yield periodically to the original
+  # transaction reconciler; never generate a duplicate report from this wait.
+  if [ "$reason" = RECEIPT_UNVERIFIED ] &&
+     ! omp_find_local_receipt "$marker" >/dev/null &&
+     [ -z "${active_ack_dir:-}" ]; then
+    wait_for_head_or_timeout "$head" 180
+    return 0
   fi
-  # Never count time before a verified ACK, even after migration.
-  for receipt_path in "$replay_receipt" "${active_ack_dir:-/nonexistent}/remote-ack-head"; do
-    [ -n "$receipt_path" ] && [ -f "$receipt_path" ] || continue
-    receipt_epoch=$(/usr/bin/stat -f %m "$receipt_path" 2>/dev/null) || continue
-    if [[ "$receipt_epoch" =~ ^[0-9]{1,12}$ ]] && [ "$receipt_epoch" -gt "$replay_start" ]; then replay_start="$receipt_epoch"; fi
-  done
-  printf '%s\n' "$replay_start" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
   while :; do
-    /bin/sleep 2
-    if ! next=$(latest_head 2>/dev/null); then
+    if next=$(latest_head 2>/dev/null) && [[ "$next" =~ ^[0-9a-f]{40}$ ]]; then
+      if [ "$next" != "$head" ]; then
+        rm -f "$file"
+        echo "OMP_ROUND_RESUME old=$head head=$next"
+        if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ]; then
+          echo "OMP_HEAD_RELOAD old=$head head=$next reason=allself_event"
+          exit 46
+        fi
+        return 0
+      fi
+      if [ "$failed" -ge 3 ]; then echo "OMP_HEAD_LOOKUP_RESTORED head=$head"; fi
+      failed=0
+    else
       failed=$((failed+1))
-      if [ "$failed" = 3 ]; then
-        echo "OMP_HEAD_LOOKUP_UNAVAILABLE head=$head; retrying"
-        echo 'OMP_PROGRESS 95 Tạm dừng vòng — mất kết nối GitHub; đang tự kết nối lại'
-      fi
-      continue
+      if [ "$failed" = 3 ]; then echo "OMP_HEAD_LOOKUP_UNAVAILABLE head=$head; retaining report"; fi
     fi
-    if [ "$next" != "$head" ]; then
-      rm -f "$file"
-      echo "OMP_ROUND_RESUME old=$head head=$next"
-      if [ -n "${OMP_ONECLICK_GENERATION_SHA:-}" ]; then
-        echo "OMP_HEAD_RELOAD old=$head head=$next reason=parked_poll"
-        exit 46
-      fi
-      return 0
-    fi
-    if [ "$failed" -ge 3 ]; then
-      echo "OMP_HEAD_LOOKUP_RESTORED head=$head"
-      case "$reason" in
-        RECEIPT_UNVERIFIED) echo 'OMP_PROGRESS 95 Tạm dừng vòng — chưa xác minh ACK GitHub; giữ báo cáo';;
-        WAIT_TERMINAL) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ kết quả tối đa 600 giây, sau đó gửi lại báo cáo';;
-        BLOCKED) echo 'OMP_PROGRESS 95 GitHub đã kết nối; BLOCKED, thử gửi lại sau 600 giây';;
-        *) echo "OMP_PROGRESS 95 GitHub đã kết nối; tiếp tục tối ưu ($reason), gửi lại sau 600 giây";;
-      esac
-    fi
-    failed=0
-    if [ "$replay_enabled" = 1 ]; then
-      replay_now=$(date +%s)
-      if [ "$((SECONDS-terminal_probe))" -ge 10 ] || [ "$terminal_probe" = 0 ]; then
-        terminal_probe=$SECONDS
-        omp_execution_poll "$head"
-        activity_epoch=$(omp_ack_reply_activity_epoch "$marker") || activity_epoch=""
-        if [[ "$activity_epoch" =~ ^[0-9]{1,12}$ ]] && [ "$activity_epoch" -gt "$replay_start" ]; then
-          # Reply changes can be streaming/status noise. They must not reset
-          # the persistent recovery deadline forever; live READY still gates send.
-          echo "OMP_ACK_ACTIVITY marker=$marker; reply changed, recovery deadline unchanged"
-        fi
-      fi
-      # A terminal for one analysis is not global optimization completion.
-      # A functional HEAD supersedes the retained report immediately.
-      if omp_ack_replay_due "$replay_now" "$replay_start" "$replay_delay"; then
-        # Reserve the next cycle before starting Chrome, including on reload.
-        [ "$(latest_head)" = "$head" ] || { rm -f "$file"; return 0; }
-        activity_epoch=$(omp_ack_reply_activity_epoch "$marker") || activity_epoch=""
-        # Do not extend the hard recovery deadline here. The coordinator
-        # independently checks READY, quota, route, draft and prior submission.
-        printf '%s\n' "$replay_now" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
-        replay_start="$replay_now"
-        if [ "$marker" = none ]; then
-          rm -f "$file"
-          echo 'OMP_CONTINUOUS_RESCAN: missing active marker; search retained reports'
-          return 0
-        fi
-        echo "OMP_TERMINAL_REPLAY_DUE marker=$marker head=$head; same report, no benchmark"
-        echo "OMP_PROGRESS 95 Hết $replay_delay giây ($replay_mode); đang thử gửi lại báo cáo đã lưu"
-        OMP_ACK_REPLAY_MARKER="$marker" OMP_ACK_REPLAY_EPOCH="$replay_now" OMP_ACK_REPLAY_MODE="$replay_mode" /bin/bash "$OMP_LAUNCHER_COORDINATOR" --delivery-reconcile
-        replay_rc=$?
-        [ "$replay_rc" != 130 ] && [ "$replay_rc" != 143 ] || exit 130
-        echo "OMP_TERMINAL_REPLAY_RESULT marker=$marker rc=$replay_rc; original ACK retained"
-        replay_start=$(date +%s)
-        [[ "$replay_start" =~ ^[0-9]{1,12}$ ]] || return 1
-        printf '%s\n' "$replay_start" > "$replay_file.tmp.$$" && mv "$replay_file.tmp.$$" "$replay_file" || return 1
-        echo 'OMP_PROGRESS 95 Tiếp tục tối ưu; thử gửi lại sau 600 giây hoặc nạp HEAD mới'
-      fi
-    fi
+    /bin/sleep 2
   done
 }
 # A browser-visible send is not a remote ACK. Bound this separate wait and
@@ -2819,12 +2668,6 @@ if [ "${1:-}" = "--loop" ]; then
       # remotely acknowledged active report can authorize fresh evidence.
       if [ -s "$OMP_CONFIRMED_SHA_FILE" ] && [ "$(cat "$OMP_CONFIRMED_SHA_FILE")" = "$CURRENT" ]; then
         followup=$(omp_ack_followup_plan "$CURRENT") || followup=$(omp_receipt_wait_plan "$CURRENT")
-        # One read-only legacy probe only if evidence needs another run and
-        # there is no durable terminal. Never hold functional HEAD for Chrome.
-        if [ "$followup" = 'STOP WAIT_TERMINAL' ]; then
-          omp_execution_poll "$CURRENT"
-          followup=$(omp_ack_followup_plan "$CURRENT") || followup='STOP EVIDENCE_UNAVAILABLE'
-        fi
         if [[ "$followup" =~ ^RETEST\ ([0-9a-f]{40})$ ]]; then
           followup_app="${BASH_REMATCH[1]}"
           followup_root="$STATE_DIR/ack-followup-v1"
@@ -2858,12 +2701,12 @@ if [ "${1:-}" = "--loop" ]; then
         if [ "$HOLD" = "$CURRENT" ] && [ "$WAIT_DISPLAY_KEY" != "$CURRENT:$followup" ]; then
           case "$followup" in
             WAIT_REMOTE_ACK) echo 'OMP_PROGRESS 95 Đã gửi; chờ xác minh ACK GitHub tối đa 180 giây';;
-            STOP\ WAIT_TERMINAL) echo 'OMP_PROGRESS 96 ACK đã xác minh; chờ 600 giây không có phản hồi tiếp, sau đó gửi lại báo cáo';;
-            STOP\ GATE_READY) echo 'OMP_PROGRESS 95 Gate giai đoạn đạt; tiếp tục chuyển giai đoạn sau 180 giây';;
-            STOP\ BLOCKED) echo 'OMP_PROGRESS 95 AI báo BLOCKED; giữ báo cáo, thử gửi lại sau 180 giây';;
-            STOP\ NEED_OPTIMIZATION) echo 'OMP_PROGRESS 95 Còn mục tiêu tối ưu; tự gửi lại sau 180 giây';;
-            STOP\ FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án mới; tự khôi phục sau 180 giây';;
-            *) echo 'OMP_PROGRESS 95 Báo cáo đã nhận; tự khôi phục sau 180 giây';;
+            STOP\ WAIT_TERMINAL) echo 'OMP_PROGRESS 96 Đã ACK; chờ kết quả hoặc HEAD mới, không gửi trùng';;
+            STOP\ GATE_READY) echo 'OMP_PROGRESS 95 Gate giai đoạn đạt; chờ HEAD chuyển giai đoạn';;
+            STOP\ BLOCKED) echo 'OMP_PROGRESS 95 AI báo BLOCKED; giữ báo cáo, chờ phương án hoặc HEAD mới';;
+            STOP\ NEED_OPTIMIZATION) echo 'OMP_PROGRESS 95 Còn mục tiêu tối ưu; chờ kết quả All Self';;
+            STOP\ FOLLOWUP_LIMIT_OR_STATE_UNAVAILABLE) echo 'OMP_PROGRESS 95 Cần phương án mới; giữ báo cáo';;
+            *) echo 'OMP_PROGRESS 95 Báo cáo đã nhận; chờ kết quả hoặc HEAD mới';;
           esac
           WAIT_DISPLAY_KEY="$CURRENT:$followup"
         fi
