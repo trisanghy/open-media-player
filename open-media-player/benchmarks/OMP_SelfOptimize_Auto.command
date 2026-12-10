@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.285: prioritize distinct eligible real-video containers.
+# Unified supervisor V13.286: bounded extra metadata probes for real-video diversity.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8785,10 +8785,16 @@ def field_black_screen_suite():
    if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
   capped=folders>300 or visited>=3000 or time.monotonic()>=deadline
   chosen=[];profiles=set();deferred=[];probed=0;short=0;duplicate_profiles=0;probe_errors=0
-  probe_containers=set()
-  # Preserve known failures; avoid spending the entire budget on one recent batch.
-  for _,__,p,failed in real_probe_order(candidates,root.name):
-   check();probed+=1;probe_containers.add(p.suffix.lower())
+  probe_containers=set();probe_budget=32;extension_deadline=None;extension_time_limited=False
+  # Preserve the first 16 risk-first probes; extend only if selection is incomplete.
+  # Bound extra work by both count and elapsed time (plus one in-flight probe).
+  for _,__,p,failed in real_probe_order(candidates,root.name,budget=probe_budget):
+   check()
+   if probed>=16:
+    now=time.monotonic()
+    if extension_deadline is None:extension_deadline=now+12
+    if now>=extension_deadline:extension_time_limited=True;break
+   probed+=1;probe_containers.add(p.suffix.lower())
    try:
     obj=json.loads(out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,pix_fmt,duration:stream_disposition=attached_pic:stream_side_data=rotation:format=duration','-of','json',p],timeout=3))
     v=next(x for x in obj['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
@@ -8810,7 +8816,7 @@ def field_black_screen_suite():
     if len(chosen)>=limit:break
    except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):probe_errors+=1;continue
   chosen.extend(deferred[:max(0,limit-len(chosen))])
-  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-distinct-eligible-container-v2',deferred_same_container=len(deferred),selected_container_count=len({meta['container'] for _,meta in chosen}),candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
+  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-distinct-eligible-container-v3',probe_budget=probe_budget,extra_probes=max(0,probed-16),extension_time_limited=extension_time_limited,deferred_same_container=len(deferred),selected_container_count=len({meta['container'] for _,meta in chosen}),candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
  def real_trace_trials():
   chosen,plan=real_candidates()
   results=[]
