@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.246: native app chat handoff; no legacy browser delivery in app mode.
+# Unified supervisor V13.247: native app chat handoff; expose cached startup experiment outcome.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9452,6 +9452,24 @@ def mv_prior_quit(stamp,fixtures,registry):
  except (OSError,ValueError,TypeError,AttributeError):pass
  return out
 
+def mv_prior_outcome(stamp,registry,policy):
+ import re
+ out={'status':'unavailable','new_measurement':False}
+ try:
+  if stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size>4_000_000:return out
+  prior=json.loads(stamp.read_text())
+  if not isinstance(prior,dict) or prior.get('installed_sha')!=installed_sha or prior.get('registry')!=registry or prior.get('policy')!=policy:return out
+  runner=prior.get('runner_sha');state=prior.get('state');samples=prior.get('samples')
+  if not isinstance(runner,str) or not re.fullmatch('[0-9a-f]{40}',runner) or state not in ('STARTED','INCONCLUSIVE','NO_WINNER','CANDIDATE') or not isinstance(samples,list) or len(samples)>27 or not all(isinstance(x,dict) for x in samples):return out
+  out.update(status='cached',runner_sha=runner,state=state,sample_count=len(samples),valid_sample_count=sum(x.get('valid') is True for x in samples))
+  reason=prior.get('reason')
+  if reason in ('budget','quit_or_process_unverified','baseline_invalid'):out['reason']=reason
+  candidate=prior.get('candidate')
+  if state=='CANDIDATE' and isinstance(candidate,str) and candidate in (*MV_PATCHES,'combined') and prior.get('requires_regression') is True:
+   out.update(candidate=candidate,requires_regression=True)
+ except (OSError,ValueError,TypeError,AttributeError):pass
+ return out
+
 def run_multivariant(rows,files):
  import re
  policy='startup-multivariant-v4-shell-axes'
@@ -9473,6 +9491,7 @@ def run_multivariant(rows,files):
  stamp=state_dir/('startup-multi-'+installed_sha+'-'+registry+'.json')
  if stamp.exists():
   result['prior_quit_diagnostic']=mv_prior_quit(stamp,fixtures,registry)
+  result['prior_outcome']=mv_prior_outcome(stamp,registry,policy)
   return skip('already_claimed_same_app_registry')
  result.update(state='STARTED',format=name,scenario='cold_document')
  atomic_json(stamp,result)
