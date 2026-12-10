@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.242: two-ACK retry cleanup, busy composer support and exact route recovery.
+# Unified supervisor V13.243: recognize terminal ACK in plain mirrors and display durable report completion.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -1588,34 +1588,35 @@ omp_ack2_probe(){
     if(ack&&last===z)done=true;
   }
   if(!turns.length){
-    // Fallback only after an identifiable user prompt and a separate assistant heading.
+    // Plain mirrors may include localized page chrome after the final paragraph.
+    // Require the exact report prompt and an independent ACK, and stop at
+    // the next identifiable user turn. Never treat the inline instruction as ACK.
     const main=document.querySelector('main');
     const ls=lines(main?.innerText||'');
-    let inReport=false,inAssistant=false,answer=[];
-    const finish=()=>{if(answer[0]===a)ack=true;if(ack&&answer.at(-1)===z)done=true;};
+    const userHeading=l=>/^(You (said|say)|Bạn (đã nói|nói)|User)[:.]?$/i.test(l);
+    const assistantHeading=l=>/^(ChatGPT (said|says|đã nói|nói)|ChatGPT|Assistant)[:.]?$/i.test(l);
+    const footer=l=>/^(ChatGPT (can make mistakes\b|có thể mắc lỗi\b|có thể phạm sai lầm\b)|Latest response\s*$|Phản hồi mới nhất\s*$)/i.test(l);
+    let inReport=false,inAssistant=false,compact=false,answer=[],sectionAck=false;
+    const finish=()=>{
+      if(!inReport||!inAssistant)return;
+      const tail=answer.filter(l=>!footer(l));
+      if(tail[0]===a){ack=true;sectionAck=true;}
+      if(sectionAck&&tail.at(-1)===z)done=true;
+    };
     for(const l of ls){
-      if(l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')){finish();inReport=true;inAssistant=false;answer=[];continue;}
-      if(/^(ChatGPT (said|says|đã nói|nói)|ChatGPT)[:.]?$/i.test(l)&&inReport){inAssistant=true;answer=[];continue;}
-      if(/^(You (said|say)|Bạn (đã nói|nói))[:.]?$/i.test(l)){finish();inReport=false;inAssistant=false;answer=[];continue;}
+      if(l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')){
+        finish();inReport=true;paired=true;inAssistant=false;sectionAck=false;answer=[];
+        compact=l.includes('OMP_ACK_PROTOCOL=2')&&l.includes(a)&&l.includes(z);
+        continue;
+      }
+      if(userHeading(l)){finish();inReport=false;inAssistant=false;sectionAck=false;answer=[];continue;}
+      if(!inReport)continue;
+      if(assistantHeading(l)){finish();inAssistant=true;answer=[];continue;}
+      if(footer(l)){finish();inAssistant=false;answer=[];continue;}
+      if(!inAssistant&&compact&&l===a){inAssistant=true;answer=[];}
       if(inAssistant)answer.push(l);
     }
     finish();
-    // The compact protocol-2 user prompt has both ACK names embedded inline.
-    // On role-less mirrors require a separate exact ACK after that prompt;
-    // never count the instruction itself, a draft, or a generic page match.
-    if(!ack){
-      const starts=ls.map((l,i)=>l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')&&l.includes('OMP_ACK_PROTOCOL=2')&&l.includes(a)&&l.includes(z)?i:-1).filter(i=>i>=0);
-      const start=starts.at(-1);
-      if(start!==undefined){
-        const tail=ls.slice(start+1);
-        const at=tail.indexOf(a);
-        if(at>=0){
-          ack=true;
-          const after=tail.slice(at+1);
-          done=after.includes(z);
-        }
-      }
-    }
   }
   return done?'DONE':ack?'ACK':paired?'USER':'NONE';
 })("__OMP_MARKER__")
@@ -2010,16 +2011,38 @@ if [ "${1:-}" = "--loop" ]; then
     # A journal on the current measured source is a completed handoff, not
     # permission to benchmark again. ACK retries run independently below.
     current_journal=0
+    current_ack1_pending=0
+    current_ack2_pending=0
+    current_ack2_done=0
     for d in "$STATE_DIR"/delivery-tx-v1/*; do
       [ "$(cat "$d/source" 2>/dev/null)" = "$CURRENT" ] || continue
-      if omp_ack2_is "$d" || { case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) true;; *) false;; esac; }; then
-        current_journal=1; break
+      if omp_ack2_is "$d"; then
+        current_journal=1
+        if [ -s "$d/ack2-epoch" ]; then
+          current_ack2_done=1
+        elif [ -s "$d/ack1-epoch" ]; then
+          current_ack2_pending=1
+        else
+          current_ack1_pending=1
+        fi
+      elif { case "$(cat "$d/state" 2>/dev/null)" in ACK|RECEIVED_EXTERNAL) true;; *) false;; esac; }; then
+        current_journal=1
       fi
     done
     if [ "$current_journal" = 1 ]; then
-      if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:journal" ]; then
-        echo "OMP_ROUND_WAIT_HEAD head=$CURRENT; ACK worker owns retries"
-        WAIT_DISPLAY_KEY="$CURRENT:journal"
+      journal_phase=legacy
+      if [ "$current_ack1_pending" = 1 ]; then journal_phase=ack1
+      elif [ "$current_ack2_pending" = 1 ]; then journal_phase=ack2
+      elif [ "$current_ack2_done" = 1 ]; then journal_phase=done; fi
+      if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:journal:$journal_phase" ]; then
+        case "$journal_phase" in
+          ack1) echo 'OMP_PROGRESS 95 Đang chờ ACK đầu; theo dõi HEAD độc lập';;
+          ack2) echo 'OMP_PROGRESS 96 ACK đầu đã nhận; đang chờ ACK cuối';;
+          done) echo "OMP_ROUND_ACK2_COMPLETE head=$CURRENT; no_more_retries; watching HEAD"
+                echo 'OMP_PROGRESS 100 ACK cuối đã nhận; xử lý báo cáo hoàn tất; theo dõi phiên bản mới';;
+        esac
+        echo "OMP_ROUND_WAIT_HEAD head=$CURRENT phase=$journal_phase; ACK worker owns retries"
+        WAIT_DISPLAY_KEY="$CURRENT:journal:$journal_phase"
       fi
       wait_for_head_or_timeout "$CURRENT" 3; continue
     fi
@@ -5335,7 +5358,13 @@ tx_receipt(){
           echo "SEND_CONFIRMED_UI: marker=$marker method=ASSISTANT_ACK_PAIR; durable journal" | tee -a "$DIR/chrome-error.txt"
           [ "$exec_task" = 1 ] || echo 'OMP_PROGRESS 100 Đã gửi và nhận ACK'
         fi
-        if [ "$exec_task" = 1 ]; then echo 'OMP_PROGRESS 96 ACK đầu đã nhận; chờ ACK cuối 600 giây'; fi
+        if [ "$exec_task" = 1 ]; then
+          if [ -s "$TX_DIR/ack2-epoch" ]; then
+            echo 'OMP_PROGRESS 100 ACK cuối đã nhận; xử lý báo cáo hoàn tất; theo dõi phiên bản mới'
+          else
+            echo 'OMP_PROGRESS 96 ACK đầu đã nhận; chờ ACK cuối 600 giây'
+          fi
+        fi
         return 0;;
     esac
     ui=$(chrome_js "$CHROME_UI_JS" 2>>"$DIR/chrome-error.txt") || ui=UNKNOWN
