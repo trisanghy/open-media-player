@@ -2050,26 +2050,7 @@ import asyncio, contextlib, secrets, signal
 STREAM_TTL486=600
 QUALITY486={480:'900k',720:'1800k',1080:'3500k'}
 TUNNEL486=re.compile(r'https://[a-z0-9-]+\.trycloudflare\.com\b')
-SCREEN486=re.compile(r'\[(\d+)\]\s+Capture screen 0\s*
-with zipfile.ZipFile(packed,'w') as z:
-    for i,data in entries.values():z.writestr(i,data)
-b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
-s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.86').replace('allself-457.','allself-486.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_486_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_486_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'486'")
-fd,tmp=tempfile.mkstemp(prefix='.allself486-',dir=out.parent)
-try:
-    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
-    os.chmod(tmp,0o700);os.replace(tmp,out)
-finally:
-    if os.path.exists(tmp):os.unlink(tmp)
-print('Đã tạo:',out)
-PY
-/bin/bash -n "$out"
-/bin/bash "$out" --selftest
-if [ "${2:-}" = --build-only ]; then exit 0; fi
-if [ "$(uname -s)" != Darwin ]; then exit 0; fi
-exec /bin/bash "$out"
-,re.M)
+SCREEN486=re.compile(r'\[(\d+)\]\s+Capture screen 0\s*$',re.M)
 def stream_command486(text):
     m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status)?',text)
     return (m[1] or 'start') if m else None
