@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.60. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.61. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.60.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.61.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,10 +79,10 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.60')
+    return w.replace('4.57','4.61')
 edit('main.swift',swift)
 
-# 4.60: permit read-only mirroring throughout manual delivery, and keep a
+# 4.61: permit read-only mirroring throughout manual delivery, and keep a
 # single pending submit until a positive receipt or a proven pre-submit failure.
 def reliability_web(w):
     w=once(w,"        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        # An explicit new-chat request","        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        if action=='manual-check' and not rec:return 'Không có tin nhắn chờ xác minh.'\n        # An explicit new-chat request")
@@ -238,13 +238,71 @@ def reliability_attach(w):
     return w
 edit('attachments.py',reliability_attach)
 
+def rotation461(w):
+    w=once(w,"    r=sp.run(['/usr/bin/osascript','-',*map(str,args)],input=script,text=True,capture_output=True,timeout=timeout)","    try:\n        r=sp.run(['/usr/bin/osascript','-',*map(str,args)],input=script,text=True,capture_output=True,timeout=timeout)\n    except sp.TimeoutExpired:\n        raise sp.TimeoutExpired('Chrome AppleScript',timeout) from None")
+    w=once(w,"def apple(script,*args,timeout=7):","def apple(script,*args,timeout=12):")
+    w=once(w,"def prepare_new_manual(reason,old=None,overwrite=False):",'''def defer_rotation_cleanup(name,error):
+    # A cleanup failure must not strand the next message. Keep the original
+    # record, including an uncertain click, and never replay it automatically.
+    path=ROOT/name;record=load(path,{})
+    if record:
+        save(ROOT/'rotation-deferred'/('cleanup-'+uuid.uuid4().hex+'.json'),dict(record=record,kind=name,error=str(error)[:180],created=time.time()))
+        path.unlink(missing_ok=True)
+    log('Chưa xác minh dọn chat cũ; giữ hội thoại/journal, mở chat mới: '+str(error)[:180])
+
+def rotation_cleanup(name,t,action):
+    try:return action(t)
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+        defer_rotation_cleanup(name,e)
+        return None
+
+def prepare_new_manual(reason,old=None,overwrite=False):''')
+    w=once(w,"                    archive_before_new(t);archive_manual_session('explicit-new-chat')","                    rotation_cleanup(ROTATION_ARCHIVE,t,archive_before_new);archive_manual_session('explicit-new-chat')")
+    w=once(w,"                candidate=exact_tab(snapshot_retry(),*deletion['ids'])\n                if deletion.get('state')!='DELETED':delete_before_new(candidate)\n                t=prepare_new_manual('resume-five-turn-delete',overwrite=True);rec={}",'''                try:
+                    candidate=exact_tab(snapshot_retry(),*deletion['ids'])
+                    if deletion.get('state')!='DELETED':rotation_cleanup(ROTATION_DELETE,candidate,delete_before_new)
+                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+                    defer_rotation_cleanup(ROTATION_DELETE,e)
+                t=prepare_new_manual('resume-five-turn-delete',overwrite=True);rec={}''')
+    w=once(w,"                candidate=exact_tab(snapshot_retry(),*rotation['ids'])\n                candidate=archive_before_new(candidate)\n                t=prepare_new_manual('resume-verified-archive',candidate,overwrite=True);rec={}",'''                try:
+                    candidate=exact_tab(snapshot_retry(),*rotation['ids'])
+                    rotation_cleanup(ROTATION_ARCHIVE,candidate,archive_before_new)
+                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+                    defer_rotation_cleanup(ROTATION_ARCHIVE,e)
+                t=prepare_new_manual('resume-verified-archive',overwrite=True);rec={}''')
+    w=once(w,"            delete_before_new(t)\n            t=prepare_new_manual('five-confirmed-turns-delete',overwrite=True)","            rotation_cleanup(ROTATION_DELETE,t,delete_before_new)\n            t=prepare_new_manual('five-confirmed-turns-delete',overwrite=True)")
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:",'''def rotation_461_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__];old=('1','2',PREFIX+'/c/old');fresh=('3','4',PROJECT);new=('3','4',PREFIX+'/c/new')
+    for phase in ('PREPARED','DIALOG_PENDING','CONFIRM_PENDING'):
+        with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'app'),patch.object(Path,'home',return_value=Path(d)),patch.object(time,'sleep'):
+            save(ROOT/MANUAL_JOURNAL,dict(wid='1',tid='2',chat_key='old',confirmed_turns=5))
+            record=dict(ids=['1','2'],key='old',state=phase);save(ROOT/ROTATION_DELETE,record)
+            def opened(*a,**k):save(ROOT/MANUAL_JOURNAL,dict(wid='3',tid='4'));return fresh
+            with patch.object(me,'manual_tab',return_value=None),patch.object(me,'snapshot_retry',return_value=[old]),patch.object(me,'delete_before_new',side_effect=sp.TimeoutExpired('Chrome AppleScript',7)) as delete,patch.object(me,'open_window',side_effect=opened),patch.object(me,'wait_composer',return_value=fresh),patch.object(me,'retire_manual_windows'),patch.object(me,'manual_candidate',return_value=new),patch.object(me,'manual_js',side_effect=['STAGED','SUBMIT_REQUESTED']) as send,patch.object(me,'manual_status',side_effect=['0','SENT_PLAIN']):
+                assert 'Đã gửi' in manual_action('manual-send','tin 6')
+                delete.assert_called_once_with(old);assert send.call_count==2;assert manual_count(new)==1
+                assert not (ROOT/ROTATION_DELETE).exists()
+                deferred=list((ROOT/'rotation-deferred').glob('*.json'));assert len(deferred)==1 and load(deferred[0],{})['record']==record
+    with patch.object(sp,'run',side_effect=sp.TimeoutExpired(['osascript','secret long JS'],7)):
+        try:apple('test','secret long JS');raise AssertionError('timeout swallowed')
+        except sp.TimeoutExpired as e:assert 'secret long JS' not in str(e)
+    print('ALLSELF_ROTATION_461_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:''')
+    w=once(w,'rotation_453_selftest();rotation_456_selftest()','rotation_453_selftest();rotation_456_selftest();rotation_461_selftest()')
+    return w
+edit('web.py',rotation461)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.60').replace('allself-457.','allself-460.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_460_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_460_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'460'")
-fd,tmp=tempfile.mkstemp(prefix='.allself460-',dir=out.parent)
+s=s.replace('4.57','4.61').replace('allself-457.','allself-461.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_461_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_461_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'461'")
+fd,tmp=tempfile.mkstemp(prefix='.allself461-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
