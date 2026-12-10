@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.295: paired early trace with and without startup native refresh.
+# Unified supervisor V13.296: isolate refresh A/B evidence by launch stderr.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8697,6 +8697,20 @@ def field_black_screen_suite():
   return '\n'.join(p.read_text(errors='replace') for p in paths if p.exists())
  def startup_refresh_observed(raw,has_samples):
   return True if 'OMP startup native video same-position refresh at ' in raw else False if has_samples else None
+ def startup_refresh_evidence(raw,scoped,has_scoped_samples):
+  import re
+  statuses=list(dict.fromkeys(re.findall(r'OMP_FIELD_TRACE startup_refresh status=([a-z_]+)\b',scoped)))
+  message='OMP startup native video same-position refresh at '
+  scoped_message=message in scoped
+  merged_message=message in raw
+  requested='requested' in statuses
+  disabled='diagnostic_disabled' in statuses
+  conflict=(requested and disabled) or (disabled and scoped_message)
+  observed=None
+  if has_scoped_samples and not conflict:
+   if requested: observed=True
+   elif disabled: observed=False
+  return dict(observed=observed,statuses=statuses,scoped_message=scoped_message,merged_message=merged_message,conflict=conflict,scoped_samples=has_scoped_samples)
  def startup_software_decoder_observed(raw,has_samples):
   return True if 'OMP first local video: software decoder with native presentation' in raw else False if has_samples else None
  def startup_decoder_policies(raw,ss):
@@ -8720,11 +8734,11 @@ def field_black_screen_suite():
   on=next((x for x in rows if x['arm']=='early_trace_refresh_on'),{})
   off=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
   def usable(x):
-   return bool(x.get('trace_samples') and x.get('source_verified') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_observed')==['software_selected'])
-  valid=bool(usable(on) and usable(off) and on.get('fixture_sha256') and on.get('fixture_sha256')==off.get('fixture_sha256') and on.get('startup_native_refresh_log_observed') is True and 'requested' in on.get('startup_native_refresh_statuses',[]) and off.get('startup_native_refresh_log_observed') is False and 'diagnostic_disabled' in off.get('startup_native_refresh_statuses',[]) and 'requested' not in off.get('startup_native_refresh_statuses',[]))
+   return bool(x.get('trace_samples') and x.get('source_verified') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'])
+  valid=bool(usable(on) and usable(off) and on.get('fixture_sha256') and on.get('fixture_sha256')==off.get('fixture_sha256') and on.get('startup_refresh_evidence',{}).get('observed') is True and off.get('startup_refresh_evidence',{}).get('observed') is False)
   return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',on_gaps=on.get('recovered_marker_gaps_before_seek'),off_gaps=off.get('recovered_marker_gaps_before_seek'),causal_proof=False)
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v5-refresh-ab',refresh_ab=refresh_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v6-scoped-refresh-ab',refresh_ab=refresh_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9038,6 +9052,12 @@ def field_black_screen_suite():
     row['trace_stderr_samples']=len(samples(trace_text(stderr_trace)))
     row['startup_native_refresh_log_observed']=startup_refresh_observed(raw,bool(row['trace_samples'])) if traced else None
     row['startup_native_refresh_statuses']=startup_refresh_statuses(raw) if traced else []
+    # The system log stream is process-name filtered, not launch-specific.
+    # Preserve merged evidence but only compare statuses from this launch's stderr.
+    scoped=trace_text(stderr_trace) if traced else ''
+    scoped_samples=unique_samples(scoped)
+    row['startup_refresh_evidence']=startup_refresh_evidence(raw,scoped,bool(scoped_samples)) if traced else {}
+    row['startup_decoder_policy_scoped']=startup_decoder_policies(scoped,scoped_samples) if traced else []
     row['startup_software_decoder_selection_log_observed']=startup_software_decoder_observed(raw,bool(row['trace_samples'])) if traced else None
     row['startup_decoder_policy_observed']=startup_decoder_policies(raw,row['trace_samples']) if traced else []
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
