@@ -2496,6 +2496,16 @@ private struct OMPMetadataStatusLabel:View{
 private struct OMPStartupNativeRefresh {
     let generation:UUID
     let deadline:Double
+    private var previousBufferingClock:Double?
+    init(generation:UUID,deadline:Double){self.generation=generation;self.deadline=deadline}
+    mutating func allowsPlayback(playing:Bool,buffering:Bool,running:Bool,pending:Bool,actual:Double)->Bool{
+        guard running,!pending,actual.isFinite,actual>=0 else{previousBufferingClock=nil;return false}
+        if playing{previousBufferingClock=nil;return true}
+        guard buffering else{previousBufferingClock=nil;return false}
+        let previous=previousBufferingClock
+        previousBufferingClock=actual
+        return previous.map{actual-$0>=0.1} ?? false
+    }
     func target(now:Double,actual:Double,length:Double)->Float?{
         guard now.isFinite,now<deadline,actual.isFinite,length.isFinite,
               length>=8,actual>=1.5,actual<length-2 else{return nil}
@@ -4777,7 +4787,7 @@ final class PlayerState: ObservableObject {
         NSLog("%@","OMP_FIELD_TRACE startup_refresh status="+status)
     }
     private func refreshStartupNativeDrawable(actual:Double,length:Double,running:Bool){
-        guard let probe=startupNativeRefresh else{return}
+        guard var probe=startupNativeRefresh else{return}
         let now=ProcessInfo.processInfo.systemUptime
         guard now<probe.deadline else{
             noteStartupNativeRefresh("expired");startupNativeRefresh=nil;return
@@ -4800,7 +4810,13 @@ final class PlayerState: ObservableObject {
         guard suspendedVideo==nil,videoRestoreRetry==nil else{
             noteStartupNativeRefresh("suspended");startupNativeRefresh=nil;return
         }
-        guard !pendingVideo,running,player.state == .playing else{noteStartupNativeRefresh("waiting_playing");return}
+        // VLCKit can report buffering even while its native clock advances.
+        // Allow only a measured advance between consecutive buffering samples.
+        let state=player.state
+        let playbackReady=probe.allowsPlayback(playing:state == .playing,buffering:state == .buffering,
+                                               running:running,pending:pendingVideo,actual:actual)
+        startupNativeRefresh=probe
+        guard playbackReady else{noteStartupNativeRefresh("waiting_playing");return}
         guard player.isSeekable else{noteStartupNativeRefresh("waiting_seekable");return}
         guard player.hasVideoOut,player.currentVideoTrackIndex>=0 else{noteStartupNativeRefresh("waiting_native");return}
         guard localVideoDemand,videoSurfaceVisible,now>=videoRestoreGraceUntil,
