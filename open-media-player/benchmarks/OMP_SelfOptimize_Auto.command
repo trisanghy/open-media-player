@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.274: record bounded synthetic window clips on verified quit timeout.
+# Unified supervisor V13.275: separate music/photo cold-start IPC, app and capture timing.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -11338,6 +11338,15 @@ def pip_real_frame_suite():
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1
 
+def media_startup_diagnostic(rows):
+ keys=('launch_command_s','first_process_observed_s','first_window_observed_s','first_matching_status_s','positive_capture_start_s','positive_capture_duration_s')
+ def aggregate(values):
+  values=sorted(v for v in values if type(v) in (int,float) and math.isfinite(v) and v>=0)
+  return {'measured':len(values),'median':statistics.median(values) if values else None,'p95':values[math.ceil(.95*len(values))-1] if values else None}
+ verified=[r for r in rows if r.get('source_verified') is True]
+ phases=sorted({k for r in verified for k in r.get('app_startup_phases_ms',{})})
+ return {'diagnostic_only':True,'verified_rows':len(verified),'runner_seconds':{k:aggregate(r.get('runner_startup_diagnostic_s',{}).get(k) for r in verified) for k in keys},'app_milliseconds':{k:aggregate(r.get('app_startup_phases_ms',{}).get(k) for r in verified) for k in phases}
+
 def media_coldstart_suite():
  # Independent synthetic fixtures; no user file paths or captured pixels in reports.
  import wave,struct,zlib
@@ -11362,10 +11371,12 @@ def media_coldstart_suite():
     else:
      with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
       d=P(raw);os.chmod(d,0o700);pid=None;first_clock=None;first_ready=None;seen=False
+      diagnostic={};row['runner_startup_diagnostic_s']=diagnostic
       try:
        (d/'expected-synthetic-video').write_text(str(f.resolve()),encoding='utf-8')
        t0=time.monotonic()
        run(['/usr/bin/open','-n','-a',app,f,'--args','--omp-benchmark-dir',d],capture_output=True,check=True,timeout=10)
+       diagnostic['launch_command_s']=time.monotonic()-t0
        while time.monotonic()-t0<15:
         check();ps,path,win=observer_snapshot()
         if len(ps)>1:raise RuntimeError('multiple_processes')
@@ -11373,6 +11384,8 @@ def media_coldstart_suite():
          if pid is not None and pid!=ps[0]:raise RuntimeError('process_replaced')
          if path!=str(app):raise RuntimeError('unexpected_app')
          pid=ps[0]
+         diagnostic.setdefault('first_process_observed_s',time.monotonic()-t0)
+         if win:diagnostic.setdefault('first_window_observed_s',time.monotonic()-t0)
         elif pid is not None:raise RuntimeError('process_exited')
         v=status(d) if pid is not None else None
         if v:
@@ -11381,6 +11394,8 @@ def media_coldstart_suite():
          if matched:
           seen=True;row['source_verified']=True
           now=time.monotonic()
+          diagnostic.setdefault('first_matching_status_s',now-t0)
+          row['app_startup_phases_ms']=startup_phase_metrics(v)
           if media=='music':
            clock=v.get('elapsed')
            if v.get('playing') is True and type(clock) in (int,float) and math.isfinite(clock) and clock>=0:
@@ -11393,11 +11408,13 @@ def media_coldstart_suite():
           elif win:
            capture=d/'photo.png'
            capture.unlink(missing_ok=True)
+           capture_begin=time.monotonic()
            q=run(['/usr/sbin/screencapture','-x','-o','-l',win,capture],capture_output=True,timeout=3)
            done=time.monotonic()
            if q.returncode==0 and capture.is_file():
             vals=out([helper,'pixels',capture]).split()
             if len(vals)==2 and all(float(x)>.045 for x in vals):
+             diagnostic.update(positive_capture_start_s=capture_begin-t0,positive_capture_duration_s=done-capture_begin)
              row.update(first_ready_s=done-t0,measurement_policy='capture_completion_upper_bound',visual_verified=True,result='PASS_VISUAL' if done-t0<=1 else 'SLOW_VISUAL')
              capture.unlink(missing_ok=True);break
            capture.unlink(missing_ok=True)
@@ -11418,6 +11435,7 @@ def media_coldstart_suite():
  for media in ('music','photo'):
   group=[r for r in results if r['media']==media];times=sorted(r['first_ready_s'] for r in group if r['first_ready_s'] is not None)
   summary['groups'][media]={'counts':dict(collections.Counter(r['result'] for r in group)),'median_s':statistics.median(times) if times else None,'p95_s':times[math.ceil(.95*len(times))-1] if times else None,'max_s':max(times) if times else None,'reference_target_s':1,'p95_aspiration_s':.5}
+  summary['groups'][media]['startup_diagnostic']=media_startup_diagnostic(group)
  summary['completion_state']='COMPLETE' if len(results)==6 and all(r['result'] in ('PASS_IPC','PASS_VISUAL') for r in results) else 'PENDING'
  atomic_json(root/'media-coldstart-results.json',results);atomic_json(root/'media-coldstart-summary.json',summary)
  print('MEDIA_COLDSTART_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
