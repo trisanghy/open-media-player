@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.81. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.82. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.81.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.82.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.81')
+    return w.replace('4.57','4.82')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1111,11 +1111,9 @@ edit('main.swift',swift474)
 # Automatic benchmark transactions retain their existing ACK journal.
 def chat_report475(w):
     w=once(w,"def manual_action(action,prompt='',files=None):",'''def report_target475(t):
-    if not t:return False
-    if project_home(t[2]) or explicit_omp_chat(t[2]):return True
-    # Canonical /c/ is allowed only when the benchmark ownership pin proves it.
-    try:return bound_tab()==t
-    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired):return False
+    # Reports use the same current ChatGPT composer as ordinary messages.
+    # No project ownership or benchmark pin is required.
+    return bool(t and (manual_home(t[2]) or manual_route_key(t[2])))
 
 def report_draft475():
     import resend
@@ -1140,15 +1138,14 @@ def manual_action(action,prompt='',files=None):''')
         report_send=action=='manual-send' and prompt.startswith('OMP_MANUAL_RESEND_')
         if report_send:
             target=manual_target()
-            if target and not report_target475(target):raise RuntimeError('Không xác minh được chat OMP; giữ nguyên báo cáo, chọn đúng dự án trước khi gửi.')
+            if target and not report_target475(target):raise RuntimeError('Tab hiện tại không phải ChatGPT; giữ nguyên báo cáo.')
             if rec and (rec.get('prompt')!=prompt or (target and not same_manual_chat(target,rec))):
                 raise RuntimeError('Có lượt gửi khác chưa xác minh; giữ nguyên báo cáo và kiểm tra lượt trước.')''')
-    # Every pre-submit route must stay inside OMP, even if Chrome navigated
-    # while the composer was being loaded.
+    # Only require a valid ChatGPT route, never an OMP project.
     anchor="state=manual_js(t,prompt,'stage')"
     if w.count(anchor)!=1:raise SystemExit('4.78 stage anchor')
     pos=w.index(anchor);line=w.rfind('\n',0,pos)+1;indent=w[line:pos]
-    w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Chat đích chưa xác minh là OMP; chưa gửi báo cáo.')\n"+w[line:]
+    w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Tab ChatGPT đã đổi sang trang khác; chưa gửi báo cáo.')\n"+w[line:]
     w=once(w,"    if sys.argv[1:] == ['show-474']:","""    if sys.argv[1:] == ['report-draft-475']:
         try:print(json.dumps(report_draft475(),ensure_ascii=False),flush=True)
         except (RuntimeError,ValueError,OSError) as e:log(str(e));raise SystemExit(1)
@@ -1168,8 +1165,12 @@ def manual_action(action,prompt='',files=None):''')
         assert draft['text'].startswith('OMP_MANUAL_RESEND_') and 'không ghi ACK' in draft['text']
         assert report_target475(('1','2',PROJECT))
         generic=('1','2','https://chatgpt.com/c/unrelated')
-        with patch.object(me,'bound_tab',side_effect=RuntimeError('no pin')):assert not report_target475(generic)
-        with patch.object(me,'bound_tab',return_value=generic):assert report_target475(generic)
+        with patch.object(me,'bound_tab',side_effect=RuntimeError('no pin')) as pin:
+            assert report_target475(generic)
+            assert report_target475(('1','2','https://chatgpt.com/'))
+            assert not report_target475(('1','2','https://example.com/'))
+            assert not report_target475(None)
+            pin.assert_not_called()
     print('ALLSELF_CHAT_REPORT_475_SELFTEST_OK')
 
 if __name__=='__main__':
@@ -1520,7 +1521,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.81: recover read-only mirror when Chrome navigates mid-read.
+# 4.82: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1568,7 +1569,7 @@ edit('main.swift',swift479)
 
 
 
-# 4.81: one transport only in the native app. The runner measures and exits.
+# 4.82: one transport only in the native app. The runner measures and exits.
 # The actual NSButton is clicked after the validated report is in the app composer.
 def supervisor480(w):
     w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
@@ -1702,7 +1703,7 @@ def swift480(w):
 edit('main.swift',swift480)
 
 
-# 4.81: controller contention is transient, not an immediate runner failure.
+# 4.82: controller contention is transient, not an immediate runner failure.
 # The kernel lock remains the sole authority. Never unlink or kill its owner.
 def supervisor481(w):
     a=w.index("with open(root/'controller.lock','a') as lock:")
@@ -1751,8 +1752,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.81').replace('allself-457.','allself-481.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_481_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_481_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'481'")
-fd,tmp=tempfile.mkstemp(prefix='.allself481-',dir=out.parent)
+s=s.replace('4.57','4.82').replace('allself-457.','allself-482.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_482_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_482_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'482'")
+fd,tmp=tempfile.mkstemp(prefix='.allself482-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
