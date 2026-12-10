@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.65. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.66. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.65.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.66.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.65')
+    return w.replace('4.57','4.66')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -550,12 +550,6 @@ if __name__=='__main__':
 
 edit('web.py',patch464)
 
-def mirror464(w):
-    a=w.index('    if manual:\n',w.index('def pinned('))
-    b=w.index('        return web.discover_omp_tab()',a)+len('        return web.discover_omp_tab()')
-    return w[:a]+'    if manual:return web.manual_target()'+w[b:]
-edit('mirror.py',mirror464)
-
 def swift464(w):
     # One final automatic receipt check may remain inconclusive. Unlock the
     # retained draft without marking it sent or erasing the pending journal.
@@ -655,8 +649,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.65').replace('allself-457.','allself-465.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_465_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_465_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'465'")
-fd,tmp=tempfile.mkstemp(prefix='.allself465-',dir=out.parent)
+s=s.replace('4.57','4.66').replace('allself-457.','allself-466.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_466_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_466_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'466'")
+fd,tmp=tempfile.mkstemp(prefix='.allself466-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
