@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.97. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.98. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.97.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.98.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.97')
+    return w.replace('4.57','4.98')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2831,13 +2831,225 @@ def swift497(w):
     return w
 edit('main.swift',swift497)
 
+
+# 4.98: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+def telegram498(w):
+    w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
+    w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
+            if self.stop_request498 is not None:self.send('Đã gửi yêu cầu dừng; đang chờ Mac xác nhận.');return
+            rid=uuid.uuid4().hex
+            write(self.session/'stop-request498.json',{'id':rid,'epoch':time.time()})
+            self.stop_request498=(rid,time.monotonic())
+            self.send('Đã yêu cầu dừng vòng tối ưu; không tự khởi động lại. Đang chờ Mac xác nhận.');return
+        live=live_command498(text)
+        if live is not None:self.live_control498(live);return
+        rtmp=rtmp_command497(text)''')
+    w=once(w,r'\n/rs – dừng và bắt đầu lại vòng test',r'\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test')
+    w=once(w,r'/rtmpstatus · /rtmpoff',r'/rtmpstatus · /rtmpoff\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff')
+    w=once(w,'        if self.capture and self.capture.is_alive():self.send(', '        if self.capture and self.capture.is_alive():self.send(') # stable anchor
+    w=once(w,'                    proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)',r'''                    with self.capture_lock498:
+                        proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)''')
+    w=once(w,'    def snapshot(self):',r'''    def live_control498(self,cmd):
+        active=self.live_thread498 is not None and self.live_thread498.is_alive()
+        if cmd=='status':
+            self.send('Live ảnh: '+self.live_info498+(' · '+str(self.live_interval498)+' giây/ảnh' if active else ''));return
+        if cmd=='off':
+            self.live_cancel498.set()
+            self.send('Đã yêu cầu dừng Live ảnh; chờ lượt tải đang chạy kết thúc.' if active else 'Live ảnh đã tắt.');return
+        self.live_interval498=2 if cmd=='start' else int(cmd)
+        if active:
+            self.send('Live ảnh đang dừng; thử lại sau.' if self.live_cancel498.is_set() else 'Đã đổi nhịp Live ảnh: '+str(self.live_interval498)+' giây/ảnh.');return
+        self.live_cancel498=threading.Event();self.live_message498=None;self.live_info498='đang mở'
+        owner=self.owner;token=self.token;cancel=self.live_cancel498
+        def work():
+            deadline=time.monotonic()+600;last_hash=None;failures=0;cooldown=0
+            try:
+                with tempfile.TemporaryDirectory(prefix='allself-live-photo-') as td:
+                    path=pathlib.Path(td)/'screen.jpg'
+                    while not cancel.is_set() and time.monotonic()<deadline and self.owner==owner and self.token==token:
+                        if self.capture and self.capture.is_alive():
+                            cancel.wait(.5);continue
+                        if not self.capture_lock498.acquire(timeout=.5):continue
+                        try:
+                            if cancel.is_set():break
+                            path.unlink(missing_ok=True)
+                            p=subprocess.run(['/usr/sbin/screencapture','-x','-m','-t','jpg',str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+                            if p.returncode or not path.is_file():raise RuntimeError('Không chụp được màn hình; kiểm tra Screen Recording.')
+                            p=subprocess.run(['/usr/bin/sips','-Z','1280','-s','formatOptions','65',str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+                            if p.returncode:raise RuntimeError('Không thu nhỏ được ảnh màn hình.')
+                            data=path.read_bytes()
+                            if not 0<len(data)<9*1024*1024:raise RuntimeError('Ảnh màn hình quá lớn hoặc trống.')
+                        finally:self.capture_lock498.release()
+                        if cancel.is_set():break
+                        digest=hashlib.sha256(data).digest()
+                        if digest==last_hash:
+                            cancel.wait(self.live_interval498);continue
+                        caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · '+str(self.live_interval498)+' giây/ảnh · /liveoff'
+                        try:
+                            self.live_message498=live_upload498(token,owner,self.live_message498,data,caption)
+                            last_hash=digest;failures=0;cooldown=0;self.live_info498='đang cập nhật'
+                        except LiveRetry498 as e:
+                            cooldown=max(e.seconds,min(30,max(2,cooldown*2)))
+                            self.live_info498='Telegram giới hạn; đang chờ '+str(cooldown)+' giây'
+                            cancel.wait(cooldown);continue
+                        except RuntimeError:
+                            failures+=1;self.live_info498='lỗi tải ảnh; đang thử lại'
+                            if failures>=3:raise RuntimeError('Không cập nhật được ảnh Telegram sau 3 lần. Gửi /live để mở phiên mới.')
+                            cancel.wait(5*failures);continue
+                        cancel.wait(self.live_interval498)
+                self.live_info498='đã tắt'
+            except Exception as e:
+                self.live_info498='đã dừng vì lỗi'
+                if not cancel.is_set() and self.owner==owner:
+                    with contextlib.suppress(Exception):self.send(str(e) if type(e) is RuntimeError else 'Live ảnh đã dừng; kiểm tra quyền màn hình và mạng.')
+        self.live_thread498=threading.Thread(target=work,name='allself-live-photo',daemon=True)
+        self.live_thread498.start()
+    def stop_tick498(self):
+        if self.stop_request498 is None:return
+        rid,start=self.stop_request498
+        path=self.session/'stop-result498.json'
+        d=read(path,{})
+        if d.get('id')==rid:
+            self.send(d.get('message','Mac đã nhận yêu cầu dừng.'))
+            self.stop_request498=None;path.unlink(missing_ok=True)
+        elif time.monotonic()-start>45:
+            self.stop_request498=None
+            self.send('Chưa nhận xác nhận dừng từ Mac. Kiểm tra /status; có thể gửi /stop lại.')
+    def snapshot(self):''')
+    w=once(w,'        self.rtmp_tick497()\n        if self.pending:','        self.rtmp_tick497()\n        self.stop_tick498()\n        if self.pending:')
+    # No event loop is installed on asyncio worker threads. Open the media
+    # on its owning loop; terminate the input via an independent watchdog.
+    w=once(w,"                player=await asyncio.wait_for(asyncio.to_thread(MediaPlayer,capture.stdout,format='mpegts',options={'probesize':'32768','analyzeduration':'1000000'},decode=False),15)\n            except asyncio.TimeoutError:\n                await stop_child486(capture);raise RuntimeError('Mac không xuất video màn hình; kiểm tra Screen Recording và VideoToolbox.')",r'''                player=stream_open_player498(MediaPlayer,capture)
+            except Exception as e:
+                await stop_child486(capture)
+                stream_diagnostic498(folder,'media-open',e)
+                raise RuntimeError('Mac không mở được video màn hình H.264; kiểm tra Screen Recording và VideoToolbox.') from None''')
+    w=once(w,"            reason=str(e) if isinstance(e,RuntimeError) else 'Không tạo được kết nối WebRTC. Kiểm tra mạng hoặc quyền ghi màn hình.'",r'''            stream_diagnostic498(folder,'offer',e)
+            reason=stream_safe_error498(e,'Không tạo được kết nối WebRTC. Kiểm tra mạng hoặc quyền ghi màn hình.')''')
+    w=once(w,"        asyncio.run(stream_run486(folder,height,fps))","        asyncio.run(stream_loop498(folder,height,fps))")
+    w=once(w,"        message='Thiếu thư viện aiortc/aiohttp trong stream-venv.' if isinstance(e,ImportError) else (str(e) if isinstance(e,RuntimeError) else 'Không mở được Live View; kiểm tra quyền và kết nối Mac.')",r'''        stream_diagnostic498(folder,'main',e)
+        message='Thiếu thư viện aiortc/aiohttp trong stream-venv.' if isinstance(e,ImportError) else stream_safe_error498(e,'Không mở được Live View; kiểm tra quyền và kết nối Mac.')''')
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+def live_command498(text):
+    m=re.fullmatch(r'/live(1|2|5|off|status)?',text)
+    return (m[1] or 'start') if m else None
+class LiveRetry498(Exception):
+    def __init__(self,seconds):self.seconds=max(1,min(600,int(seconds)))
+def live_upload498(token,owner,message_id,data,caption):
+    fields={'chat_id':str(owner)}
+    method='sendPhoto' if message_id is None else 'editMessageMedia'
+    if message_id is None:fields['caption']=caption;field='photo'
+    else:
+        fields['message_id']=str(message_id)
+        fields['media']=json.dumps({'type':'photo','media':'attach://frame','caption':caption},ensure_ascii=False)
+        field='frame'
+    boundary='allself-'+uuid.uuid4().hex
+    parts=[]
+    for key,value in fields.items():
+        parts.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n').encode())
+    parts.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+field+'"; filename="screen.jpg"\r\nContent-Type: image/jpeg\r\n\r\n').encode()+data+b'\r\n')
+    body=b''.join(parts)+('--'+boundary+'--\r\n').encode()
+    req=urllib.request.Request('https://api.telegram.org/bot'+token+'/'+method,data=body,headers={'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
+    try:
+        with OPENER.open(req,timeout=15) as response:result=json.loads(response.read(1000000))
+    except urllib.error.HTTPError as e:
+        try:result=json.loads(e.read(100000))
+        except (OSError,ValueError):result={}
+        if e.code==429:raise LiveRetry498(result.get('parameters',{}).get('retry_after',5)) from None
+        raise RuntimeError('Telegram từ chối cập nhật ảnh.') from None
+    except (OSError,ValueError):raise RuntimeError('Không tải được ảnh lên Telegram.') from None
+    if result.get('error_code')==429:raise LiveRetry498(result.get('parameters',{}).get('retry_after',5))
+    if not result.get('ok'):raise RuntimeError('Telegram từ chối cập nhật ảnh.')
+    new_id=result.get('result',{}).get('message_id')
+    if type(new_id) is not int or (message_id is not None and new_id!=message_id):raise RuntimeError('Telegram không xác nhận đúng tin nhắn ảnh.')
+    return new_id
+
+def stream_open_player498(factory,capture):
+    # aiortc/PyAV initialization must run on the owning asyncio loop.
+    asyncio.get_running_loop()
+    timed_out=threading.Event()
+    def abort():
+        timed_out.set()
+        with contextlib.suppress(OSError):capture.kill()
+    watchdog=threading.Timer(15,abort);watchdog.daemon=True;watchdog.start()
+    try:
+        player=factory(capture.stdout,format='mpegts',options={'probesize':'32768','analyzeduration':'1000000'},decode=False)
+        if timed_out.is_set():
+            if getattr(player,'video',None):player.video.stop()
+            raise RuntimeError('MediaPlayer timeout')
+        return player
+    finally:watchdog.cancel()
+def stream_diagnostic498(folder,stage,error):
+    # Record exception type and loop classification, never secrets or raw URLs.
+    try:
+        with open(folder/'stream-diagnostic498.log','a',encoding='utf-8') as f:
+            f.write(stage+' '+type(error).__name__+' loop_error='+str('asyncio_' in str(error) or 'event loop' in str(error).lower())+'\n')
+    except OSError:pass
+def stream_safe_error498(error,default):
+    if 'asyncio_' in str(error) or 'event loop' in str(error).lower():return 'Lỗi luồng WebRTC; đã dừng phiên an toàn. Dùng /st mở lại hoặc /live xem trực tiếp trong chat.'
+    if type(error) is RuntimeError and str(error).startswith(('Không mở được Live View:','Mac không mở được video','Không thấy Capture screen','Không đọc được video','Cloudflare đang giới hạn')):return str(error)[:700]
+    return default
+async def stream_loop498(folder,height,fps):
+    from concurrent.futures import ThreadPoolExecutor
+    loop=asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=4,thread_name_prefix='allself-io'))
+    def on_error(loop,context):
+        error=context.get('exception')
+        if error is not None:stream_diagnostic498(folder,'background',error)
+    loop.set_exception_handler(on_error)
+    await stream_run486(folder,height,fps)
+'''+w[at:]
+    w=once(w,"        assert stream_command486('/st720p') is None",r'''        assert stream_command486('/st720p') is None
+        assert live_command498('/live')=='start' and live_command498('/live1')=='1' and live_command498('/liveoff')=='off'
+        assert live_command498('/live3') is None
+        live_calls=[];b.live_control498=lambda cmd:live_calls.append(cmd)
+        for suffix in ('','1','2','5','status','off'):b.handle(msg(8,'/live'+suffix))
+        b.handle(msg(7,'/live'));b.handle(msg(8,'/live','group'))
+        assert live_calls==['start','1','2','5','status','off']
+        b.handle(msg(7,'/stop'));assert not (session/'stop-request498.json').exists()
+        b.handle(msg(8,'/stop','group'));assert not (session/'stop-request498.json').exists()
+        b.handle(msg(8,'/stop'));assert (session/'stop-request498.json').exists()
+        stopid=read(session/'stop-request498.json')['id']
+        write(session/'stop-result498.json',{'id':stopid,'message':'test stop'})
+        b.stop_tick498();assert b.stop_request498 is None
+        assert 'asyncio_0' not in stream_safe_error498(RuntimeError("There is no current event loop in thread 'asyncio_0'."),'error')
+        async def check_loop498():
+            class Input:
+                stdout=None
+                def kill(self):raise AssertionError('unexpected timeout')
+            def factory(*args,**kwargs):
+                assert asyncio.get_running_loop()
+                return object()
+            assert stream_open_player498(factory,Input()) is not None
+        asyncio.run(check_loop498())''')
+    return w
+edit('telegram_bot.py',telegram498)
+
+def swift498(w):
+    w=once(w,'        if telegramRestart484 && worker==nil',r'''        // Priority stop is independent of the normal composer request queue.
+        let stopFile=session.appendingPathComponent("stop-request498.json")
+        let stopReq=telegramRead(stopFile)
+        if let rid=stopReq["id"] as? String,let epoch=stopReq["epoch"] as? Double {
+            try? FileManager.default.removeItem(at:stopFile)
+            if abs(Date().timeIntervalSince1970-epoch)<60 {
+                let active=autoLoop480 || autoNextScheduled480 || telegramRestart484
+                if active {stop()}
+                telegramRestart484=false;autoLoop480=false;autoNextScheduled480=false
+                try? telegramWrite(["id":rid,"message":active ? "Đã yêu cầu dừng vòng tối ưu, hủy lịch vòng tiếp theo. Kiểm tra /status để xác nhận runner đã thoát.":"Vòng tối ưu đã dừng; không tự chạy lại."],to:session.appendingPathComponent("stop-result498.json"))
+            }
+        }
+        if telegramRestart484 && worker==nil''')
+    return w
+edit('main.swift',swift498)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.97').replace('allself-457.','allself-497.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_497_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_497_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'497'")
-fd,tmp=tempfile.mkstemp(prefix='.allself497-',dir=out.parent)
+s=s.replace('4.57','4.98').replace('allself-457.','allself-498.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_498_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_498_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'498'")
+fd,tmp=tempfile.mkstemp(prefix='.allself498-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
