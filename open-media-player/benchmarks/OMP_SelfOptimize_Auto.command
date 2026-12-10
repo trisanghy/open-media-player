@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.269: retain warm startup output traces for intermittent frame loss.
+# Unified supervisor V13.270: bounded force quit for verified hung benchmark instances.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2326,6 +2326,41 @@ stop_revision_watch(){
     WATCH_PID=""
   fi
 }
+# Escalate only an owned benchmark PID, never killall or a replacement.
+owned_benchmark_identity(){
+  local cmd uid born
+  cmd=$(/bin/ps -ww -p "$1" -o command= 2>/dev/null) || return 1
+  uid=$(/bin/ps -p "$1" -o uid= 2>/dev/null | tr -d '[:space:]')
+  [ "$uid" = "$(id -u)" ] || return 1
+  [[ "$cmd" == "$BIN "* && "$cmd " == *" --omp-benchmark-dir $DIR "* ]] || return 1
+  born=$(/bin/ps -p "$1" -o lstart= 2>/dev/null) || return 1
+  [ -n "$born" ] || return 1
+  printf '%s\n' "$born"
+}
+stop_owned_benchmark(){
+  local target="$1" original current i
+  kill -0 "$target" 2>/dev/null || return 0
+  original=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: benchmark identity unverified'; return 1; }
+  # Ask normally first, then allow five seconds to finish.
+  bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$target" 2>/dev/null || return 0
+    sleep .5
+  done
+  current=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: identity changed'; return 1; }
+  [ "$current" = "$original" ] || { log 'OMP_FORCE_QUIT refused: PID reused'; return 1; }
+  bounded 6 /usr/bin/sample "$target" 2 10 -file "$DIR/force-quit-sample.txt" > "$DIR/force-quit-sample-status.txt" 2>&1 || true
+  kill -0 "$target" 2>/dev/null || return 0
+  current=$(owned_benchmark_identity "$target") || return 1
+  [ "$current" = "$original" ] || return 1
+  log 'OMP_FORCE_QUIT requested: owned benchmark unresponsive; result INVALID'
+  kill -KILL "$target" 2>/dev/null || return 1
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if ! kill -0 "$target" 2>/dev/null; then log 'OMP_FORCE_QUIT verified exited'; return 0; fi
+    sleep .5
+  done
+  log 'OMP_FORCE_QUIT exit unverified'; return 1
+}
 check_superseded(){
   [ "$ITERATION_MODE" = 1 ] && [ "$INTERRUPTED" = 0 ] &&
     [ -s "$DIR/superseded" ] || return 0
@@ -2343,18 +2378,11 @@ check_superseded(){
     wait "$ACTIVE_PROFILE_PID" 2>/dev/null || true
     ACTIVE_PROFILE_PID=""
   fi
-  # Only the benchmark process launched by this iteration may be closed.
-  # Normal quit first; never force-kill and never overlap old/new tests.
-  if [ -n "$PID" ]; then
-    while kill -0 "$PID" 2>/dev/null; do
-      log 'Waiting for benchmark application to quit safely before reload'
-      echo 'OMP_PROGRESS 0 Đang dừng vòng cũ an toàn'
-      bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$PID" 2>/dev/null || break
-        sleep .5
-      done
-    done
+  # Do not loop forever on a hung old build; do not overlap sessions.
+  if [ -n "$PID" ] && ! stop_owned_benchmark "$PID"; then
+    log 'SUPERSEDED: benchmark exit unverified; abort reload'
+    FINISHED=1
+    exit 1
   fi
   touch "$DIR/finished"
   log 'SUPERSEDED: old benchmark stopped; no stale report submission (an already submitted report cannot be recalled)'
@@ -6996,6 +7024,41 @@ stop_revision_watch(){
     WATCH_PID=""
   fi
 }
+# Escalate only an owned benchmark PID, never killall or a replacement.
+owned_benchmark_identity(){
+  local cmd uid born
+  cmd=$(/bin/ps -ww -p "$1" -o command= 2>/dev/null) || return 1
+  uid=$(/bin/ps -p "$1" -o uid= 2>/dev/null | tr -d '[:space:]')
+  [ "$uid" = "$(id -u)" ] || return 1
+  [[ "$cmd" == "$BIN "* && "$cmd " == *" --omp-benchmark-dir $DIR "* ]] || return 1
+  born=$(/bin/ps -p "$1" -o lstart= 2>/dev/null) || return 1
+  [ -n "$born" ] || return 1
+  printf '%s\n' "$born"
+}
+stop_owned_benchmark(){
+  local target="$1" original current i
+  kill -0 "$target" 2>/dev/null || return 0
+  original=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: benchmark identity unverified'; return 1; }
+  # Ask normally first, then allow five seconds to finish.
+  bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$target" 2>/dev/null || return 0
+    sleep .5
+  done
+  current=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: identity changed'; return 1; }
+  [ "$current" = "$original" ] || { log 'OMP_FORCE_QUIT refused: PID reused'; return 1; }
+  bounded 6 /usr/bin/sample "$target" 2 10 -file "$DIR/force-quit-sample.txt" > "$DIR/force-quit-sample-status.txt" 2>&1 || true
+  kill -0 "$target" 2>/dev/null || return 0
+  current=$(owned_benchmark_identity "$target") || return 1
+  [ "$current" = "$original" ] || return 1
+  log 'OMP_FORCE_QUIT requested: owned benchmark unresponsive; result INVALID'
+  kill -KILL "$target" 2>/dev/null || return 1
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if ! kill -0 "$target" 2>/dev/null; then log 'OMP_FORCE_QUIT verified exited'; return 0; fi
+    sleep .5
+  done
+  log 'OMP_FORCE_QUIT exit unverified'; return 1
+}
 check_superseded(){
   [ "$ITERATION_MODE" = 1 ] && [ "$INTERRUPTED" = 0 ] &&
     [ -s "$DIR/superseded" ] || return 0
@@ -7009,18 +7072,11 @@ check_superseded(){
     wait "$ACTIVE_PROFILE_PID" 2>/dev/null || true
     ACTIVE_PROFILE_PID=""
   fi
-  # Only the benchmark process launched by this iteration may be closed.
-  # Normal quit first; never force-kill and never overlap old/new tests.
-  if [ -n "$PID" ]; then
-    while kill -0 "$PID" 2>/dev/null; do
-      log 'Waiting for benchmark application to quit safely before reload'
-      echo 'OMP_PROGRESS 0 Đang dừng vòng cũ an toàn'
-      bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$PID" 2>/dev/null || break
-        sleep .5
-      done
-    done
+  # Do not loop forever on a hung old build; do not overlap sessions.
+  if [ -n "$PID" ] && ! stop_owned_benchmark "$PID"; then
+    log 'SUPERSEDED: benchmark exit unverified; abort reload'
+    FINISHED=1
+    exit 1
   fi
   touch "$DIR/finished"
   log 'SUPERSEDED: old benchmark stopped; no stale report submission (an already submitted report cannot be recalled)'
@@ -7082,7 +7138,7 @@ request(){
   IPC_FAILED=1
   if [ "$DIAG_SAMPLED" = 0 ] && [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
     DIAG_SAMPLED=1
-    sample "$PID" 3 3 -file "$DIR/ipc-timeout-sample.txt" > "$DIR/ipc-sample-status.txt" 2>&1
+    bounded 8 /usr/bin/sample "$PID" 3 3 -file "$DIR/ipc-timeout-sample.txt" > "$DIR/ipc-sample-status.txt" 2>&1 || true
     if [ -s "$DIR/ipc-timeout-sample.txt" ]; then
       echo '===== IPC TIMEOUT STACK =====' >> "$REPORT"
       head -180 "$DIR/ipc-timeout-sample.txt" >> "$REPORT"
@@ -7116,7 +7172,12 @@ finish(){
       else log 'FINISH_HIDDEN_FAILED: external focus recovery will still run'; fi
     fi
   fi
-  if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
+  if [ "$IPC_FAILED" -eq 1 ]; then
+    touch "$DIR/finished"
+    if [ -n "$PID" ]; then
+      stop_owned_benchmark "$PID" || log 'OMP_FORCE_QUIT cleanup unverified; next launch must pass preflight'
+    fi
+  fi
   { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   # Freeze actual round history before sealing the report; delivery retries do not recompute it.
   if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ]; then
@@ -9737,7 +9798,7 @@ except (OSError,ValueError):real_ledger={}
 def real_profile_risk(meta):
  return meta.get('container')=='flv' or (meta.get('codec')=='hevc' and meta.get('rotation') in (90,270) and '10' in meta.get('pixel_format',''))
 def real_failed(record):
- return bool(record) and (record.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or record.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED'))
+ return bool(record) and (record.get('result') not in (None,'IPC_OK_VISUAL_UNVERIFIED') or record.get('pip_result') not in (None,'NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') or record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED','QUIT_FORCED'))
 def real_required(record,f):
  if real_failed(record) or record.get('gap_pending'):return max(2,int(record.get('risk_required',1)))
  if 'risk_required' in record:return int(record['risk_required'])
@@ -9762,7 +9823,7 @@ def real_stable(record,f):
  return record.get('source_policy')==REAL_SOURCE_POLICY and not record.get('gap_pending',False) and (real_required(record,f)==1 or record.get('sha')==installed_sha) and record.get('result')=='IPC_OK_VISUAL_UNVERIFIED' and record.get('pip_result') in ('NOT_PLANNED','IPC_OK_VISUAL_UNVERIFIED') and record.get('process_stopped') is True and record.get('quit_result')=='GRACEFUL' and (real_required(record,f)==1 or record.get('risk_confirmations',0)>=2 and record.get('pip_result')=='IPC_OK_VISUAL_UNVERIFIED')
 def real_risk(record,f):
  if not record:return 3
- if record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED') or ('process_stopped' not in record and f.suffix.lower()=='.flv'):return 0
+ if record.get('quit_result') in ('QUIT_TIMEOUT','QUIT_DELAYED','QUIT_UNVERIFIED','QUIT_FORCED') or ('process_stopped' not in record and f.suffix.lower()=='.flv'):return 0
  if real_failed(record) or record.get('gap_pending'):return 0
  if real_latency_pending(record,installed_sha):return 1
  if real_required(record,f)>1:return 1
@@ -10066,6 +10127,28 @@ def quit_parent_relation(first,last,original_pid,runner_pid,runner_parent):
  if a in (runner_pid,runner_parent):return 'runner_family'
  return 'other_parent'
 
+def force_quit_identity(pid,expected_dir,birth):
+ if birth is None or pid is None:return False
+ now=quit_kernel_birth(pid)
+ if now is None or now[:2]!=birth[:2]:return False
+ try:
+  q=run(['/bin/ps','-p',pid,'-o','uid='],capture_output=True,text=True,timeout=2)
+  if q.returncode!=0 or q.stdout.strip()!=str(os.getuid()):return False
+  q=run(['/bin/ps','-ww','-p',pid,'-o','command='],capture_output=True,text=True,timeout=2)
+  if q.returncode!=0:return False
+  raw=q.stdout.strip()
+  if expected_dir is None:
+   tokens=raw.split()
+   if tokens.count('--omp-benchmark-dir')!=1:return False
+   i=tokens.index('--omp-benchmark-dir')
+   if i+1>=len(tokens):return False
+   candidate=P(tokens[i+1])
+   if not candidate.is_absolute() or not re.fullmatch(r'OMP-Benchmark-[A-Za-z0-9_-]+',candidate.name):return False
+   if os.path.realpath(candidate.parent) not in (os.path.realpath('/tmp'),os.path.realpath(tempfile.gettempdir())):return False
+   expected_dir=candidate
+  return quit_session_hint(raw,expected_dir)=='same_marker_observed'
+ except (OSError,ValueError,s.SubprocessError):return False
+
 def real_quit(pid,expected_dir=None):
  begin=time.monotonic();proof={'quit_result':'QUIT_UNVERIFIED','process_stopped':False,'quit_sample_status':'not_requested','quit_request_status':'not_sent','quit_identity_after_timeout':'not_checked','quit_observer_policy':'stable-empty-pid-set-v1'}
  live=[];quit_request_mono=None;quit_request_clock=None
@@ -10175,6 +10258,7 @@ def real_quit(pid,expected_dir=None):
   if first=='pid_mismatch':return changed('before_request')
   if first!='verified':
    proof['quit_identity_after_timeout']=first;proof['quit_s']=time.monotonic()-begin;return proof
+  original_birth=quit_kernel_birth(pid)
   try:
    quit_request_mono=time.monotonic()
    quit_request_clock=(time.time(),quit_request_mono)
@@ -10212,6 +10296,22 @@ def real_quit(pid,expected_dir=None):
   proof['quit_final_identity']=final_identity
   if final_identity=='exited':return finish('QUIT_DELAYED')
   if final_identity=='pid_mismatch':return changed('final_check')
+  proof['quit_force_status']='identity_unverified'
+  if final_identity=='verified' and force_quit_identity(pid,expected_dir,original_birth):
+   # Recheck bundle/path and birth immediately before signalling this PID.
+   if identity()=='verified' and force_quit_identity(pid,expected_dir,original_birth):
+    proof['quit_force_status']='requested'
+    try:
+     os.kill(pid,9)
+    except ProcessLookupError:pass
+    except OSError:proof['quit_force_status']='signal_failed'
+    if proof['quit_force_status']=='requested':
+     status=wait_exit(time.monotonic()+5)
+     if status=='exited':
+      proof['quit_force_status']='verified_exited'
+      return finish('QUIT_FORCED')
+     if status=='pid_mismatch':return changed('force_wait')
+     proof['quit_force_status']='exit_unverified'
  except (OSError,ValueError,RuntimeError,s.SubprocessError):
   if proof['quit_sample_status']=='not_requested':proof['quit_sample_status']='probe_error'
  proof['quit_s']=time.monotonic()-begin
