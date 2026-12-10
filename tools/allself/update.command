@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.88. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.89. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.88.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.89.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.88')
+    return w.replace('4.57','4.89')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2005,7 +2005,7 @@ def telegram486(w):
         if cmd in ('fps15','fps30'):self.stream_fps=int(cmd[3:])
         if self.stream_proc and self.stream_proc.poll() is None and old==(self.stream_height,self.stream_fps):
             d=read(self.stream_dir/'stream-state.json',{})
-            self.send('Link xem riêng (tự hết hạn):\n'+d['url'] if d.get('url') else 'Đang khởi động Live View.');return
+            self.send('Link xem riêng (tự hết hạn):\n'+d['url'] if d.get('url') else ('Đang có phiên xem. Dùng /stoff rồi /st để mở phiên mới.' if d.get('phase') in ('connecting','connected') else 'Đang khởi động Live View.'));return
         if not self.stream_stop486():return
         py=self.root/'stream-venv'/'bin'/'python'
         if not py.is_file():
@@ -2024,6 +2024,7 @@ def telegram486(w):
         if phase!=self.stream_last and phase in ('ready','connected','error','ended'):
             if phase=='ready':
                 self.send('Bấm link và chọn Xem màn hình (link riêng, tối đa 10 phút):\n'+d['url'])
+            elif phase=='connecting':self.send('Đã nhận mã xem. Đang kết nối video WebRTC.')
             elif phase=='connected':self.send('Live View đã kết nối trực tiếp.')
             else:self.send(d.get('message','Live View đã dừng.'))
             self.stream_last=phase
@@ -2039,6 +2040,13 @@ def telegram486(w):
         assert calls==[s or 'start' for s in ('','off','480','720','1080','fps15','fps30','status') for _ in range(2)]
         assert stream_command486('/st720p') is None
         assert authorized486('Bearer abc','abc') and not authorized486('Bearer bad','abc')
+        key='a'*64
+        url=watch_url489('https://test-view.trycloudflare.com',key)
+        assert url=='https://test-view.trycloudflare.com/watch/'+key and '#' not in url
+        assert watch_token489(url.rsplit('/',1)[-1],key)
+        assert not watch_token489(None,key) and not watch_token489('b'*64,key)
+        assert not authorized486('Bearer á','abc')
+        assert 'location.pathname.match' in STREAM_PAGE486 and 'history.replaceState' not in STREAM_PAGE486
         assert 'h264_videotoolbox' in ffmpeg_args486('ffmpeg','2',720,15)
         assert '2:none' in ffmpeg_args486('ffmpeg','2',720,15)
         assert all(p['chat_id']==8 for m,p in events)
@@ -2055,7 +2063,12 @@ def stream_command486(text):
     m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status)?',text)
     return (m[1] or 'start') if m else None
 def authorized486(value,token):
-    return isinstance(value,str) and hmac.compare_digest(value,'Bearer '+token)
+    return isinstance(value,str) and value.isascii() and hmac.compare_digest(value,'Bearer '+token)
+def watch_url489(base,token):
+    if not TUNNEL486.fullmatch(base) or not re.fullmatch(r'[a-f0-9]{64}',token):raise ValueError('invalid watch link')
+    return base+'/watch/'+token
+def watch_token489(value,token):
+    return isinstance(value,str) and bool(re.fullmatch(r'[a-f0-9]{64}',value)) and hmac.compare_digest(value,token)
 def binary486(name):
     for path in (shutil.which(name),'/opt/homebrew/bin/'+name,'/usr/local/bin/'+name):
         if path and os.path.isfile(path) and os.access(path,os.X_OK):return path
@@ -2066,12 +2079,12 @@ def ffmpeg_args486(ffmpeg,index,height,fps):
     if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
     return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-an','-vf','scale=-2:'+str(height),'-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','baseline','-b:v',QUALITY486[height],'-g',str(fps),'-bf','0','-f','mpegts','-mpegts_flags','resend_headers','-flush_packets','1','pipe:1']
 STREAM_PAGE486="""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>All Self Live</title><style>body{background:#14171a;color:#eee;font:16px system-ui;margin:16px}video{width:100%;max-height:80vh;background:#000}button{padding:12px;font:inherit}p{overflow-wrap:anywhere}</style><h2>All Self · Live View</h2><video id="v" playsinline muted autoplay controls></video><p id="s">Chỉ xem · không điều khiển Mac.</p><button id="b">Xem màn hình</button><script>
-let token=location.hash.slice(1),pc;history.replaceState(null,"",location.pathname);
+let token=(location.pathname.match(/^\/watch\/([a-f0-9]{64})\/?$/)||[])[1]||"",pc;
 const status=document.getElementById("s"),button=document.getElementById("b"),video=document.getElementById("v");
 button.onclick=async()=>{
  button.disabled=true;
  try {
-  if(!/^[A-Za-z0-9_-]{40,}$/.test(token))throw Error("Link thiếu mã hoặc đã mở lại. Xin link mới qua /st.");
+  if(!/^[a-f0-9]{64}$/.test(token))throw Error("Link thiếu mã. Quay lại Telegram và mở nguyên đường dẫn /st.");
   pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
   pc.addTransceiver("video",{direction:"recvonly"});
   pc.ontrack=e=>{video.srcObject=e.streams[0]||new MediaStream([e.track]);video.play().catch(()=>{});};
@@ -2099,19 +2112,23 @@ async def stream_run486(folder,height,fps):
     from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer, RTCRtpSender
     from aiortc.contrib.media import MediaPlayer
     ffmpeg=binary486('ffmpeg');cloudflared=binary486('cloudflared')
-    parent=os.getppid();token=secrets.token_urlsafe(32);deadline=time.monotonic()+STREAM_TTL486
+    parent=os.getppid();token=secrets.token_hex(32);deadline=time.monotonic()+STREAM_TTL486
     stop=asyncio.Event();loop=asyncio.get_running_loop()
     for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stop.set)
     pc=None;player=None;capture=None;tunnel=None;runner=None;logfile=None
     connected=False;offer_busy=False;ready_at=0;offer_at=0;reason='Live View đã dừng.'
     headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"}
-    async def page(req):return web.Response(text=STREAM_PAGE486,content_type='text/html',headers=headers)
+    async def page(req):
+        if stop.is_set() or time.monotonic()>=deadline:return web.Response(status=410,text='Live View đã hết hạn. Gửi /st trên Telegram.',headers=headers)
+        if not watch_token489(req.match_info.get('key'),token):return web.Response(status=403,text='Thiếu hoặc sai mã xem. Mở nguyên đường dẫn mới từ Telegram bằng /st.',headers=headers)
+        return web.Response(text=STREAM_PAGE486,content_type='text/html',headers=headers)
     async def offer(req):
         nonlocal pc,player,capture,offer_busy,offer_at,connected,reason
         if not authorized486(req.headers.get('Authorization'),token):return web.Response(status=403,text='Link không hợp lệ.',headers=headers)
         if stop.is_set() or time.monotonic()>=deadline:return web.Response(status=410,text='Stream đã hết hạn.',headers=headers)
         if offer_busy or pc is not None:return web.Response(status=409,text='Đã có phiên xem. Dùng /stoff rồi /st để mở lại.',headers=headers)
         offer_busy=True;offer_at=time.monotonic()
+        stream_state486(folder,'connecting','Đã nhận mã xem. Đang mở video và kết nối WebRTC.')
         try:
             data=await req.json()
             if data.get('type')!='offer' or not isinstance(data.get('sdp'),str):raise ValueError('SDP không hợp lệ.')
@@ -2149,7 +2166,7 @@ async def stream_run486(folder,height,fps):
         finally:offer_busy=False
     try:
         app=web.Application(client_max_size=131072)
-        app.router.add_get('/',page);app.router.add_post('/offer',offer)
+        app.router.add_get('/',page);app.router.add_get('/watch/{key}',page);app.router.add_post('/offer',offer)
         runner=web.AppRunner(app,access_log=None,shutdown_timeout=2);await runner.setup()
         site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
         port=runner.addresses[0][1]
@@ -2160,7 +2177,7 @@ async def stream_run486(folder,height,fps):
             if tunnel.poll() is not None:raise RuntimeError('Cloudflare Tunnel đã thoát; kiểm tra kết nối Mac.')
             m=TUNNEL486.search(logpath.read_text(errors='replace')[-65536:])
             if m:
-                ready_at=time.monotonic();stream_state486(folder,'ready','Đang chờ người xem.',url=m[0]+'/#'+token);break
+                ready_at=time.monotonic();stream_state486(folder,'ready','Đang chờ người xem.',url=watch_url489(m[0],token));break
             await asyncio.sleep(.5)
         if not ready_at:raise RuntimeError('Không tạo được HTTPS tunnel trong 40 giây.')
         while not stop.is_set():
@@ -2203,7 +2220,7 @@ def telegram487(w):
     b=w.index("        folder=pathlib.Path(tempfile.mkdtemp(prefix='live-',dir=self.root))",a)
     w=w[:a]+w[b:]
     w=once(w,"[str(py),__file__,'stream486',str(folder),str(self.stream_height),str(self.stream_fps)]","[sys.executable,__file__,'stream-auto487',str(folder),str(self.stream_height),str(self.stream_fps)]")
-    w=once(w,"phase in ('ready','connected','error','ended'):","phase in ('installing','ready','connected','error','ended'):")
+    w=once(w,"phase in ('ready','connected','error','ended'):","phase in ('installing','ready','connecting','connected','error','ended'):")
     w=once(w,"            if phase=='ready':","            if phase=='installing':self.send(d.get('message','Đang tự chuẩn bị bộ stream, không cần Homebrew.'))\n            elif phase=='ready':")
     a=w.index('def binary486(name):')
     b=w.index('def stream_state486(',a)
@@ -2353,8 +2370,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.88').replace('allself-457.','allself-488.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_488_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_488_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'488'")
-fd,tmp=tempfile.mkstemp(prefix='.allself488-',dir=out.parent)
+s=s.replace('4.57','4.89').replace('allself-457.','allself-489.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_489_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_489_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'489'")
+fd,tmp=tempfile.mkstemp(prefix='.allself489-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
