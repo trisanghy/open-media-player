@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.67. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.68. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.67.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.68.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.67')
+    return w.replace('4.57','4.68')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -751,6 +751,90 @@ def mirror467(w):
 
 edit('mirror.py',mirror467)
 
+def patch468(w):
+    def once(a,b):
+        nonlocal w
+        if w.count(a)!=1:raise SystemExit('4.68 anchor: '+a[:120])
+        w=w.replace(a,b,1)
+    once('def manual_action(action,prompt=\'\',files=None):','''def manual_reset468():
+    # Explicit UI action, called only with both existing controller locks held.
+    # No change to automatic rotation, sending or the mirror reader.
+    t=manual_target()
+    if not t:
+        fresh=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,overwrite=False,allow_shared=True)
+    else:
+        if exact_tab(snapshot_retry(),*t[:2])!=t:raise RuntimeError('Tab hiện tại đã đổi; chưa xóa chat')
+        key=manual_route_key(t[2])
+        if not key and not manual_home(t[2]):raise RuntimeError('Không xác định được chat hiện tại; chưa xóa')
+        if key:
+            # The existing project-row UI only deletes a uniquely matched OMP chat ID.
+            # No bulk action, no deletion by title, and no five-turn restriction.
+            audit=ROOT/'manual-reset-history'/('reset-'+uuid.uuid4().hex+'.json')
+            record=dict(ids=list(t[:2]),key=key,route=t[2],state='PREPARED',created=time.time());save(audit,record)
+            apple(NAV_TAB_BG,*t,PROJECT)
+            home=wait_destination(*t[:2],PROJECT)
+            record['state']='DELETE_REQUESTED';save(audit,record)
+            bulk_row(home,key,'delete')
+            record['state']='DELETED';save(audit,record)
+            log('MANUAL_RESET UI VERIFIED '+key+' · đã xóa đúng chat hiện tại')
+        else:
+            home=t
+            if not project_home(home[2]):
+                apple(NAV_TAB_BG,*home,PROJECT);home=wait_destination(*home[:2],PROJECT)
+        fresh=wait_composer(home,attempts=80,background=True,overwrite=False,allow_shared=True)
+    archive_manual_session('explicit-chat-reset-468')
+    adopt_manual_tab(fresh);enforce_manual_single(fresh)
+    return 'Chat mới sẵn sàng · 0/5 lượt; giữ nguyên một tab Chrome.'
+
+def manual_action(action,prompt='',files=None):''')
+    once("        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        if action=='manual-check'", "        if action=='manual-reset':return manual_reset468()\n        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        if action=='manual-check'")
+    once("(['manual-send'],['manual-new'],['manual-check'],['manual-clear'],['manual-rotate']):", "(['manual-send'],['manual-new'],['manual-check'],['manual-clear'],['manual-rotate'],['manual-reset']):")
+    once('single_manual_465_selftest();route_467_selftest()', 'single_manual_465_selftest();route_467_selftest();reset_468_selftest()')
+    once("if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reset_468_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__];old=('1','2',PREFIX+'/c/current');home=('1','2',PROJECT)
+    with tempfile.TemporaryDirectory() as d,patch.object(Path,'home',return_value=Path(d)),patch.object(me,'ROOT',Path(d)/'app'),patch.object(me,'minimize_owned'),patch.object(me,'enforce_manual_single') as enforce:
+        adopt_manual_tab(old);save(ROOT/MANUAL_PENDING,dict(prompt='old pending'))
+        with patch.object(me,'manual_target',return_value=old),patch.object(me,'snapshot_retry',return_value=[old]),patch.object(me,'apple') as nav,patch.object(me,'wait_destination',return_value=home),patch.object(me,'bulk_row') as delete,patch.object(me,'wait_composer',return_value=home) as wait,patch.object(me,'open_window') as op:
+            assert '0/5' in manual_action('manual-reset')
+            nav.assert_called_once_with(NAV_TAB_BG,*old,PROJECT);delete.assert_called_once_with(home,'current','delete');assert wait.call_args.args[0]==home;op.assert_not_called()
+            assert manual_count(home)==0 and not (ROOT/MANUAL_PENDING).exists();enforce.assert_called_once_with(home)
+            assert load(next((ROOT/'manual-reset-history').glob('*.json')),{})['state']=='DELETED'
+        with patch.object(me,'manual_target',return_value=home),patch.object(me,'snapshot_retry',return_value=[home]),patch.object(me,'bulk_row') as delete,patch.object(me,'wait_composer',return_value=home),patch.object(me,'open_window') as op:
+            assert '0/5' in manual_action('manual-reset');delete.assert_not_called();op.assert_not_called()
+        with patch.object(me,'manual_target',return_value=None),patch.object(me,'bulk_row') as delete,patch.object(me,'open_window',return_value=home) as op,patch.object(me,'wait_composer',return_value=home):
+            assert '0/5' in manual_action('manual-reset');delete.assert_not_called();op.assert_called_once_with(PROJECT,role='manual-429')
+        with patch.object(me,'manual_target',return_value=old),patch.object(me,'snapshot_retry',return_value=[home]),patch.object(me,'bulk_row') as delete,patch.object(me,'open_window') as op:
+            try:manual_action('manual-reset');raise AssertionError('route mismatch accepted')
+            except RuntimeError:pass
+            delete.assert_not_called();op.assert_not_called()
+        with patch.object(me,'manual_target',return_value=old),patch.object(me,'snapshot_retry',return_value=[old]),patch.object(me,'apple'),patch.object(me,'wait_destination',return_value=home),patch.object(me,'bulk_row',side_effect=RuntimeError('unverified delete')),patch.object(me,'wait_composer') as wait,patch.object(me,'open_window') as op:
+            try:manual_action('manual-reset');raise AssertionError('unverified delete accepted')
+            except RuntimeError:pass
+            wait.assert_not_called();op.assert_not_called()
+    print('ALLSELF_RESET_468_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:isolated_selftest465()''')
+    return w
+
+edit('web.py',patch468)
+
+def swift468(w):
+    w=once(w,'button("Hiện Chrome 30s",#selector(openChat))','button("Hiện Chrome 2 phút",#selector(openChat))')
+    w=once(w,'showUntil=ProcessInfo.processInfo.systemUptime+30','showUntil=ProcessInfo.processInfo.systemUptime+120')
+    w=once(w,'resendButton,button("Sửa icon Desktop",#selector(repairDesktop)),telegramButton','resendButton,telegramButton')
+    w=once(w,'        archiveButton=button("Archive tất cả",#selector(archiveAll));deleteButton=button("Xóa tất cả chat OMP",#selector(deleteAll));deleteButton.toolTip="Xóa vĩnh viễn các chat hiện có trong danh sách OMP, không hỏi lại.";let tests=NSStackView(views:[archiveButton,deleteButton]);tests.spacing=8;main.addArrangedSubview(tests)\n','')
+    w=once(w,'[archiveButton,deleteButton,sendChatButton,newChatButton,checkChatButton,clearChatButton,attachButton ]','[sendChatButton,newChatButton,checkChatButton,clearChatButton,attachButton ]')
+    w=once(w,'let chatRow=NSStackView(views:[button("Copy chat",#selector(copyChat)),button("Chat thử",#selector(selectManual)),button("Benchmark",#selector(selectBenchmark)),button("Đọc lại",#selector(refreshMirror)),chromePolicy])','newChatButton=button("Chat mới",#selector(newManual));let chatRow=NSStackView(views:[newChatButton,chromePolicy])')
+    w=once(w,';newChatButton=button("Chat mới",#selector(newManual));checkChatButton=',';checkChatButton=')
+    w=once(w,'    @objc func newManual(){pendingDraft458=nil;manualBusy=false;runBrowser("manual-new",text:"",manual:true)}','    @objc func newManual(){runBrowser("manual-reset",text:"",manual:true){rc,_ in if rc==0{self.pendingDraft458=nil}}}')
+    w=once(w,'action=="manual-rotate" || action=="manual-new") ? 240:40','action=="manual-rotate" || action=="manual-new" || action=="manual-reset") ? 240:40')
+    return w
+
+edit('main.swift',swift468)
+
 
 
 packed=io.BytesIO()
@@ -758,8 +842,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.67').replace('allself-457.','allself-467.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_467_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_467_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'467'")
-fd,tmp=tempfile.mkstemp(prefix='.allself467-',dir=out.parent)
+s=s.replace('4.57','4.68').replace('allself-457.','allself-468.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_468_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_468_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'468'")
+fd,tmp=tempfile.mkstemp(prefix='.allself468-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
