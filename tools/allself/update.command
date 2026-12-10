@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.08. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.09. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.08.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.09.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.08')
+    return w.replace('4.57','5.09')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3590,13 +3590,143 @@ def module_supervise508(root,session):
     return w
 edit('telegram_bot.py',telegram508)
 
+
+# 5.09: app-owned, monotonic 15-minute chat inactivity recovery.
+# No Telegram dependency, no new chat/delete, no blind resend.
+def swift509(w):
+    model=r'''// BEGIN CHAT_WATCHDOG_509
+struct ChatWatchdog509 {
+    static let interval:TimeInterval=900
+    private var last:TimeInterval=0
+    private var route="",text=""
+    mutating func begin(_ now:TimeInterval,route:String,text:String){
+        last=now;self.route=route;self.text=text.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    mutating func observe(_ now:TimeInterval,route:String,text:String){
+        let value=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !route.isEmpty,!value.isEmpty,route != self.route || value != self.text else{return}
+        self.route=route;self.text=value;last=now
+    }
+    func expired(_ now:TimeInterval)->Bool{now-last>=Self.interval}
+}
+// END CHAT_WATCHDOG_509
+'''
+    # Standalone type at file scope, so the installer can run the same policy
+    # with a synthetic clock without launching AppKit or waiting 15 minutes.
+    w=once(w,'    var autoLoop480=false, autoAccepted480=false, autoNextScheduled480=false','''    var chatWatchdog509=ChatWatchdog509()
+    var watchdogRestart509=false
+    var watchdogDeadline509:TimeInterval=0
+    var watchdogCheck509=false
+    var autoLoop480=false, autoAccepted480=false, autoNextScheduled480=false''')
+    # Insert before a known file-scope import; all imports remain at file scope.
+    w=once(w,'import Foundation\n','import Foundation\n'+model)
+    w=once(w,'self?.poll();self?.drainBrowserLog();self?.refreshControls();','self?.poll();self?.drainBrowserLog();self?.tickWatchdog509();self?.refreshControls();')
+    w=once(w,'        autoLoop480=true;launchRunner(resend:false)','''        chatWatchdog509.begin(ProcessInfo.processInfo.systemUptime,route:chatRoute,text:chatText)
+        autoLoop480=true;launchRunner(resend:false)''')
+    w=once(w,'        guard !autoLoop480,pendingDraft458==nil,','        guard !autoLoop480,!watchdogRestart509,worker==nil,browserHelper==nil,auxiliary==nil,!quitting,pendingDraft458==nil,')
+    w=once(w,'            self.advanceAutoRound480(data)','''            if self.autoLoop480,data["state"] as? String=="chat",let route=data["route"] as? String,let text=data["text"] as? String{
+                self.chatWatchdog509.observe(ProcessInfo.processInfo.systemUptime,route:route,text:text)
+            }
+            self.advanceAutoRound480(data)''')
+    w=once(w,'    @objc func stop(){\n        telegramRestart484=false','''    // The existing stop/start actions remain the only owners of runner lifecycle.
+    func tickWatchdog509(){
+        guard !quitting else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        if watchdogRestart509 {
+            if now>=watchdogDeadline509{
+                watchdogRestart509=false;watchdogCheck509=false
+                if worker==nil && browserHelper==nil && auxiliary==nil {stopRequested=false}
+                status.stringValue="Watchdog: chưa thể khởi động lại an toàn; giữ báo cáo và journal"
+                append("ALLSELF_WATCHDOG_509 Hết thời gian phục hồi; không mở runner trùng hoặc gửi lại báo cáo chưa xác minh.\\n")
+                refreshControls();return
+            }
+            guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning else{return}
+            stopRequested=false
+            if pendingDraft458 != nil {
+                // Reconcile the original submit. Never discard a pending receipt.
+                if !watchdogCheck509{
+                    watchdogCheck509=true
+                    append("ALLSELF_WATCHDOG_509 Kiểm tra lượt gửi trước khi bật lại tối ưu.\\n")
+                    checkManual()
+                }
+                return
+            }
+            let input=chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !input.isEmpty || !attachedFiles.isEmpty {
+                // The automatic handoff folder is durable. Only retire the
+                // exact auto-owned draft after receipt reconciliation says
+                // there is no pending submit. Never delete report files.
+                let marker=autoMarker480
+                let owned = !marker.isEmpty && chatInput.string==autoPrompt480 && attachedFiles.count==1 &&
+                    attachedFiles[0].lastPathComponent==marker+".txt" &&
+                    attachedFiles[0].standardizedFileURL.deletingLastPathComponent().deletingLastPathComponent()==root.appendingPathComponent("app-chat-rounds",isDirectory:true).standardizedFileURL
+                guard owned else{
+                    watchdogRestart509=false;watchdogCheck509=false
+                    status.stringValue="Watchdog: có nháp riêng; không tự ghi đè"
+                    append("ALLSELF_WATCHDOG_509 Giữ nháp của người dùng; không tự chạy lại.\\n")
+                    refreshControls();return
+                }
+                append("ALLSELF_WATCHDOG_509 Báo cáo cũ giữ tại "+attachedFiles[0].path+"\\n")
+                chatInput.string="";attachedFiles.removeAll();updateAttachments()
+            }
+            watchdogRestart509=false;watchdogCheck509=false
+            append("ALLSELF_WATCHDOG_509 Runner cũ đã dừng; tự bật tối ưu lại.\\n")
+            start();refreshControls();return
+        }
+        guard autoLoop480,!stopRequested,chatWatchdog509.expired(now) else{return}
+        append("ALLSELF_WATCHDOG_509 15 phút hộp chat không có nội dung mới; tự dừng tối ưu.\\n")
+        stop()
+        watchdogRestart509=true;watchdogDeadline509=now+120;watchdogCheck509=false
+        status.stringValue="Watchdog: 15 phút không có tin mới · đang dừng để tự bật lại"
+        refreshControls()
+    }
+    @objc func stop(){
+        watchdogRestart509=false;watchdogCheck509=false
+        telegramRestart484=false''')
+    # A user pressing Stop (including /stop) cancels the pending restart.
+    w=once(w,'startButton.isEnabled=free && !autoLoop480;resendButton.isEnabled=free && !autoLoop480','startButton.isEnabled=free && !autoLoop480 && !watchdogRestart509;resendButton.isEnabled=free && !autoLoop480 && !watchdogRestart509')
+    w=once(w,'!quitting && !stopRequested && (worker != nil || browserHelper != nil || auxiliary != nil || autoLoop480)','!quitting && (watchdogRestart509 || (!stopRequested && (worker != nil || browserHelper != nil || auxiliary != nil || autoLoop480)))')
+    w=once(w,'let active=autoLoop480 || autoNextScheduled480 || telegramRestart484','let active=autoLoop480 || autoNextScheduled480 || telegramRestart484 || watchdogRestart509')
+    w=once(w,'let free=worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !telegramBusy && !telegramRestart484','let free=worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !telegramBusy && !telegramRestart484 && !watchdogRestart509')
+    w=once(w,'guard !telegramRestart484,!manualBusy,browserHelper==nil','guard !telegramRestart484,!watchdogRestart509,!manualBusy,browserHelper==nil')
+    # Watchdog receipt verification owns the recovery path; do not let
+    # routine mirror polling launch a parallel or endless check.
+    w=once(w,'if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil','if !self.watchdogRestart509 && self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil')
+    # Let the independent timer observe a stopped mirror rather than waiting
+    # on a stream of new read-only helper processes during recovery.
+    w=once(w,'    func pollChat(){\n        guard !quitting,','    func pollChat(){\n        guard !watchdogRestart509,!quitting,')
+    return w
+edit('main.swift',swift509)
+# Execute the extracted production watchdog with a synthetic clock on macOS CI.
+s=once(s,'    swiftc -frontend -parse "$STAGE/main.swift"',r'''    swiftc -frontend -parse "$STAGE/main.swift"
+    { echo 'import Foundation'; sed -n '/BEGIN CHAT_WATCHDOG_509/,/END CHAT_WATCHDOG_509/p' "$STAGE/main.swift"; cat <<'SWIFTWATCHDOG'
+var watch=ChatWatchdog509()
+watch.begin(100,route:"chat-a",text:"old")
+precondition(!watch.expired(999))
+watch.observe(999,route:"chat-a",text:"old")
+precondition(watch.expired(1000))
+watch.observe(1000,route:"chat-a",text:"new partial reply")
+precondition(!watch.expired(1899))
+watch.observe(1899,route:"chat-b",text:"")
+precondition(watch.expired(1900))
+watch.observe(1900,route:"chat-b",text:"new message")
+precondition(!watch.expired(2799))
+precondition(watch.expired(2800))
+watch.begin(2800,route:"chat-b",text:"new message")
+precondition(!watch.expired(2801))
+print("ALLSELF_CHAT_WATCHDOG_509_SELFTEST_OK")
+SWIFTWATCHDOG
+    } > "$STAGE/watchdog-test509.swift"
+    swiftc "$STAGE/watchdog-test509.swift" -o "$STAGE/watchdog-test509"
+    "$STAGE/watchdog-test509"''')
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.08').replace('allself-457.','allself-508.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_508_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_508_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'508'")
-fd,tmp=tempfile.mkstemp(prefix='.allself508-',dir=out.parent)
+s=s.replace('4.57','5.09').replace('allself-457.','allself-509.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_509_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_509_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'509'")
+fd,tmp=tempfile.mkstemp(prefix='.allself509-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
