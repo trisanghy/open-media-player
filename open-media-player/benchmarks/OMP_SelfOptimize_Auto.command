@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.251: native app chat handoff; expose pre-visible capture analysis and observation gaps.
+# Unified supervisor V13.252: dedicated PiP next/previous orientation transitions; cold-start checkpoint retained.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -11,6 +11,8 @@ export OMP_RUNNER_VERSION
 # OMP_LISTEN_JOB=20261209-video-pip-resume
 # OMP_LISTEN_ACTION=idle
 export OMP_TEST_SCOPE="${OMP_TEST_SCOPE:-video}"
+# Owner 2026-12-10: suspend cold-start scoring, benchmark PiP navigation first.
+export OMP_PIP_NEXT_ONLY="${OMP_PIP_NEXT_ONLY:-1}"
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
 export OMP_REAL_VIDEO_COUNT="${OMP_REAL_VIDEO_COUNT:-16}"
@@ -2405,6 +2407,14 @@ def read(tag):
     return rows[0]
 out={'policy':'execution-plan-v3','derived_not_measurement':True,'ack_protocol':2,'first_ack_timeout_s':180,'final_ack_timeout_s':600,'head_independent':True,'replay_policy':'same-marker-exact-payload-until-final-ack'}
 try:
+    if 'AUDIT_SUBSCOPE=pip_next_transition' in body.splitlines():
+        q=read('PIP_NEXT_SUMMARY')
+        sha=q.get('installed_sha')
+        if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha) or 'Installed source: '+sha not in body.splitlines():
+            raise ValueError('pip_next_provenance')
+        out.update(scope='pip_next_transition',app_sha=sha,action='ANALYZE_PIP_NEXT',focus='next_previous_geometry_visible_frames_and_clock',coldstart_paused=True,completion=q.get('completion_state'),counts=q.get('counts'))
+        print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':')))
+        sys.exit(0)
     scopes=set(re.findall(r'^AUDIT_SCOPE=([a-z_]+)(?:\s|$)',body,re.M))
     video_signal=any(x.startswith(('VIDEO_RUNNER_EXIT=','VIDEO_PHASE_GATE ','VIDEO_SUMMARY ','===== VIDEO COLDSTART MATRIX')) for x in body.splitlines())
     if len(scopes)>1 or scopes-{'video_coldstart','ui_only','ui_and_system'}:
@@ -2465,6 +2475,16 @@ print('OMP_EXECUTION_PLAN '+json.dumps(out,ensure_ascii=True,separators=(',',':'
 OMP_EXECUTION_PLAN_PY
 }
 write_handoff(){
+  if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "${OMP_PIP_NEXT_ONLY:-1}" = 1 ]; then
+    cat <<'OMP_PIP_NEXT_HANDOFF'
+===== OMP SELF-OPTIMIZE HANDOFF =====
+AUDIT_SCOPE=video_coldstart
+AUDIT_SUBSCOPE=pip_next_transition
+Sang chốt 10/12/2026: TẠM DỪNG cold-start (22/23 PASS lịch sử; không coi bài còn lại PASS). Checkpoint Git 9535e7438be7da17eba3328b4a0daec2955eb5dc; giữ ledger cũ. AUDIT_SCOPE cũ chỉ là nhãn giao vận tương thích; chỉ phân tích PIP_NEXT_TRIAL/PIP_NEXT_SUMMARY: mở PiP, Next/Previous khi PiP đang mở, ngang/dọc, đúng nguồn và màu mẫu, tỷ lệ cửa sổ, thời gian hình mới và ổn định kích thước, mẫu hình đen, clock, crash, trở về cửa sổ chính, animation ticks thực tế. Mẫu chụp gián đoạn và callback timer không phải FPS compositor. Không hạ ngưỡng, không giả PASS. Không quay lại cold-start hoặc chuyển UI khi chưa được Sang yêu cầu. Chỉ sửa nhánh experiment/open-media-player-self-optimize; tăng version.sh khi sửa app, tăng Runner khi sửa runner; fast-forward, không main/lab/force-push. Không giảm chất lượng, giữ quyền và chữ ký. ACK chính xác theo yêu cầu báo cáo, tiếng Việt, không Git ACK/terminal commit.
+===== END OMP SELF-OPTIMIZE HANDOFF =====
+OMP_PIP_NEXT_HANDOFF
+    return 0
+  fi
   if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
     cat <<'OMP_VIDEO_HANDOFF'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
@@ -7079,9 +7099,9 @@ finish(){
     fi
   fi
   if [ "$IPC_FAILED" -eq 1 ]; then touch "$DIR/finished"; fi
-  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING )' "$SUMMARY" || true; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   # Freeze actual round history before sealing the report; delivery retries do not recompute it.
-  if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
+  if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ]; then
     if python3 - "$REPORT" "$STATE_DIR/outbox" > "$DIR/trend.txt" <<'OMP_TREND_PY'
 import sys,json,re,math,pathlib,os
 current,outbox=map(pathlib.Path,sys.argv[1:])
@@ -7227,6 +7247,10 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   OMP_CPU_REGRESSION=0; OMP_FULL_DIAGNOSTICS=0
 elif [ "$OMP_CPU_REGRESSION" = 1 ]; then AUDIT_SCOPE=ui_and_system; fi
 log "AUDIT_SCOPE=$AUDIT_SCOPE reason=selected_runner_scope"
+if [ "$AUDIT_SCOPE" = video_coldstart ] && [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then
+  log "AUDIT_SUBSCOPE=pip_next_transition"
+  log "COLDSTART_PAUSED checkpoint=9535e7438be7da17eba3328b4a0daec2955eb5dc"
+fi
 watch_revision
 # Bootstrap errors are recorded without user paths or credentials, and can
 # be reported once a valid GitHub runner is available again.
@@ -7511,7 +7535,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
     log 'VIDEO_RETRY: installed binary changed while waiting; retry safely'
     exit 75
   fi
-  log '===== VIDEO COLDSTART MATRIX V2 ====='
+  if [ "$OMP_PIP_NEXT_ONLY" = 1 ]; then log '===== PIP NEXT TRANSITION MATRIX V1 ====='; else log '===== VIDEO COLDSTART MATRIX V2 ====='; fi
   echo 'OMP_PROGRESS 41 Đang chuẩn bị bài kiểm thử phát video và đóng mở app'
   check_superseded
   # Run under the already-held OMP supervisor lock. Do not start a second controller.
@@ -7523,7 +7547,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(PIP_NEXT_TRIAL |PIP_NEXT_SUMMARY |PIP_NEXT_BLOCKED |VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -8349,7 +8373,8 @@ P=pathlib.Path
 app=P(sys.argv[1]).resolve(); root=P(sys.argv[2]); root.mkdir(exist_ok=True)
 superseded=P(sys.argv[3])
 # Full video validation by default, with explicit fast opt-out.
-full=os.environ.get('OMP_VIDEO_RETEST_ALL','0')=='1'
+pip_next_mode=os.environ.get('OMP_PIP_NEXT_ONLY','1')=='1'
+full=os.environ.get('OMP_VIDEO_RETEST_ALL','0')=='1' and not pip_next_mode
 scenarios=('app_then_file','cold_document') if full else ('app_then_file',)
 repeats=3 if full else 1
 pip_cycles=3 if full else 1
@@ -8402,15 +8427,17 @@ case "snapshot":
  guard let bytes=try? JSONSerialization.data(withJSONObject:payload),let line=String(data:bytes,encoding:.utf8) else{exit(2)}
  print(line)
 case "permission":print(CGPreflightScreenCaptureAccess() ? "yes":"no")
-case "pixels":
+case "pixels","transitionpixels":
  guard let src=CGImageSourceCreateWithURL(URL(fileURLWithPath:a[2]) as CFURL,nil),let im=CGImageSourceCreateImageAtIndex(src,0,nil) else{exit(2)}
  let w=160,h=100;var pix=[UInt8](repeating:0,count:w*h*4)
  let ok=pix.withUnsafeMutableBytes { ptr -> Bool in
  guard let c=CGContext(data:ptr.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
  c.interpolationQuality = .none;c.draw(im,in:CGRect(x:0,y:0,width:w,height:h));return true
- };if !ok{exit(2)};var mag=0,green=0
- for i in stride(from:0,to:pix.count,by:4){let r=Int(pix[i]),g=Int(pix[i+1]),b=Int(pix[i+2]);if r>140 && b>140 && g<110 && r-g>75 && b-g>75{mag+=1};if g>140 && r<110 && b<110 && g-r>75 && g-b>75{green+=1}}
- print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h))")
+ };if !ok{exit(2)};var mag=0,green=0,polarity=0
+ for i in stride(from:0,to:pix.count,by:4){let r=Int(pix[i]),g=Int(pix[i+1]),b=Int(pix[i+2]);let side=(i/4)%w < w/2 ? 1 : -1;if r>140 && b>140 && g<110 && r-g>75 && b-g>75{mag+=1;polarity+=side};if g>140 && r<110 && b<110 && g-r>75 && g-b>75{green+=1;polarity-=side}}
+ if a[1]=="transitionpixels"{
+  print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h)) \(im.width) \(im.height) \(Double(polarity)/Double(w*h))")
+ }else{print("\(Double(mag)/Double(w*h)) \(Double(green)/Double(w*h))")}
 default:exit(2)
 }
 ''')
@@ -8486,7 +8513,7 @@ seed_sha='e1efae42400c76bd1a93003f26da8e4dc12a5989'
 seed_report_sha='1134aa069ef45ff379da2384a59a4a8ebd053aa0a9fb9976f809537b5de69e76'
 seed_cold={'portrait-mp4-h264':.847442333,'portrait-mov-hevc':.778205625,'portrait-mp4-hevc10':.285202084,'portrait-webm-vp9':.260357708,'portrait-mkv-av1':.769688500,'rotated-mov-h264':.791569708,'mp4-h264':.390656417,'mov-h264':.275723375,'mkv-hevc':.443578292,'mp4-hevc10':.668814292,'webm-vp9':.771795500,'mkv-av1':.712911792,'avi-mpeg4':.665330583,'ts-h264':.428450541,'m2ts-h264':.320230458,'mpg-mpeg2':.695062583,'flv-h264':.367629125,'wmv-wmv2':.396902083,'m4v-h264':.890513417,'mov-prores':.318850541,'3gp-h264':.749843125}
 seed_pip={'portrait-mp4-h264':1.523817959,'portrait-mov-hevc':1.271153667,'portrait-mp4-hevc10':1.139900292,'portrait-webm-vp9':2.221691334,'portrait-mkv-av1':2.473866625,'rotated-mov-h264':1.240441750,'mp4-h264':1.108099042}
-if not ledger.get('seeded'):
+if not pip_next_mode and not ledger.get('seeded'):
  for category,values,metric in [('cold',seed_cold,'open_to_visible_s'),('pip',seed_pip,'exit_request_to_main_frame_s')]:
   for name,value in values.items():
    ledger[category].setdefault(name,{'result':'PASS','measured_sha':seed_sha,'runner_sha':seed_sha,'source':'received-report-1796729878-42228','reported_raw_sha256':seed_report_sha,metric:value})
@@ -8736,7 +8763,7 @@ def create_theora_fixture(f):
  seed_file.write_bytes(raw)
  return run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',seed_file,'-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','40','-c:v','copy','-c:a','libvorbis','-b:a','96k',f],capture_output=True,timeout=60)
 files=[]; skipped=[]; rows=[]; piprows=[]; historical=[]; fixture_hits=0;fixture_imports=0;fixture_generated=0
-for i,(name,ext,codec,pix) in enumerate(formats):
+for i,(name,ext,codec,pix) in enumerate([] if pip_next_mode else formats):
  check(); print('OMP_PROGRESS %d Chuẩn bị video mẫu %s (%d/%d)'%(41+i*8//len(formats),name,i+1,len(formats)),flush=True)
  f=fixture_cache/(name+'.'+ext)
  portrait=name.startswith('portrait-'); dims='360x640' if portrait else '640x360'; split='180' if portrait else '320'; height='640' if portrait else '360'
@@ -10301,6 +10328,149 @@ def prepare_real_plan(phase):
  return selected,info
 real_files=[];real_plan_info=None;real_rows=[]
 synthetic_blocked=False
+
+def pip_next_suite():
+ # Dedicated synthetic mode: never update old cold-start or PiP ledgers.
+ result_rows=[];planned=8;pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+ loaded=False;permission=False
+ checkpoint=state_dir.parent/'checkpoints'/'before-pip-next-67416476'
+ def receipt(d,cmd,seconds=7,cleanup=False):
+  deadline=time.monotonic()+seconds;req=d/'request';resp=d/'response.json'
+  while req.exists() and time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   time.sleep(.025)
+  if req.exists():raise TimeoutError('previous_request')
+  resp.unlink(missing_ok=True);tmp=d/'request.tmp';tmp.write_text(cmd+'\n');tmp.replace(req)
+  while time.monotonic()<deadline:
+   if not cleanup:check()
+   if proc.poll() is not None:raise RuntimeError('process_exited')
+   if resp.exists():
+    try:
+     z=json.loads(resp.read_text());resp.unlink()
+     if z.get('command')==cmd:return z
+    except (OSError,ValueError):pass
+   time.sleep(.025)
+  raise TimeoutError(cmd)
+ def observe(d,step,idx,pip,t0):
+  samples=[];first=None;settled=None;previous=None;correct_clock=None;streak=0;animation=[];animation_mode=''
+  end=t0+5;png=root/('pip-next-'+step+'.png')
+  while time.monotonic()<end:
+   check()
+   st=receipt(d,'status',seconds=2)
+   animation=st.get('benchmarkPiPAnimationSamples',[]);animation_mode=st.get('benchmarkPiPAnimationMode','')
+   wid=out([helper,'pipwindow' if pip else 'window',pid])
+   capture_start=time.monotonic();sig=None
+   if wid:
+    png.unlink(missing_ok=True)
+    q=run(['/usr/sbin/screencapture','-x','-o','-l',wid,png],capture_output=True,timeout=2)
+    capture_end=time.monotonic()
+    if q.returncode==0 and png.is_file():
+     vals=out([helper,'transitionpixels',png]).split()
+     if len(vals)==5:
+      mag,green,w,h,pol=map(float,vals)
+      if h>0:sig=(mag,green,w,h,pol)
+   else:capture_end=time.monotonic()
+   clock=float(st.get('elapsed') or 0)
+   playback=st.get('benchmarkPiPPlaylistIndex')==idx and st.get('playing') is True and st.get('videoOutput') is True and st.get('pip') is pip
+   ratio=None;geometry=False;visible=False;target=False;delta=None
+   if sig:
+    mag,green,w,h,pol=sig;ratio=w/h
+    geometry=not pip or abs(ratio/(16/9 if idx==0 else 9/16)-1)<=.12
+    visible=min(mag,green)>.045
+    target=visible and (pol>.10 if idx==0 else pol<-.10)
+    if previous is not None:delta=max(abs(w-previous[0]),abs(h-previous[1]))
+    previous=(w,h)
+   samples.append({'capture_start_s':capture_start-t0,'capture_complete_s':capture_end-t0,'source_index':st.get('benchmarkPiPPlaylistIndex'),'pip':st.get('pip'),'playing':st.get('playing'),'video_output':st.get('videoOutput'),'clock_s':clock,'window_ratio':ratio,'window_width_px':sig[2] if sig else None,'window_height_px':sig[3] if sig else None,'pixels_present':visible if sig else None,'target_pixels':target if sig else None,'geometry_ok':geometry if sig else None,'delta_px':delta})
+   if playback and target:
+    if first is None:first=capture_end-t0;correct_clock=clock
+    if geometry and (delta is None or delta<=3):streak+=1
+    else:streak=0
+    if streak>=2 and correct_clock is not None and clock-correct_clock>=.05:
+     settled=capture_end-t0;break
+   else:streak=0
+   time.sleep(.025)
+  valid=[x for x in samples if x['pixels_present'] is not None]
+  gaps=[b['t_ms']-a['t_ms'] for a,b in zip(animation,animation[1:]) if isinstance(a,dict) and isinstance(b,dict) and 't_ms' in a and 't_ms' in b]
+  return {'first_target_frame_s':first,'stable_geometry_and_clock_s':settled,'sampled_dark_or_wrong_pixels':sum(x['pixels_present'] is False for x in valid),'sampled_wrong_target':sum(x['target_pixels'] is False for x in valid),'capture_samples':len(valid),'samples':samples,'animation_mode':animation_mode,'animation_samples':animation,'animation_callback_max_gap_ms':max(gaps) if gaps else None,'animation_callback_median_gap_ms':statistics.median(gaps) if gaps else None,'result':'PASS' if settled is not None else 'INCONCLUSIVE' if not valid else 'FAIL'}
+ try:
+  checkpoint.mkdir(parents=True,exist_ok=True,mode=0o700)
+  for old_name in ('results.json','last-complete.json','real-ipc-v1.json'):
+   old=state_dir/old_name;dest=checkpoint/old_name
+   if old.is_file() and not old.is_symlink() and not dest.exists():
+    try:
+     with dest.open('xb') as stream:stream.write(old.read_bytes())
+    except FileExistsError:pass
+  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  permission=out([helper,'permission'])=='yes'
+  if not permission:raise RuntimeError('screen_capture_permission_missing')
+  if not quit_all():raise RuntimeError('existing_app_quit_unverified')
+  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
+   d=P(raw);os.chmod(d,0o700)
+   try:
+    for name,dims,split,height,base,accent in [('landscape','640x360',320,360,'magenta','lime'),('portrait','360x640',180,640,'lime','magenta')]:
+     check();fixture=d/('pip-switch-'+name+'.mp4')
+     run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+base+':s='+dims+':r=30:d=60','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x='+str(split)+':y=0:w='+str(split)+':h='+str(height)+':color='+accent+':t=fill','-t','60','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-threads','2',fixture],check=True,capture_output=True,timeout=120)
+     meta=json.loads(out(['ffprobe','-v','error','-show_streams','-of','json',fixture],timeout=8))
+     expected=tuple(map(int,dims.split('x')))
+     if not any(x.get('codec_name')=='h264' and (x.get('width'),x.get('height'))==expected for x in meta.get('streams',[])):raise RuntimeError('fixture_verification_failed')
+    with (root/'pip-next-stdout.log').open('wb') as stream:
+     proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
+    pid=proc.pid;end=time.monotonic()+20
+    while time.monotonic()<end:
+     check()
+     if proc.poll() is not None:raise RuntimeError('process_exited')
+     if checked_quit_pids()==[pid] and out([helper,'path',pid])==str(app) and out([helper,'window',pid]):break
+     time.sleep(.1)
+    else:raise RuntimeError('app_identity_or_window_unverified')
+    q=receipt(d,'video_pip_fixture_load',seconds=10)
+    if q.get('result')!='ok':raise RuntimeError('fixture_load_failed')
+    loaded=True;end=time.monotonic()+12
+    while time.monotonic()<end:
+     q=receipt(d,'status')
+     if q.get('benchmarkPiPPlaylistIndex')==0 and q.get('playing') and q.get('videoOutput'):break
+     time.sleep(.05)
+    else:raise RuntimeError('initial_landscape_not_ready')
+    steps=[('enter','video_pip_enter',0,True)]
+    for i in range(1,4):
+     steps.extend([('next-'+str(i),'video_pip_next',1,True),('previous-'+str(i),'video_pip_previous',0,True)])
+    steps.append(('exit','video_pip_exit',0,False))
+    for step,cmd,idx,pip in steps:
+     check();t0=time.monotonic()
+     row={'step':step,'command':cmd,'target_index':idx,'expected_aspect':'portrait' if idx else 'landscape','result':'INCONCLUSIVE'}
+     try:
+      if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
+      q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0;row['ipc_result']=q.get('result')
+      if q.get('result')!='ok':row['result']='FAIL'
+      else:row.update(observe(d,step,idx,pip,t0))
+     except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
+      row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE';row['error']=type(e).__name__
+     result_rows.append(row);atomic_json(root/'pip-next-results.json',result_rows)
+     print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+     if row['result']!='PASS':break
+   finally:
+    if loaded and proc is not None and proc.poll() is None:
+     try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
+     except (OSError,RuntimeError,TimeoutError):pass
+    if pid is not None:
+     quit_proof=real_quit(pid,d)
+     try:proc.wait(timeout=3)
+     except s.TimeoutExpired:quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
+ except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
+  error=type(e).__name__+':'+str(e)[:100]
+  print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
+ counts=dict(collections.Counter(x['result'] for x in result_rows));groups={}
+ for kind in ('enter','next','previous','exit'):
+  vals=[x['stable_geometry_and_clock_s'] for x in result_rows if x['step'].split('-')[0]==kind and x.get('stable_geometry_and_clock_s') is not None]
+  groups[kind]={'n':len(vals),'median_s':statistics.median(vals) if vals else None,'max_s':max(vals) if vals else None}
+ summary={'policy':'pip-next-orientation-v1','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped') else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.12}
+ atomic_json(root/'pip-next-summary.json',summary)
+ print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
+ return 0 if summary['completion_state']=='COMPLETE' else 1
+
+if pip_next_mode:
+ sys.exit(pip_next_suite())
+
 
 try:
  print('VIDEO_STARTUP_QUIT_RECOVERY '+json.dumps(recover_previous_profile_quit(),separators=(',',':')),flush=True)

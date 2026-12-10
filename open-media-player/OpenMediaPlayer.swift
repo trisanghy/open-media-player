@@ -8609,6 +8609,16 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     var active:Bool{panel != nil}
     // Benchmark-only fixed numeric phase durations; no media identity or paths.
     fileprivate private(set) var benchmarkClosePhasesMs:[String:Double]=[:]
+    fileprivate var benchmarkTrackTransitions=false
+    fileprivate private(set) var benchmarkAnimationMode=""
+    fileprivate private(set) var benchmarkAnimationSamples:[[String:Double]]=[]
+    fileprivate func benchmarkResetTransition(){
+        benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
+    }
+    fileprivate func benchmarkGeometrySample(_ frame:NSRect,_ elapsed:Double){
+        guard benchmarkTrackTransitions,benchmarkAnimationSamples.count<120 else{return}
+        benchmarkAnimationSamples.append(["t_ms":elapsed*1000,"width":Double(frame.width),"height":Double(frame.height),"x":Double(frame.origin.x),"y":Double(frame.origin.y)])
+    }
     private static func readDisplayAspect(_ url:URL) async -> CGFloat?{
         let asset=AVURLAsset(url:url)
         guard let tracks=try? await asset.loadTracks(withMediaType:.video),
@@ -8728,8 +8738,15 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
+        if benchmarkTrackTransitions{
+            benchmarkResetTransition()
+            benchmarkAnimationMode=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged ? "immediate":"animated"
+            benchmarkGeometrySample(old,0)
+        }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
+            let measureStart=ProcessInfo.processInfo.systemUptime
             panel.setFrame(target,display:true);root.syncGeometry()
+            benchmarkGeometrySample(panel.frame,ProcessInfo.processInfo.systemUptime-measureStart)
         }else{
             // Animate the panel only, preserving the original video aspect.
             // Do not change decoder crop/aspect to fill intermediate geometry.
@@ -8749,6 +8766,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                                  height:old.height+(target.height-old.height)*eased)
                 panel.setFrame(t>=1 ? target:frame,display:true)
                 root.syncGeometry()
+                self.benchmarkGeometrySample(panel.frame,ProcessInfo.processInfo.systemUptime-start)
                 if t>=1{timer.invalidate();self.aspectTimer=nil}
             }
             aspectTimer=timer;RunLoop.main.add(timer,forMode:.common)
@@ -20667,6 +20685,14 @@ struct PlayerView: View {
         var nextCandidate:[String:Int]=[:]
         var benchmarkVideo:MediaEntry?
         var benchmarkCandidateCount=0
+        let pipSwitchFiles=["pip-switch-landscape.mp4","pip-switch-portrait.mp4"].map{directory.appendingPathComponent($0)}
+        let pipSwitchFixtures=pipSwitchFiles.map{$0.resolvingSymlinksInPath().standardizedFileURL}
+        var pipSwitchPrepared=false
+        var pipSwitchOriginalShuffle:Bool?
+        defer{
+            pipController.benchmarkTrackTransitions=false
+            if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+        }
         while !Task.isCancelled && OMPBenchmark.active{
             if let data=try? Data(contentsOf:request),data.count<=128,
                let raw=String(data:data,encoding:.utf8){
@@ -20703,6 +20729,37 @@ struct PlayerView: View {
                         NSApp.activate(ignoringOtherApps:true)
                         state.select(item,context:[item]);revealExternalMedia()
                     }else{selected=nil;selectedKind="";result="no_media"}
+                case "video_pip_fixture_load":
+                    if pipSwitchPrepared || pipActive || !pipSwitchFiles.allSatisfy({url in
+                        let attrs=try? FileManager.default.attributesOfItem(atPath:url.path)
+                        return (attrs?[.type] as? FileAttributeType) == .typeRegular &&
+                            url.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL == directory.resolvingSymlinksInPath().standardizedFileURL
+                    }){
+                        result="pip_fixture_unavailable"
+                    }else{
+                        let pair=pipSwitchFixtures.map{MediaEntry(url:$0)}
+                        pipSwitchOriginalShuffle=state.shuffle;state.shuffle=false
+                        pipSwitchPrepared=true;pipController.benchmarkTrackTransitions=true
+                        pipController.benchmarkResetTransition()
+                        state.benchmarkPreferNativeVideo=false
+                        state.select(pair[0],context:pair);revealExternalMedia()
+                    }
+                case "video_pip_next","video_pip_previous":
+                    if !pipSwitchPrepared || !pipActive || !state.videoHostInPiP ||
+                        !pipSwitchFixtures.contains(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}){
+                        result="pip_switch_not_ready"
+                    }else{
+                        pipController.benchmarkResetTransition()
+                        if command=="video_pip_next"{state.next()}else{state.previous()}
+                    }
+                case "video_pip_fixture_finish":
+                    if pipSwitchPrepared{
+                        pipController.benchmarkTrackTransitions=false
+                        if pipActive{pipController.close(returnToMain:true)}
+                        state.stop()
+                        if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+                        pipSwitchOriginalShuffle=nil;pipSwitchPrepared=false
+                    }
                 case "video_pip_enter":
                     if state.current?.kind != .video || !state.player.isPlaying {
                         result="video_not_playing"
@@ -20819,6 +20876,11 @@ struct PlayerView: View {
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
+                if pipSwitchPrepared{
+                    payload["benchmarkPiPPlaylistIndex"]=pipSwitchFixtures.firstIndex(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}) ?? -1
+                    payload["benchmarkPiPAnimationMode"]=pipController.benchmarkAnimationMode
+                    payload["benchmarkPiPAnimationSamples"]=pipController.benchmarkAnimationSamples
+                }
                 payload.merge(uiReport){_,new in new}
                 // Only the private synthetic benchmark requests fixture identity.
                 // Never return the filename or path; only the match boolean.
