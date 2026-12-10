@@ -2493,6 +2493,15 @@ private struct OMPMetadataStatusLabel:View{
 }
 // A separate short-lived observer: a zero clock is not required, but
 // positive clock progress during continuous native output loss is.
+private struct OMPStartupNativeRefresh {
+    let generation:UUID
+    let deadline:Double
+    func target(now:Double,actual:Double,length:Double)->Float?{
+        guard now.isFinite,now<deadline,actual.isFinite,length.isFinite,
+              length>=8,actual>=1.5,actual<length-2 else{return nil}
+        return Float(actual/length)
+    }
+}
 private struct OMPStartupNativeLoss {
     private var sawOutput=false
     private var lossSince:Double?
@@ -3204,6 +3213,7 @@ final class PlayerState: ObservableObject {
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
         startupRestored=true
+        startupNativeRefresh=nil
         stopSlideshow()
         clearExternalFolder()
         guard let firstURL=files.first,MediaKind.classify(firstURL) != .playlists else{
@@ -3217,6 +3227,10 @@ final class PlayerState: ObservableObject {
         externalFolderEntries=selected
         setPlaybackList(selected,for:first)
         enqueue(selected);load(first)
+        if externalOpenRevision==0,first.kind == .video,first.url.isFileURL,
+           current?.id==first.id,pendingResume==nil,!useFrameOutput,!casting{
+            startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
+        }
         let initialVideoScan=externalOpenRevision==0 && first.kind == .video && !legacyEagerExternalFolderScan
         externalOpenRevision &+= 1
         externalFolderScan=Task{@MainActor [weak self] in
@@ -3882,6 +3896,7 @@ final class PlayerState: ObservableObject {
     }
     private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
     private func commitSeek(_ target:Double){
+        startupNativeRefresh=nil
         disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
@@ -4750,6 +4765,33 @@ final class PlayerState: ObservableObject {
         recordStartupElapsed("startup_native_loss_recovery_elapsed_ms")
         return true
     }
+    private var startupNativeRefresh:OMPStartupNativeRefresh?
+    private func refreshStartupNativeDrawable(actual:Double,length:Double,running:Bool){
+        guard let probe=startupNativeRefresh else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now<probe.deadline,probe.generation==playbackGeneration,
+              let item=current,item.kind == .video,item.url.isFileURL,
+              videoRecoveryAttempts==0,!useFrameOutput,!casting,!videoHostAway,tvPresentationWindow==nil,
+              !userPausedPlayback,!startupPausePending,pendingResume==nil,
+              seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
+              videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil,
+              suspendedVideo==nil,videoRestoreRetry==nil else{
+            startupNativeRefresh=nil;return
+        }
+        guard !pendingVideo,running,player.state == .playing,player.isSeekable,player.hasVideoOut,
+              player.currentVideoTrackIndex>=0,localVideoDemand,videoSurfaceVisible,
+              now>=videoRestoreGraceUntil,let drawable=nativeDrawable,
+              (player.drawable as? NSView) === drawable,
+              let position=probe.target(now:now,actual:actual,length:length) else{return}
+        // Native vout existence does not prove that its pixels are visible.
+        // A single same-position seek uses the path that restored the field
+        // symptom without restarting the player or publishing a fake clock.
+        startupNativeRefresh=nil
+        disarmStartupNativeLoss()
+        player.position=position
+        debugEvent("Startup native video: one same-position seek refresh")
+        NSLog("OMP startup native video same-position refresh at %.3f s",actual)
+    }
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
     private var videoOutputReady: Bool { useFrameOutput ? frameOutput.frameCount >= 2 : player.hasVideoOut }
@@ -4987,6 +5029,7 @@ final class PlayerState: ObservableObject {
             NSLog("OMP local video startup native-output-loss watchdog requested recovery")
             recoverLocalVideo(item);return
         }
+        refreshStartupNativeDrawable(actual:actual,length:reportedLength,running:running)
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
             if position<length-0.5{commitSeek(position)}
@@ -5972,6 +6015,7 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
+        startupNativeRefresh=nil
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
