@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.303: sample real-media process load and source frame-rate metadata.
+# Unified supervisor V13.304: distinguish CALayer submissions from VLC callbacks.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8764,6 +8764,13 @@ def field_black_screen_suite():
    return bool(x.get('source_verified') and x.get('process_stopped') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'] and refresh.get('statuses')==[expected] and not refresh.get('scoped_message') and not refresh.get('conflict') and trace.get('active_samples',0)>=3 and trace.get('first_active_clock_s',99)<=1 and trace.get('cpu_modes')==[int(want_cpu)] and not trace.get('intervention') and (trace.get('frame_delta',0)>0 if want_cpu else trace.get('native_active_samples',0)>=3))
   valid=bool(usable(native,False) and usable(cpu,True) and native.get('fixture_sha256') and native.get('fixture_sha256')==cpu.get('fixture_sha256'))
   return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',native_gaps=native.get('recovered_marker_gaps_before_seek'),cpu_gaps=cpu.get('recovered_marker_gaps_before_seek'),native_first_color_s=native.get('first_fixture_color_observed_s'),cpu_first_color_s=cpu.get('first_fixture_color_observed_s'),native_trace=native.get('renderer_trace_scoped'),cpu_trace=cpu.get('renderer_trace_scoped'),native_markers=startup_marker_evidence(native),cpu_markers=startup_marker_evidence(cpu),causal_proof=False)
+ def renderer_counter_evidence(active,span,eligible):
+  keys=('setup','received','stale','busy')
+  if not eligible or len(active)<3 or span<=0 or any(any(k not in x for k in keys) for x in active):
+   return dict(state='UNAVAILABLE_OR_CONFOUNDED',received_per_wall_s=None,busy_delta=None,stale_delta=None)
+  if len({x['setup'] for x in active})!=1 or any(b[k]<a[k] for a,b in zip(active,active[1:]) for k in keys):
+   return dict(state='COUNTER_RESET_OR_FORMAT_CHANGE',received_per_wall_s=None,busy_delta=None,stale_delta=None)
+  return dict(state='SAMPLED',received_per_wall_s=round((active[-1]['received']-active[0]['received'])/span,2),busy_delta=int(active[-1]['busy']-active[0]['busy']),stale_delta=int(active[-1]['stale']-active[0]['stale']))
  def renderer_trace_evidence(ss,scoped):
   active=[x for x in ss if x.get('running') and x.get('clock',0)>0]
   frames=[x.get('frames',0) for x in active]
@@ -8771,8 +8778,12 @@ def field_black_screen_suite():
   intervention=bool('OMP_FIELD_TRACE seek ' in scoped or any(x.get('recovery') or x.get('seek') for x in ss))
   span=active[-1]['uptime']-active[0]['uptime'] if len(active)>1 else 0
   monotonic=all(b>=a for a,b in zip(frames,frames[1:]))
-  callback_rate=round((frames[-1]-frames[0])/span,2) if cpu_modes==[1] and span>0 and monotonic and not intervention else None
-  return dict(active_samples=len(active),first_active_clock_s=active[0]['clock'] if active else 99,cpu_modes=cpu_modes,native_active_samples=sum(bool(x.get('native')) for x in active),frame_delta=max(frames)-min(frames) if frames else 0,callback_frames_per_wall_s=callback_rate,callback_rate_not_display_fps=True,intervention=intervention)
+  eligible=cpu_modes==[1] and span>0 and monotonic and not intervention
+  counters=renderer_counter_evidence(active,span,eligible)
+  layer_rate=round((frames[-1]-frames[0])/span,2) if eligible and counters['state']!='COUNTER_RESET_OR_FORMAT_CHANGE' else None
+  # frameCount increments after CALayer submission, not at VLC Display entry.
+  # Preserve the legacy field for older consumers; label its meaning explicitly.
+  return dict(active_samples=len(active),first_active_clock_s=active[0]['clock'] if active else 99,cpu_modes=cpu_modes,native_active_samples=sum(bool(x.get('native')) for x in active),frame_delta=max(frames)-min(frames) if frames else 0,callback_frames_per_wall_s=layer_rate,legacy_callback_metric='layer_submissions',layer_submissions_per_wall_s=layer_rate,vlc_callback_counters=counters,callback_rate_not_display_fps=True,intervention=intervention)
  def default_startup_result(rows):
   untraced=next((x for x in rows if x['arm']=='early_capture_no_trace'),{})
   traced=next((x for x in rows if x['arm']=='early_trace_default'),{})
@@ -8787,7 +8798,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v13-real-process-load',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v14-layer-callback-separation',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1

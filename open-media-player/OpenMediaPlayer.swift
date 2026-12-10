@@ -4219,7 +4219,7 @@ final class PlayerState: ObservableObject {
         guard now-fieldTraceLast>=0.5 else{return}
         fieldTraceLast=now;fieldTraceCount+=1
         let times=String(format:"uptime=%.3f clock=%.3f",now,actual)
-        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy)")
+        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy) "+frameOutput.callbackStats().replacingOccurrences(of:",",with:" "))
     }
     private var debugEvents:[String]=[]
     private var debugSampleTime=Date.distantPast
