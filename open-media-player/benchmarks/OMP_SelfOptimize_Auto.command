@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.297: add scoped hardware decoder control with refresh disabled.
+# Unified supervisor V13.298: reject confounded decoder comparisons and fix field completion.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8741,11 +8741,17 @@ def field_black_screen_suite():
   sw=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
   hw=next((x for x in rows if x['arm']=='early_trace_hardware_refresh_off'),{})
   def usable(x,policy):
-   return bool(x.get('source_verified') and x.get('moving_before_seek') and x.get('process_stopped') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_refresh_evidence',{}).get('observed') is False and x.get('startup_decoder_policy_scoped')==[policy])
+   return bool(x.get('source_verified') and x.get('moving_before_seek') and x.get('process_stopped') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_refresh_evidence',{}).get('observed') is False and x.get('startup_decoder_policy_scoped')==[policy] and x.get('trace_samples'))
+  def intervention(x):
+   return bool(x.get('seek_trace_observed') or any(t.get('cpu',0) or t.get('recovery',0) or t.get('seek',0) for t in x.get('trace_samples',[])))
   valid=bool(usable(sw,'software_selected') and usable(hw,'hardware_override') and sw.get('fixture_sha256') and sw.get('fixture_sha256')==hw.get('fixture_sha256'))
-  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',software_gaps=sw.get('recovered_marker_gaps_before_seek'),hardware_gaps=hw.get('recovered_marker_gaps_before_seek'),causal_proof=False)
+  confounded=valid and (intervention(sw) or intervention(hw))
+  return dict(state='CONFOUNDED_RECOVERY_OR_RENDERER' if confounded else 'COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',software_gaps=sw.get('recovered_marker_gaps_before_seek'),hardware_gaps=hw.get('recovered_marker_gaps_before_seek'),software_first_color_s=sw.get('first_fixture_color_observed_s'),hardware_first_color_s=hw.get('first_fixture_color_observed_s'),software_intervention=intervention(sw),hardware_intervention=intervention(hw),causal_proof=False)
+ field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')
+ def field_collection_complete(rows,permission):
+  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v7-decoder-ab',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v8-recovery-aware',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8967,7 +8973,7 @@ def field_black_screen_suite():
   fixture=root/'portrait-mp4-h264.mp4'
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
-  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')):
+  for index,arm in enumerate(field_arms):
    traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')
    check()
@@ -9107,7 +9113,7 @@ def field_black_screen_suite():
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
   real_rows,real_plan_info=real_trace_trials()
   if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
-  return summary('COLLECTED' if permission and len(rows)==5 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]) else 'PENDING')
+  return summary('COLLECTED' if field_collection_complete(rows,permission) else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
 
