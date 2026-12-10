@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.78. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.79. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.78.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.79.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.78')
+    return w.replace('4.57','4.79')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1519,13 +1519,61 @@ def swift478(w):
     return w
 edit('main.swift',swift478)
 
+
+# 4.79: recover read-only mirror when Chrome navigates mid-read.
+def mirror479(w):
+    w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
+    w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
+    w=once(w,"    if web.project_home(t[2]):\n        data={'state':'composer','route':t[2],'confirmed_turns':0}","    if web.project_home(t[2]) or (manual and not test and not resend and web.manual_home(t[2])):\n        data={'state':'composer','route':t[2],'confirmed_turns':0}")
+    w=once(w,"    data=json.loads(web.js(t,READ_JS.replace('})(ROUTE)','})('+json.dumps(t[2])+','+json.dumps(manual)+')')))","""    live_manual=manual and not test and not resend
+    def route_recovery479(detail):
+        try:current=pinned(True)
+        except (RuntimeError,OSError,ValueError,sp.TimeoutExpired):current=None
+        if _retry479 and current and current!=t:
+            return snapshot(auto,last,manual,test,resend,_target479=current,_retry479=False)
+        return {'state':'loading','route':current[2] if current else '', 'detail':detail}
+    try:
+        data=json.loads(web.js(t,READ_JS.replace('})(ROUTE)','})('+json.dumps(t[2])+','+json.dumps(manual)+')')))
+    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired) as exc:
+        if not live_manual:raise
+        return route_recovery479(str(exc)[:200])
+    if live_manual and isinstance(data,dict) and data.get('state')=='route_changed':
+        return route_recovery479('Chrome đang chuyển hội thoại')""")
+    w=once(w,"    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')",'''    for failure in (RuntimeError('execution error: Route changed (-2700)'), json.dumps({'state':'route_changed'})):
+        with patch.object(web,'manual_target',side_effect=[t,other,other]),patch.object(web,'js',side_effect=[failure,new]) as j,patch.object(web,'manual_display_count',return_value=0):
+            d=snapshot(manual=True)
+            assert d['state']=='chat' and d['route']==other[2] and d['text']=='New chat'
+            assert [c.args[0] for c in j.call_args_list]==[t,other]
+    with patch.object(web,'manual_target',side_effect=[t,other,other]),patch.object(web,'js',side_effect=RuntimeError('Route changed (-2700)')) as j:
+        d=snapshot(manual=True)
+        assert d['state']=='loading' and d['route']==other[2] and j.call_count==2
+    print('ALLSELF_MIRROR_RECOVERY_479_SELFTEST_OK')
+    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')''')
+    return w
+edit('mirror.py',mirror479)
+
+def swift479(w):
+    # Retire the old transcript as soon as the new route is known.
+    # Never clear the draft or modify delivery journals.
+    w=once(w,'            // Keep the last valid transcript until chat/composer confirms the new route.','''            let observedRoute=data["route"] as? String ?? ""
+            if !observedRoute.isEmpty && observedRoute != self.chatRoute && state != "chat" {
+                self.setChat("",route:observedRoute)
+                self.showTurns(0)
+                self.manualBusy=false
+                self.refreshControls()
+            }''')
+    w=once(w,'Đang đọc tin nhắn từ Chrome · giữ nội dung gần nhất','Đang đồng bộ hội thoại từ Chrome')
+    return w
+edit('main.swift',swift479)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.78').replace('allself-457.','allself-478.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_478_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_478_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'478'")
-fd,tmp=tempfile.mkstemp(prefix='.allself478-',dir=out.parent)
+s=s.replace('4.57','4.79').replace('allself-457.','allself-479.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_479_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_479_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'479'")
+fd,tmp=tempfile.mkstemp(prefix='.allself479-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
