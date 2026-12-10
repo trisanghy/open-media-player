@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.283: honor configured OMP library roots and report scan limits.
+# Unified supervisor V13.284: diversify bounded real-media field probes.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8690,6 +8690,28 @@ def field_black_screen_suite():
    else:empty=0
    time.sleep(.25)
   return False
+ def real_probe_order(candidates,seed,budget=16):
+  import random
+  ordered=sorted(candidates)
+  risky=[row for row in ordered if row[3]]
+  ordinary=[row for row in ordered if not row[3]]
+  probes=risky[:budget]
+  if len(probes)>=budget or not ordinary:return probes
+  # Retain the newest ordinary file, then sample across containers and ages.
+  probes.append(ordinary[0])
+  buckets=collections.defaultdict(list)
+  for row in ordinary[1:]:buckets[row[2].suffix.lower()].append(row)
+  rng=random.Random(seed)
+  keys=sorted(buckets);rng.shuffle(keys)
+  for bucket in buckets.values():rng.shuffle(bucket)
+  while keys and len(probes)<budget:
+   remaining=[]
+   for key in keys:
+    probes.append(buckets[key].pop())
+    if buckets[key]:remaining.append(key)
+    if len(probes)>=budget:break
+   keys=remaining
+  return probes
  def real_candidates():
   # Reuse the existing real-media opt-out and roots. Private identity is for
   # local prioritization only; never send names, paths, hashes or raw logs.
@@ -8762,10 +8784,11 @@ def field_black_screen_suite():
    except (OSError,RuntimeError):stats['scan_errors']+=1;continue
    if folders>300 or visited>=3000 or time.monotonic()>=deadline:break
   capped=folders>300 or visited>=3000 or time.monotonic()>=deadline
-  chosen=[];profiles=set();probed=0;short=0
-  # Prefer known failures, then recent files; cap probes and deduplicate shapes.
-  for _,__,p,failed in sorted(candidates)[:16]:
-   check();probed+=1
+  chosen=[];profiles=set();probed=0;short=0;duplicate_profiles=0;probe_errors=0
+  probe_containers=set()
+  # Preserve known failures; avoid spending the entire budget on one recent batch.
+  for _,__,p,failed in real_probe_order(candidates,root.name):
+   check();probed+=1;probe_containers.add(p.suffix.lower())
    try:
     obj=json.loads(out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,pix_fmt,duration:stream_disposition=attached_pic:stream_side_data=rotation:format=duration','-of','json',p],timeout=3))
     v=next(x for x in obj['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
@@ -8776,12 +8799,12 @@ def field_black_screen_suite():
     if not re.fullmatch('[A-Za-z0-9_]{1,32}',pix):pix='unknown'
     rotation=next((int(x['rotation'])%360 for x in v.get('side_data_list',[]) if 'rotation' in x),0)
     profile=(p.suffix.lower(),codec,w,h,pix,rotation)
-    if profile in profiles and not failed:continue
+    if profile in profiles and not failed:duplicate_profiles+=1;continue
     profiles.add(profile)
     chosen.append((p,dict(container=profile[0][1:],codec=codec,width=w,height=h,pixel_format=pix,rotation=rotation,prior_risk=failed)))
     if len(chosen)>=limit:break
-   except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):continue
-  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats))
+   except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):probe_errors+=1;continue
+  return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-recent-stratified-v1',candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
  def real_trace_trials():
   chosen,plan=real_candidates()
   results=[]
