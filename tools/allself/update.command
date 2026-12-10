@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.93. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.94. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.93.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.94.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.93')
+    return w.replace('4.57','4.94')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1979,7 +1979,7 @@ edit('main.swift',swift485)
 def telegram486(w):
     w=once(w,'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid',
         'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid, shutil')
-    w=once(w,'self.failures=0;self.capture=None','self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None;self.stream_provider493='auto'')
+    w=once(w,'self.failures=0;self.capture=None','self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None;self.stream_provider493="auto"')
     w=once(w,"        d=self.snapshot()\n        if text=='/status':","        stream=stream_command486(text)\n        if stream is not None:self.stream_control486(stream);return\n        d=self.snapshot()\n        if text=='/status':")
     w=once(w,r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.',r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/stlhr – ưu tiên localhost.run · /stcf – trở lại tự động. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.')
     w=once(w,'    def snapshot(self):',r'''    def stream_stop486(self):
@@ -2581,8 +2581,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.93').replace('allself-457.','allself-493.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_493_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_493_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'493'")
-fd,tmp=tempfile.mkstemp(prefix='.allself493-',dir=out.parent)
+s=s.replace('4.57','4.94').replace('allself-457.','allself-494.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_494_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_494_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'494'")
+fd,tmp=tempfile.mkstemp(prefix='.allself494-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
