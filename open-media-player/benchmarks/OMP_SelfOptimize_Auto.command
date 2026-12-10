@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.255: normalized PiP pinch and vertical swipe checks during the real library audit.
+# Unified supervisor V13.256: bounded swipe effect observation and retained real-library animation evidence.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10505,6 +10505,27 @@ def pip_real_library_suite():
   raise TimeoutError('ipc_timeout')
  def ready(q,idx,pip):
   return q.get('benchmarkPiPPlaylistIndex')==idx and q.get('pip') is pip and real_output(q)
+ def observe_swipe(d,idx,up):
+  q=receipt(d,'video_pip_swipe_up' if up else 'video_pip_swipe_down')
+  code=q.get('result')
+  # Only expose fixed protocol values; never forward arbitrary app payloads.
+  safe_codes=('ok','pip_swipe_not_recognized','pip_swipe_effect_unverified','pip_switch_not_ready')
+  evidence={'command_result':code if code in safe_codes else 'other','result':'FAIL','observations':0}
+  end=time.monotonic()+5
+  while True:
+   panel_present=bool(out([helper,'pipwindow',pid]))
+   main_present=bool(out([helper,'window',pid])) if up else None
+   evidence.update(observations=evidence['observations']+1,pip=q.get('pip') is True,
+                   hidden=q.get('benchmarkPiPSwipeHidden') is True,
+                   source_matches=q.get('benchmarkPiPPlaylistIndex')==idx,
+                   panel_present=panel_present,main_present=main_present,
+                   playback_ready=ready(q,idx,False))
+   if code=='ok' and q.get('pip') is False and q.get('benchmarkPiPSwipeHidden') is (not up) and evidence['source_matches'] and not panel_present and (not up or (main_present and evidence['playback_ready'])):
+    evidence['result']='PASS';break
+   if code!='ok' or time.monotonic()>=end:break
+   time.sleep(.08)
+   q=receipt(d,'status',seconds=2)
+  return evidence
  def dwell(d,idx,t0):
   deadline=t0+18;first=None;start_clock=None;last_clock=None;samples=0;bad=0;animation=[];mode='';pinch=None
   while time.monotonic()<deadline:
@@ -10516,7 +10537,9 @@ def pip_real_library_suite():
      first=now;start_clock=clock
     last_clock=clock;samples+=1
     if idx>0:
-     animation=q.get('benchmarkPiPAnimationSamples',[]);mode=q.get('benchmarkPiPAnimationMode','')
+     candidate=q.get('benchmarkPiPAnimationSamples',[]);candidate_mode=q.get('benchmarkPiPAnimationMode','')
+     if (candidate_mode=='animated',len(candidate))>(mode=='animated',len(animation)):
+      animation=candidate;mode=candidate_mode
     if pinch is None and now-first>=.6:
      response=receipt(d,'video_pip_pinch_cycle',seconds=3)
      z=response.get('benchmarkPiPPinch',{})
@@ -10603,8 +10626,7 @@ def pip_real_library_suite():
     if len(rows)==selected_count and all(r['result']=='IPC_OK_VISUAL_UNVERIFIED' for r in rows):
      idx=selected_count-1
      print('OMP_PROGRESS 91 Kiểm tra vuốt xuống, mở lại và vuốt lên PiP',flush=True)
-     q=receipt(d,'video_pip_swipe_down')
-     swipes['down']={'result':'PASS' if q.get('result')=='ok' and q.get('benchmarkPiPSwipeHidden') is True and q.get('pip') is False and q.get('benchmarkPiPPlaylistIndex')==idx and not out([helper,'pipwindow',pid]) else 'FAIL'}
+     swipes['down']=observe_swipe(d,idx,False)
      if swipes['down']['result']=='PASS':
       end=time.monotonic()+5;reopened=False
       while time.monotonic()<end:
@@ -10622,13 +10644,8 @@ def pip_real_library_suite():
        else:reopened=False
       swipes['reopen']={'result':'PASS' if reopened else 'FAIL'}
       if reopened:
-       q=receipt(d,'video_pip_swipe_up');end=time.monotonic()+8
-       if q.get('result')=='ok' and q.get('benchmarkPiPSwipeHidden') is False:
-        while time.monotonic()<end:
-         q=receipt(d,'status')
-         if ready(q,idx,False) and out([helper,'window',pid]) and not out([helper,'pipwindow',pid]):exit_ok=True;break
-         time.sleep(.08)
-       swipes['up']={'result':'PASS' if exit_ok else 'FAIL'}
+       swipes['up']=observe_swipe(d,idx,True)
+       exit_ok=swipes['up']['result']=='PASS'
      if not exit_ok and receipt(d,'status').get('pip'):
       receipt(d,'video_pip_exit')
    finally:
@@ -10645,7 +10662,7 @@ def pip_real_library_suite():
  counts=dict(collections.Counter(r['result'] for r in rows))
  pinch_counts=dict(collections.Counter(x.get('pinch',{}).get('result','NOT_RUN') for x in rows))
  complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and pinch_counts.get('PASS')==planned and all(swipes.get(k,{}).get('result')=='PASS' for k in ('down','reopen','up')) and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
- summary={'policy':'pip-real-library-v2','gesture_policy':'normalized_production_handlers_not_physical_trackpad','pinch_counts':pinch_counts,'swipes':swipes,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ summary={'policy':'pip-real-library-v2','swipe_observer_revision':2,'gesture_policy':'normalized_production_handlers_not_physical_trackpad','pinch_counts':pinch_counts,'swipes':swipes,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
  atomic_json(root/'pip-library-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1
