@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.268: repeat same-build intermittent warm video frame loss.
+# Unified supervisor V13.269: retain warm startup output traces for intermittent frame loss.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9204,6 +9204,8 @@ class StartupOutputTrace:
   self.transitions=[];self.count=0;self.last=None
   self.capture_counts={'positive':0,'negative':0,'unavailable':0}
   self.first_capture={};self.last_capture={};self.previous_capture_analysis_done=None
+  self.capture_window_switches=0;self.previous_capture_window=None
+  self.pixel_max=None
  def observe(self,elapsed,st):
   phase=st.get('startupZeroClockStatus')
   if phase not in ('idle','armed','not_armed','excluded','clock_nonzero_or_invalid','expired','waiting_eligible_output','observing_zero','recovery_requested','recovery_session'):phase='unavailable'
@@ -9222,14 +9224,19 @@ class StartupOutputTrace:
   item={'t_s':round(elapsed,6),**state}
   if len(self.transitions)<16:self.transitions.append(item)
   else:self.transitions[-1]=item
- def capture(self,start,done,pair,analysis_done):
+ def capture(self,start,done,pair,analysis_done,window=None):
+  if window is not None:
+   if self.previous_capture_window is not None and window!=self.previous_capture_window:self.capture_window_switches+=1
+   self.previous_capture_window=window
+  if pair is not None and len(pair)==2 and all(math.isfinite(v) for v in pair):
+   self.pixel_max=list(pair) if self.pixel_max is None else [max(a,b) for a,b in zip(self.pixel_max,pair)]
   kind='unavailable' if pair is None else ('positive' if pair[0]>.045 and pair[1]>.045 else 'negative')
   self.capture_counts[kind]+=1
   item={'start_s':round(start,6),'complete_s':round(done,6) if done is not None else None,'analysis_done_s':round(analysis_done,6),'analysis_after_capture_s':round(analysis_done-done,6) if done is not None else None,'since_previous_analysis_s':round(start-self.previous_capture_analysis_done,6) if self.previous_capture_analysis_done is not None else None}
   self.previous_capture_analysis_done=analysis_done
   self.first_capture.setdefault(kind,item);self.last_capture[kind]=item
  def summary(self):
-  return {'policy':'startup-output-transitions-v2','diagnostic_only':True,'transition_count':self.count,'truncated':self.count>len(self.transitions),'transitions':self.transitions,'pre_visible_capture_counts':self.capture_counts,'first_capture_by_result':self.first_capture,'last_capture_by_result':self.last_capture}
+  return {'policy':'startup-output-transitions-v3','diagnostic_only':True,'capture_window_switches':self.capture_window_switches,'pre_visible_pixel_max':self.pixel_max,'transition_count':self.count,'truncated':self.count>len(self.transitions),'transitions':self.transitions,'pre_visible_capture_counts':self.capture_counts,'first_capture_by_result':self.first_capture,'last_capture_by_result':self.last_capture}
 
 def startup_profile_parse_retry(prior,sha):
  if not isinstance(prior,dict):return False
@@ -9376,7 +9383,7 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
        if len(values)==2:pair=tuple(map(float,values))
      except (ValueError,OSError,s.TimeoutExpired):pass
      after=time.monotonic()-opened
-     if first is None:output_trace.capture(before,capture_done,pair,after)
+     if first is None:output_trace.capture(before,capture_done,pair,after,win)
      if pair is not None:
       pixel_count+=1;visible=pair[0]>.045 and pair[1]>.045
       if first is not None:
@@ -9471,7 +9478,9 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
  row['startup_zero_clock_blockers']=startup_zero_clock_blockers(last)
  row['observer_policy']=observer_policy
  row['runner_startup_diagnostic']=runner_startup
- if mode=='cold_document' and (result!='PASS' or last.get('recoveryCount') in (1,2)):row['startup_output_trace']=output_trace.summary()
+ # Both startup modes can lose visible output with a progressing clock.
+ # Keep the same bounded diagnostic for unsuccessful or recovered warm trials.
+ if result!='PASS' or last.get('recoveryCount') in (1,2):row['startup_output_trace']=output_trace.summary()
  if startup_ab in ('profile','profile_current','profile_early'):row['startup_main_profile']=profile_data
  row['app_startup_phases_ms']=startup_phase_metrics(last)
  if startup_ab is not None:
