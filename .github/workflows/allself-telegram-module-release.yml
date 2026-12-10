@@ -1,0 +1,75 @@
+name: All Self Telegram module release
+on:
+  push:
+    branches: [tools/allself-telegram-module]
+    paths: ['tools/allself/module/telegram_bot.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: allself-telegram-module-release
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/tools/allself-telegram-module'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version, ABI and run module-only tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tools/allself/module
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re
+          p=pathlib.Path('telegram_bot.py');data=p.read_bytes()
+          compile(data,str(p),'exec')
+          m=re.search(rb'^MODULE_VERSION508="([0-9]+\.[0-9]+\.[0-9]+)"$',data,re.M)
+          assert m and re.search(rb'^MODULE_ABI508=1$',data,re.M)
+          v=m[1].decode();digest=hashlib.sha256(data).hexdigest()
+          old=json.loads(pathlib.Path('manifest.json').read_text())
+          assert old['abi']==1
+          assert digest!=old['sha256'] and tuple(map(int,v.split('.')))>tuple(map(int,old['version'].split('.'))),'Increment module version before release'
+          pathlib.Path('candidate-manifest.json').write_text(json.dumps(dict(abi=1,version=v,sha256=digest),indent=2)+'\n')
+          PY
+          python3 telegram_bot.py selftest
+          python3 telegram_bot.py stream-setup487 "$RUNNER_TEMP/module-test"
+          "$RUNNER_TEMP/module-test/stream-runtime487/venv/bin/python" telegram_bot.py rtmp-codec-smoke501
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module-manifest
+          path: tools/allself/module/candidate-manifest.json
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/tools/allself-telegram-module'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: module-manifest
+          path: ${{ runner.temp }}/module-manifest
+      - name: Publish only the tested module manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never overwrite a newer edit. A regular push fails on divergence.
+          git fetch origin refs/heads/tools/allself-telegram-module
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          cp "$RUNNER_TEMP/module-manifest/candidate-manifest.json" tools/allself/module/manifest.json
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path('tools/allself/module')
+          assert hashlib.sha256((p/'telegram_bot.py').read_bytes()).hexdigest()==json.loads((p/'manifest.json').read_text())['sha256']
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add tools/allself/module/manifest.json
+          git commit -m 'Publish verified Telegram module manifest'
+          git push origin HEAD:refs/heads/tools/allself-telegram-module
