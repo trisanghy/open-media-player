@@ -8626,15 +8626,22 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     // Benchmark-only fixed numeric phase durations; no media identity or paths.
     fileprivate private(set) var benchmarkClosePhasesMs:[String:Double]=[:]
     fileprivate var benchmarkTrackTransitions=false
+    fileprivate private(set) var benchmarkResizeCount=0
     fileprivate private(set) var benchmarkAnimationMode=""
     fileprivate private(set) var benchmarkAnimationSamples:[[String:Double]]=[]
     fileprivate func benchmarkWindowGeometry()->[String:Any]{
         guard benchmarkTrackTransitions,let panel else{return [:]}
         let f=panel.frame
-        return ["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge),"metadata_pending":localMetadataPending,"display_aspect_verified":metadataAspect != nil]
+        var result:[String:Any]=["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge),"metadata_pending":localMetadataPending,"display_aspect_verified":metadataAspect != nil,"resize_count":benchmarkResizeCount]
+        if let screen=panel.screen ?? NSScreen.main{
+            let bounds=screen.visibleFrame
+            result["screen_min_x"]=Double(bounds.minX);result["screen_min_y"]=Double(bounds.minY)
+            result["screen_max_x"]=Double(bounds.maxX);result["screen_max_y"]=Double(bounds.maxY)
+        }
+        return result
     }
     fileprivate func benchmarkResetTransition(){
-        benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
+        benchmarkResizeCount=0;benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
     }
     fileprivate func benchmarkGeometrySample(_ frame:NSRect,_ elapsed:Double){
         guard benchmarkTrackTransitions,benchmarkAnimationSamples.count<120 else{return}
@@ -8772,12 +8779,16 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
+        // The stored aspect is the previous target, not necessarily the current
+        // frame after a rapid switch interrupted its animation. A real mismatch
+        // must animate from the current frame even when the target ratio repeats.
+        let reduceMotion=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if benchmarkTrackTransitions{
-            benchmarkResetTransition()
-            benchmarkAnimationMode=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged ? "immediate":"animated"
+            benchmarkResizeCount+=1;benchmarkAnimationSamples.removeAll(keepingCapacity:true)
+            benchmarkAnimationMode=reduceMotion ? "immediate":"animated"
             benchmarkGeometrySample(old,0)
         }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
+        if reduceMotion{
             let measureStart=ProcessInfo.processInfo.systemUptime
             panel.setFrame(target,display:true);root.syncGeometry()
             benchmarkGeometrySample(panel.frame,ProcessInfo.processInfo.systemUptime-measureStart)
@@ -8792,7 +8803,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                       self.geometryGeneration==generation,!root.isResizingVideo,!panel.inLiveResize else{
                     timer.invalidate();self?.aspectTimer=nil;return
                 }
-                let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.24))
+                let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.20))
                 let eased=t*t*(3-2*t)
                 let frame=NSRect(x:old.minX+(target.minX-old.minX)*eased,
                                  y:old.minY+(target.minY-old.minY)*eased,
@@ -20840,7 +20851,7 @@ struct PlayerView: View {
                     if !pipSwitchPrepared && !pipActive,
                        let bytes=try? Data(contentsOf:selection),bytes.count<=8192,
                        let indices=try? JSONDecoder().decode([Int].self,from:bytes),
-                       !indices.isEmpty,indices.count<=50,Set(indices).count==indices.count,
+                       !indices.isEmpty,indices.count<=101,Set(indices).count==indices.count,
                        indices.allSatisfy({pipLibraryCandidates.indices.contains($0)}){
                         let pair=indices.map{pipLibraryCandidates[$0]}
                         if pair.allSatisfy({state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}){
