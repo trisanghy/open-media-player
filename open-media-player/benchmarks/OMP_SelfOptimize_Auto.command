@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.293: report startup decoder policy and exclusion reason in field samples.
+# Unified supervisor V13.294: preserve early window and classify recovered marker gaps.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8680,6 +8680,19 @@ def field_black_screen_suite():
   return 1 if separation>0 else -1
  def moving(frames):
   return {x['marker_phase'] for x in frames if x['marker_phase']}=={-1,1}
+ def marker_gaps(frames):
+  gaps=[];last_color=None;missing=[]
+  for frame in frames:
+   t=frame['t_s']
+   previous=missing[-1] if missing else last_color
+   if previous is not None and not 0<t-previous<=1.5:
+    last_color=None;missing=[]
+   if frame['fixture_colors']:
+    if last_color is not None and len(missing)>=2:
+     gaps.append(dict(last_color_s=last_color,first_missing_s=missing[0],last_missing_s=missing[-1],recovered_color_s=t,missing_samples=len(missing),missing_sample_span_s=round(missing[-1]-missing[0],3)))
+    last_color=t;missing=[]
+   elif last_color is not None:missing.append(t)
+  return gaps
  def trace_text(*paths):
   return '\n'.join(p.read_text(errors='replace') for p in paths if p.exists())
  def startup_refresh_observed(raw,has_samples):
@@ -8978,10 +8991,11 @@ def field_black_screen_suite():
          ev.add(frame,verified=True,stamp=now)
          # Keep a separate bounded startup clip; the rolling buffer otherwise
          # drops the first sample before the early arm finishes at ~10 seconds.
-         if early and first_capture is None and not marker:
+         if early and first_capture is None:
           startup_ev=FrameEvidence(max_frames=16)
           startup_ev.mark(now)
-         if startup_ev is not None:startup_ev.add(frame,verified=True,stamp=now)
+         if startup_ev is not None and (first_capture is None or now-first_capture<=6) and len(startup_ev.frames)<16:
+          startup_ev.add(frame,verified=True,stamp=now)
          if first_capture is None:first_capture=now
       except s.TimeoutExpired:
        row['capture_timeouts']+=1
@@ -9031,10 +9045,14 @@ def field_black_screen_suite():
     row['early_motion_observed']=moving([x for x in row['before_seek'] if x['t_s']<8]) if early else None
     row['recent_motion_before_seek']=moving(recent) if row['before_seek'] else False
     row['positive_after_seek']=moving(row['after_seek'])
+    row['recovered_marker_gaps_before_seek']=marker_gaps(row['before_seek']) if row['source_verified'] else []
     row['result']='COLORS_OBSERVED' if row['moving_before_seek'] and not row['seek_requested'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
+    if row['result']=='COLORS_OBSERVED' and row['recovered_marker_gaps_before_seek']:
+     row['result']='COLORS_OBSERVED_WITH_MARKER_GAP'
     row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
     if startup_ev is not None:
-     row['startup_evidence']=startup_ev.finish(root/(arm+'-startup.mp4'),'STARTUP_MARKER_INCOMPLETE',verify=True,source_verified=row['source_verified'])
+     startup_result='STARTUP_MARKER_GAP' if row['recovered_marker_gaps_before_seek'] else 'STARTUP_MARKER_INCOMPLETE' if not row['before_seek'][0]['fixture_colors'] else 'STARTUP_WINDOW_OBSERVED'
+     row['startup_evidence']=startup_ev.finish(root/(arm+'-startup.mp4'),startup_result,verify=True,source_verified=row['source_verified'])
    except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
     row['result']='INCONCLUSIVE';row['reason']=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
    finally:
