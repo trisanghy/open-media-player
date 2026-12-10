@@ -2707,8 +2707,9 @@ final class PlayerState: ObservableObject {
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
     // on an individual media does not by itself exclude that module.
     private(set) var player: VLCMediaPlayer = PlayerState.makePlaybackPlayer()
-    private static func makePlaybackPlayer()->VLCMediaPlayer{
-        let instance=OMPLaunchFlags.smokeFile != nil
+    private var hasOpenedLocalVideo=false
+    private static func makePlaybackPlayer(forceSoftwareDecoder:Bool=false)->VLCMediaPlayer{
+        let instance=(forceSoftwareDecoder || OMPLaunchFlags.smokeFile != nil)
             ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
         if OMPLaunchFlags.smokeFile != nil{
             let logger=VLCConsoleLogger();logger.level = .debug;instance.libraryInstance.loggers=[logger]
@@ -2719,7 +2720,7 @@ final class PlayerState: ObservableObject {
     // Do not register a new frame generation against that reused native session.
     // Use the same fresh-session path for the first local video as for later
     // videos: the field report describes black output only on the first open.
-    private func resetPlaybackEngine(replace:Bool){
+    private func resetPlaybackEngine(replace:Bool,forceSoftwareDecoder:Bool=false){
         var phase=OMPVideoSwipePhases.clock()
         resetEndDetection()
         clearBackgroundVideoState()
@@ -2728,8 +2729,8 @@ final class PlayerState: ObservableObject {
         old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
         OMPVideoSwipePhases.mark("engineStopDetach",&phase)
         if replace{
-            player=Self.makePlaybackPlayer()
-            debugEvent("fresh VLC playback session")
+            player=Self.makePlaybackPlayer(forceSoftwareDecoder:forceSoftwareDecoder)
+            debugEvent(forceSoftwareDecoder ? "fresh VLC software decoder session":"fresh VLC playback session")
         }
         OMPVideoSwipePhases.mark("engineCreate",&phase)
         if let host=videoHost{host.sizingPlayer=player;host.invalidateSizing()}
@@ -4267,9 +4268,11 @@ final class PlayerState: ObservableObject {
         NSLog("OMP video recovery attempt %d; pending=%@ state=%@ surface=%@",videoRecoveryAttempts,String(pendingVideo),String(describing:player.state),String(videoSurfaceVisible))
         cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
         let wasCPU=useFrameOutput
-        resetPlaybackEngine(replace:true)
+        // Select the decoder before creating the replacement player. A media
+        // option alone cannot exclude VLC's separate VideoToolbox module.
         // Switch renderer on the first recovery; retry the fallback once.
         softwareDecode = videoRecoveryAttempts==1 ? !wasCPU : wasCPU
+        resetPlaybackEngine(replace:true,forceSoftwareDecoder:softwareDecode)
         useFrameOutput=softwareDecode && frameOutput.attach(player)
         if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
         player.media=makeMedia(item);videoOutputRetryPosition=position
@@ -6096,6 +6099,15 @@ final class PlayerState: ObservableObject {
         softwareDecode = OMPLaunchFlags.smokeReport != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
+        // Isolate first-open decoder initialization from the native drawable.
+        // The field recording shows corrupted startup pictures, and same-build
+        // CPU recovery restored fixture pixels. Keep native presentation and
+        // later local videos on their normal path; allow a hardware A/B control.
+        let firstLocalVideo = localVideoSession && !hasOpenedLocalVideo
+        if localVideoSession{hasOpenedLocalVideo=true}
+        let startupSoftwareDecoder = firstLocalVideo && !pauseOnOpen && !videoHostAway &&
+            !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport==nil &&
+            !UserDefaults.standard.bool(forKey:"media.startup.legacyStartupHardwareDecode")
         let leavingFrameSession = !casting && useFrameOutput
         // A live stream may leave native vout, demux or queued callbacks behind.
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
@@ -6104,7 +6116,12 @@ final class PlayerState: ObservableObject {
         OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
-        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession)
+        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode)
+        if startupSoftwareDecoder{
+            recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
+            NSLog("OMP first local video: software decoder with native presentation")
+        }
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
