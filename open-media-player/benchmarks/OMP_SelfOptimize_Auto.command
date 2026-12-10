@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.287: distinguish first observed fixture color from first capture.
+# Unified supervisor V13.288: retain local evidence of incomplete startup markers.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8892,6 +8892,7 @@ def field_black_screen_suite():
    print('OMP_PROGRESS %d Field black-screen %s'%(48+index*16,arm),flush=True)
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
+   startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
    try:
@@ -8931,6 +8932,12 @@ def field_black_screen_suite():
          row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4)))
          row['source_verified']=moving(row['before_seek']) or moving(row['after_seek'])
          ev.add(frame,verified=True,stamp=now)
+         # Keep a separate bounded startup clip; the rolling buffer otherwise
+         # drops the first sample before the early arm finishes at ~10 seconds.
+         if early and first_capture is None and not marker:
+          startup_ev=FrameEvidence(max_frames=16)
+          startup_ev.mark(now)
+         if startup_ev is not None:startup_ev.add(frame,verified=True,stamp=now)
          if first_capture is None:first_capture=now
       except s.TimeoutExpired:
        row['capture_timeouts']+=1
@@ -8978,10 +8985,13 @@ def field_black_screen_suite():
     row['positive_after_seek']=moving(row['after_seek'])
     row['result']='COLORS_OBSERVED' if row['moving_before_seek'] and not row['seek_requested'] else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
     row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
+    if startup_ev is not None:
+     row['startup_evidence']=startup_ev.finish(root/(arm+'-startup.mp4'),'STARTUP_MARKER_INCOMPLETE',verify=True,source_verified=row['source_verified'])
    except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
     row['result']='INCONCLUSIVE';row['reason']=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
    finally:
     ev.close()
+    if startup_ev is not None:startup_ev.close()
     if logger is not None and logger.poll() is None:
      logger.terminate()
      try:logger.wait(timeout=3)
