@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.94. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.95. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.94.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.95.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.94')
+    return w.replace('4.57','4.95')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2077,6 +2077,22 @@ def telegram486(w):
         assert not tunnel_base492('https://abc.app.lhr.life.evil.example')
         assert 'HTTP 503' in lhr_diagnosis493('','https://abc.app.lhr.life','HTTP 503',None)
         assert 'chưa nhận' in lhr_diagnosis493('',None,'',None)
+        import base64 as b64test495
+        blob=b'test-key-not-production'
+        pin='SHA256:'+b64test495.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+        line=b'127.0.0.1 ssh-ed25519 '+b64test495.b64encode(blob)
+        assert not lhr_pinned_lines495(line)
+        assert lhr_pinned_lines495(line,{'ssh-ed25519':pin})['ssh-ed25519'].startswith(b'localhost.run ssh-ed25519 ')
+        with tempfile.TemporaryDirectory(prefix='All Self SSH ') as sshdir:
+            known=pathlib.Path(sshdir)/'lhr-known-hosts'
+            args=lhr_args495(known,12345,{'ssh-ed25519','ssh-rsa'})
+            assert 'UserKnownHostsFile='+json.dumps(str(known),ensure_ascii=False) in args
+            assert 'StrictHostKeyChecking=yes' in args and 'HostKeyAlias=localhost.run' in args
+            assert 'HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512,rsa-sha2-256' in args
+            if sys.platform=='darwin' and pathlib.Path('/usr/bin/ssh').is_file():
+                effective=subprocess.run([args[0],'-G']+args[1:],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10,check=True).stdout.decode()
+                known_line=next(x for x in effective.splitlines() if x.startswith('userknownhostsfile '))
+                assert known_line.split(' ',1)[1].strip('"')==str(known),known_line
         assert tunnel_plan492(0,'ngrok')[-1]==('ngrok','agent')
         assert tunnel_discover492('localhost.run','tunneled with tls termination, https://abc.lhr.life')=='https://abc.lhr.life'
         assert tunnel_discover492('localhost.run','http://abc.lhr.life')=='https://abc.lhr.life'
@@ -2202,17 +2218,40 @@ def tunnel_discover492(provider,log):
         if base.startswith('http://'):base='https://'+base[7:]
         if tunnel_base492(base):return base
     return None
+LHR_KEYS495={'ssh-ed25519':LHR_FINGERPRINT492,'ssh-rsa':'SHA256:FV8IMJ4IYjYUTnd6on7PqbRjaZf4c1EhhEBgeUdE94I'}
+def lhr_pinned_lines495(scan,pins=None):
+    import base64
+    pins=LHR_KEYS495 if pins is None else pins
+    accepted={}
+    for line in scan.splitlines():
+        parts=line.split()
+        if len(parts)!=3:continue
+        try:
+            kind=parts[1].decode('ascii')
+            if kind not in pins:continue
+            blob=base64.b64decode(parts[2],validate=True)
+            fp='SHA256:'+base64.b64encode(hashlib.sha256(blob).digest()).decode('ascii').rstrip('=')
+            if hmac.compare_digest(fp,pins[kind]):
+                accepted[kind]=b'localhost.run '+parts[1]+b' '+parts[2]+b'\n'
+        except (ValueError,UnicodeError):continue
+    return accepted
+def lhr_args495(known,port,kinds):
+    algos=[]
+    if 'ssh-ed25519' in kinds:algos.append('ssh-ed25519')
+    if 'ssh-rsa' in kinds:algos.extend(('rsa-sha2-512','rsa-sha2-256'))
+    if not algos:raise RuntimeError('Không có khóa SSH localhost.run đã xác minh.')
+    # OpenSSH parses -o as configuration syntax even when subprocess passes one argv.
+    # Quote Application Support paths and pin the hostname independently of its IP.
+    known_option='UserKnownHostsFile='+json.dumps(str(known),ensure_ascii=False)
+    return ['/usr/bin/ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o',known_option,'-o','GlobalKnownHostsFile=/dev/null','-o','HostKeyAlias=localhost.run','-o','CheckHostIP=no','-o','UpdateHostKeys=no','-o','HostKeyAlgorithms='+','.join(algos),'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ClearAllForwardings=no','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','ConnectTimeout=10','-R','80:127.0.0.1:'+str(port),'nokey@localhost.run','--','--output','json']
 def lhr_ssh492(folder,port):
-    # Verify the provider's published ED25519 fingerprint before trusting any SSH key.
-    scan=subprocess.run(['/usr/bin/ssh-keyscan','-T','5','-t','ed25519','localhost.run'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,check=True).stdout
-    lines=[line for line in scan.splitlines() if line.startswith(b'localhost.run ssh-ed25519 ')]
+    # Keys must match the independently published ED25519 or RSA fingerprint.
+    scan=subprocess.run(['/usr/bin/ssh-keyscan','-T','5','-t','ed25519,rsa','localhost.run'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=False)
+    accepted=lhr_pinned_lines495(scan.stdout)
+    if not accepted:raise RuntimeError('Không nhận được khóa SSH ED25519/RSA khớp fingerprint chính thức localhost.run; từ chối kết nối.')
     known=folder/'lhr-known-hosts'
-    for line in lines:
-        known.write_bytes(line+b'\n');known.chmod(0o600)
-        fp=subprocess.run(['/usr/bin/ssh-keygen','-E','sha256','-lf',str(known)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=True).stdout.decode(errors='replace').split()
-        if LHR_FINGERPRINT492 in fp:break
-    else:raise RuntimeError('Không xác minh được khóa SSH localhost.run; không mở tunnel.')
-    return ['/usr/bin/ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','GlobalKnownHostsFile=/dev/null','-o','HostKeyAlgorithms=ssh-ed25519','-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ClearAllForwardings=no','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','ConnectTimeout=10','-R','80:127.0.0.1:'+str(port),'nokey@localhost.run','--','--output','json']
+    known.write_bytes(b''.join(accepted.values()));known.chmod(0o600)
+    return lhr_args495(known,port,accepted)
 def ngrok_binary492():
     # Optional only: use a locally installed, already configured official agent.
     for candidate in (shutil.which('ngrok'),'/opt/homebrew/bin/ngrok','/usr/local/bin/ngrok'):
@@ -2337,8 +2376,8 @@ async def stream_run486(folder,height,fps):
                 else:args=[ngrok,'http','http://127.0.0.1:'+str(port),'--log=stdout','--log-format=json','--inspect=false']
                 if stop.is_set():break
                 tunnel=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=logfile,stderr=subprocess.STDOUT,env=env)
-            except (OSError,RuntimeError,subprocess.SubprocessError):
-                diagnostics.append(provider+': không khởi động hoặc xác minh được.')
+            except (OSError,RuntimeError,subprocess.SubprocessError) as e:
+                diagnostics.append(provider+': '+(str(e) if provider=='localhost.run' and isinstance(e,RuntimeError) else 'không khởi động hoặc xác minh được.'))
                 logfile.close();logfile=None;continue
             start=time.monotonic();base=None;next_probe=0;probe='';verified=0
             while not stop.is_set() and time.monotonic()-start<(60 if provider=='localhost.run' else 40) and os.getppid()==parent:
@@ -2581,8 +2620,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.94').replace('allself-457.','allself-494.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_494_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_494_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'494'")
-fd,tmp=tempfile.mkstemp(prefix='.allself494-',dir=out.parent)
+s=s.replace('4.57','4.95').replace('allself-457.','allself-495.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_495_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_495_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'495'")
+fd,tmp=tempfile.mkstemp(prefix='.allself495-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
