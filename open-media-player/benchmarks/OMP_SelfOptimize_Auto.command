@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.304: distinguish CALayer submissions from VLC callbacks.
+# Unified supervisor V13.305: compare callbacks with bounded source-frame timestamps.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8798,7 +8798,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v14-layer-callback-separation',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v15-source-window',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8969,13 +8969,41 @@ def field_black_screen_suite():
    except (OSError,ValueError,TypeError,KeyError,StopIteration,OverflowError):probe_errors+=1;continue
   chosen.extend(deferred[:max(0,limit-len(chosen))])
   return chosen,dict(state='PLANNED' if chosen else 'SCAN_INCOMPLETE' if capped else 'NO_ELIGIBLE_VIDEO',visited=visited,candidates=len(candidates),probed=probed,short_or_invalid_duration=short,selected=len(chosen),scan_bounded=True,scan_limit_reached=capped,root_source=root_source,settings_status=settings_status,configured_roots=len(saved),root_count=len(roots),scan_stats=dict(stats),probe_policy='risk-first-distinct-eligible-container-v3',probe_budget=probe_budget,extra_probes=max(0,probed-16),extension_time_limited=extension_time_limited,deferred_same_container=len(deferred),selected_container_count=len({meta['container'] for _,meta in chosen}),candidate_container_count=len({row[2].suffix.lower() for row in candidates}),probe_container_count=len(probe_containers),duplicate_profiles=duplicate_profiles,probe_errors=probe_errors)
+ def source_window_evidence(obj,active):
+  import math
+  missing=dict(state='UNAVAILABLE',exact_playback_source_verified=False)
+  try:
+   start=float(obj['format']['start_time'])
+   stamps=[float(x['best_effort_timestamp_time'])-start for x in obj['frames']]
+   lo,hi=float(active[0]['clock']),float(active[-1]['clock'])
+   span=float(active[-1]['uptime'])-float(active[0]['uptime'])
+   if not all(math.isfinite(x) for x in [start,lo,hi,span]+stamps):return missing
+   if not (0<=lo<=1 and 2<=hi-lo and hi<=12 and span>0 and len(stamps)>=2):return missing
+   if any(b<a for a,b in zip(stamps,stamps[1:])) or stamps[0]>lo or stamps[-1]<hi:return dict(missing,state='INCOMPLETE_TIMESTAMP_COVERAGE')
+   count=sum(lo<t<=hi for t in stamps)
+   if not count:return dict(missing,state='NO_FRAMES_IN_WINDOW')
+   return dict(state='REQUESTED_SOURCE_WINDOW_SAMPLED',exact_playback_source_verified=False,clock_start_s=round(lo,3),clock_end_s=round(hi,3),source_frames=count,source_frames_per_media_s=round(count/(hi-lo),2),source_frames_per_observed_wall_s=round(count/span,2),not_decoder_drop_count=True)
+  except (KeyError,IndexError,ValueError,TypeError,OverflowError):return missing
+ def real_source_window(media,ss,raw,row):
+  active=[x for x in ss if x.get('running') and x.get('clock',0)>0]
+  evidence=row.get('renderer_trace_scoped',{})
+  if not row.get('process_stopped') or row.get('seek_command_status')!='not_requested' or evidence.get('vlc_callback_counters',{}).get('state')!='SAMPLED' or evidence.get('intervention') or len(active)<4 or any(b['clock']<a['clock'] for a,b in zip(active,active[1:])):
+   return dict(state='UNAVAILABLE_OR_CONFOUNDED',exact_playback_source_verified=False)
+  try:
+   # Decode the requested file only AFTER playback has stopped. No pixel
+   # output, paths, packet timestamps or private identity enter the report.
+   q=run(['ffprobe','-v','error','-select_streams','V:0','-read_intervals','%+15','-show_frames','-show_entries','frame=best_effort_timestamp_time:format=start_time','-of','json',media],capture_output=True,timeout=12)
+   if q.returncode!=0:return dict(state='PROBE_FAILED',exact_playback_source_verified=False)
+   return source_window_evidence(json.loads(q.stdout),active)
+  except s.TimeoutExpired:return dict(state='PROBE_TIMEOUT',exact_playback_source_verified=False)
+  except (OSError,ValueError,TypeError,s.SubprocessError):return dict(state='PROBE_FAILED',exact_playback_source_verified=False)
  def real_trace_trials():
   chosen,plan=real_candidates()
   results=[]
   for i,(media,meta) in enumerate(chosen):
    check()
    if not graceful(None):return results,dict(plan,state='BLOCKED_EXISTING_APP')
-   pid=None;seek_at=None
+   pid=None;seek_at=None;ss=[];raw=''
    load_values=[];load_attempts=0;next_load=2.0
    trace=root/('real-%02d.stderr.log'%i)
    row=dict(profile=meta,visual_status='NOT_OBSERVED',exact_source_verified=False,trace_samples=0,seek_command_status='not_requested',process_stopped=False)
@@ -9030,6 +9058,7 @@ def field_black_screen_suite():
     try:row['process_stopped']=graceful(pid)
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    row['process_load']=process_load_summary(load_values,load_attempts)
+   row['requested_source_window']=real_source_window(media,ss,raw,row)
    results.append(row)
    print('FIELD_REAL_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
    if not row['process_stopped']:return results,dict(plan,state='BLOCKED_QUIT')
