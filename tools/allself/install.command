@@ -14,6 +14,23 @@ fetch() {
   /bin/bash -n "$tmp/$2"
 }
 echo "All Self Web · GitHub $sha"
+# Prefer an exact-revision precompiled installer when the authenticated
+# GitHub CLI can download a successful private/public Actions artifact.
+# The original verified source installer remains the fallback.
+if [[ "$#" == 0 && "$(uname -s)" == Darwin && "$(uname -m)" == arm64 && "${ALLSELF_FAST_UPDATE:-1}" == 1 ]] && command -v gh >/dev/null; then
+  run="$(gh run list -R trisanghy/open-media-player --workflow allself-fast-preview.yml --commit "$sha" --status success --limit 1 --json databaseId,headSha --jq '.[] | select(.headSha=="'"$sha"'") | .databaseId' 2>/dev/null || true)"
+  if [[ "$run" =~ ^[0-9]+$ ]] &&
+     gh run download "$run" -R trisanghy/open-media-player -n "allself-fast-$sha-arm64" -D "$tmp/fast" &&
+     (cd "$tmp/fast" && /usr/bin/shasum -a 256 -c SHA256SUMS) &&
+     [[ "$(cat "$tmp/fast/source-sha.txt")" == "$sha" ]] &&
+     /bin/bash -n "$tmp/fast/fast-install.command"; then
+    echo "ALLSELF_FAST_PAYLOAD_OK: $sha"
+    /bin/bash "$tmp/fast/fast-install.command"
+    exit 0
+  fi
+  echo 'Fast payload unavailable; using verified source installer.'
+fi
+
 fetch 'base/Install_AllSelf_V2_OMP_LocalAI_V4.56.command' base.command
 fetch 'base/Fix_AllSelf_V4.57.command' patch57.command
 fetch 'update.command' update.command
