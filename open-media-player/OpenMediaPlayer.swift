@@ -3248,11 +3248,12 @@ final class PlayerState: ObservableObject {
             while Self.shouldWaitForExternalFolderScan(initialVideo:initialVideoScan && self?.current?.kind == .video,outputReady:self?.videoOutputReady ?? true,elapsed:ProcessInfo.processInfo.systemUptime-scanWaitBegin,cancelled:Task.isCancelled){
                 do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
             }
-            guard !Task.isCancelled,self != nil else{return}
+            guard !Task.isCancelled,let self else{return}
+            if initialVideoScan{guard await self.waitForStartupVideoPriority() else{return}}
             let rows=await Task.detached(priority:.utility){
                 OMPExternalOpen.siblings(files).map{MediaEntry(url:$0)}
             }.value
-            guard !Task.isCancelled,let self,
+            guard !Task.isCancelled,
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
             guard !rows.isEmpty else{return}
             self.applyExternalFolder(rows,current:current)
@@ -4124,6 +4125,9 @@ final class PlayerState: ObservableObject {
     private var scanGeneration = UUID()
     private var startupLibraryRefreshPending=false
     private var startupLibraryExternalPending=false
+    private let startupVideoPriorityCreatedAt=ProcessInfo.processInfo.systemUptime
+    private var startupVideoPriorityGeneration:UUID?
+    private var startupVideoPriorityDeadline:Double=0
     private let legacyEagerLibraryRefresh=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRefresh")
     private var remoteTask: Task<Void,Never>?
     @Published var current: MediaEntry?{
@@ -4844,6 +4848,27 @@ final class PlayerState: ObservableObject {
     fileprivate var startupCriticalVariantEligible:Bool{
         !legacyEagerSystemControls && !legacyEagerLibraryRefresh
     }
+    // Cold local video owns the startup budget. Native output + advancing clock
+    // are readiness proxies, not proof of visible pixels. Never alter VLC's
+    // drawable, seek, pause/resume or recovery to satisfy this barrier.
+    fileprivate var startupVideoPriorityActive:Bool{
+        guard !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil else{return false}
+        let now=ProcessInfo.processInfo.systemUptime
+        if current==nil,startupLibraryExternalPending{return now-startupVideoPriorityCreatedAt<6}
+        guard startupVideoPriorityGeneration==playbackGeneration,current?.kind == .video,
+              now<startupVideoPriorityDeadline,!videoStartupFailed else{return false}
+        if videoOutputReady,!pendingVideo,pendingResume==nil,seekTarget==nil{
+            if userPausedPlayback{return false}
+            if playing,lastPlayingPosition>=0.5,now>=startupVideoPriorityDeadline-4.5{return false}
+        }
+        return true
+    }
+    @MainActor fileprivate func waitForStartupVideoPriority() async -> Bool{
+        while startupVideoPriorityActive{
+            do{try await Task.sleep(nanoseconds:50_000_000)}catch{return false}
+        }
+        return !Task.isCancelled
+    }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
         let measure=OMPBenchmark.directory != nil
@@ -4867,8 +4892,10 @@ final class PlayerState: ObservableObject {
                 // Snapshot decoding, library traversal and thumbnail warming
                 // compete with initial playback. Bound the wait even when
                 // restoration or native video output never becomes ready.
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.5){[weak self] in
-                    self?.startInitialLibraryRefreshIfReady(force:true)
+                Task { @MainActor [weak self] in
+                    do{try await Task.sleep(nanoseconds:1_500_000_000)}catch{return}
+                    guard let self,await self.waitForStartupVideoPriority() else{return}
+                    self.startInitialLibraryRefreshIfReady(force:true)
                 }
             }
         }
@@ -4893,8 +4920,9 @@ final class PlayerState: ObservableObject {
                 // cross process boundaries. Let the first document/window
                 // establish playback before doing this non-renderer work.
                 systemControlsStartupPending=true
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
-                    guard let self,!self.systemControlsStarted else{return}
+                Task { @MainActor [weak self] in
+                    do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
+                    guard let self,await self.waitForStartupVideoPriority(),!self.systemControlsStarted else{return}
                     self.syncSystemControls(forceStartup:true)
                 }
             }
@@ -5377,6 +5405,7 @@ final class PlayerState: ObservableObject {
     }
     private func startInitialLibraryRefreshIfReady(force:Bool=false){
         guard startupLibraryRefreshPending,!OMPLaunchFlags.ci else{return}
+        if !legacyEagerLibraryRefresh && startupVideoPriorityActive{return}
         let videoLike=current?.kind == .video || current?.kind == .streams
         guard Self.shouldStartInitialLibraryRefresh(force:force,restored:startupRestored,externalPending:startupLibraryExternalPending,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
         // Only record an effect when the original gate would have admitted work.
@@ -5838,6 +5867,7 @@ final class PlayerState: ObservableObject {
     func syncSystemControls(sample:(time:Double,running:Bool)?=nil,forceStartup:Bool=false){
         guard !OMPLaunchFlags.ci else{return}
         if !systemControlsStarted{
+            if !forceStartup && !legacyEagerSystemControls && startupVideoPriorityActive{return}
             let videoLike=current?.kind == .video || current?.kind == .streams
             guard Self.shouldStartSystemControls(force:forceStartup,pending:systemControlsStartupPending,hasItem:current != nil,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
             if !forceStartup && OMPStartupVariant.enabled("controlsClockGate") && startupColdVideoAwaitingClock{
@@ -6052,6 +6082,13 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
+        if !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil,current==nil,
+           startupVideoPriorityGeneration==nil,item.kind == .video,item.url.isFileURL,!casting,
+           ProcessInfo.processInfo.systemUptime-startupVideoPriorityCreatedAt<8{
+            startupVideoPriorityGeneration=playbackGeneration
+            startupVideoPriorityDeadline=ProcessInfo.processInfo.systemUptime+6
+            recordStartupElapsed("startup_video_priority_armed_elapsed_ms")
+        }
         startupNativeRefresh=nil
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
@@ -6206,6 +6243,9 @@ final class PlayerState: ObservableObject {
         let id=item.id
         enrichmentTask=Task { @MainActor [weak self] in
             guard let self else{return}
+            if item.kind == .video && !manual{
+                guard await self.waitForStartupVideoPriority(),self.current?.id==id else{return}
+            }
             let priorityIDs=item.kind == .music ? [id]:[]
             let workToken=UUID()
             self.reservePriorityMusicWork(priorityIDs,token:workToken)
@@ -13934,7 +13974,7 @@ struct PlayerView: View {
             }
             do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
         }
-        guard !Task.isCancelled,!startupTransportReady else{return}
+        guard await state.waitForStartupVideoPriority(),!startupTransportReady else{return}
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupTransportReady=true}
         state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
@@ -13958,7 +13998,7 @@ struct PlayerView: View {
         showAirPlayGuide || airPlayOpenFailed || defaultPrompt || showDefaultResult ||
         showLyricTypography || showSlideshow || showListEditor || confirmListDelete ||
         showEditMedia || showAdvancedPhotoMetadata || showFolders || showSubtitles ||
-        showStreamSources || showURL || (installed && !defaultPromptShown)
+        showStreamSources || showURL
     }
     private var startupModalHostsActive:Bool {
         Self.shouldMountStartupModalHosts(ready:startupModalHostsReady,requested:startupModalRequested,legacy:Self.legacyEagerStartupModalHosts,ci:OMPLaunchFlags.ci)
@@ -19429,6 +19469,7 @@ struct PlayerView: View {
             await Task.yield()
             restoringSession=false
             if installed,!defaultPromptShown,!state.slideshowRunning{
+                guard await state.waitForStartupVideoPriority(),!defaultPromptShown,!state.slideshowRunning else{return}
                 defaultPromptShown=true;defaultPrompt=true
             }
     }
@@ -19754,8 +19795,16 @@ struct PlayerView: View {
             state.recordStartupDuration("startup_"+key+"_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)
         }
         let delay=OMPStartupVariant.timing[delayKey] ?? 0
-        if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000,execute:run)}
-        else{run()}
+        if OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil{
+            if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000,execute:run)}else{run()}
+        }else{
+            Task { @MainActor in
+                // Allow the queued Finder document to reserve playback first.
+                do{try await Task.sleep(nanoseconds:UInt64(max(120,delay))*1_000_000)}catch{return}
+                guard await state.waitForStartupVideoPriority() else{return}
+                run()
+            }
+        }
     }
     // Keep the always-mounted window notification subscription separate from
     // the visual layout. Retain the same notification order and handlers.
@@ -21206,7 +21255,9 @@ struct PlayerView: View {
                 // Give the initial AppKit window/document event a chance to
                 // complete before mounting the secondary navigation graphs.
                 let delay=Self.startupVariantTiming["libraryDelayMs"] ?? 250
-                DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000){
+                Task { @MainActor in
+                    do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
+                    guard await state.waitForStartupVideoPriority() else{return}
                     activateStartupLibraryRegions()
                 }
             }else{
@@ -21225,7 +21276,7 @@ struct PlayerView: View {
         .task{
             guard !startupLibraryRegionsReady else{return}
             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
-            guard !Task.isCancelled else{return}
+            guard await state.waitForStartupVideoPriority() else{return}
             activateStartupLibraryRegions()
         }
         .onChange(of:startupLibraryRegionsActive){active in
@@ -21237,7 +21288,7 @@ struct PlayerView: View {
             // Keep the inactive graph off the initial window and decoder path.
             let delay=Self.startupVariantTiming["modalDelayMs"] ?? 1200
             do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
-            guard !Task.isCancelled else{return}
+            guard await state.waitForStartupVideoPriority() else{return}
             startupModalHostsReady=true
         }
         .background(alignment:.topLeading){
