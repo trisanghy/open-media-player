@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.86. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.87. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.86.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.87.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.86')
+    return w.replace('4.57','4.87')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2196,13 +2196,166 @@ def stream_main486(folder,height,fps):
     return w
 edit('telegram_bot.py',telegram486)
 
+
+# 4.87: managed, user-local streaming runtime; no Homebrew or global pip.
+def telegram487(w):
+    a=w.index("        py=self.root/'stream-venv'/'bin'/'python'")
+    b=w.index("        folder=pathlib.Path(tempfile.mkdtemp(prefix='live-',dir=self.root))",a)
+    w=w[:a]+w[b:]
+    w=once(w,"[str(py),__file__,'stream486',str(folder),str(self.stream_height),str(self.stream_fps)]","[sys.executable,__file__,'stream-auto487',str(folder),str(self.stream_height),str(self.stream_fps)]")
+    w=once(w,"phase in ('ready','connected','error','ended'):","phase in ('installing','ready','connected','error','ended'):")
+    w=once(w,"            if phase=='ready':","            if phase=='installing':self.send(d.get('message','Đang tự chuẩn bị bộ stream, không cần Homebrew.'))\n            elif phase=='ready':")
+    a=w.index('def binary486(name):')
+    b=w.index('def stream_state486(',a)
+    w=w[:a]+r'''def binary486(name):
+    if name=='ffmpeg':
+        import imageio_ffmpeg
+        folder=pathlib.Path(imageio_ffmpeg.__file__).resolve().parent/'binaries'
+        candidates=[p for p in folder.glob('ffmpeg-macos-*') if p.is_file() and os.access(p,os.X_OK)]
+        if len(candidates)!=1:raise RuntimeError('Không tìm thấy FFmpeg đóng gói cho macOS.')
+        return str(candidates[0])
+    if name=='cloudflared':
+        p=pathlib.Path(sys.prefix).parent/'bin'/'cloudflared'
+        if p.is_file() and os.access(p,os.X_OK):return str(p)
+    raise RuntimeError('Bộ stream thiếu '+name+'; dùng /stoff rồi /st để tự sửa.')
+'''+w[b:]
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+import platform, tarfile, fcntl
+STREAM_RELEASE487='2026.12.0'
+STREAM_RUNTIME487='stream-runtime487'
+STREAM_PACKAGES487=('aiortc>=1.10,<2','aiohttp>=3.11,<4','imageio-ffmpeg==0.6.0')
+def stream_run_command487(args,seconds,env=None):
+    return subprocess.run([str(x) for x in args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=seconds,check=True,env=env).stdout.decode(errors='replace')
+def stream_hash487(p):
+    digest=hashlib.sha256()
+    with open(p,'rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):digest.update(chunk)
+    return digest.hexdigest()
+def stream_cloud487(runtime):
+    machine=platform.machine()
+    arch={'arm64':'arm64','x86_64':'amd64'}.get(machine)
+    if not arch:raise RuntimeError('Kiến trúc Mac không hỗ trợ stream.')
+    name='cloudflared-darwin-'+arch+'.tgz'
+    root='https://api.github.com/repos/cloudflare/cloudflared/releases/tags/'
+    url='https://github.com/cloudflare/cloudflared/releases/download/'+STREAM_RELEASE487+'/'+name
+    req=urllib.request.Request(root+STREAM_RELEASE487,headers={'Accept':'application/vnd.github+json','User-Agent':'AllSelf-Web-Stream'})
+    with urllib.request.urlopen(req,timeout=20) as resp:release=json.loads(resp.read(2*1024*1024))
+    if release.get('tag_name')!=STREAM_RELEASE487:raise RuntimeError('Phiên bản cloudflared không đúng.')
+    assets=[a for a in release.get('assets',[]) if a.get('name')==name and a.get('browser_download_url')==url]
+    if len(assets)!=1:raise RuntimeError('Không tìm được gói cloudflared chính thức cho Mac.')
+    expected=assets[0].get('digest','')
+    if not re.fullmatch(r'sha256:[a-f0-9]{64}',expected):raise RuntimeError('Cloudflared không có checksum xác minh; từ chối cài.')
+    bindir=runtime/'bin';bindir.mkdir(mode=0o700,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='cloudflared-',dir=runtime) as td:
+        archive=pathlib.Path(td)/'cloudflared.tgz'
+        request=urllib.request.Request(url,headers={'User-Agent':'AllSelf-Web-Stream'})
+        with urllib.request.urlopen(request,timeout=30) as resp,open(archive,'wb') as dst:
+            total=0;deadline=time.monotonic()+150
+            while True:
+                if time.monotonic()>deadline:raise RuntimeError('Tải cloudflared quá thời gian.')
+                chunk=resp.read(1024*1024)
+                if not chunk:break
+                total+=len(chunk)
+                if total>80*1024*1024:raise RuntimeError('Gói cloudflared vượt giới hạn.')
+                dst.write(chunk)
+        if not hmac.compare_digest(stream_hash487(archive),expected[7:]):raise RuntimeError('Checksum cloudflared không khớp; không cài.')
+        candidate=pathlib.Path(td)/'cloudflared'
+        with tarfile.open(archive,'r:gz') as tar:
+            entries=[m for m in tar.getmembers() if m.isfile() and pathlib.PurePosixPath(m.name).name=='cloudflared']
+            if len(entries)!=1 or not 0<entries[0].size<160*1024*1024:raise RuntimeError('Gói cloudflared không hợp lệ.')
+            with tar.extractfile(entries[0]) as source,open(candidate,'wb') as dest:shutil.copyfileobj(source,dest)
+        candidate.chmod(0o700)
+        if STREAM_RELEASE487 not in stream_run_command487([candidate,'--version'],15):raise RuntimeError('Không xác minh được phiên bản cloudflared.')
+        os.replace(candidate,bindir/'cloudflared')
+    return stream_hash487(bindir/'cloudflared')
+def stream_verify487(runtime,py):
+    check="import aiortc,aiohttp,imageio_ffmpeg,pathlib,os; p=pathlib.Path(imageio_ffmpeg.__file__).resolve().parent/'binaries'; xs=[x for x in p.glob('ffmpeg-macos-*') if x.is_file() and os.access(x,os.X_OK)]; assert len(xs)==1; print(xs[0])"
+    ff=stream_run_command487([py,'-I','-c',check],25).strip()
+    if 'avfoundation' not in stream_run_command487([ff,'-hide_banner','-devices'],15):raise RuntimeError('FFmpeg đóng gói thiếu AVFoundation.')
+    if 'h264_videotoolbox' not in stream_run_command487([ff,'-hide_banner','-encoders'],15):raise RuntimeError('FFmpeg đóng gói thiếu VideoToolbox.')
+    return ff
+def stream_prepare487(root,progress):
+    if sys.platform!='darwin':raise RuntimeError('Bộ stream chỉ chạy trên macOS.')
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    runtime=root/STREAM_RUNTIME487
+    if root.is_symlink() or runtime.is_symlink():raise RuntimeError('Thư mục bộ stream không hợp lệ.')
+    runtime.mkdir(mode=0o700,exist_ok=True)
+    with open(runtime/'setup.lock','a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('All Self đang chuẩn bị bộ stream ở tiến trình khác; thử lại sau.')
+        py=runtime/'venv'/'bin'/'python'
+        marker=runtime/'ready.json';cached=read(marker,{})
+        cloud=runtime/'bin'/'cloudflared'
+        if py.is_file() and cloud.is_file() and not cloud.is_symlink() and cached.get('release')==STREAM_RELEASE487:
+            try:
+                if hmac.compare_digest(stream_hash487(cloud),cached.get('cloud_sha','')):
+                    stream_verify487(runtime,py)
+                    return py
+            except (OSError,ValueError,subprocess.SubprocessError,RuntimeError):pass
+        marker.unlink(missing_ok=True)
+        progress('Đang tự chuẩn bị FFmpeg và WebRTC trong All Self; không cần Homebrew.')
+        if not py.is_file():stream_run_command487([sys.executable,'-m','venv',str(runtime/'venv')],120)
+        env={k:v for k,v in os.environ.items() if not k.startswith(('PIP_','PYTHONPATH','PYTHONHOME','IMAGEIO_FFMPEG_EXE'))}
+        try:
+            stream_run_command487([py,'-m','pip','--isolated','--disable-pip-version-check','install','--only-binary=:all:','--index-url','https://pypi.org/simple','--timeout','20','--retries','2',*STREAM_PACKAGES487],420,env)
+        except subprocess.SubprocessError:
+            raise RuntimeError('Không tải được wheel WebRTC/FFmpeg phù hợp với Python trên Mac. Kiểm tra Internet rồi dùng /st lại.') from None
+        stream_verify487(runtime,py)
+        progress('Đang tải cloudflared chính thức và xác minh SHA-256.')
+        sha=stream_cloud487(runtime)
+        write(marker,{'release':STREAM_RELEASE487,'cloud_sha':sha})
+        return py
+def stream_setup_cli487(root):
+    try:
+        stream_prepare487(root,lambda m:print(m,flush=True))
+        print('ALLSELF_STREAM_SETUP_487_OK',flush=True)
+    except Exception as e:
+        print('ALLSELF_STREAM_SETUP_487_FAILED: '+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),flush=True)
+        sys.exit(1)
+def stream_auto487(folder,height,fps):
+    parent=os.getppid()
+    def cancel(sig,frame):raise SystemExit(0)
+    signal.signal(signal.SIGTERM,cancel);signal.signal(signal.SIGINT,cancel)
+    alive=threading.Event()
+    def watch():
+        while not alive.wait(1):
+            if os.getppid()!=parent:os.kill(os.getpid(),signal.SIGTERM);return
+    threading.Thread(target=watch,daemon=True).start()
+    try:
+        py=stream_prepare487(folder.parent,lambda m:stream_state486(folder,'installing',m))
+        if os.getppid()!=parent:return
+        alive.set()
+        os.execv(str(py),[str(py),__file__,'stream486',str(folder),str(height),str(fps)])
+    except Exception as e:
+        stream_state486(folder,'error',str(e) if isinstance(e,RuntimeError) else 'Không chuẩn bị được bộ stream: '+type(e).__name__+'. Thử /st lại.')
+    finally:alive.set()
+'''+w[at:]
+    w=once(w,"    elif len(sys.argv)==5 and sys.argv[1]=='stream486':","    elif len(sys.argv)==3 and sys.argv[1]=='stream-setup487':stream_setup_cli487(pathlib.Path(sys.argv[2]))\n    elif len(sys.argv)==5 and sys.argv[1]=='stream-auto487':stream_auto487(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))\n    elif len(sys.argv)==5 and sys.argv[1]=='stream486':")
+    w=once(w,"        assert stream_command486('/st720p') is None","        assert stream_command486('/st720p') is None\n        assert STREAM_PACKAGES487[-1]=='imageio-ffmpeg==0.6.0'\n        assert STREAM_RUNTIME487=='stream-runtime487'")
+    return w
+edit('telegram_bot.py',telegram487)
+
+# Explicit installation smoke mode for CI; normal installer prepares once and
+# continues with normal app setup if the network is unavailable.
+s=once(s,'"$PY" "$STAGE/telegram_bot.py" selftest',r''' "$PY" "$STAGE/telegram_bot.py" selftest
+if [ "${1:-}" = --stream-selftest ]; then
+  "$PY" "$STAGE/telegram_bot.py" stream-setup487 "$STAGE/stream-smoke"
+  exit 0
+fi'''.lstrip())
+s=once(s,'LOG="$ROOT/install.log";: > "$LOG"',r'''LOG="$ROOT/install.log";: > "$LOG"
+echo 'All Self · chuẩn bị Live View (không cần Homebrew)'
+if ! "$PY" "$STAGE/telegram_bot.py" stream-setup487 "$ROOT/telegram"; then
+  echo 'Chưa chuẩn bị được Live View; app vẫn cài bình thường, /st sẽ tự thử lại.'
+fi''')
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.86').replace('allself-457.','allself-486.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_486_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_486_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'486'")
-fd,tmp=tempfile.mkstemp(prefix='.allself486-',dir=out.parent)
+s=s.replace('4.57','4.87').replace('allself-457.','allself-487.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_487_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_487_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'487'")
+fd,tmp=tempfile.mkstemp(prefix='.allself487-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
