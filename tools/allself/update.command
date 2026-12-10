@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.66. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.67. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.66.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.67.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.66')
+    return w.replace('4.57','4.67')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -642,6 +642,115 @@ if __name__=='__main__':
 
 edit('web.py',patch465)
 
+def patch467(w):
+    def once(a,b):
+        nonlocal w
+        if w.count(a)!=1:raise SystemExit('4.67 anchor: '+a[:120])
+        w=w.replace(a,b,1)
+    a=w.index('def manual_target():');b=w.index('def defer_manual_pending(rec):',a)
+    w=w[:a]+'''def manual_target():
+    # Read the current Chrome selection first, not the historical send receipt.
+    # A route change on the same tab is a normal navigation, not a failure.
+    if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
+    snap=snapshot_retry()
+    active=active_chat_tab(snap)
+    if active:return active
+    pin=load(ROOT/MANUAL_JOURNAL,{})
+    t=exact_tab(snap,*pin_ids(pin))
+    if t and (manual_home(t[2]) or manual_route_key(t[2])):return t
+    candidates=[t for t in snap if manual_home(t[2]) or manual_route_key(t[2])]
+    return candidates[0] if len(candidates)==1 else None
+
+def same_manual_chat(t,rec):
+    if not t or list(t[:2])!=[str(rec.get('wid','')),str(rec.get('tid',''))]:return False
+    old=rec.get('route','')
+    if not old:return True  # Legacy receipt, never infer a different tab.
+    key=manual_route_key(old)
+    return key==manual_route_key(t[2]) if key else manual_home(old) and (manual_home(t[2]) or bool(manual_route_key(t[2])))
+
+def rebind_manual(t):
+    pin=load(ROOT/MANUAL_JOURNAL,{})
+    if pin_ids(pin)!=t[:2] or (pin.get('chat_key') or None)!=manual_route_key(t[2]):
+        adopt_manual_tab(t)
+    return t
+
+'''+w[b:]
+    once("        if action=='manual-send':\n            if not prompt.strip() or len(prompt)>12000:raise ValueError('Tin nhắn phải có 1–12000 ký tự')",'''        if action in ('manual-send','manual-check','manual-clear'):
+            try:current=manual_target()
+            except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):current=None
+            if current:
+                # A pending receipt belongs to the old conversation, not the
+                # newly selected one. Preserve it without blocking the new chat.
+                if rec and not same_manual_chat(current,rec):
+                    defer_manual_pending(rec);rec={}
+                if not rec:t=rebind_manual(current)
+                elif t is None and same_manual_chat(current,rec):t=current
+        if action=='manual-send':
+            if not prompt.strip() or len(prompt)>12000:raise ValueError('Tin nhắn phải có 1–12000 ký tự')''')
+    # Do not prune a stale pinned tab after the user selected a different chat.
+    once("        t=manual_candidate()\n        if not t:return\n        pin=load(ROOT/MANUAL_JOURNAL,{})\n        keeper=load(ROOT/KEEPER,{})","        t=manual_target()\n        if not t:return\n        pin=load(ROOT/MANUAL_JOURNAL,{})\n        keeper=load(ROOT/KEEPER,{})")
+    once("        if exact_tab(snap,*t[:2])!=t or len(snap)<=1:return\n        enforce_manual_single(t)","        if exact_tab(snap,*t[:2])!=t or len(snap)<=1:return\n        rebind_manual(t);enforce_manual_single(t)")
+    # Check the fresh route again before staging, if it moved during preparation.
+    once("                            live=manual_candidate()\n                            if live and live[:2]==t[:2]:\n                                oldkey=manual_route_key(t[2])\n                                if (manual_home(t[2]) and manual_home(live[2])) or (oldkey and oldkey==manual_route_key(live[2])):\n                                    t=live", "                            live=manual_target()\n                            if live:t=rebind_manual(live)")
+    # The receipt must still match the sent route; no receipt from another chat.
+    once("if current and current[:2]==t[:2] and manual_route_key(current[2]) and manual_receipt_status(current,prompt,baseline,names) in SENT_STATES:","if current and same_manual_chat(current,rec) and manual_route_key(current[2]) and manual_receipt_status(current,prompt,baseline,names) in SENT_STATES:")
+    # Display count follows the current route without modifying cleanup counters.
+    once('def record_manual_receipt(t,rec):','''def manual_display_count(t):
+    pin=load(ROOT/MANUAL_JOURNAL,{})
+    if (pin.get('chat_key') or None)!=manual_route_key(t[2]):return 0
+    return manual_count(t)
+
+def record_manual_receipt(t,rec):''')
+    # Existing targeted mocks explicitly stand in for the new active selector.
+    once("with patch.object(me,'manual_candidate',return_value=t),patch.object(me,'snapshot_retry',return_value=[t,a]),patch.object(me,'enforce_manual_single') as enforce:","with patch.object(me,'manual_target',return_value=t),patch.object(me,'manual_candidate',return_value=t),patch.object(me,'snapshot_retry',return_value=[t,a]),patch.object(me,'enforce_manual_single') as enforce:")
+    once("selftest();visibility_selftest();cleanup_selftest();recovery_448_selftest();bulk_449_selftest();rotation_450_selftest();rotation_453_selftest();rotation_456_selftest();rotation_461_selftest();manual_464_selftest();single_manual_465_selftest()","selftest();visibility_selftest();cleanup_selftest();recovery_448_selftest();bulk_449_selftest();rotation_450_selftest();rotation_453_selftest();rotation_456_selftest();rotation_461_selftest();manual_464_selftest();single_manual_465_selftest();route_467_selftest()")
+    once("if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def route_467_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    old=('1','2',PREFIX+'/c/old');same=('1','2',PREFIX+'/c/new');new=('3','4',PREFIX+'/c/other')
+    with tempfile.TemporaryDirectory() as d,patch.object(Path,'home',return_value=Path(d)),patch.object(me,'ROOT',Path(d)/'app'),patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'minimize_owned'),patch.object(me,'enforce_manual_single'),patch.object(time,'sleep'):
+        for current in (same,new):
+            adopt_manual_tab(old)
+            pin=load(ROOT/MANUAL_JOURNAL,{});pin['confirmed_turns']=4;save(ROOT/MANUAL_JOURNAL,pin)
+            stale=dict(wid=old[0],tid=old[1],route=old[2],prompt='same text',baseline=0)
+            save(ROOT/MANUAL_PENDING,stale)
+            with patch.object(me,'snapshot_retry',return_value=[current] if current==same else [old,current]),patch.object(me,'active_chat_tab',return_value=current),patch.object(me,'manual_js',side_effect=['STAGED','SUBMIT_REQUESTED']) as send,patch.object(me,'manual_status',side_effect=['0','SENT_PLAIN']),patch.object(me,'open_window') as op:
+                assert manual_target()==current
+                assert manual_display_count(current)==0
+                assert 'Đã gửi' in manual_action('manual-send','same text')
+                assert [c.args[0] for c in send.call_args_list]==[current,current]
+                assert manual_count(current)==1;op.assert_not_called()
+                assert not (ROOT/MANUAL_PENDING).exists()
+        adopt_manual_tab(old)
+        with patch.object(me,'snapshot_retry',return_value=[same]),patch.object(me,'active_chat_tab',return_value=None):assert manual_target()==same
+    print('ALLSELF_ROUTE_467_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:isolated_selftest465()''')
+    return w
+
+edit('web.py',patch467)
+
+def mirror467(w):
+    a=w.index('    if manual:\n',w.index('def pinned('))
+    b=w.index('        return web.discover_omp_tab()',a)+len('        return web.discover_omp_tab()')
+    w=w[:a]+'    if manual:return web.manual_target()'+w[b:]
+    w=once(w,"        data['confirmed_turns']=max(n if type(n)==int else 0,web.manual_count(t) if manual and not resend else 0)","        data['confirmed_turns']=web.manual_display_count(t) if manual and not resend else (n if type(n)==int else 0)")
+    w=once(w,"    print('ALLSELF_MIRROR_436_SELFTEST_OK')",'''    other=('1','2',web.PREFIX+'/c/another')
+    # Switch route while a read is in flight: discard old snapshot, then read new.
+    old=json.dumps(dict(state='chat',marker='',text='Old chat',html='<p>Old chat</p>',visible_turns=20,mode='plain'))
+    new=json.dumps(dict(state='chat',marker='',text='New chat',html='<p>New chat</p>',visible_turns=20,mode='plain'))
+    with patch.object(web,'manual_target',side_effect=[t,other,other,other]),patch.object(web,'js',side_effect=[old,new]) as j,patch.object(web,'manual_display_count',return_value=0):
+        assert snapshot(manual=True)=={'state':'loading','route':other[2]}
+        d=snapshot(manual=True);assert d['route']==other[2] and d['text']=='New chat' and d['html']=='<p>New chat</p>' and d['confirmed_turns']==0
+        assert [c.args[0] for c in j.call_args_list]==[t,other]
+    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')
+    print('ALLSELF_MIRROR_436_SELFTEST_OK')''')
+    return w
+
+edit('mirror.py',mirror467)
+
 
 
 packed=io.BytesIO()
@@ -649,8 +758,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.66').replace('allself-457.','allself-466.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_466_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_466_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'466'")
-fd,tmp=tempfile.mkstemp(prefix='.allself466-',dir=out.parent)
+s=s.replace('4.57','4.67').replace('allself-457.','allself-467.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_467_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_467_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'467'")
+fd,tmp=tempfile.mkstemp(prefix='.allself467-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
