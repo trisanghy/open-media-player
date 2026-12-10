@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.03. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.04. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.03.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.04.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.03')
+    return w.replace('4.57','5.04')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2722,6 +2722,7 @@ def rtmp_codec_smoke501():
         assert len(frames)>=70 and len({line.split(',')[-1].strip() for line in frames})>10
         print('RTMP_SOFTWARE_FLV_DECODE_PASS frames='+str(len(frames)),flush=True)
     rtmp_loopback503(ff)
+    rtmp_tls_smoke504(ff)
 def rtmp_loopback503(ff):
     import socket
     # Local receiver, real RTMP handshake, publish, demux and decoded frames.
@@ -2744,6 +2745,109 @@ def rtmp_loopback503(ff):
         assert len(rows)>=70 and len({line.split(',')[-1].strip() for line in rows})>10
         print('RTMP_LOOPBACK_DECODE_PASS frames='+str(len(rows))+' receiver_rc='+str(receiver.returncode),flush=True)
 
+class RTMPTLSRelay504:
+    # One local FFmpeg connection; Python SSL verifies the remote host and CA.
+    # No public listener, no unencrypted external traffic, no key logging.
+    def __init__(self,host,port=443,ctx=None):
+        import ssl
+        self.host=host;self.port=port;self.ctx=ctx or ssl.create_default_context()
+        self.ready=threading.Event();self.closed=threading.Event();self.loop=None;self.task=None;self.local_port=0
+        self.error='';self.sent=0;self.received=0;self.connected=False;self.used=False
+        self.thread=threading.Thread(target=self.run,daemon=True,name='allself-rtmp-tls')
+    def run(self):
+        try:asyncio.run(self.serve())
+        except Exception:self.error=self.error or 'TLS relay initialization failed'
+        finally:self.ready.set();self.closed.set()
+    async def serve(self):
+        self.loop=asyncio.get_running_loop();self.task=asyncio.current_task()
+        async def client(reader,writer):
+            if self.used:
+                writer.close();return
+            self.used=True;remote=None;pumps=[]
+            try:
+                rr,remote=await asyncio.wait_for(asyncio.open_connection(self.host,self.port,ssl=self.ctx,server_hostname=self.host,ssl_handshake_timeout=12),15)
+                self.connected=True
+                async def pump(src,dst,outbound):
+                    while True:
+                        data=await src.read(65536)
+                        if not data:
+                            if not outbound:self.error='Remote TLS EOF'
+                            return
+                        dst.write(data);await asyncio.wait_for(dst.drain(),20)
+                        if outbound:self.sent+=len(data)
+                        else:self.received+=len(data)
+                pumps=[asyncio.create_task(pump(reader,remote,True)),asyncio.create_task(pump(rr,writer,False))]
+                done,_=await asyncio.wait(pumps,return_when=asyncio.FIRST_COMPLETED)
+                for t in done:t.result()
+            except Exception as e:
+                import ssl
+                if isinstance(e,ssl.SSLCertVerificationError):self.error='TLS certificate verification failed'
+                elif isinstance(e,ssl.SSLError):self.error='TLS protocol error'
+                elif isinstance(e,asyncio.TimeoutError):self.error='TLS connection timed out'
+                elif isinstance(e,OSError):self.error='TLS socket error'
+                else:self.error='TLS relay error'
+            finally:
+                for t in pumps:t.cancel()
+                if pumps:await asyncio.gather(*pumps,return_exceptions=True)
+                if remote:remote.close()
+                writer.close()
+        server=await asyncio.start_server(client,'127.0.0.1',0)
+        self.local_port=server.sockets[0].getsockname()[1];self.ready.set()
+        try:await server.serve_forever()
+        except asyncio.CancelledError:pass
+        finally:server.close();await server.wait_closed()
+    def start(self):
+        self.thread.start()
+        if not self.ready.wait(5) or not self.local_port:
+            self.close();raise RuntimeError('Không mở được cầu TLS nội bộ.')
+        return self
+    def close(self):
+        if self.loop and self.task:
+            with contextlib.suppress(RuntimeError):self.loop.call_soon_threadsafe(self.task.cancel)
+        self.thread.join(timeout=5)
+def rtmp_relay_args504(args,destination,port):
+    u=urlsplit(destination)
+    # Preserve the actual Telegram application and tcUrl, not the loopback host.
+    assert u.scheme=='rtmps' and u.hostname
+    result=list(args);i=result.index('-tls_verify');del result[i:i+2]
+    result[-1:]=['-rtmp_app','s','-rtmp_tcurl','rtmps://'+u.netloc+'/s','rtmp://127.0.0.1:'+str(port)+u.path]
+    return result
+def rtmp_tls_smoke504(ff):
+    import ssl,socket
+    # TLS endpoint with a test certificate trusted only within this test.
+    with tempfile.TemporaryDirectory(prefix='allself-tls-') as td:
+        root=pathlib.Path(td);cert=root/'cert.pem';key=root/'key.pem';conf=root/'cert.cnf'
+        conf.write_text('[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n')
+        subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',str(key),'-out',str(cert),'-config',str(conf)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=True)
+        serverctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);serverctx.load_cert_chain(cert,key)
+        clientctx=ssl.create_default_context(cafile=str(cert))
+        ready=threading.Event();data={};received=bytearray()
+        def endpoint():
+            try:
+                with socket.socket() as server:
+                    server.bind(('127.0.0.1',0));server.listen(1);server.settimeout(12);data['port']=server.getsockname()[1];ready.set()
+                    conn,_=server.accept()
+                    with serverctx.wrap_socket(conn,server_side=True) as tls:
+                        tls.settimeout(8)
+                        while len(received)<8:
+                            b=tls.recv(8-len(received))
+                            if not b:break
+                            received.extend(b)
+                        tls.sendall(b'ACK')
+            except Exception:data['error']=True
+            finally:ready.set()
+        thread=threading.Thread(target=endpoint,daemon=True);thread.start()
+        assert ready.wait(5) and 'port' in data
+        relay=RTMPTLSRelay504('localhost',data['port'],clientctx).start()
+        try:
+            with socket.create_connection(('127.0.0.1',relay.local_port),timeout=8) as conn:
+                conn.sendall(b'RTMPTEST')
+                assert conn.recv(3)==b'ACK'
+            thread.join(12)
+            assert received==b'RTMPTEST' and relay.connected and not data.get('error')
+        finally:relay.close()
+        assert relay.closed.is_set()
+        print('RTMP_VERIFIED_TLS_RELAY_PASS',flush=True)
 def rtmp_state497(folder,phase,message):
     write(folder/'rtmp-state.json',{'phase':phase,'message':message})
 def rtmp_ffmpeg497(root,folder,stopping):
@@ -2810,7 +2914,7 @@ def rtmp_end_child499(p):
         try:p.wait(timeout=3)
         except subprocess.TimeoutExpired:p.kill();p.wait()
 def rtmp_worker497(folder,height,fps):
-    parent=os.getppid();stopped=False;capture=None
+    parent=os.getppid();stopped=False;capture=None;relay=None;use_relay=False
     def stop(sig,frame):
         nonlocal stopped
         stopped=True
@@ -2838,7 +2942,12 @@ def rtmp_worker497(folder,height,fps):
             # The anonymous temporary file is never sent to Telegram or kept in logs.
             with open(folder/'progress','wb') as progress,tempfile.TemporaryFile(mode='w+b',dir=folder) as errors:
                 try:
-                    capture=subprocess.Popen(rtmp_args497(ff,index,height,fps,destination,test,encoder),stdin=subprocess.DEVNULL,stdout=progress,stderr=errors)
+                    args=rtmp_args497(ff,index,height,fps,destination,test,encoder)
+                    if use_relay:
+                        u=urlsplit(destination)
+                        relay=RTMPTLSRelay504(u.hostname,u.port or 443).start()
+                        args=rtmp_relay_args504(args,destination,relay.local_port)
+                    capture=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=progress,stderr=errors)
                     while not stopping():
                         now=time.monotonic()
                         if capture.poll() is not None:break
@@ -2853,19 +2962,31 @@ def rtmp_worker497(folder,height,fps):
                                 announced=True;rtmp_state497(folder,'publishing','FFmpeg đang gửi video RTMPS tới Telegram ('+encoder+' · '+str(count)+' khung hình đã xử lý). Mở kênh riêng để xác nhận hình; chưa xác minh phía người xem.')
                         if now-last_progress>30:stall=True;break
                         time.sleep(.5)
-                finally:rtmp_end_child499(capture)
+                finally:
+                    rtmp_end_child499(capture)
+                    if relay:relay.close()
                 if stopping() or time.monotonic()>=deadline:break
                 stderr=rtmp_stderr499(errors)
                 code,detail,retry=rtmp_diagnose499(stderr,capture.returncode)
                 signatures=rtmp_error_signatures503(stderr)
                 if stall and code in ('UNKNOWN','EOF'):code,detail,retry='STALL','Không có khung hình mới trong 30 giây.',True
-                detail+=' [ '+code+' · '+encoder+' · rc='+str(capture.returncode)+' · frames='+str(last_frame)+' ]'
+                detail+=' [ '+code+' · '+encoder+' · '+('Python TLS' if use_relay else 'FFmpeg TLS')+' · rc='+str(capture.returncode)+' · frames='+str(last_frame)+' ]'
+                if relay:
+                    detail+=' TLS: '+('đã xác thực' if relay.connected else 'chưa kết nối')+' · gửi '+str(relay.sent)+' B · nhận '+str(relay.received)+' B'+(' · '+relay.error if relay.error else '')
+                    if relay.error=='TLS certificate verification failed':retry=False;code='TLS'
+                    relay=None
                 if signatures:detail+=' FFmpeg: '+'; '.join(signatures[:6])
                 else:detail+=' FFmpeg: chưa nhận diện được dòng lỗi.'
                 write(folder.parent/'rtmp-last-diagnostic.json',{'epoch':time.time(),'message':detail})
             if code=='ENCODER' and encoder=='h264_videotoolbox' and attempt<2:
                 encoder='libx264';retry=True
                 detail+=' Chuyển sang libx264 (CPU).'
+            if code=='NETWORK' and not use_relay and attempt<2:
+                use_relay=True;retry=True
+                detail+=' Thử lại qua TLS Python, giữ xác minh chứng chỉ.'
+            elif code=='NETWORK' and use_relay and last_frame<=3:
+                retry=False
+                detail+=' Đã thử hai cơ chế TLS; không lặp lại vô ích. Kiểm tra phiên phát/khóa Telegram.'
             if not retry or attempt>=2:raise RuntimeError(detail)
             delay=3*(attempt+1)
             rtmp_state497(folder,'retrying',detail+' Tự kết nối lại lần '+str(attempt+1)+'/2 sau '+str(delay)+' giây.')
@@ -2877,6 +2998,7 @@ def rtmp_worker497(folder,height,fps):
         rtmp_state497(folder,'error',str(e) if type(e) is RuntimeError else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
     finally:
         rtmp_end_child499(capture)
+        if relay:relay.close()
         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
 '''+w[at:]
     w=once(w,"    elif len(sys.argv)==5 and sys.argv[1]=='stream486':","    elif len(sys.argv)==2 and sys.argv[1]=='rtmp-codec-smoke501':rtmp_codec_smoke501()\n    elif len(sys.argv)==5 and sys.argv[1]=='rtmp497':rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))\n    elif len(sys.argv)==5 and sys.argv[1]=='stream486':")
@@ -2905,7 +3027,10 @@ def rtmp_worker497(folder,height,fps):
         assert rtmp_command497('/rtmptest')=='test' and rtmp_command497('/rtmphw')=='hw' and rtmp_command497('/rtmpsw')=='sw'
         test_args=rtmp_args497('ffmpeg','0',720,15,dest,True)
         assert 'avfoundation' not in test_args and 'testsrc2=size=1280x720:rate=15' in test_args
-        assert 'asetpts=N/SR/TB' in args and '-force_key_frames' in args and '-flush_packets' in args''')
+        assert 'asetpts=N/SR/TB' in args and '-force_key_frames' in args and '-flush_packets' in args
+        relay_args=rtmp_relay_args504(args,dest,12345)
+        assert relay_args[-1]=='rtmp://127.0.0.1:12345/s/12345678:testkey' and '-tls_verify' not in relay_args
+        assert relay_args[relay_args.index('-rtmp_tcurl')+1]=='rtmps://dc1-1.rtmp.t.me/s'''')
     return w
 edit('telegram_bot.py',telegram497)
 
@@ -2952,7 +3077,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.03: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.04: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3165,7 +3290,7 @@ def swift498(w):
 edit('main.swift',swift498)
 
 
-# 5.03: owner-only inline controls for every command group and live image settings.
+# 5.04: owner-only inline controls for every command group and live image settings.
 def telegram502(w):
     w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
     w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
@@ -3268,8 +3393,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.03').replace('allself-457.','allself-503.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_503_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_503_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'503'")
-fd,tmp=tempfile.mkstemp(prefix='.allself503-',dir=out.parent)
+s=s.replace('4.57','5.04').replace('allself-457.','allself-504.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_504_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_504_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'504'")
+fd,tmp=tempfile.mkstemp(prefix='.allself504-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
