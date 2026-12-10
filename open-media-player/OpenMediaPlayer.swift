@@ -6151,6 +6151,12 @@ final class PlayerState: ObservableObject {
             fieldStartupDecoderPolicy = !localVideoSession ? 0 : !firstLocalVideo ? 2 : pauseOnOpen ? 3 : videoHostAway ? 4 : (OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil) ? 5 : startupSoftwareDecoder ? 1 : 6
             if localVideoSession{NSLog("%@","OMP_FIELD_TRACE startup_decoder policy=\(fieldStartupDecoderPolicy)")}
         }
+        // Field-only renderer A/B: use the same software decoder, attach the
+        // callback surface before assigning media, and leave normal launches unchanged.
+        if startupSoftwareDecoder && Self.fieldTraceEnabled &&
+            ProcessInfo.processInfo.arguments.contains("--omp-field-startup-cpu"){
+            softwareDecode=true
+        }
         let leavingFrameSession = !casting && useFrameOutput
         // A live stream may leave native vout, demux or queued callbacks behind.
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
