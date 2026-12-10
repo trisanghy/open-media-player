@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """Private, opt-in Telegram transport. All browser mutations stay in AppKit's existing dispatcher."""
 import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid, shutil
 os.umask(0o077)
@@ -386,7 +387,30 @@ class Bot:
             self.send('All Self đang chuẩn bị cập nhật; chưa thực hiện lệnh này.');return
         if text in ('/version','/update','/reload','/rollback'):self.module_command508(text[1:]);return
         if text in ('/start','/help','/h'):
-            self.send('All Self\n/h – hướng dẫn\n/updateaso – dừng an toàn, cập nhật toàn bộ All Self từ GitHub và mở lại app\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/stop – dừng vòng tối ưu, không tự chạy lại\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – xem nhật ký trên Telegram\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n/live1 · /live2 · /live5 · /livestatus · /liveoff');return
+            self.send(
+                'All Self\n'
+                '/h – hướng dẫn\n'
+                '/updateaso – dừng an toàn, cập nhật toàn bộ All Self từ GitHub và mở lại app\n'
+                '/status – vòng test mới nhất\n'
+                '/s – chụp màn hình Mac\n'
+                '/r 15 – quay màn hình 15 giây (1–60)\n'
+                '/chat – nội dung chat hiện trong All Self\n'
+                '/stop – dừng vòng tối ưu, không tự chạy lại\n'
+                '/rs – dừng và bắt đầu lại vòng test\n'
+                '/lc10 – đổi số lượt trước khi mở chat mới (1–100)\n'
+                'Gửi văn bản tự do để chat ChatGPT.\n'
+                '/log – xem nhật ký trên Telegram\n'
+                '/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n'
+                '/st hoặc /stream – xem màn hình trực tiếp\n'
+                '/st480 · /st720 · /st1080 – chất lượng\n'
+                '/stfps15 · /stfps30 – tốc độ\n'
+                '/ststatus – trạng thái · /stoff – tắt\n'
+                '/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n'
+                '/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n'
+                '/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n'
+                '/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n'
+                '/live1 · /live2 · /live5 · /livestatus · /liveoff'
+            );return
         if text=='/stop':
             if self.stop_request498 is not None:self.send('Đã gửi yêu cầu dừng; đang chờ Mac xác nhận.');return
             rid=uuid.uuid4().hex
@@ -1628,7 +1652,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.3"
+MODULE_VERSION508="1.0.4"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
