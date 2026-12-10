@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.258: exclusive PiP frame switching regression with pixel coverage and interrupted animation.
+# Unified supervisor V13.259: exclusive PiP frame switching regression without legacy plan emission.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7548,7 +7548,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   exec 9>&-
   cp "$DIR/video-console.log" "$VIDEO_EVIDENCE/console.log" || true
   cat "$REPORT.video" >> "$REPORT"
-  grep -E '^(PIP_NEXT_TRIAL |PIP_NEXT_SUMMARY |PIP_NEXT_BLOCKED |VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT )' "$REPORT.video" > "$SUMMARY" || true
+  grep -E '^(PIP_NEXT_PLAN |PIP_NEXT_SETUP |PIP_NEXT_TRIAL |PIP_NEXT_SUMMARY |PIP_NEXT_BLOCKED |VIDEO_TRIAL |VIDEO_PIP |VIDEO_CRASH |VIDEO_SUMMARY |VIDEO_PLAN |VIDEO_PROFILE |VIDEO_COMPLETE |VIDEO_HISTORICAL_PASS |VIDEO_CACHE |VIDEO_WARNING |VIDEO_BLOCKED |VIDEO_REAL_PLAN |VIDEO_REAL_TRIAL |VIDEO_REAL_SUMMARY |VIDEO_PHASE_GATE |VIDEO_STARTUP_AB |VIDEO_STARTUP_PROFILE |VIDEO_STARTUP_QUIT_RECOVERY |VIDEO_MULTI_VARIANT )' "$REPORT.video" > "$SUMMARY" || true
   log "VIDEO_RUNNER_EXIT=$video_rc"
   if [ "$video_rc" = 130 ] || [ "$video_rc" = 143 ]; then stop_intentionally; fi
   check_superseded
@@ -8683,7 +8683,7 @@ def adaptive_modes(count,cached_warm,pip_needed,cold_crashed,cold_unstable):
   return [('cold_document',rep) for mode,rep in modes if mode=='cold_document'] or [('cold_document',1)]
  return modes
 plan={}
-for name,*_ in formats:
+for name,*_ in ([] if pip_next_mode else formats):
  if full:
   plan[name]={'modes':[(mode,rep) for mode in scenarios for rep in range(1,repeats+1)],'pip_cycles':pip_cycles if priority(name) else 0,'cold_required':True,'pip_required':priority(name)}
   continue
@@ -8719,7 +8719,8 @@ for name,*_ in formats:
  modes=adaptive_modes(count,cached_warm,pip_needed,cold_crashed,cold_unstable)
  warm_skipped=bool(cached_warm and not any(mode=='app_then_file' for mode,rep in modes))
  plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable,'warm_cached_skip':warm_skipped,'warm_pass_cache':cached_warm if warm_skipped else None}
-print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
+if not pip_next_mode:
+ print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
  return # aggregate all planned attempts atomically; never last-result-wins
  name=row['format']
@@ -10334,6 +10335,7 @@ def pip_next_suite():
  # Dedicated synthetic mode: never update old cold-start or PiP ledgers.
  matrix=[('sd-16x9-9x16','640x360','360x640',3),('hd-16x9-9x16','1280x720','720x1280',1),('fhd-16x9-9x16','1920x1080','1080x1920',1),('classic-4x3-3x4','1024x768','768x1024',1),('wide-square','2520x1080','1080x1080',1),('uhd-16x9-9x16','3840x2160','2160x3840',1)]
  planned=sum(2+2*cycles for _,_,_,cycles in matrix)
+ print('PIP_NEXT_PLAN '+json.dumps({'policy':'pip-frame-switch-only-v3','profiles':len(matrix),'scored_cases':planned,'normal_commands':sum(2*cycles for _,_,_,cycles in matrix),'burst_cases':2*len(matrix),'burst_commands':14*len(matrix),'old_tests_disabled':True},separators=(',',':')),flush=True)
  result_rows=[];profile_quits={};setups={};pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
  loaded=False;permission=False
  checkpoint=state_dir.parent/'checkpoints'/'before-pip-next-67416476'
