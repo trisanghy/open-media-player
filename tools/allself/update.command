@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.75. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.76. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.75.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.76.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.75')
+    return w.replace('4.57','4.76')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,7 +952,7 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
-# 4.75: foreground send can race the idle single-tab/cleanup helpers.
+# 4.76: foreground send can race the idle single-tab/cleanup helpers.
 # Wait for both existing OS locks, without ever unlinking a lock or
 # replaying a submit. Only the pre-submit lock acquisition is retried.
 def lock473(w):
@@ -1009,7 +1009,7 @@ edit('web.py',lock473)
 
 
 
-# 4.75: explicit Chrome visibility is independent of delivery locks.
+# 4.76: explicit Chrome visibility is independent of delivery locks.
 # Both the GUI and all Python minimize paths honor the same bounded lease.
 def visibility474(w):
     w=once(w,'def keep_hidden():','''def show_lease474():
@@ -1024,7 +1024,7 @@ def keep_hidden():
     if show_lease474():return''')
     # Guard direct minimize calls as well as the periodic visibility helper.
     hits=list(re.finditer(r'(?m)^def minimize_owned\([^\n]*\):\n',w))
-    if len(hits)!=1:raise SystemExit('4.75 minimize_owned anchor')
+    if len(hits)!=1:raise SystemExit('4.76 minimize_owned anchor')
     p=hits[0].end();w=w[:p]+'    if show_lease474():return\n'+w[p:]
     w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reveal_chrome474():
     # No controller/delivery lock: only verify and reveal an existing window.
@@ -1106,7 +1106,7 @@ def swift474(w):
 edit('main.swift',swift474)
 
 
-# 4.75: the app chat is the report surface. Explicit re-send is prepared
+# 4.76: the app chat is the report surface. Explicit re-send is prepared
 # as a normal prompt + TXT attachment and delivered by sendManual().
 # Automatic benchmark transactions retain their existing ACK journal.
 def chat_report475(w):
@@ -1146,7 +1146,7 @@ def manual_action(action,prompt='',files=None):''')
     # Every pre-submit route must stay inside OMP, even if Chrome navigated
     # while the composer was being loaded.
     anchor="state=manual_js(t,prompt,'stage')"
-    if w.count(anchor)!=1:raise SystemExit('4.75 stage anchor')
+    if w.count(anchor)!=1:raise SystemExit('4.76 stage anchor')
     pos=w.index(anchor);line=w.rfind('\n',0,pos)+1;indent=w[line:pos]
     w=w[:line]+indent+"if report_send and not report_target475(t):raise RuntimeError('Chat đích chưa xác minh là OMP; chưa gửi báo cáo.')\n"+w[line:]
     w=once(w,"    if sys.argv[1:] == ['show-474']:","""    if sys.argv[1:] == ['report-draft-475']:
@@ -1230,13 +1230,71 @@ def swift475(w):
     return w
 edit('main.swift',swift475)
 
+
+# 4.76: a pending receipt must not freeze the local composer. A bounded
+# read-only receipt probe recognizes completed replies on role-less DOMs.
+def receipt476(w):
+    w=once(w,"        deadline=time.monotonic()+90\n        for _ in range(150):","        deadline=time.monotonic()+12\n        for _ in range(12):")
+    a=w.index("MANUAL_STATUS_JS=r'''")
+    b=w.index("def manual_status(",a)
+    section=w[a:b]
+    section=once(section," const matches=users.filter(e=>clean(e.text)===clean(prompt)).length;",r''' const matches=users.filter(e=>clean(e.text)===clean(prompt)).length;
+ const paired=(()=>{
+   const needle=clean(prompt);
+   if(!needle)return {count:0,latest:false};
+   const lines=plainThread().split(/\r?\n/).map(clean).filter(Boolean);
+   const heads=lines.map((v,i)=>/^(?:ChatGPT said|ChatGPT đã nói|ChatGPT trả lời)\s*:?$/i.test(v)?i:-1).filter(i=>i>=0);
+   let count=0,latest=false;
+   for(let k=0;k<heads.length;k++){
+     const end=heads[k],floor=k?heads[k-1]+1:0;
+     let found=false;
+     for(let start=end-1;start>=floor&&start>=end-80;start--){
+       const v=lines.slice(start,end).join(' ');
+       if(v===needle){found=true;break}
+       if(v.length>needle.length||!needle.endsWith(v))break;
+     }
+     if(!found)continue;
+     const hi=heads[k+1]??lines.length;
+     const hasReply=lines.slice(end+1,hi).some(v=>!/^(?:ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response|Hỏi ChatGPT|Ask ChatGPT)/i.test(v));
+     if(hasReply){count++;if(k===heads.length-1)latest=true;}
+   }
+   return {count,latest};
+ })();''')
+    section=once(section,"if(baseline===-2)return String(prompt?Math.max(matches,exactPlainCount(prompt)):users.length);","if(baseline===-2)return String(prompt?Math.max(matches,paired.count,exactPlainCount(prompt)):users.length);")
+    section=once(section,"if(!users.length&&exactPlainCount(prompt)>baseline)return 'SENT_PLAIN';","if(paired.latest&&paired.count>baseline)return 'SENT_PLAIN';if(!users.length&&exactPlainCount(prompt)>baseline)return 'SENT_PLAIN';")
+    w=w[:a]+section+w[b:]
+    # A timeout is unknown, not proof that sending failed. The original
+    # journal is retained. Do not spend another blocking DOM read on logging.
+    a=w.index('        try:\n            cur=manual_candidate()\n            if cur:log(\'Chẩn đoán gửi:')
+    b=w.index('        if files:raise RuntimeError(',a)
+    w=w[:a]+"        log('Chưa xác minh được lượt gửi trong thời hạn; giữ journal, không bấm gửi lại tự động.')\n"+w[b:]
+    return w
+edit('web.py',receipt476)
+
+def swift476(w):
+    w=once(w,'        let draftFree=free && pendingDraft458==nil\n        sendChatButton.isEnabled=draftFree;chatInput.isEditable=draftFree;attachButton.isEnabled=draftFree','''        let draftFree=free
+        // Receipt uncertainty is not a composer lock. The backend still
+        // refuses duplicate sends of the same unconfirmed payload.
+        let canEdit = !quitting && worker==nil && auxiliary==nil && (browserHelper==nil || activeBrowserAction=="manual-check")
+        sendChatButton.isEnabled=draftFree;chatInput.isEditable=canEdit;attachButton.isEnabled=draftFree''')
+    w=once(w,'        if chatInput.string==text {chatInput.string="";discardFiles(files);updateAttachmentInfo()}\n        refreshControls()','        if chatInput.string==text && attachedFiles==files {chatInput.string="";discardFiles(files);updateAttachmentInfo()}\n        refreshControls()')
+    w=once(w,'        nextCheck458=ProcessInfo.processInfo.systemUptime+8\n        runBrowser("manual-check",text:"",manual:true)','        nextCheck458=Double.greatestFiniteMagnitude\n        runBrowser("manual-check",text:"",manual:true)')
+    w=once(w,'            else if rc != 0 || last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}','''            else if rc==0 && last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}
+            else if self.pendingDraft458 != nil {self.chatStatus.stringValue="Chưa xác minh tin trước · có thể nhập tin mới; không tự gửi lại"}
+            self.refreshControls()''')
+    w=once(w,'pendingDraft458=(text,files);nextCheck458=ProcessInfo.processInfo.systemUptime+8','pendingDraft458=(text,files);nextCheck458=ProcessInfo.processInfo.systemUptime+2')
+    w=once(w,'if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}','''if self.manualMode && state=="chat" && data["busy"] as? Bool != true && self.testMirrorMode.isEmpty && !self.resendMirrorMode && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}''')
+    w=once(w,'(self.pendingDraft458 != nil ? "Đang xác minh gửi · giữ nguyên nháp" : (busy ? "Đang phản hồi" : "Đã đồng bộ nội dung"))','(busy ? "Đang phản hồi" : (self.pendingDraft458 != nil ? "Web sẵn sàng · tin trước chưa xác minh, có thể nhập tin mới" : "Đã đồng bộ nội dung"))')
+    return w
+edit('main.swift',swift476)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.75').replace('allself-457.','allself-475.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_475_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_475_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'475'")
-fd,tmp=tempfile.mkstemp(prefix='.allself475-',dir=out.parent)
+s=s.replace('4.57','4.76').replace('allself-457.','allself-476.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_476_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_476_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'476'")
+fd,tmp=tempfile.mkstemp(prefix='.allself476-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
