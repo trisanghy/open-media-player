@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.259: exclusive PiP frame switching regression without legacy plan emission.
+# Unified supervisor V13.260: diagnose PiP capture latency and aspect-fit gaps without losing remaining cases.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10405,8 +10405,20 @@ def pip_next_suite():
    else:streak=0
    time.sleep(.025)
   valid=[x for x in samples if x['pixels_present'] is not None]
+  capture_max=max((x['capture_complete_s']-x['capture_start_s'] for x in samples),default=None)
+  fit_deficits=[]
+  for x in valid:
+   if x['target_pixels'] and x['window_ratio'] and x['fixture_color_coverage'] is not None:
+    # Uncropped aspect-fit has predictable unused area during a window morph.
+    relative=x['window_ratio']/expected_ratio
+    fit_deficits.append(max(0,min(relative,1/relative)-x['fixture_color_coverage']))
+  fail_reasons=[]
+  if settled is None:fail_reasons.append('not_settled')
+  elif step!='setup' and settled>1.5:fail_reasons.append('settle_limit_exceeded')
+  if after<2:fail_reasons.append('post_settle_samples_insufficient')
+  if late_bad:fail_reasons.append('post_settle_regression')
   gaps=[b['t_ms']-a['t_ms'] for a,b in zip(animation,animation[1:]) if isinstance(a,dict) and isinstance(b,dict) and 't_ms' in a and 't_ms' in b]
-  return {'first_target_frame_s':first,'first_target_pixels_s':first_pixels,'stable_geometry_and_clock_s':settled,'late_bad_samples':late_bad,'post_settle_good_samples':after,'min_target_fill':min((x['fixture_color_coverage'] for x in valid if x['target_pixels']),default=None),'target_wrong_geometry_samples':sum(x['target_pixels'] is True and x['geometry_ok'] is False for x in valid),'sampled_dark_or_wrong_pixels':sum(x['pixels_present'] is False for x in valid),'sampled_wrong_target':sum(x['target_pixels'] is False for x in valid),'capture_samples':len(valid),'samples':samples,'animation_mode':animation_mode,'animation_samples':animation,'animation_callback_max_gap_ms':max(gaps) if gaps else None,'animation_callback_median_gap_ms':statistics.median(gaps) if gaps else None,'result':'PASS' if settled is not None and (step=='setup' or settled<=1.5) and after>=2 and late_bad==0 else 'INCONCLUSIVE' if not valid else 'FAIL'}
+  return {'first_target_frame_s':first,'first_target_pixels_s':first_pixels,'stable_geometry_and_clock_s':settled,'late_bad_samples':late_bad,'post_settle_good_samples':after,'failure_reasons':fail_reasons,'capture_max_s':capture_max,'max_aspect_fit_deficit':max(fit_deficits,default=None),'min_target_fill':min((x['fixture_color_coverage'] for x in valid if x['target_pixels']),default=None),'target_wrong_geometry_samples':sum(x['target_pixels'] is True and x['geometry_ok'] is False for x in valid),'sampled_dark_or_wrong_pixels':sum(x['pixels_present'] is False for x in valid),'sampled_wrong_target':sum(x['target_pixels'] is False for x in valid),'capture_samples':len(valid),'samples':samples,'animation_mode':animation_mode,'animation_samples':animation,'animation_callback_max_gap_ms':max(gaps) if gaps else None,'animation_callback_median_gap_ms':statistics.median(gaps) if gaps else None,'result':'PASS' if settled is not None and (step=='setup' or settled<=1.5) and after>=2 and late_bad==0 else 'INCONCLUSIVE' if not valid else 'FAIL'}
  try:
   checkpoint.mkdir(parents=True,exist_ok=True,mode=0o700)
   for old_name in ('results.json','last-complete.json','real-ipc-v1.json'):
@@ -10485,12 +10497,18 @@ def pip_next_suite():
         if idx==0 and row['result']=='PASS':
          last=next(x for x in reversed(row['samples']) if x['geometry_ok'] and x['target_pixels'])
          row['long_edge_drift_relative']=abs(max(last['window_width_px'],last['window_height_px'])/baseline_long-1)
-         if row['long_edge_drift_relative']>.03:row['result']='FAIL'
+         if row['long_edge_drift_relative']>.03:
+          row['result']='FAIL';row['failure_reasons'].append('long_edge_drift')
       except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
        row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE';row['error']=type(e).__name__
       result_rows.append(row);atomic_json(root/'pip-next-results.json',result_rows)
       print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
-      if row['result']!='PASS':break
+      if row['result']!='PASS':
+       # A latency failure remains a failure, but a proven stable final target
+       # lets the next prescribed transition run without cascading missing cases.
+       recoverable=(row['result']=='FAIL' and row.get('failure_reasons')==['settle_limit_exceeded'] and row.get('post_settle_good_samples',0)>=2 and row.get('late_bad_samples')==0)
+       if not recoverable:break
+       print('PIP_NEXT_RECOVERY '+json.dumps({'profile':profile,'step':step,'reason':'stable_target_after_latency_failure','original_result':'FAIL'}),flush=True)
     finally:
      if loaded and proc is not None and proc.poll() is None:
       try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
@@ -10510,7 +10528,7 @@ def pip_next_suite():
  for kind in ('next','previous','burst'):
   vals=[x['stable_geometry_and_clock_s'] for x in result_rows if x['step'].split('-')[0]==kind and x.get('stable_geometry_and_clock_s') is not None]
   groups[kind]={'n':len(vals),'median_s':statistics.median(vals) if vals else None,'max_s':max(vals) if vals else None}
- summary={'policy':'pip-frame-switch-only-v3','setups':setups,'matrix':[{'profile':name,'dimensions':[a,b],'cycles':cycles} for name,a,b,cycles in matrix],'profile_quits':profile_quits,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and len(profile_quits)==len(matrix) and all(q.get('quit_result')=='GRACEFUL' and q.get('process_stopped') for q in profile_quits.values()) else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.03,'minimum_stable_fixture_fill':.80,'settle_limit_s':1.5,'long_edge_drift_tolerance':.03,'burst_commands_per_case':7,'old_tests_disabled':True}
+ summary={'policy':'pip-frame-switch-only-v3','observer_revision':2,'setups':setups,'matrix':[{'profile':name,'dimensions':[a,b],'cycles':cycles} for name,a,b,cycles in matrix],'profile_quits':profile_quits,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and len(profile_quits)==len(matrix) and all(q.get('quit_result')=='GRACEFUL' and q.get('process_stopped') for q in profile_quits.values()) else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.03,'minimum_stable_fixture_fill':.80,'settle_limit_s':1.5,'long_edge_drift_tolerance':.03,'burst_commands_per_case':7,'old_tests_disabled':True,'capture_latency_policy':'reported_separately_not_subtracted','fit_deficit_policy':'expected_aspect_fit_minus_observed_color_coverage','continue_policy':'only_after_verified_latency_only_failure'}
  atomic_json(root/'pip-next-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if summary['completion_state']=='COMPLETE' else 1
