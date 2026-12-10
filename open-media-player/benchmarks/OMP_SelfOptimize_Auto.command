@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.247: native app chat handoff; expose cached startup experiment outcome.
+# Unified supervisor V13.248: native app chat handoff; expose cached startup experiment rankings.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9452,6 +9452,29 @@ def mv_prior_quit(stamp,fixtures,registry):
  except (OSError,ValueError,TypeError,AttributeError):pass
  return out
 
+def mv_cached_rankings(prior):
+ out={}
+ for key,blocks,arms in (('screen_ranking',2,set(MV_PATCHES)),('confirm_ranking',3,set(MV_PATCHES)|{'combined'})):
+  rows=prior.get(key)
+  if not isinstance(rows,list) or not rows or len(rows)>len(arms):continue
+  clean=[];seen=set()
+  for row in rows:
+   if not isinstance(row,dict):break
+   arm=row.get('arm');pairs=row.get('pairs');eligible=row.get('eligible')
+   if not isinstance(arm,str) or arm not in arms or arm in seen or type(pairs) is not int or not 0<=pairs<=blocks or type(eligible) is not bool:break
+   item={'arm':arm,'pairs':pairs,'eligible':eligible}
+   if pairs==blocks:
+    fields=('baseline_median_s','candidate_median_s','paired_gain_median_s','gain_pct','candidate_max_s','baseline_max_s')
+    if not all(type(row.get(k)) in (int,float) and -1e6<=row[k]<=1e6 for k in fields):break
+    if any(row[k]<=0 for k in ('baseline_median_s','candidate_median_s','candidate_max_s','baseline_max_s')):break
+    item.update({k:row[k] for k in fields})
+   else:
+    if eligible or row.get('reason') not in ('missing_or_invalid_pair','power_pair_not_comparable'):break
+    item['reason']=row['reason']
+   seen.add(arm);clean.append(item)
+  else:out[key]=clean
+ return out
+
 def mv_prior_outcome(stamp,registry,policy):
  import re
  out={'status':'unavailable','new_measurement':False}
@@ -9462,6 +9485,7 @@ def mv_prior_outcome(stamp,registry,policy):
   runner=prior.get('runner_sha');state=prior.get('state');samples=prior.get('samples')
   if not isinstance(runner,str) or not re.fullmatch('[0-9a-f]{40}',runner) or state not in ('STARTED','INCONCLUSIVE','NO_WINNER','CANDIDATE') or not isinstance(samples,list) or len(samples)>27 or not all(isinstance(x,dict) for x in samples):return out
   out.update(status='cached',runner_sha=runner,state=state,sample_count=len(samples),valid_sample_count=sum(x.get('valid') is True for x in samples))
+  if state in ('NO_WINNER','CANDIDATE','INCONCLUSIVE'):out.update(mv_cached_rankings(prior))
   reason=prior.get('reason')
   if reason in ('budget','quit_or_process_unverified','baseline_invalid'):out['reason']=reason
   candidate=prior.get('candidate')
