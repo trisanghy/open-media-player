@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.244: continuous optimization after final ACK without requiring a new commit.
+# Unified supervisor V13.245: pass live supervisor PID to ACK2 watcher; retain continuous optimization.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -2021,7 +2021,7 @@ if [ "${1:-}" = "--loop" ]; then
         wait "$ACK_WORKER_PID" 2>/dev/null || true
         echo "OMP_ACK2_WATCHER_RESTART prior_pid=$ACK_WORKER_PID"
       fi
-      omp_ack2_worker "$" "${OMP_ONECLICK_GENERATION_SHA:-${OMP_RUNNER_SHA:-}}" >>"$STATE_DIR/ack2-watcher.log" 2>&1 &
+      omp_ack2_worker "$$" "${OMP_ONECLICK_GENERATION_SHA:-${OMP_RUNNER_SHA:-}}" >>"$STATE_DIR/ack2-watcher.log" 2>&1 &
       ACK_WORKER_PID=$!
       echo "OMP_ACK2_BACKGROUND pid=$ACK_WORKER_PID"
     fi
