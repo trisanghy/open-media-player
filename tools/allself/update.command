@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.92. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.93. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.92.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.93.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.92')
+    return w.replace('4.57','4.93')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1979,9 +1979,9 @@ edit('main.swift',swift485)
 def telegram486(w):
     w=once(w,'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid',
         'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid, shutil')
-    w=once(w,'self.failures=0;self.capture=None','self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None')
+    w=once(w,'self.failures=0;self.capture=None','self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None;self.stream_provider493='auto'')
     w=once(w,"        d=self.snapshot()\n        if text=='/status':","        stream=stream_command486(text)\n        if stream is not None:self.stream_control486(stream);return\n        d=self.snapshot()\n        if text=='/status':")
-    w=once(w,r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.',r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\nTiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.')
+    w=once(w,r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.',r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\n/stlhr – ưu tiên localhost.run · /stcf – trở lại tự động. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.')
     w=once(w,'    def snapshot(self):',r'''    def stream_stop486(self):
         p=self.stream_proc
         if p is None:return True
@@ -2001,10 +2001,12 @@ def telegram486(w):
             remaining=tunnel_cooldown491(self.root)
             d=read(self.stream_dir/'stream-state.json',{}) if self.stream_dir else {}
             self.send('Live View '+str(self.stream_height)+' · '+str(self.stream_fps)+' FPS: '+(d.get('message','Đang khởi động') if self.stream_proc and self.stream_proc.poll() is None else 'đã tắt')+('\nCloudflare nghỉ khoảng '+str((remaining+59)//60)+' phút; có thể dùng dịch vụ dự phòng.' if remaining else ''));return
-        old=(self.stream_height,self.stream_fps)
+        old=(self.stream_height,self.stream_fps,self.stream_provider493)
+        if cmd=='lhr':self.stream_provider493='localhost.run'
+        elif cmd=='cf':self.stream_provider493='auto'
         if cmd in ('480','720','1080'):self.stream_height=int(cmd)
         if cmd in ('fps15','fps30'):self.stream_fps=int(cmd[3:])
-        if self.stream_proc and self.stream_proc.poll() is None and old==(self.stream_height,self.stream_fps):
+        if self.stream_proc and self.stream_proc.poll() is None and old==(self.stream_height,self.stream_fps,self.stream_provider493):
             d=read(self.stream_dir/'stream-state.json',{})
             self.send('Link xem riêng (tự hết hạn):\n'+d['url'] if d.get('url') else ('Đang có phiên xem. Dùng /stoff rồi /st để mở phiên mới.' if d.get('phase') in ('connecting','connected') else 'Đang khởi động Live View.'));return
         if not self.stream_stop486():return
@@ -2013,7 +2015,7 @@ def telegram486(w):
             self.send('Mac chưa cài bộ stream. Cài ffmpeg, cloudflared và môi trường stream-venv theo lệnh cài đặt All Self, rồi thử /st.');return
         folder=pathlib.Path(tempfile.mkdtemp(prefix='live-',dir=self.root))
         try:
-            self.stream_proc=subprocess.Popen([str(py),__file__,'stream486',str(folder),str(self.stream_height),str(self.stream_fps)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.stream_proc=subprocess.Popen([str(py),__file__,'stream486',str(folder),str(self.stream_height),str(self.stream_fps)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={**os.environ,'ALLSELF_STREAM_PROVIDER':self.stream_provider493})
             self.stream_dir=folder;self.stream_last=None
             self.send('Đang mở Live View '+str(self.stream_height)+' · '+str(self.stream_fps)+' FPS. Chỉ xem, không điều khiển Mac.')
         except OSError:
@@ -2022,14 +2024,15 @@ def telegram486(w):
         if self.stream_proc is None:return
         d=read(self.stream_dir/'stream-state.json',{})
         phase=d.get('phase','starting')
-        if phase!=self.stream_last and phase in ('ready','connected','error','ended'):
+        event=(phase,d.get('url'),d.get('message'))
+        if event!=self.stream_last and phase in ('ready','connected','error','ended'):
             if phase=='ready':
                 self.send('Live View qua '+d.get('provider','tunnel')+' · link riêng tối đa 10 phút. Bấm Xem màn hình:\n'+d['url'])
             elif phase=='retrying':self.send(d.get('message','Đang thử Cloudflare bằng HTTP/2.'))
             elif phase=='connecting':self.send('Đã nhận mã xem. Đang kết nối video WebRTC.')
             elif phase=='connected':self.send('Live View đã kết nối trực tiếp.')
             else:self.send(d.get('message','Live View đã dừng.'))
-            self.stream_last=phase
+            self.stream_last=event
         if self.stream_proc.poll() is not None:
             if phase not in ('error','ended'):self.send('Live View đã thoát; kiểm tra quyền ghi màn hình và bộ cài stream.')
             self.stream_stop486()
@@ -2066,6 +2069,14 @@ def telegram486(w):
         assert 'rc=1' in tunnel_diagnosis490('secret token abc',1) and 'secret token' not in tunnel_diagnosis490('secret token abc',1)
         assert not tunnel_probe490('https://example.com','test')
         assert tunnel_plan492(600,None)==[('localhost.run','ssh')]
+        assert tunnel_plan492(0,None,'localhost.run')==[('localhost.run','ssh')]
+        assert stream_command486('/stlhr')=='lhr' and stream_command486('/streamcf')=='cf'
+        assert 'Tunnel đã ngắt (1033)' in STREAM_PAGE486 and 'Error(await res.text())' not in STREAM_PAGE486
+        assert tunnel_discover492('localhost.run','https://abc.app.lhr.life')=='https://abc.app.lhr.life'
+        assert tunnel_discover492('localhost.run','{"type":"run.localhost.tunnel.registered","data":{"address":"abc.app.lhr.life"}}')=='https://abc.app.lhr.life'
+        assert not tunnel_base492('https://abc.app.lhr.life.evil.example')
+        assert 'HTTP 503' in lhr_diagnosis493('','https://abc.app.lhr.life','HTTP 503',None)
+        assert 'chưa nhận' in lhr_diagnosis493('',None,'',None)
         assert tunnel_plan492(0,'ngrok')[-1]==('ngrok','agent')
         assert tunnel_discover492('localhost.run','tunneled with tls termination, https://abc.lhr.life')=='https://abc.lhr.life'
         assert tunnel_discover492('localhost.run','http://abc.lhr.life')=='https://abc.lhr.life'
@@ -2086,7 +2097,7 @@ QUALITY486={480:'900k',720:'1800k',1080:'3500k'}
 TUNNEL486=re.compile(r'https://[a-z0-9-]+\.trycloudflare\.com\b')
 SCREEN486=re.compile(r'\[(\d+)\]\s+Capture screen 0\s*$',re.M)
 def stream_command486(text):
-    m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status)?',text)
+    m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status|lhr|cf)?',text)
     return (m[1] or 'start') if m else None
 def authorized486(value,token):
     return isinstance(value,str) and value.isascii() and hmac.compare_digest(value,'Bearer '+token)
@@ -2119,7 +2130,13 @@ button.onclick=async()=>{
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise((resolve,reject)=>{if(pc.iceGatheringState==="complete"){resolve();return;}const t=setTimeout(()=>reject(Error("ICE timeout")),15000);pc.addEventListener("icegatheringstatechange",()=>{if(pc.iceGatheringState==="complete"){clearTimeout(t);resolve();}});});
   const res=await fetch("/offer",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,"ngrok-skip-browser-warning":"1"},body:JSON.stringify(pc.localDescription),signal:AbortSignal.timeout(45000)});
-  if(!res.ok)throw Error(await res.text());
+  if(!res.ok){
+   const body=await res.text(),type=res.headers.get("content-type")||"";
+   if(res.status===530||/Cloudflare Tunnel error|errorCode:\s*1033|>\s*1033\s*</i.test(body))throw Error("Tunnel đã ngắt (1033). Kiểm tra Telegram để mở link mới hoặc gửi /stlhr.");
+   if(res.status===429)throw Error("Dịch vụ đang giới hạn yêu cầu. Kiểm tra Telegram.");
+   if(type.includes("text/html"))throw Error("Tunnel không khả dụng (HTTP "+res.status+"). Kiểm tra Telegram.");
+   throw Error(body.slice(0,240)||"HTTP "+res.status);
+  }
   await pc.setRemoteDescription(await res.json());
   status.textContent="Đang kết nối video trực tiếp...";
  }catch(e){if(pc)pc.close();status.textContent=String(e);button.disabled=false;}
@@ -2162,13 +2179,22 @@ def tunnel_args490(binary,port,protocol):
     if protocol not in ('auto','http2'):raise ValueError('invalid tunnel protocol')
     return [binary,'tunnel','--no-autoupdate','--protocol',protocol,'--url','http://127.0.0.1:'+str(port)]
 # Restrict discovered links to the documented provider domains; never follow arbitrary log URLs.
-LHR492=re.compile(r'https?://[a-z0-9-]+\.(?:lhr\.life|lhr\.rocks|localhost\.run)\b',re.I)
+LHR492=re.compile(r'https?://[a-z0-9-]+\.(?:app\.lhr\.life|lhr\.life|lhr\.rocks)\b',re.I)
 NGROK492=re.compile(r'https://[a-z0-9-]+\.(?:ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.dev|ngrok\.io)\b',re.I)
 LHR_FINGERPRINT492='SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM'
 def tunnel_base492(base):
     return isinstance(base,str) and (TUNNEL486.fullmatch(base) or LHR492.fullmatch(base) and base.startswith('https://') or NGROK492.fullmatch(base))
 def tunnel_discover492(provider,log):
     pattern={'cloudflare':TUNNEL486,'localhost.run':LHR492,'ngrok':NGROK492}[provider]
+    # localhost.run JSON registration includes the allocated address, not just a banner URL.
+    if provider=='localhost.run':
+        for line in log.splitlines():
+            try:
+                event=json.loads(line)
+                if event.get('type')=='run.localhost.tunnel.registered':
+                    base='https://'+event['data']['address']
+                    if LHR492.fullmatch(base):return base
+            except (ValueError,KeyError,TypeError,AttributeError):pass
     for m in pattern.finditer(log):
         # Reject suffixes which extend the hostname beyond the provider's domain.
         if log[m.end():m.end()+1] in ('.','-',':','@'):continue
@@ -2186,20 +2212,40 @@ def lhr_ssh492(folder,port):
         fp=subprocess.run(['/usr/bin/ssh-keygen','-E','sha256','-lf',str(known)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=True).stdout.decode(errors='replace').split()
         if LHR_FINGERPRINT492 in fp:break
     else:raise RuntimeError('Không xác minh được khóa SSH localhost.run; không mở tunnel.')
-    return ['/usr/bin/ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','GlobalKnownHostsFile=/dev/null','-o','HostKeyAlgorithms=ssh-ed25519','-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ClearAllForwardings=no','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','ConnectTimeout=10','-R','80:127.0.0.1:'+str(port),'nokey@localhost.run']
+    return ['/usr/bin/ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','GlobalKnownHostsFile=/dev/null','-o','HostKeyAlgorithms=ssh-ed25519','-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','IdentityFile=none','-o','ClearAllForwardings=no','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','ConnectTimeout=10','-R','80:127.0.0.1:'+str(port),'nokey@localhost.run','--','--output','json']
 def ngrok_binary492():
     # Optional only: use a locally installed, already configured official agent.
     for candidate in (shutil.which('ngrok'),'/opt/homebrew/bin/ngrok','/usr/local/bin/ngrok'):
         if candidate and os.path.isfile(candidate) and os.access(candidate,os.X_OK):return candidate
     return None
-def tunnel_plan492(cooldown,ngrok):
-    return ([] if cooldown else [('cloudflare','auto'),('cloudflare','http2')])+[('localhost.run','ssh')]+([('ngrok','agent')] if ngrok else [])
+def tunnel_plan492(cooldown,ngrok,preferred='auto'):
+    return ([] if cooldown or preferred=='localhost.run' else [('cloudflare','auto'),('cloudflare','http2')])+[('localhost.run','ssh')]+([('ngrok','agent')] if ngrok else [])
+def tunnel_probe_detail493(base,nonce):
+    try:
+        if not tunnel_base492(base):return False,'tên miền không hợp lệ'
+        req=urllib.request.Request(base+'/health',headers={'User-Agent':'AllSelf-LiveView','Cache-Control':'no-cache','ngrok-skip-browser-warning':'1'})
+        with urllib.request.urlopen(req,timeout=5) as response:
+            if response.geturl()!=base+'/health':return False,'HTTPS chuyển hướng ngoài đường kiểm tra'
+            if response.status==200 and response.read(256)==nonce.encode():return True,'OK'
+            return False,'HTTPS trả nội dung không đúng'
+    except urllib.error.HTTPError as e:
+        return False,'HTTP '+str(e.code)
+    except (OSError,ValueError) as e:
+        reason=str(getattr(e,'reason','')).lower()
+        if 'certificate' in reason:return False,'lỗi chứng chỉ TLS'
+        if 'name or service' in reason or 'nodename' in reason:return False,'lỗi DNS'
+        return False,'không kết nối được HTTPS'
+def lhr_diagnosis493(log,base,probe,rc):
+    t=log.lower()
+    if 'permission denied' in t:return 'SSH từ chối đăng nhập'
+    if 'host key verification failed' in t:return 'SSH không xác minh được máy chủ'
+    if 'remote port forwarding failed' in t:return 'SSH từ chối mở cổng chuyển tiếp'
+    if 'connection refused' in t or 'connection timed out' in t:return 'không kết nối được SSH'
+    if not base:return 'chưa nhận tên miền'+(' (rc='+str(rc)+')' if type(rc) is int else '')
+    return 'đã nhận tên miền nhưng '+(probe or 'chưa xác minh HTTPS')
 def tunnel_probe490(base,nonce):
     try:
-        if not tunnel_base492(base):return False
-        req=urllib.request.Request(base+'/health',headers={'User-Agent':'AllSelf-LiveView','Cache-Control':'no-cache','ngrok-skip-browser-warning':'1'})
-        with urllib.request.urlopen(req,timeout=4) as response:
-            return response.status==200 and response.read(256)==nonce.encode()
+        return tunnel_probe_detail493(base,nonce)[0]
     except (OSError,ValueError):return False
 async def stop_child486(p):
     if p is None or p.poll() is not None:return
@@ -2277,9 +2323,11 @@ async def stream_run486(folder,height,fps):
         remaining=tunnel_cooldown491(folder.parent)
         ngrok=ngrok_binary492()
         if remaining:diagnostics.append('Cloudflare đang nghỉ '+str((remaining+59)//60)+' phút')
-        for attempt,(provider,protocol) in enumerate(tunnel_plan492(remaining,ngrok),1):
+        preferred=os.environ.get('ALLSELF_STREAM_PROVIDER','auto')
+        failed_providers=set()
+        for attempt,(provider,protocol) in enumerate(tunnel_plan492(remaining,ngrok,preferred),1):
             if stop.is_set() or os.getppid()!=parent:break
-            if provider=='cloudflare' and tunnel_cooldown491(folder.parent):continue
+            if provider in failed_providers or (provider=='cloudflare' and tunnel_cooldown491(folder.parent)):continue
             logpath=folder/('tunnel-'+str(attempt)+'.log');logfile=open(logpath,'wb')
             stream_state486(folder,'retrying' if attempt>1 or remaining else 'starting','Đang kết nối '+provider+' ('+protocol+').')
             env={k:v for k,v in os.environ.items() if not k.startswith(('TUNNEL_','CLOUDFLARED_'))}
@@ -2292,8 +2340,8 @@ async def stream_run486(folder,height,fps):
             except (OSError,RuntimeError,subprocess.SubprocessError):
                 diagnostics.append(provider+': không khởi động hoặc xác minh được.')
                 logfile.close();logfile=None;continue
-            start=time.monotonic();base=None;next_probe=0
-            while not stop.is_set() and time.monotonic()-start<40 and os.getppid()==parent:
+            start=time.monotonic();base=None;next_probe=0;probe='';verified=0
+            while not stop.is_set() and time.monotonic()-start<(60 if provider=='localhost.run' else 40) and os.getppid()==parent:
                 if tunnel.poll() is not None:break
                 log=tunnel_log490(logpath)
                 if tunnel_rate_limited491(log):break
@@ -2301,14 +2349,34 @@ async def stream_run486(folder,height,fps):
                 if found:base=found
                 if base and time.monotonic()>=next_probe:
                     next_probe=time.monotonic()+3
-                    if await asyncio.to_thread(tunnel_probe490,base,health_nonce) and tunnel.poll() is None and not stop.is_set():
+                    ok,probe=await asyncio.to_thread(tunnel_probe_detail493,base,health_nonce)
+                    verified=verified+1 if ok else 0
+                    if verified>=2 and tunnel.poll() is None and not stop.is_set():
                         ready_at=time.monotonic();stream_state486(folder,'ready','Đang chờ người xem ('+provider+').',url=watch_url489(base,token),provider=provider);break
                 await asyncio.sleep(.5)
-            if ready_at:break
+            if ready_at:
+                misses=0;next_check=time.monotonic()+4
+                while not stop.is_set() and os.getppid()==parent and time.monotonic()<deadline and not offer_at:
+                    if tunnel.poll() is not None:break
+                    if time.monotonic()-ready_at>=180:
+                        reason='Không có người xem sau 180 giây.';stop.set();break
+                    if time.monotonic()>=next_check:
+                        ok,probe=await asyncio.to_thread(tunnel_probe_detail493,base,health_nonce)
+                        if offer_at:break
+                        misses=0 if ok else misses+1
+                        next_check=time.monotonic()+4
+                        if misses>=2:break
+                    await asyncio.sleep(.5)
+                if offer_at or stop.is_set() or os.getppid()!=parent or time.monotonic()>=deadline:break
+                failed_providers.add(provider)
+                diagnostics.append(provider+': link đã mở nhưng mất kết nối trước khi nhận video')
+                stream_state486(folder,'retrying','Link '+provider+' đã ngắt; đang chuyển sang dịch vụ dự phòng. Mở link mới khi bot gửi.')
+                ready_at=0
             log=tunnel_log490(logpath)
             if provider=='cloudflare':
                 diagnostics.append(tunnel_diagnosis490(log,tunnel.poll()))
                 if tunnel_rate_limited491(log):tunnel_record_cooldown491(folder.parent,log)
+            elif provider=='localhost.run':diagnostics.append(provider+': '+lhr_diagnosis493(log,base,probe,tunnel.poll()))
             else:diagnostics.append(provider+': '+('giới hạn yêu cầu' if tunnel_rate_limited491(log) else 'không xác minh được HTTPS tunnel'))
             await stop_child486(tunnel);logfile.close();logfile=None;tunnel=None
             if not stop.is_set():await asyncio.sleep(1)
@@ -2319,13 +2387,17 @@ async def stream_run486(folder,height,fps):
             now=time.monotonic()
             if now>=deadline:reason='Live View hết hạn sau 10 phút.';break
             if os.getppid()!=parent:reason='All Self đã tắt.';break
-            if tunnel.poll() is not None:
+            if tunnel is not None and tunnel.poll() is not None:
                 log=tunnel_log490(logpath)
                 reason=(tunnel_record_cooldown491(folder.parent,log) if tunnel_rate_limited491(log) else tunnel_diagnosis490(log,tunnel.poll())) if provider=='cloudflare' else provider+' đã ngắt.'
-                reason+=' Gửi /st để mở link mới.'
-                break
+                if connected:
+                    tunnel=None
+                    stream_state486(folder,'connected','Video trực tiếp vẫn chạy; tunnel tín hiệu đã đóng.')
+                else:
+                    reason+=' Gửi /stlhr để mở phiên mới qua dịch vụ dự phòng.'
+                    break
             if capture is not None and capture.poll() is not None:reason='Mất video màn hình Mac.';break
-            if not connected and now-(offer_at or ready_at)>90:reason='Không có kết nối người xem sau 90 giây.';break
+            if not connected and now-(offer_at or ready_at)>180:reason='Không có kết nối người xem sau 180 giây.';break
             await asyncio.sleep(.5)
     finally:
         stop.set()
@@ -2509,8 +2581,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.92').replace('allself-457.','allself-492.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_492_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_492_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'492'")
-fd,tmp=tempfile.mkstemp(prefix='.allself492-',dir=out.parent)
+s=s.replace('4.57','4.93').replace('allself-457.','allself-493.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_493_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_493_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'493'")
+fd,tmp=tempfile.mkstemp(prefix='.allself493-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
