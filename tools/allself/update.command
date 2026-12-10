@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.63. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.64. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.63.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.64.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.63')
+    return w.replace('4.57','4.64')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -450,14 +450,127 @@ def adoption_mirror462(w):
     return once(w,"            t=web.single_tab(web.snapshot_retry(),j['wid'],j['tid'])","            t=web.exact_tab(web.snapshot_retry(),j['wid'],j['tid'])")
 edit('mirror.py',adoption_mirror462)
 
+def patch464(w):
+    def once(a,b):
+        nonlocal w
+        if w.count(a)!=1:raise SystemExit('4.64 anchor: '+a[:120])
+        w=w.replace(a,b,1)
+    once('def adopt_manual_tab(t):','''def manual_target():
+    # One read-only selector for the mirror, manual send and Show Chrome.
+    try:
+        t=manual_candidate()
+        if t:return t
+        pin=load(ROOT/MANUAL_JOURNAL,{})
+        if pin.get('wid') and pin.get('tid') and not sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:
+            t=exact_tab(snapshot_retry(),*pin_ids(pin))
+            if t and (manual_home(t[2]) or explicit_omp_chat(t[2])):return t
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):pass
+    return discover_omp_tab()
+
+def defer_manual_pending(rec):
+    # A different explicit message is not a retry of the old message.
+    # Preserve the unresolved receipt; do not clear the selected chat or count.
+    save(ROOT/'manual-deferred'/('send-'+uuid.uuid4().hex+'.json'),dict(record=rec,created=time.time(),reason='different-explicit-message'))
+    (ROOT/MANUAL_PENDING).unlink(missing_ok=True)
+    log('Giữ journal tin trước chưa rõ kết quả; gửi tin mới vào chat đang đọc.')
+
+def adopt_manual_tab(t):''')
+    once("    if not t or list(t[:2])!=[rec.get('wid'),rec.get('tid')]:return False\n    try:return manual_receipt_status", "    if not t or list(t[:2])!=[rec.get('wid'),rec.get('tid')]:return False\n    oldkey=manual_route_key(rec.get('route',''))\n    if oldkey and oldkey!=manual_route_key(t[2]):return False\n    try:return manual_receipt_status")
+    once("                else:\n                    raise RuntimeError('Lần gửi trước chưa có xác nhận; giữ journal, không gửi trùng. Dùng Kiểm tra gửi.')",'''                elif rec.get('prompt')==prompt and rec.get('files',[])==[f['name'] for f in files]:
+                    raise RuntimeError('Lần gửi trước chưa có xác nhận; giữ journal, không gửi trùng. Dùng Kiểm tra gửi hoặc nhập tin mới.')
+                else:
+                    defer_manual_pending(rec);rec={}
+                    # Resolve the current readable tab again after deferring the old receipt.''')
+    once("        if action=='manual-new':\n            # Recover a previously requested fresh window if it has not reached a chat.","""        if action=='manual-new':
+            # The UI button is Chat thử (connect), not force-new. Keep the
+            # current chat and local send count even if a previous send is pending.
+            try:current=manual_target()
+            except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):current=None
+            if current:
+                pin=load(ROOT/MANUAL_JOURNAL,{})
+                key=manual_route_key(current[2])
+                if pin_ids(pin)!=current[:2] or (key and pin.get('chat_key')!=key):adopt_manual_tab(current)
+                else:minimize_owned(current)
+                return f'Đã kết nối chat hiện tại ({manual_count(current)}/5); không mở chat mới.'
+            # Recover a previously requested fresh window if it has not reached a chat.""")
+    # Resolve the displayed target before any stale cleanup can rotate it.
+    once("            deletion=load(ROOT/ROTATION_DELETE,{})\n            oldpin=load(ROOT/MANUAL_JOURNAL,{})",'''            if not t:
+                try:
+                    candidate=manual_target()
+                    if candidate:t=adopt_manual_tab(candidate)
+                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:log('Chưa đọc được tab hiện tại: '+str(e)[:120])
+            deletion=load(ROOT/ROTATION_DELETE,{})
+            oldpin=load(ROOT/MANUAL_JOURNAL,{})
+            if t and oldpin.get('external_tab'):
+                for name in (ROTATION_DELETE,ROTATION_ARCHIVE):
+                    stale=load(ROOT/name,{})
+                    if stale.get('state') in ('PREPARED','DIALOG_PENDING','CONFIRM_PENDING','CLICK_PENDING'):
+                        save(ROOT/'rotation-deferred'/('cleanup-'+uuid.uuid4().hex+'.json'),dict(record=stale,kind=name,error='current chat retained',created=time.time()))
+                        (ROOT/name).unlink(missing_ok=True)
+                        log('Giữ chat đang đọc; không thực hiện lại dọn chat cũ.')
+                deletion={}''')
+    # Do not require a fresh journal merely to show a readable current tab.
+    once("            t=manual_tab() if manual else (single_tab(tabs(),j.get('wid',''),j.get('tid','')) if j.get('wid') else None)","            t=manual_target() if manual else (single_tab(tabs(),j.get('wid',''),j.get('tid','')) if j.get('wid') else None)")
+    once("            if not (project_home(t[2]) or (manual_route_key(t[2]) if manual else ROUTE.fullmatch(t[2]))):raise RuntimeError('Không hiện cửa sổ ngoài OMP')","            if not ((manual_home(t[2]) or manual_route_key(t[2])) if manual else (project_home(t[2]) or ROUTE.fullmatch(t[2]))):raise RuntimeError('Không hiện cửa sổ ngoài OMP')")
+    # Existing rotation test simulates an unavailable old chat; the new read-only selector must also be unavailable.
+    once("with patch.object(me,'manual_tab',return_value=None),patch.object(me,'snapshot_retry',return_value=[old]),patch.object(me,'delete_before_new',side_effect=sp.TimeoutExpired", "with patch.object(me,'manual_target',return_value=None),patch.object(me,'manual_tab',return_value=None),patch.object(me,'snapshot_retry',return_value=[old]),patch.object(me,'delete_before_new',side_effect=sp.TimeoutExpired")
+    once("if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:","""def manual_464_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    current=('10','20',PREFIX+'/c/current');other=('10','21','https://example.org')
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'app'),patch.object(Path,'home',return_value=Path(d)),patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'snapshot_retry',return_value=[current,other]),patch.object(me,'apple',return_value='\\t'.join(current)),patch.object(me,'minimize_owned'),patch.object(time,'sleep'):
+        save(ROOT/MANUAL_JOURNAL,dict(wid='77',tid='88',chat_key='old',confirmed_turns=4))
+        old=dict(wid='77',tid='88',prompt='old message',route=PREFIX+'/c/old',baseline=0)
+        save(ROOT/MANUAL_PENDING,old)
+        assert manual_target()==current
+        with patch.object(me,'manual_js',side_effect=['STAGED','SUBMIT_REQUESTED']) as send,patch.object(me,'manual_status',side_effect=['0','SENT_PLAIN']),patch.object(me,'open_window') as op:
+            assert 'Đã gửi' in manual_action('manual-send','new message')
+            assert [c.args[0] for c in send.call_args_list]==[current,current]
+            op.assert_not_called();assert manual_count(current)==1
+        assert load(next((ROOT/'manual-deferred').glob('*.json')),{})['record']==old
+        with patch.object(me,'open_window') as op:
+            assert 'chat hiện tại' in manual_action('manual-new');op.assert_not_called();assert manual_count(current)==1
+        pending=dict(wid='10',tid='20',prompt='same message',route=current[2],baseline=0)
+        save(ROOT/MANUAL_PENDING,pending)
+        with patch.object(me,'manual_status',return_value='UNKNOWN'),patch.object(me,'manual_js') as send,patch.object(me,'open_window') as op:
+            try:manual_action('manual-send','same message');raise AssertionError('duplicate accepted')
+            except RuntimeError:pass
+            send.assert_not_called();op.assert_not_called();assert load(ROOT/MANUAL_PENDING,{})==pending
+        save(ROOT/ROTATION_DELETE,dict(ids=['77','88'],key='old',state='CONFIRM_PENDING'))
+        with patch.object(me,'manual_status',side_effect=['UNKNOWN','0','SENT_PLAIN']),patch.object(me,'manual_js',side_effect=['STAGED','SUBMIT_REQUESTED']) as send,patch.object(me,'open_window') as op,patch.object(me,'delete_before_new') as delete:
+            assert 'Đã gửi' in manual_action('manual-send','another message')
+            op.assert_not_called();delete.assert_not_called();assert manual_count(current)==2
+    print('ALLSELF_MANUAL_464_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['selftest']:""")
+    once('rotation_456_selftest();rotation_461_selftest()','rotation_456_selftest();rotation_461_selftest();manual_464_selftest()')
+    return w
+
+edit('web.py',patch464)
+
+def mirror464(w):
+    a=w.index('    if manual:\n',w.index('def pinned('))
+    b=w.index('        return web.discover_omp_tab()',a)+len('        return web.discover_omp_tab()')
+    return w[:a]+'    if manual:return web.manual_target()'+w[b:]
+edit('mirror.py',mirror464)
+
+def swift464(w):
+    # One final automatic receipt check may remain inconclusive. Unlock the
+    # retained draft without marking it sent or erasing the pending journal.
+    return once(w,'            else if rc==0 && last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}','            else if rc != 0 || last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}')
+edit('main.swift',swift464)
+
+
 
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.63').replace('allself-457.','allself-463.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_463_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_463_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'463'")
-fd,tmp=tempfile.mkstemp(prefix='.allself463-',dir=out.parent)
+s=s.replace('4.57','4.64').replace('allself-457.','allself-464.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_464_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_464_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'464'")
+fd,tmp=tempfile.mkstemp(prefix='.allself464-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
