@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.80. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.81. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.80.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.81.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.80')
+    return w.replace('4.57','4.81')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1520,7 +1520,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.80: recover read-only mirror when Chrome navigates mid-read.
+# 4.81: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1568,7 +1568,7 @@ edit('main.swift',swift479)
 
 
 
-# 4.80: one transport only in the native app. The runner measures and exits.
+# 4.81: one transport only in the native app. The runner measures and exits.
 # The actual NSButton is clicked after the validated report is in the app composer.
 def supervisor480(w):
     w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
@@ -1701,13 +1701,58 @@ def swift480(w):
     return w
 edit('main.swift',swift480)
 
+
+# 4.81: controller contention is transient, not an immediate runner failure.
+# The kernel lock remains the sole authority. Never unlink or kill its owner.
+def supervisor481(w):
+    a=w.index("with open(root/'controller.lock','a') as lock:")
+    b=w.index("    logpath=root/'optimize.log'",a)
+    w=w[:a]+'''def controller_lock481(lock,seconds=90):
+    deadline=time.monotonic()+seconds
+    next_log=0.0
+    while not stopping:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            now=time.monotonic()
+            if now>=deadline:return False
+            if now>=next_log:
+                msg='ALLSELF_STAGE Đang chờ controller cũ giải phóng khóa; tự thử lại, không xóa journal.'
+                with open(root/'optimize.log','ab') as f:f.write((msg+'\\n').encode())
+                print(msg,flush=True)
+                next_log=now+5
+            time.sleep(min(.25,max(0,deadline-now)))
+    return False
+
+with open(root/'controller.lock','a') as lock:
+    if not controller_lock481(lock):
+        if stopping:sys.exit(130)
+        msg='ALLSELF_STAGE Controller vẫn giữ khóa sau 90 giây. Thoát phiên All Self cũ hoặc kiểm tra tiến trình giữ khóa; không xóa file khóa.'
+        with open(root/'optimize.log','ab') as f:f.write((msg+'\\n').encode())
+        print(msg,flush=True)
+        sys.exit(75)
+    with open(root/'optimize.log','ab') as f:f.write('ALLSELF_STAGE Đã lấy khóa controller; tiếp tục benchmark.\\n'.encode())
+'''+w[b:]
+    return w
+edit('supervise.py',supervisor481)
+
+def swift481(w):
+    return once(w,'else{self.autoLoop480=false;self.status.stringValue="Runner kết thúc rc=\\(proc.terminationStatus); không dùng luồng gửi cũ";self.refreshControls()}','''else if proc.terminationStatus==75 {
+                    self.autoLoop480=false
+                    self.status.stringValue="Controller vẫn bận · kiểm tra phiên All Self cũ rồi bấm Bắt đầu"
+                    self.refreshControls()
+                }
+                else{self.autoLoop480=false;self.status.stringValue="Runner kết thúc rc=\\(proc.terminationStatus); không dùng luồng gửi cũ";self.refreshControls()}''')
+edit('main.swift',swift481)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.80').replace('allself-457.','allself-480.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_480_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_480_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'480'")
-fd,tmp=tempfile.mkstemp(prefix='.allself480-',dir=out.parent)
+s=s.replace('4.57','4.81').replace('allself-457.','allself-481.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_481_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_481_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'481'")
+fd,tmp=tempfile.mkstemp(prefix='.allself481-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
