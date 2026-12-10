@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.82. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.83. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.82.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.83.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.82')
+    return w.replace('4.57','4.83')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1521,7 +1521,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.82: recover read-only mirror when Chrome navigates mid-read.
+# 4.83: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1569,7 +1569,7 @@ edit('main.swift',swift479)
 
 
 
-# 4.82: one transport only in the native app. The runner measures and exits.
+# 4.83: one transport only in the native app. The runner measures and exits.
 # The actual NSButton is clicked after the validated report is in the app composer.
 def supervisor480(w):
     w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
@@ -1629,11 +1629,35 @@ def swift480(w):
         updateAttachmentInfo();refreshControls()
         status.stringValue="95% · Báo cáo đã vào ô chat; tự bấm Gửi"
         append("ALLSELF_APP_HANDOFF Đã điền lời nhắc và TXT vào khung chat; gọi đúng nút Gửi\n")
-        DispatchQueue.main.async {
-            guard self.autoLoop480,!self.quitting,self.autoMarker480==marker,
-                  self.chatInput.string==prompt,self.attachedFiles.map({$0.path})==paths,
-                  self.sendChatButton.isEnabled else{return}
-            self.sendChatButton.performClick(nil)
+        retryAutoSend483(marker,prompt,paths,0,ProcessInfo.processInfo.systemUptime+300)
+    }
+    // Retry only the native button, never the raw browser click. The
+    // existing manual-send journal remains the authority for at-most-once.
+    func retryAutoSend483(_ marker:String,_ prompt:String,_ paths:[String],_ attempts:Int,_ deadline:TimeInterval){
+        guard autoLoop480,!quitting,!autoAccepted480,autoMarker480==marker,
+              chatInput.string==prompt,attachedFiles.map({$0.path})==paths else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now<deadline else{
+            append("ALLSELF_SEND_RETRY_483 Hết thời gian xác minh; giữ nguyên nháp và journal.\n")
+            return
+        }
+        var next=attempts
+        if worker==nil,browserHelper==nil,auxiliary==nil,!manualBusy {
+            if pendingDraft458 != nil {
+                // Unknown submit: only check the receipt; never resubmit.
+                if now>=nextCheck458 {checkManual()}
+            } else if attempts>=10 {
+                append("ALLSELF_SEND_RETRY_483 Đã thử 10 lượt; giữ nguyên nháp để kiểm tra.\n")
+                return
+            } else if sendChatButton.isEnabled {
+                next+=1
+                append("ALLSELF_SEND_RETRY_483 Gửi \(next)/10\n")
+                sendChatButton.performClick(nil)
+            }
+        }
+        let scheduledAttempt=next
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
+            self.retryAutoSend483(marker,prompt,paths,scheduledAttempt,deadline)
         }
     }
     func advanceAutoRound480(_ data:[String:Any]){
@@ -1703,7 +1727,7 @@ def swift480(w):
 edit('main.swift',swift480)
 
 
-# 4.82: controller contention is transient, not an immediate runner failure.
+# 4.83: controller contention is transient, not an immediate runner failure.
 # The kernel lock remains the sole authority. Never unlink or kill its owner.
 def supervisor481(w):
     a=w.index("with open(root/'controller.lock','a') as lock:")
@@ -1752,8 +1776,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.82').replace('allself-457.','allself-482.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_482_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_482_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'482'")
-fd,tmp=tempfile.mkstemp(prefix='.allself482-',dir=out.parent)
+s=s.replace('4.57','4.83').replace('allself-457.','allself-483.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_483_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_483_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'483'")
+fd,tmp=tempfile.mkstemp(prefix='.allself483-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)

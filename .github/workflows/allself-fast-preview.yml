@@ -25,7 +25,7 @@ jobs:
           cd tools/allself
           bash base/Fix_AllSelf_V4.57.command "$PWD/base/Install_AllSelf_V2_OMP_LocalAI_V4.56.command" --build-only
           bash update.command "$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command" --build-only
-          installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.82.command"
+          installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.83.command"
           test -s "$installer"
           mkdir -p "$RUNNER_TEMP/fast"
           python3 pack-fast.py "$installer" "$RUNNER_TEMP/fast/fast-install.command"
