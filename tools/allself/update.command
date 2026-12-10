@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.73. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.74. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.73.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.74.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.73')
+    return w.replace('4.57','4.74')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -952,7 +952,7 @@ def swift471(w):
     return w
 edit('main.swift',swift471)
 
-# 4.73: foreground send can race the idle single-tab/cleanup helpers.
+# 4.74: foreground send can race the idle single-tab/cleanup helpers.
 # Wait for both existing OS locks, without ever unlinking a lock or
 # replaying a submit. Only the pre-submit lock acquisition is retried.
 def lock473(w):
@@ -1008,13 +1008,110 @@ edit('web.py',lock473)
 
 
 
+
+# 4.74: explicit Chrome visibility is independent of delivery locks.
+# Both the GUI and all Python minimize paths honor the same bounded lease.
+def visibility474(w):
+    w=once(w,'def keep_hidden():','''def show_lease474():
+    try:
+        remaining=float((ROOT/'chrome-visible-until').read_text().strip())-time.time()
+        return 0 < remaining <= 125
+    except (OSError,ValueError):return False
+
+def keep_hidden():
+    if show_lease474():return 0''')
+    w=once(w,'def idle_single_manual():','''def idle_single_manual():
+    if show_lease474():return''')
+    # Guard direct minimize calls as well as the periodic visibility helper.
+    hits=list(re.finditer(r'(?m)^def minimize_owned\([^\n]*\):\n',w))
+    if len(hits)!=1:raise SystemExit('4.74 minimize_owned anchor')
+    p=hits[0].end();w=w[:p]+'    if show_lease474():return\n'+w[p:]
+    w=once(w,"if __name__=='__main__':\n    if sys.argv[1:] == ['selftest']:isolated_selftest465()",'''def reveal_chrome474():
+    # No controller/delivery lock: only verify and reveal an existing window.
+    if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:
+        raise RuntimeError('Chrome chưa chạy; không mở thêm cửa sổ.')
+    t=manual_target()
+    if not t:
+        candidates=list(visibility_targets(snapshot_retry(),list(visibility_pins())))
+        if len(candidates)==1:t=candidates[0]
+    if not t or exact_tab(snapshot_retry(),*t[:2])!=t:
+        raise RuntimeError('Chưa xác minh được cửa sổ Chrome OMP hiện tại.')
+    script=MINIMIZE.replace('set minimized of w to true','set minimized of w to false\\nset active tab index of w to n\\ntry\\nset index of w to 1\\nend try\\nactivate\\nif minimized of w then error "Window still minimized"')
+    if script==MINIMIZE:raise RuntimeError('Không xác định được lệnh hiện Chrome.')
+    if apple(script,*t,timeout=12).strip()!='OK':raise RuntimeError('Chưa xác nhận Chrome đã hiện.')
+    return 'Đã hiện Chrome OMP; tự ẩn sau 120 giây.'
+
+def visibility_474_selftest():
+    import tempfile
+    from unittest.mock import patch
+    me=sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)),patch.object(time,'time',return_value=1000):
+        lease=Path(d)/'chrome-visible-until'
+        assert not show_lease474()
+        for value,wanted in [('1120',True),('1000',False),('999',False),('1200',False),('nan',False),('bad',False)]:
+            lease.write_text(value);assert show_lease474()==wanted
+        lease.write_text('1120')
+        with patch.object(me,'apple',side_effect=AssertionError('hide during show lease')):
+            assert keep_hidden()==0;idle_single_manual()
+            minimize_owned(('1','2',PROJECT))
+        t=('1','2',PROJECT)
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'manual_target',return_value=t),patch.object(me,'snapshot_retry',return_value=[t]),patch.object(me,'apple',return_value='OK') as call:
+            assert '120' in reveal_chrome474()
+            assert 'set minimized of w to false' in call.call_args.args[0] and call.call_args.args[1:]==t
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'manual_target',return_value=t),patch.object(me,'snapshot_retry',return_value=[]),patch.object(me,'apple') as call:
+            try:reveal_chrome474();raise AssertionError('unverified target')
+            except RuntimeError:pass
+            call.assert_not_called()
+    print('ALLSELF_VISIBILITY_474_SELFTEST_OK')
+
+if __name__=='__main__':
+    if sys.argv[1:] == ['show-474']:
+        try:print(reveal_chrome474(),flush=True)
+        except (RuntimeError,ValueError,OSError,sp.TimeoutExpired) as e:log(str(e));raise SystemExit(1)
+    elif sys.argv[1:] == ['selftest']:isolated_selftest465();visibility_474_selftest()''')
+    return w
+edit('web.py',visibility474)
+
+def swift474(w):
+    w=once(w,'button("Hiện Chrome 2 phút",#selector(openChat))','button("Hiện Chrome 2 phút",#selector(revealChrome474))')
+    w=once(w,'    var richRendering=false, richPendingReset=false, richRenderEpoch=0','    var richRendering=false, richPendingReset=false, richRenderEpoch=0\n    var chromeRevealRunning474=false')
+    w=once(w,'    @objc func resetChat470(){',r'''    @objc func revealChrome474(){
+        let fm=FileManager.default
+        let root=fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AllSelfWeb420",isDirectory:true)
+        do {
+            try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:nil)
+            try String(Date().timeIntervalSince1970+120).write(to:root.appendingPathComponent("chrome-visible-until"),atomically:true,encoding:.utf8)
+        } catch {append("ALLSELF_SHOW Không lưu được thời gian hiện Chrome: \(error)\n");return}
+        showUntil=ProcessInfo.processInfo.systemUptime+120
+        if chromeRevealRunning474{return}
+        guard let resources=Bundle.main.resourceURL,
+              let python=try? String(contentsOf:resources.appendingPathComponent("python-path.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines),
+              !python.isEmpty else {append("ALLSELF_SHOW Không tìm thấy Python của bộ cài\n");return}
+        let p=Process(),pipe=Pipe()
+        p.executableURL=URL(fileURLWithPath:python)
+        p.arguments=[resources.appendingPathComponent("web.py").path,"show-474"]
+        p.standardOutput=pipe;p.standardError=pipe
+        chromeRevealRunning474=true
+        p.terminationHandler={proc in
+            let result=String(data:pipe.fileHandleForReading.readDataToEndOfFile(),encoding:.utf8) ?? ""
+            DispatchQueue.main.async {
+                self.chromeRevealRunning474=false
+                self.append("ALLSELF_SHOW \(proc.terminationStatus==0 ? "OK" : "ERROR") \(result)\n")
+            }
+        }
+        do {try p.run()} catch {chromeRevealRunning474=false;append("ALLSELF_SHOW \(error)\n")}
+    }
+    @objc func resetChat470(){''')
+    return w
+edit('main.swift',swift474)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.73').replace('allself-457.','allself-473.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_473_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_473_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'473'")
-fd,tmp=tempfile.mkstemp(prefix='.allself473-',dir=out.parent)
+s=s.replace('4.57','4.74').replace('allself-457.','allself-474.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_474_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_474_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'474'")
+fd,tmp=tempfile.mkstemp(prefix='.allself474-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
