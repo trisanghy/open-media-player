@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.252: dedicated PiP next/previous orientation transitions; cold-start checkpoint retained.
+# Unified supervisor V13.253: multi-resolution PiP transitions and scoped animation samples.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10331,7 +10331,9 @@ synthetic_blocked=False
 
 def pip_next_suite():
  # Dedicated synthetic mode: never update old cold-start or PiP ledgers.
- result_rows=[];planned=8;pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+ matrix=[('sd-16x9-9x16','640x360','360x640',3),('hd-16x9-9x16','1280x720','720x1280',1),('fhd-16x9-9x16','1920x1080','1080x1920',1),('classic-4x3-3x4','1024x768','768x1024',1),('wide-square','2520x1080','1080x1080',1),('uhd-16x9-9x16','3840x2160','2160x3840',1)]
+ planned=sum(2+2*cycles for _,_,_,cycles in matrix)
+ result_rows=[];profile_quits={};pid=None;proc=None;error=None;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
  loaded=False;permission=False
  checkpoint=state_dir.parent/'checkpoints'/'before-pip-next-67416476'
  def receipt(d,cmd,seconds=7,cleanup=False):
@@ -10352,13 +10354,14 @@ def pip_next_suite():
     except (OSError,ValueError):pass
    time.sleep(.025)
   raise TimeoutError(cmd)
- def observe(d,step,idx,pip,t0):
+ def observe(d,profile,step,idx,pip,t0,expected_ratio):
   samples=[];first=None;settled=None;previous=None;correct_clock=None;streak=0;animation=[];animation_mode=''
-  end=t0+5;png=root/('pip-next-'+step+'.png')
+  end=t0+5;png=root/('pip-next-'+profile+'-'+step+'.png')
   while time.monotonic()<end:
    check()
    st=receipt(d,'status',seconds=2)
-   animation=st.get('benchmarkPiPAnimationSamples',[]);animation_mode=st.get('benchmarkPiPAnimationMode','')
+   if step.startswith(('next-','previous-')):
+    animation=st.get('benchmarkPiPAnimationSamples',[]);animation_mode=st.get('benchmarkPiPAnimationMode','')
    wid=out([helper,'pipwindow' if pip else 'window',pid])
    capture_start=time.monotonic();sig=None
    if wid:
@@ -10376,7 +10379,7 @@ def pip_next_suite():
    ratio=None;geometry=False;visible=False;target=False;delta=None
    if sig:
     mag,green,w,h,pol=sig;ratio=w/h
-    geometry=not pip or abs(ratio/(16/9 if idx==0 else 9/16)-1)<=.12
+    geometry=not pip or abs(ratio/expected_ratio-1)<=.12
     visible=min(mag,green)>.045
     target=visible and (pol>.10 if idx==0 else pol<-.10)
     if previous is not None:delta=max(abs(w-previous[0]),abs(h-previous[1]))
@@ -10405,57 +10408,65 @@ def pip_next_suite():
   permission=out([helper,'permission'])=='yes'
   if not permission:raise RuntimeError('screen_capture_permission_missing')
   if not quit_all():raise RuntimeError('existing_app_quit_unverified')
-  with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
-   d=P(raw);os.chmod(d,0o700)
-   try:
-    for name,dims,split,height,base,accent in [('landscape','640x360',320,360,'magenta','lime'),('portrait','360x640',180,640,'lime','magenta')]:
-     check();fixture=d/('pip-switch-'+name+'.mp4')
-     run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+base+':s='+dims+':r=30:d=60','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x='+str(split)+':y=0:w='+str(split)+':h='+str(height)+':color='+accent+':t=fill','-t','60','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-threads','2',fixture],check=True,capture_output=True,timeout=120)
-     meta=json.loads(out(['ffprobe','-v','error','-show_streams','-of','json',fixture],timeout=8))
-     expected=tuple(map(int,dims.split('x')))
-     if not any(x.get('codec_name')=='h264' and (x.get('width'),x.get('height'))==expected for x in meta.get('streams',[])):raise RuntimeError('fixture_verification_failed')
-    with (root/'pip-next-stdout.log').open('wb') as stream:
-     proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
-    pid=proc.pid;end=time.monotonic()+20
-    while time.monotonic()<end:
-     check()
-     if proc.poll() is not None:raise RuntimeError('process_exited')
-     if checked_quit_pids()==[pid] and out([helper,'path',pid])==str(app) and out([helper,'window',pid]):break
-     time.sleep(.1)
-    else:raise RuntimeError('app_identity_or_window_unverified')
-    q=receipt(d,'video_pip_fixture_load',seconds=10)
-    if q.get('result')!='ok':raise RuntimeError('fixture_load_failed')
-    loaded=True;end=time.monotonic()+12
-    while time.monotonic()<end:
-     q=receipt(d,'status')
-     if q.get('benchmarkPiPPlaylistIndex')==0 and q.get('playing') and q.get('videoOutput'):break
-     time.sleep(.05)
-    else:raise RuntimeError('initial_landscape_not_ready')
-    steps=[('enter','video_pip_enter',0,True)]
-    for i in range(1,4):
-     steps.extend([('next-'+str(i),'video_pip_next',1,True),('previous-'+str(i),'video_pip_previous',0,True)])
-    steps.append(('exit','video_pip_exit',0,False))
-    for step,cmd,idx,pip in steps:
-     check();t0=time.monotonic()
-     row={'step':step,'command':cmd,'target_index':idx,'expected_aspect':'portrait' if idx else 'landscape','result':'INCONCLUSIVE'}
-     try:
-      if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
-      q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0;row['ipc_result']=q.get('result')
-      if q.get('result')!='ok':row['result']='FAIL'
-      else:row.update(observe(d,step,idx,pip,t0))
-     except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
-      row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE';row['error']=type(e).__name__
-     result_rows.append(row);atomic_json(root/'pip-next-results.json',result_rows)
-     print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
-     if row['result']!='PASS':break
-   finally:
-    if loaded and proc is not None and proc.poll() is None:
-     try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
-     except (OSError,RuntimeError,TimeoutError):pass
-    if pid is not None:
-     quit_proof=real_quit(pid,d)
-     try:proc.wait(timeout=3)
-     except s.TimeoutExpired:quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
+  for profile,wide,tall,cycles in matrix:
+   pid=None;proc=None;loaded=False;quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
+   with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
+    d=P(raw);os.chmod(d,0o700)
+    try:
+     for name,dims,base,accent in [('landscape',wide,'magenta','lime'),('portrait',tall,'lime','magenta')]:
+      width,height=map(int,dims.split('x'));split=width//2;duration='60' if cycles==3 else '30'
+      check();fixture=d/('pip-switch-'+name+'.mp4')
+      run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+base+':s='+dims+':r=30:d='+duration,'-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf','drawbox=x='+str(split)+':y=0:w='+str(split)+':h='+str(height)+':color='+accent+':t=fill','-t',duration,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-threads','2',fixture],check=True,capture_output=True,timeout=120)
+      meta=json.loads(out(['ffprobe','-v','error','-show_streams','-of','json',fixture],timeout=8))
+      expected=tuple(map(int,dims.split('x')))
+      if not any(x.get('codec_name')=='h264' and (x.get('width'),x.get('height'))==expected for x in meta.get('streams',[])):raise RuntimeError('fixture_verification_failed')
+     with (root/('pip-next-'+profile+'-stdout.log')).open('wb') as stream:
+      proc=s.Popen([str(app/'Contents/MacOS/OpenMediaPlayer'),'--omp-benchmark-dir',str(d)],stdout=stream,stderr=s.STDOUT)
+     pid=proc.pid;end=time.monotonic()+20
+     while time.monotonic()<end:
+      check()
+      if proc.poll() is not None:raise RuntimeError('process_exited')
+      if checked_quit_pids()==[pid] and out([helper,'path',pid])==str(app) and out([helper,'window',pid]):break
+      time.sleep(.1)
+     else:raise RuntimeError('app_identity_or_window_unverified')
+     q=receipt(d,'video_pip_fixture_load',seconds=10)
+     if q.get('result')!='ok':raise RuntimeError('fixture_load_failed')
+     loaded=True;end=time.monotonic()+12
+     while time.monotonic()<end:
+      q=receipt(d,'status')
+      if q.get('benchmarkPiPPlaylistIndex')==0 and q.get('playing') and q.get('videoOutput'):break
+      time.sleep(.05)
+     else:raise RuntimeError('initial_landscape_not_ready')
+     steps=[('enter','video_pip_enter',0,True)]
+     for i in range(1,cycles+1):
+      steps.extend([('next-'+str(i),'video_pip_next',1,True),('previous-'+str(i),'video_pip_previous',0,True)])
+     steps.append(('exit','video_pip_exit',0,False))
+     for step,cmd,idx,pip in steps:
+      check();t0=time.monotonic()
+      dims=(wide,tall)[idx];w,h=map(int,dims.split('x'));ratio=w/h
+      row={'profile':profile,'step':step,'command':cmd,'target_index':idx,'expected_aspect':'portrait' if w<h else 'landscape' if w>h else 'square','expected_dimensions':dims,'expected_ratio':ratio,'result':'INCONCLUSIVE'}
+      try:
+       if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
+       q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0;row['ipc_result']=q.get('result')
+       if q.get('result')!='ok':row['result']='FAIL'
+       else:row.update(observe(d,profile,step,idx,pip,t0,ratio))
+      except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
+       row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE';row['error']=type(e).__name__
+      result_rows.append(row);atomic_json(root/'pip-next-results.json',result_rows)
+      print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+      if row['result']!='PASS':break
+    finally:
+     if loaded and proc is not None and proc.poll() is None:
+      try:receipt(d,'video_pip_fixture_finish',seconds=5,cleanup=True)
+      except (OSError,RuntimeError,TimeoutError):pass
+     if pid is not None:
+      quit_proof=real_quit(pid,d)
+      try:proc.wait(timeout=3)
+      except s.TimeoutExpired:quit_proof.update(process_stopped=False,quit_result='QUIT_PROCESS_HANDLE_LIVE')
+   profile_quits[profile]=quit_proof
+   if quit_proof.get('quit_result')!='GRACEFUL' or not quit_proof.get('process_stopped'):
+    raise RuntimeError('profile_quit_unverified:'+profile)
+
  except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError) as e:
   error=type(e).__name__+':'+str(e)[:100]
   print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
@@ -10463,7 +10474,7 @@ def pip_next_suite():
  for kind in ('enter','next','previous','exit'):
   vals=[x['stable_geometry_and_clock_s'] for x in result_rows if x['step'].split('-')[0]==kind and x.get('stable_geometry_and_clock_s') is not None]
   groups[kind]={'n':len(vals),'median_s':statistics.median(vals) if vals else None,'max_s':max(vals) if vals else None}
- summary={'policy':'pip-next-orientation-v1','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped') else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.12}
+ summary={'policy':'pip-next-orientation-v2','matrix':[{'profile':name,'dimensions':[a,b],'cycles':cycles} for name,a,b,cycles in matrix],'profile_quits':profile_quits,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(result_rows),'missing':planned-len(result_rows),'counts':counts,'groups':groups,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if counts.get('PASS')==planned and len(profile_quits)==len(matrix) and all(q.get('quit_result')=='GRACEFUL' and q.get('process_stopped') for q in profile_quits.values()) else 'PENDING' if result_rows else 'BLOCKED','error':error,'animation_metric':'actual_timer_callbacks_and_sampled_geometry_not_compositor_fps','latency_policy':'request_to_capture_completion_upper_bound','geometry_relative_tolerance':.12}
  atomic_json(root/'pip-next-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if summary['completion_state']=='COMPLETE' else 1
