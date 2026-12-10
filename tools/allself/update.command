@@ -85,6 +85,7 @@ edit('main.swift',swift)
 # 4.59: permit read-only mirroring throughout manual delivery, and keep a
 # single pending submit until a positive receipt or a proven pre-submit failure.
 def reliability_web(w):
+    w=once(w,"        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        # An explicit new-chat request","        pending=ROOT/MANUAL_PENDING;rec=load(pending,{})\n        if action=='manual-check' and not rec:return 'Không có tin nhắn chờ xác minh.'\n        # An explicit new-chat request")
     w=once(w,"    last='UNKNOWN';deadline=time.monotonic()+22","    last='UNKNOWN';deadline=time.monotonic()+(75 if attempts>8 else 22)")
     w=once(w,"fresh=wait_composer(open_window(PROJECT,role='manual-429'),background=True,overwrite=overwrite)","fresh=wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,overwrite=overwrite)")
     w=once(w,"fresh=wait_composer(t,background=True,overwrite=True);retire_manual_windows(fresh);return 'Đã mở chat thử mới; phiên cũ được giữ nguyên.'","fresh=wait_composer(t,attempts=80,background=True,overwrite=True);retire_manual_windows(fresh);return 'Đã mở chat thử mới; phiên cũ được giữ nguyên.'")
@@ -136,6 +137,7 @@ edit('web.py',reliability_web)
 
 def reliability_mirror(w):
     w=once(w,"    if manual:return web.manual_candidate() or web.discover_omp_tab()",'''    if manual:
+        if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
         t=web.manual_candidate()
         if t:return t
         # Prefer the same dedicated OMP tab while a new route is loading.
