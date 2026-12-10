@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.11. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.12. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.11.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.12.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.11')
+    return w.replace('4.57','5.12')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -3900,13 +3900,196 @@ def swift511(w):
     return w
 edit('main.swift',swift511)
 
+
+# 5.12: owner-authorized full application update, separate from module update.
+def telegram512(w):
+    w=once(w,"        if text=='/menu':self.menu502();return",r'''        if text=='/menu':self.menu502();return
+        if text=='/updateaso':
+            self.request_app_update512(u);return
+        if self.snapshot().get('updating_aso') and text not in ('/status','/version','/h','/help'):
+            self.send('All Self đang chuẩn bị cập nhật; chưa thực hiện lệnh này.');return''')
+    w=once(w,"    def module_command508(self,cmd):",r'''    def request_app_update512(self,u):
+        d=self.snapshot()
+        if d.get('app_update_abi')!=1:
+            self.send('Cần cài All Self 5.12 trở lên một lần để dùng /updateaso.');return
+        if d.get('updating_aso') or self.pending or self.stop_request498 is not None or (self.session/'request.json').exists():
+            self.send('Đang có yêu cầu chờ xử lý; chưa cập nhật.');return
+        if self.capture and self.capture.is_alive():
+            self.send('Đang chụp/quay màn hình; thử lại khi hoàn tất.');return
+        if self.live_thread498 and self.live_thread498.is_alive():
+            self.live_cancel498.set();self.live_thread498.join(timeout=3)
+            if self.live_thread498.is_alive():
+                self.send('Đang dừng Live ảnh; thử /updateaso lại khi đã dừng.');return
+        if not self.rtmp_stop497() or not self.stream_stop486():
+            self.send('Chưa dừng được luồng video; chưa cập nhật.');return
+        req=str(u.get('update_id',''))
+        if not req.isdigit():return
+        write(self.session/'request.json',{'id':req,'text':'/updateaso','command':'updateaso','epoch':time.time()})
+        self.pending=(req,time.monotonic())
+        self.send('Đã yêu cầu All Self dừng an toàn và cập nhật từ GitHub. Bot sẽ mất kết nối tạm thời khi ứng dụng thoát.')
+    def app_update_result512(self):
+        p=self.root/'updateaso-result512.json';d=read(p,{})
+        if self.owner is not None and isinstance(d,dict) and d.get('owner')==self.owner and d.get('token_id')==self.token_id and isinstance(d.get('message'),str):
+            self.send(d['message'][:500]);p.unlink(missing_ok=True)
+    def module_command508(self,cmd):''')
+    w=once(w,"        self.stop_tick498()\n        if self.pending:","        self.stop_tick498()\n        self.app_update_result512()\n        if self.pending:")
+    w=once(w,"('Nạp lại','reload'),('Quay lui','rollback')]]","('Nạp lại','reload'),('Quay lui','rollback')],[('Cập nhật toàn bộ All Self','updateaso')]]")
+    w=once(w,r'\n/h – hướng dẫn',r'\n/h – hướng dẫn\n/updateaso – dừng an toàn, cập nhật toàn bộ All Self từ GitHub và mở lại app')
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+def app_version_tuple512(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}',value):raise ValueError('version')
+    return tuple(int(x) for x in value.split('.'))
+def app_update_target512(data):
+    m=re.search(rb'(?m)^# All Self Web updater ([0-9]+(?:\.[0-9]+){1,3})\.',data)
+    if not m:raise ValueError('version header')
+    return m[1].decode()
+def app_update_worker512(root,pid):
+    import fcntl,plistlib
+    os.umask(0o077)
+    with contextlib.suppress(OSError):os.setsid()
+    app=pathlib.Path.home()/'Applications'/'All Self Web.app'
+    log=root/'updateaso512.log'
+    owner=read(root/'owner.json',{})
+    def result(message):
+        write(root/'updateaso-result512.json',{'owner':owner.get('owner'),'token_id':owner.get('token_id'),'message':message})
+    def running():
+        return subprocess.run(['/usr/bin/pgrep','-x','AllSelfWeb'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    def reopen():
+        if app.is_dir() and not running():subprocess.run(['/usr/bin/open',str(app)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    lock=os.open(root/'updateaso512.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 1
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            try:os.kill(pid,0)
+            except ProcessLookupError:break
+            time.sleep(.3)
+        else:
+            result('All Self: chưa thoát được app cũ; không cập nhật.');return 1
+        if running():
+            result('All Self: còn app đang chạy; không cập nhật để tránh ghi đè.');return 1
+        phase='kiểm tra phiên bản'
+        try:
+            if app.is_symlink() or not app.is_dir():raise RuntimeError('invalid app')
+            current=str(plistlib.loads((app/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString'])
+            with tempfile.TemporaryDirectory(prefix='allself-update512-') as td,open(log,'wb') as output:
+                t=pathlib.Path(td)
+                def run(args,timeout=900):
+                    subprocess.run([str(x) for x in args],stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,timeout=timeout,check=True)
+                line=subprocess.run(['/usr/bin/git','ls-remote','--exit-code','https://github.com/trisanghy/open-media-player.git','refs/heads/tools/allself-web'],stdout=subprocess.PIPE,stderr=output,timeout=30,check=True).stdout.decode().strip().split()
+                if len(line)!=2 or line[1]!='refs/heads/tools/allself-web' or not re.fullmatch(r'[0-9a-f]{40}',line[0]):raise ValueError('source')
+                sha=line[0]
+                files={'base/Install_AllSelf_V2_OMP_LocalAI_V4.56.command':'base.command','base/Fix_AllSelf_V4.57.command':'patch.command','update.command':'update.command'}
+                phase='tải bộ cài'
+                for source,name in files.items():
+                    run(['/usr/bin/curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15','--max-time','120','https://raw.githubusercontent.com/trisanghy/open-media-player/'+sha+'/tools/allself/'+source,'-o',t/name],180)
+                    run(['/bin/bash','-n',t/name],20)
+                version=app_update_target512((t/'update.command').read_bytes())
+                if app_version_tuple512(version)<=app_version_tuple512(current):
+                    result('All Self '+current+' đã là bản mới nhất hoặc mới hơn GitHub. Không cài đè.');reopen();return 0
+                phase='kiểm thử bộ cài'
+                run(['/bin/bash',t/'patch.command',t/'base.command','--build-only'])
+                run(['/bin/bash',t/'update.command',pathlib.Path.home()/'Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command','--build-only'])
+                installer=pathlib.Path.home()/('Downloads/Install_AllSelf_V2_OMP_LocalAI_V'+version+'.command')
+                if installer.is_symlink() or not installer.is_file():raise RuntimeError('missing installer')
+                staged=t/'verified-install.command';shutil.copyfile(installer,staged)
+                # Keep a separate complete backup on the same volume. Existing
+                # installer also creates its own normal backup before replacing.
+                phase='sao lưu ứng dụng'
+                with tempfile.TemporaryDirectory(prefix='.aso-backup512-',dir=app.parent) as bd:
+                    backup=pathlib.Path(bd)/'old.app'
+                    run(['/usr/bin/ditto',app,backup],120)
+                    phase='cài đặt'
+                    try:
+                        if running():raise RuntimeError('app reopened')
+                        run(['/bin/bash',staged],1200)
+                        installed=str(plistlib.loads((app/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString'])
+                        if installed!=version:raise RuntimeError('version mismatch')
+                        run(['/usr/bin/codesign','--verify','--strict',app],30)
+                    except Exception:
+                        # Do not overwrite a running application. Keep the
+                        # normal install backup intact as an extra recovery path.
+                        if not running():
+                            if app.exists():shutil.rmtree(app)
+                            shutil.copytree(backup,app,symlinks=True)
+                        raise
+                result('All Self đã cập nhật '+current+' → '+version+' · Git '+sha[:8]+'. App đã được cài lại; tối ưu không tự chạy lại.')
+                reopen();return 0
+        except Exception:
+            result('All Self cập nhật không thành công ở bước '+phase+'. Kiểm tra updateaso512.log; sẽ mở lại app hiện có nếu an toàn.')
+            reopen();return 1
+    finally:os.close(lock)
+'''+w[at:]
+    w=once(w,"    if sys.argv[1:]==['selftest']:selftest()","    if sys.argv[1:]==['selftest']:selftest()\n    elif len(sys.argv)==4 and sys.argv[1]=='app-update512':sys.exit(app_update_worker512(pathlib.Path(sys.argv[2]),int(sys.argv[3])))")
+    w=once(w,"        assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502",r'''        assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
+        assert app_update_target512(b'# All Self Web updater 5.12. test')=='5.12'
+        assert app_version_tuple512('5.12')>app_version_tuple512('5.9')
+        saved=b.pending;b.pending=None
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}):
+            req=session/'request.json';req.unlink(missing_ok=True)
+            b.handle(msg(7,'/updateaso'));b.handle(msg(8,'/updateaso','group'));assert not req.exists()
+            b.handle(msg(8,'/updateaso',n=992));assert read(req,{})['command']=='updateaso'
+            req.unlink();b.pending=saved''')
+    return w
+edit('telegram_bot.py',telegram512)
+
+def swift512(w):
+    w=once(w,'    var watchdogRestart509=false','    var asoUpdatePending512=false\n    var asoUpdateDeadline512:TimeInterval=0\n    var watchdogRestart509=false')
+    w=once(w,'    @objc func stop(){\n        watchdogRestart509=false;watchdogCheck509=false','    @objc func stop(){\n        asoUpdatePending512=false\n        watchdogRestart509=false;watchdogCheck509=false')
+    w=once(w,'        guard !autoLoop480,!watchdogRestart509,worker==nil','        guard !autoLoop480,!asoUpdatePending512,!watchdogRestart509,worker==nil')
+    w=once(w,'        guard !watchdogRestart509,!quitting,','        guard !asoUpdatePending512,!watchdogRestart509,!quitting,')
+    w=once(w,'    func telegramTick(){',r'''    func tickASOUpdate512(){
+        guard asoUpdatePending512,!quitting else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        func fail(_ message:String){
+            asoUpdatePending512=false
+            status.stringValue=message;append(message+"\n");refreshControls()
+            let owner=telegramRead(telegramRoot.appendingPathComponent("owner.json"))
+            if let id=owner["owner"],let tokenID=owner["token_id"]{
+                try? telegramWrite(["owner":id,"token_id":tokenID,"message":message],to:telegramRoot.appendingPathComponent("updateaso-result512.json"))
+            }
+        }
+        guard now<asoUpdateDeadline512 else{fail("All Self: runner chưa dừng an toàn; hủy cập nhật.");return}
+        guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning,!manualBusy,!telegramBusy else{return}
+        guard pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{fail("All Self: có nháp hoặc lượt gửi chưa xác minh; hủy cập nhật.");return}
+        let p=Process()
+        p.executableURL=URL(fileURLWithPath:"/usr/bin/nohup")
+        p.arguments=[py,resources.appendingPathComponent("telegram_bot.py").path,"app-update512",telegramRoot.path,String(ProcessInfo.processInfo.processIdentifier)]
+        p.standardInput=FileHandle.nullDevice;p.standardOutput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
+        do{
+            try p.run()
+            asoUpdatePending512=false
+            append("ALLSELF_UPDATEASO_512 Đã bàn giao bộ cập nhật, thoát app an toàn.\n")
+            NSApp.terminate(nil)
+        }catch{fail("All Self: không khởi động được bộ cập nhật; giữ nguyên app.")}
+    }
+    func telegramTick(){''')
+    w=once(w,'        guard !quitting,telegramProcess?.isRunning==true,let session=telegramSession else{return}','        guard !quitting,telegramProcess?.isRunning==true,let session=telegramSession else{return}\n        tickASOUpdate512();if quitting{return}')
+    w=once(w,'let snapshot:[String:Any]=["epoch":now,','let snapshot:[String:Any]=["app_update_abi":1,"updating_aso":asoUpdatePending512,"epoch":now,')
+    w=once(w,'        if command=="limit" {',r'''        if command=="updateaso" {
+            guard !asoUpdatePending512,!manualBusy,!telegramBusy,pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                reply("Chưa cập nhật: có nháp, yêu cầu đang xử lý hoặc lượt gửi chưa xác minh.");return
+            }
+            guard worker==nil || autoLoop480 else{reply("Runner không thuộc tối ưu tự động; hãy dừng trước.");return}
+            stop()
+            asoUpdatePending512=true;asoUpdateDeadline512=ProcessInfo.processInfo.systemUptime+120
+            reply("Đã nhận /updateaso. Đang dừng runner an toàn, sau đó tự thoát, kiểm thử và cài bản GitHub.")
+            status.stringValue="Đang chuẩn bị cập nhật All Self";refreshControls();return
+        }
+        if asoUpdatePending512 {reply("All Self đang cập nhật.");return}
+        if command=="limit" {''')
+    return w
+edit('main.swift',swift512)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.11').replace('allself-457.','allself-511.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_511_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_511_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'511'")
-fd,tmp=tempfile.mkstemp(prefix='.allself511-',dir=out.parent)
+s=s.replace('4.57','5.12').replace('allself-457.','allself-512.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_512_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_512_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'512'")
+fd,tmp=tempfile.mkstemp(prefix='.allself512-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
