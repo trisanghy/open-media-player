@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.270: bounded force quit for verified hung benchmark instances.
+# Unified supervisor V13.271: retain bounded pre-vout and terminal clock evidence for slow or recovered startup.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9555,7 +9555,11 @@ def trial(name,f,mode,rep,startup_ab=None,startup_variant=None):
  row['synthetic_source_verified']=source_verified
  row['synthetic_source_mismatch_samples']=source_mismatch_samples
  row['synthetic_source_policy']='exact-fixture-external-open-v1'
- row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if result!='PASS' else []
+ keep_clock_diagnostic=result!='PASS' or last.get('recoveryCount') in (1,2)
+ row['clock_samples_s']=[list(x) for x in clock_samples[:16]] if keep_clock_diagnostic else []
+ if keep_clock_diagnostic:
+  row['clock_samples_tail_s']=[list(x) for x in clock_samples[-16:]]
+  row['clock_samples_before_first_vout_tail_s']=[list(x) for x in [sample for sample in clock_samples if first_vout is None or sample[0]<=first_vout][-16:]]
  row['unified_log_status']=log_status
  row['quit_sample_status']=quit_sample
  row['quit_diagnostic']=quit_proof
