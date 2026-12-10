@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.256: bounded swipe effect observation and retained real-library animation evidence.
+# Unified supervisor V13.257: alternating real video aspect geometry and rapid switch regression audit.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10484,7 +10484,7 @@ def pip_real_library_suite():
  # Real media: private local IPC only; no captures, paths, names or hashes in reports.
  planned=50;rows=[];pid=None;proc=None;loaded=False;error=None;exit_ok=False;swipes={}
  quit_proof={'process_stopped':False,'quit_result':'NOT_STARTED'}
- candidate_count=0;selected_count=0;permission=False
+ candidate_count=0;selected_count=0;permission=False;rapid={'result':'NOT_RUN'}
  def receipt(d,cmd,seconds=7,cleanup=False):
   deadline=time.monotonic()+seconds;req=d/'request';resp=d/'response.json'
   while req.exists() and time.monotonic()<deadline:
@@ -10526,12 +10526,29 @@ def pip_real_library_suite():
    time.sleep(.08)
    q=receipt(d,'status',seconds=2)
   return evidence
- def dwell(d,idx,t0):
+ def geometry(q,expected):
+  g=q.get('benchmarkPiPWindowGeometry',{})
+  w,h=g.get('width',0),g.get('height',0)
+  if not (isinstance(w,(int,float)) and isinstance(h,(int,float)) and w>0 and h>0):return None
+  error=abs((w/h)/expected-1)
+  return {'ratio':w/h,'relative_error':error,'animating':g.get('animating') is True,'long_edge':max(w,h),'preferred_long_edge':g.get('preferred_long_edge')}
+ def dwell(d,idx,t0,expected):
   deadline=t0+18;first=None;start_clock=None;last_clock=None;samples=0;bad=0;animation=[];mode='';pinch=None
+  geom=[];stable=None;streak=0;late_mismatch=0
   while time.monotonic()<deadline:
    q=receipt(d,'status',seconds=2);now=time.monotonic()
    good=ready(q,idx,True) and bool(out([helper,'pipwindow',pid]))
    clock=float(q.get('elapsed') or 0)
+   g=geometry(q,expected) if q.get('benchmarkPiPPlaylistIndex')==idx and q.get('pip') is True else None
+   if g is not None:
+    g['t_s']=now-t0;geom.append(g)
+    if g['relative_error']<=.03 and not g['animating']:
+     streak+=1
+     if streak>=2 and stable is None:stable=now-t0
+    else:
+     streak=0
+     if stable is not None:late_mismatch+=1
+   else:streak=0
    if good and math.isfinite(clock) and clock>=0:
     if first is None or (last_clock is not None and clock<last_clock-.1):
      first=now;start_clock=clock
@@ -10540,15 +10557,16 @@ def pip_real_library_suite():
      candidate=q.get('benchmarkPiPAnimationSamples',[]);candidate_mode=q.get('benchmarkPiPAnimationMode','')
      if (candidate_mode=='animated',len(candidate))>(mode=='animated',len(animation)):
       animation=candidate;mode=candidate_mode
-    if pinch is None and now-first>=.6:
+    if pinch is None and now-first>=.6 and streak>=2:
      response=receipt(d,'video_pip_pinch_cycle',seconds=3)
      z=response.get('benchmarkPiPPinch',{})
      if response.get('result')!='ok':pinch={'result':'COMMAND_FAILED'}
      elif z.get('ready') is True:
-      pinch={k:z[k] for k in ('expand','contract','restored','initial_width','middle_width','final_width','duration_ms') if k in z}
+      pinch={k:z[k] for k in ('expand','contract','restored','initial_width','middle_width','final_width','duration_ms','origin_drift_pt') if k in z}
       pinch['result']='PASS' if all(z.get(k) is True for k in ('expand','contract','restored')) else 'FAIL'
     if now-first>=3 and clock-start_clock>=3:
-     return {'result':'IPC_OK_VISUAL_UNVERIFIED','first_output_s':first-t0,'playback_wall_s':now-first,'clock_advance_s':clock-start_clock,'output_samples':samples,'invalid_samples':bad,'animation_mode':mode,'animation_samples':animation,'pinch':pinch or {'result':'NOT_READY'}}
+     geom_ok=stable is not None and stable<=1.5 and streak>=2 and late_mismatch==0
+     return {'geometry_result':'PASS' if geom_ok else 'FAIL','geometry_settle_s':stable,'geometry_late_mismatch_samples':late_mismatch,'geometry_samples':geom,'result':'IPC_OK_VISUAL_UNVERIFIED','first_output_s':first-t0,'playback_wall_s':now-first,'clock_advance_s':clock-start_clock,'output_samples':samples,'invalid_samples':bad,'animation_mode':mode,'animation_samples':animation,'pinch':pinch or {'result':'NOT_READY'}}
    else:
     bad+=1;first=None;start_clock=None;last_clock=None
    time.sleep(.08)
@@ -10585,20 +10603,39 @@ def pip_real_library_suite():
      try:
       f=P(name)
       if not f.is_absolute() or f.is_symlink() or not f.is_file():continue
-      rawmeta=out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,duration:stream_disposition=attached_pic:format=duration','-of','json',f],timeout=4)
+      rawmeta=out(['ffprobe','-v','error','-show_entries','stream=codec_type,codec_name,width,height,duration,sample_aspect_ratio:stream_side_data=rotation:stream_tags=rotate:stream_disposition=attached_pic:format=duration','-of','json',f],timeout=4)
       obj=json.loads(rawmeta)
       v=next(x for x in obj.get('streams',[]) if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
       w,h=int(v['width']),int(v['height']);duration=float(obj.get('format',{}).get('duration') or v.get('duration') or 0)
       if not (w>0 and h>0 and 8<=duration<1e9):continue
       codec=str(v.get('codec_name','unknown'))
       if not codec.isascii() or not codec.replace('_','').isalnum() or len(codec)>32:codec='unknown'
-      selected.append(idx);metadata.append({'width':w,'height':h,'codec':codec,'duration_s':duration})
+      sar=v.get('sample_aspect_ratio','1:1')
+      try:
+       sn,sd=map(float,sar.split(':'));ratio=w*sn/(h*sd) if sn>0 and sd>0 else w/h
+      except (ValueError,ZeroDivisionError,AttributeError):ratio=w/h
+      rotation=float(next((x['rotation'] for x in v.get('side_data_list',[]) if 'rotation' in x),v.get('tags',{}).get('rotate',0)))
+      if not math.isfinite(rotation):continue
+      if abs(rotation%180-90)<1:ratio=1/ratio
+      selected.append(idx);metadata.append({'width':w,'height':h,'codec':codec,'duration_s':duration,'expected_display_ratio':ratio})
      except (OSError,ValueError,TypeError,KeyError,StopIteration,s.SubprocessError):continue
     selected_count=len(selected)
     if not selected:raise RuntimeError('no_eligible_library_video')
     # Reserve the longest selected clip for the two close/reopen gesture checks.
     longest=max(range(selected_count),key=lambda i:metadata[i]['duration_s'])
-    selected.append(selected.pop(longest));metadata.append(metadata.pop(longest))
+    tail=(selected.pop(longest),metadata.pop(longest))
+    wide=[(i,m) for i,m in zip(selected,metadata) if m['expected_display_ratio']>=1]
+    tall=[(i,m) for i,m in zip(selected,metadata) if m['expected_display_ratio']<1]
+    # Reserve a contrasting neighbor immediately before the long final clip.
+    opposite=wide if tail[1]['expected_display_ratio']<1 else tall
+    penultimate=opposite.pop() if opposite else None
+    ordered=[]
+    while wide or tall:
+     if wide:ordered.append(wide.pop(0))
+     if tall:ordered.append(tall.pop(0))
+    if penultimate:ordered.append(penultimate)
+    ordered.append(tail)
+    selected=[i for i,m in ordered];metadata=[m for i,m in ordered]
     atomic_json(d/'pip-library-selection.json',selected)
     q=receipt(d,'video_pip_library_load',seconds=10)
     if q.get('result')!='ok':raise RuntimeError('library_load_failed')
@@ -10617,7 +10654,7 @@ def pip_real_library_suite():
      try:
       q=receipt(d,cmd);row['ipc_ack_s']=time.monotonic()-t0
       if q.get('result')!='ok':row['result']='COMMAND_FAILED'
-      else:row.update(dwell(d,idx,t0))
+      else:row.update(dwell(d,idx,t0,m['expected_display_ratio']))
      except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError):
       row['result']='CRASH' if proc.poll() is not None else 'INCONCLUSIVE'
      rows.append(row);atomic_json(root/'pip-library-results.json',rows)
@@ -10625,6 +10662,21 @@ def pip_real_library_suite():
      if row['result']!='IPC_OK_VISUAL_UNVERIFIED':break
     if len(rows)==selected_count and all(r['result']=='IPC_OK_VISUAL_UNVERIFIED' for r in rows):
      idx=selected_count-1
+     if selected_count>=2 and abs(metadata[-1]['expected_display_ratio']/metadata[-2]['expected_display_ratio']-1)>.2:
+      commands=[]
+      # Interrupt a 240 ms aspect transition with the next command.
+      for j in range(8):
+       cmd='video_pip_previous' if j%2==0 else 'video_pip_next'
+       q=receipt(d,cmd);commands.append(q.get('result')=='ok')
+       time.sleep(.06)
+      end=time.monotonic()+3;streak=0;rapid_start=time.monotonic()
+      while time.monotonic()<end:
+       q=receipt(d,'status');g=geometry(q,metadata[-1]['expected_display_ratio'])
+       if ready(q,idx,True) and g and not g['animating'] and g['relative_error']<=.03:streak+=1
+       else:streak=0
+       if streak>=2:break
+       time.sleep(.05)
+      rapid={'result':'PASS' if all(commands) and streak>=2 else 'FAIL','commands':len(commands),'accepted':sum(commands),'final_source_matches':q.get('benchmarkPiPPlaylistIndex')==idx,'settle_after_burst_s':time.monotonic()-rapid_start}
      print('OMP_PROGRESS 91 Kiểm tra vuốt xuống, mở lại và vuốt lên PiP',flush=True)
      swipes['down']=observe_swipe(d,idx,False)
      if swipes['down']['result']=='PASS':
@@ -10661,8 +10713,9 @@ def pip_real_library_suite():
   print('PIP_NEXT_BLOCKED '+json.dumps({'reason':error}),flush=True)
  counts=dict(collections.Counter(r['result'] for r in rows))
  pinch_counts=dict(collections.Counter(x.get('pinch',{}).get('result','NOT_RUN') for x in rows))
- complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and pinch_counts.get('PASS')==planned and all(swipes.get(k,{}).get('result')=='PASS' for k in ('down','reopen','up')) and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
- summary={'policy':'pip-real-library-v2','swipe_observer_revision':2,'gesture_policy':'normalized_production_handlers_not_physical_trackpad','pinch_counts':pinch_counts,'swipes':swipes,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ geometry_counts=dict(collections.Counter(x.get('geometry_result','NOT_RUN') for x in rows))
+ complete=counts.get('IPC_OK_VISUAL_UNVERIFIED')==planned and pinch_counts.get('PASS')==planned and geometry_counts.get('PASS')==planned and rapid.get('result')=='PASS' and all(swipes.get(k,{}).get('result')=='PASS' for k in ('down','reopen','up')) and exit_ok and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped')
+ summary={'policy':'pip-real-library-v3','swipe_observer_revision':2,'geometry_counts':geometry_counts,'rapid_switch':rapid,'geometry_tolerance':.03,'geometry_settle_limit_s':1.5,'gesture_policy':'normalized_production_handlers_not_physical_trackpad','pinch_counts':pinch_counts,'swipes':swipes,'installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':planned,'measured':len(rows),'missing':planned-len(rows),'counts':counts,'library_candidates':candidate_count,'eligible_selected':selected_count,'dwell_minimum_s':3,'visual_verified':False,'exit_verified':exit_ok,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
  atomic_json(root/'pip-library-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1

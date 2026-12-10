@@ -8599,6 +8599,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
     private var aspect:CGFloat=16.0/9.0
+    // Keep the user's intended size across interrupted or screen-clamped transitions.
+    private var preferredLongEdge:CGFloat=0
     private var lastAspectSample:TimeInterval=0
     private var previousSizing="fit"
     private let sizeKey="media.pipPreferredLongEdge"
@@ -8617,6 +8619,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     fileprivate var benchmarkTrackTransitions=false
     fileprivate private(set) var benchmarkAnimationMode=""
     fileprivate private(set) var benchmarkAnimationSamples:[[String:Double]]=[]
+    fileprivate func benchmarkWindowGeometry()->[String:Any]{
+        guard benchmarkTrackTransitions,let panel else{return [:]}
+        let f=panel.frame
+        return ["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge)]
+    }
     fileprivate func benchmarkResetTransition(){
         benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
     }
@@ -8699,12 +8706,12 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         }
     }
     private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
-        // Actual CPU callback dimensions are stronger evidence than a
-        // predicted asset transform. For native video retain display-oriented
-        // metadata (VLC videoSize may describe the unrotated coded raster).
+        // Display-oriented track metadata belongs to the selected source and
+        // accounts for rotation. Do not let coded CPU raster dimensions
+        // reverse a prepared portrait/landscape transition.
+        if let metadataAspect{return metadataAspect}
         if host.sizingPlayer === state.player,state.useFrameOutput,state.frameOutput.frameCount>0,
            let frame=state.frameOutput.snapshotImage(),let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
-        if let metadataAspect{return metadataAspect}
         guard host.sizingPlayer === state.player else{return nil}
         return OMPPiPGeometry.aspect(host.currentGestureVideoSize()) ?? OMPPiPGeometry.aspect(state.player.videoSize)
     }
@@ -8739,7 +8746,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         aspect=next
         configureLimits(panel,screen:available)
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
-        let longEdge=max(old.width,old.height)
+        let longEdge=preferredLongEdge>0 ? preferredLongEdge:max(old.width,old.height)
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
@@ -8789,8 +8796,9 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
               let host,let screen=panel.screen ?? NSScreen.main,aspectTimer==nil,!root.isResizingVideo else{return ["ready":false]}
         let initial=panel.frame,limits=OMPPiPGeometry.widthLimits(aspect,screen:screen.visibleFrame)
         guard abs(initial.width/initial.height-aspect)<0.015 else{return ["ready":false]}
-        let saved=UserDefaults.standard.object(forKey:sizeKey)
+        let saved=UserDefaults.standard.object(forKey:sizeKey),savedLongEdge=preferredLongEdge
         defer{
+            preferredLongEdge=savedLongEdge
             if let saved{UserDefaults.standard.set(saved,forKey:sizeKey)}else{UserDefaults.standard.removeObject(forKey:sizeKey)}
         }
         let shrinkFirst=initial.width*0.8>=limits.min || initial.width>=limits.max*0.95
@@ -8811,7 +8819,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let inOK=shrinkFirst ? secondOK && final>middle+1:firstOK && middle>initial.width+1
         let outOK=shrinkFirst ? firstOK && middle<initial.width-1:secondOK && final<middle-1
         let restored=abs(final-initial.width)<=2
-        return ["ready":true,"expand":inOK,"contract":outOK,"restored":restored,
+        let drift=max(abs(panel.frame.minX-initial.minX),abs(panel.frame.minY-initial.minY))
+        return ["ready":true,"expand":inOK,"contract":outOK,"restored":restored,"origin_drift_pt":Double(drift),
                 "initial_width":Double(initial.width),"middle_width":Double(middle),"final_width":Double(final),
                 "duration_ms":(ProcessInfo.processInfo.systemUptime-start)*1000]
     }
@@ -8871,6 +8880,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let defaultWidth=min(420,available.width*0.42,available.height*0.55*aspect)
         let requested=preferred.isFinite && preferred>0 ? preferred*min(1,aspect):defaultWidth
         let width=min(limits.max,max(limits.min,requested))
+        preferredLongEdge=preferred.isFinite && preferred>0 ? preferred:width/min(1,aspect)
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
         let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
@@ -8887,7 +8897,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         root.layer?.cornerRadius=12;root.layer?.masksToBounds=true
         root.onManualResize={[weak self] size in
             guard let self else{return}
-            UserDefaults.standard.set(Double(max(size.width,size.height)),forKey:self.sizeKey)
+            self.preferredLongEdge=max(size.width,size.height)
+            UserDefaults.standard.set(Double(self.preferredLongEdge),forKey:self.sizeKey)
         }
         floating.acceptsMouseMovedEvents=true
         floating.contentView=root
@@ -20989,6 +21000,7 @@ struct PlayerView: View {
                 if pipSwitchPrepared{
                     payload["benchmarkPiPSwipeHidden"]=pipSwipeHidden
                     payload["benchmarkPiPPlaylistIndex"]=pipSwitchFixtures.firstIndex(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}) ?? -1
+                    payload["benchmarkPiPWindowGeometry"]=pipController.benchmarkWindowGeometry()
                     payload["benchmarkPiPAnimationMode"]=pipController.benchmarkAnimationMode
                     payload["benchmarkPiPAnimationSamples"]=pipController.benchmarkAnimationSamples
                 }
