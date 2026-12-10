@@ -29,6 +29,8 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]
           installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V${version}.command"
           test -s "$installer"
+          # Verify the same managed wheels and official cloudflared used on Macs without Homebrew.
+          bash "$installer" --stream-selftest
           mkdir -p "$RUNNER_TEMP/fast"
           python3 pack-fast.py "$installer" "$RUNNER_TEMP/fast/fast-install.command"
           bash "$RUNNER_TEMP/fast/fast-install.command" --selftest
