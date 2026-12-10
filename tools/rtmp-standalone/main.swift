@@ -31,6 +31,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var botGeneration = 0
     private var offset: Int64 = 0
     private var botBusy = false
+    private var botActive = false
+    private var pairExpiry = Date.distantPast
     private var botPoll: URLSessionDataTask?
     private var stopping = false
     private var quitting = false
@@ -168,7 +170,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botToken = newToken; key.stringValue = ""; token.stringValue = ""
             key.placeholderString = secret.isEmpty ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
             token.placeholderString = botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
-            if changed || (remote.state == .on && botPoll == nil) { startBot() }
+            if changed || (remote.state == .on && !botActive) { startBot() }
             if remote.state == .off { stopBot() }
             updatePairLabel(); return true
         } catch { setStatus("Không lưu được cấu hình."); return false }
@@ -234,7 +236,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func pair() {
         guard remote.state == .on, save(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
-        botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); try? write(config,"settings.json"); updatePairLabel()
+        botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); pairExpiry = Date().addingTimeInterval(300); try? write(config,"settings.json"); updatePairLabel()
     }
     private func botAPI(_ method: String, params: [String:Any], completion: @escaping (Any?) -> Void) {
         guard validToken(botToken), let url = URL(string:"https://api.telegram.org/bot"+botToken+"/"+method), let body = try? JSONSerialization.data(withJSONObject:params) else { completion(nil); return }
@@ -244,14 +246,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { completion(obj?["result"]) }
         }.resume()
     }
-    private func stopBot() { botGeneration += 1; botBusy = false; botPoll?.cancel(); botPoll = nil }
+    private func stopBot() { botGeneration += 1; botActive = false; botBusy = false; botPoll?.cancel(); botPoll = nil }
     private func startBot() {
         stopBot()
         guard remote.state == .on, validToken(botToken) else { return }
-        let g = botGeneration; botBusy = true
+        let g = botGeneration; botActive = true; botBusy = true
         botAPI("getUpdates",params:["offset":-1,"timeout":0,"allowed_updates":["message"]]) { [weak self] result in
             guard let self = self, self.botGeneration == g else { return }
-            self.offset = (result as? [[String:Any]] ?? []).compactMap { ($0["update_id"] as? NSNumber)?.int64Value }.max().map { $0+1 } ?? 0
+            guard let updates = result as? [[String:Any]] else { self.botBusy = false; self.botActive = false; self.setStatus("Bot chưa kết nối được. Kiểm tra token hoặc bot đang dùng ở ứng dụng khác."); return }
+            self.offset = updates.compactMap { ($0["update_id"] as? NSNumber)?.int64Value }.max().map { $0+1 } ?? 0
             self.botBusy = false; self.poll(g)
         }
     }
@@ -274,10 +277,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }; botPoll?.resume()
     }
     private func receive(_ u: [String:Any]) {
-        guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String else { return }
+        guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String, let date = m["date"] as? NSNumber, abs(Date().timeIntervalSince1970-date.doubleValue) < 120 else { return }
         func reply(_ s:String) { botAPI("sendMessage",params:["chat_id":uid,"text":s]) { _ in } }
         if botOwner == nil {
-            if !pairCode.isEmpty && text == "/pair "+pairCode {
+            if !pairCode.isEmpty && Date() < pairExpiry && text == "/pair "+pairCode {
                 botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); reply("Đã ghép đôi Open RTMP.")
             }; return
         }
@@ -287,6 +290,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "/rtmptest": start(test:true); reply(status.stringValue)
         case "/rtmpoff": stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng.")
         case "/rtmpstatus": reply(status.stringValue)
+        case "/rtmp480", "/rtmp720", "/rtmp1080", "/rtmpfps15", "/rtmpfps30", "/rtmpsw", "/rtmphw":
+            guard process == nil else { reply("Dừng phiên hiện tại trước khi đổi cấu hình."); return }
+            if text.hasPrefix("/rtmpfps") { let fps = String(text.dropFirst(8)); rate.selectItem(withTitle:fps+" FPS") }
+            else if text == "/rtmpsw" { encoder.selectItem(at:0) }
+            else if text == "/rtmphw" { encoder.selectItem(at:1) }
+            else { resolution.selectItem(withTitle:String(text.dropFirst(5))+"p") }
+            start(test:false); reply(status.stringValue)
         case "/rtmpview":
             let link = trim(watch.stringValue)
             if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
