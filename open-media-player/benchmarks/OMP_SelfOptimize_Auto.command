@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.296: isolate refresh A/B evidence by launch stderr.
+# Unified supervisor V13.297: add scoped hardware decoder control with refresh disabled.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8737,8 +8737,15 @@ def field_black_screen_suite():
    return bool(x.get('trace_samples') and x.get('source_verified') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'])
   valid=bool(usable(on) and usable(off) and on.get('fixture_sha256') and on.get('fixture_sha256')==off.get('fixture_sha256') and on.get('startup_refresh_evidence',{}).get('observed') is True and off.get('startup_refresh_evidence',{}).get('observed') is False)
   return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',on_gaps=on.get('recovered_marker_gaps_before_seek'),off_gaps=off.get('recovered_marker_gaps_before_seek'),causal_proof=False)
+ def decoder_ab_result(rows):
+  sw=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
+  hw=next((x for x in rows if x['arm']=='early_trace_hardware_refresh_off'),{})
+  def usable(x,policy):
+   return bool(x.get('source_verified') and x.get('moving_before_seek') and x.get('process_stopped') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_refresh_evidence',{}).get('observed') is False and x.get('startup_decoder_policy_scoped')==[policy])
+  valid=bool(usable(sw,'software_selected') and usable(hw,'hardware_override') and sw.get('fixture_sha256') and sw.get('fixture_sha256')==hw.get('fixture_sha256'))
+  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',software_gaps=sw.get('recovered_marker_gaps_before_seek'),hardware_gaps=hw.get('recovered_marker_gaps_before_seek'),causal_proof=False)
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v6-scoped-refresh-ab',refresh_ab=refresh_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v7-decoder-ab',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8960,9 +8967,9 @@ def field_black_screen_suite():
   fixture=root/'portrait-mp4-h264.mp4'
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
-  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off')):
-   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off')
-   early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off')
+  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')):
+   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')
+   early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off')
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
@@ -8980,7 +8987,10 @@ def field_black_screen_suite():
      time.sleep(.7)
     cmd=['/usr/bin/open','-a',app,fixture]
     if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
-    if arm=='early_trace_refresh_off':cmd.append('--omp-field-disable-startup-refresh')
+    if arm in ('early_trace_refresh_off','early_trace_hardware_refresh_off'):cmd.append('--omp-field-disable-startup-refresh')
+    # Foundation argument-domain override for this launch only; never write user defaults.
+    # The comparison remains inconclusive unless scoped traces confirm policy=6.
+    if arm=='early_trace_hardware_refresh_off':cmd.extend(['-media.startup.legacyStartupHardwareDecode','YES'])
     start=time.monotonic()
     run(cmd,check=True,capture_output=True,timeout=10)
     first_capture=None;seek_at=None;capture_started=None;frame_no=0
@@ -9008,7 +9018,7 @@ def field_black_screen_suite():
          mag,green,width,height,polarity,separation=map(float,vals)
          marker=field_phase(mag,green,separation)
          phase='before_seek' if seek_at is None else 'after_seek'
-         row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4)))
+         row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4),capture_width=int(width),capture_height=int(height)))
          row['source_verified']=moving(row['before_seek']) or moving(row['after_seek'])
          ev.add(frame,verified=True,stamp=now)
          # Keep a separate bounded startup clip; the rolling buffer otherwise
