@@ -5055,6 +5055,13 @@ final class PlayerState: ObservableObject {
         let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended && !prematureLocalEnd,stopped:state == .stopped && !prematureLocalEnd,localFinite:finiteLocal && !localMusic,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
         let stalled=audioClockStalled(actual)
         let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
+        // VLC's coarse final clock sample can lag EOF by about one tick on short clips.
+        // Never widen the running-clock or music fallback, nor advance during user pause/seek.
+        let shortVideoEOF=localVideo && !pendingVideo && !startupPausePending &&
+            LibraryTools.shortVideoEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,
+                seeking:seekTarget != nil || pausedLocalSeek != nil || pendingResume != nil || Date()<audioSeekUntil,
+                terminalOrPaused:state == .ended || state == .stopped || state == .paused,
+                running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
         if !smokeRecorded, OMPLaunchFlags.ci,
            let output = OMPLaunchFlags.smokeReport,
@@ -5074,8 +5081,8 @@ final class PlayerState: ObservableObject {
                 try? data.write(to:URL(fileURLWithPath:output),options:.atomic)
             }
         }
-        if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF){
-            debugEvent("EOF detected source="+(ended ? "terminal-state":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
+        if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF || shortVideoEOF){
+            debugEvent("EOF detected source="+(ended ? "terminal-state":shortVideoEOF ? "short-video-stalled-clock":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
             handlePlaybackEnd()
         }else if localMusic,running,playing,state == .playing || state == .buffering,
                   !startupPausePending,!userPausedPlayback,!endHandled,!pendingVideo,

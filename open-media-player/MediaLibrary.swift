@@ -442,6 +442,14 @@ enum LibraryTools {
               position>=length-min(0.30,length*0.10) else{return false}
         return stalledFor >= (running ? 1.2:0.45)
     }
+    // A short local video can stop between VLC clock samples near EOF.
+    // Keep the wider tolerance restricted to non-running short videos.
+    static func shortVideoEndFallback(observed:Bool,handled:Bool,userPaused:Bool,seeking:Bool,terminalOrPaused:Bool,running:Bool,position:Double,length:Double,stalledFor:Double)->Bool{
+        guard observed,!handled,!userPaused,!seeking,terminalOrPaused,!running,
+              position.isFinite,length.isFinite,stalledFor.isFinite,length>0,length<=3,position>0,
+              position>=length-min(0.35,length*0.20) else{return false}
+        return stalledFor>=0.45
+    }
     static let slideshowEffects=["none","fade","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out","flip-horizontal","flip-vertical","blur","random"]
     static func slideshowEffect(_ preference:String,previous:String?=nil)->String{
         if preference=="random"{
