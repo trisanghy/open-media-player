@@ -2498,15 +2498,22 @@ private struct OMPStartupNativeLoss {
     private var lossSince:Double?
     private var lossClock:Double=0
     private var samples=0
+    private var lastClock:Double?
     mutating func observe(now:Double,clock:Double,output:Bool)->Bool{
         guard now.isFinite,clock.isFinite,clock>=0 else{self=Self();return false}
-        if output{sawOutput=true;lossSince=nil;samples=0;return false}
-        guard sawOutput else{return false}
-        if lossSince==nil || now<(lossSince ?? now) || clock<lossClock{
+        if output{sawOutput=true;lossSince=nil;samples=0;lastClock=nil;return false}
+        // Before the first vout, require sustained audio-clock progress.
+        // Normal opening with a stationary clock is not native output loss.
+        if !sawOutput && clock<0.5{lossSince=nil;samples=0;lastClock=nil;return false}
+        let previousClock=lastClock
+        lastClock=clock
+        if lossSince==nil || now<(lossSince ?? now) || clock<(previousClock ?? lossClock){
             lossSince=now;lossClock=clock;samples=1;return false
         }
         samples+=1
-        return now-(lossSince ?? now)>=0.9 && samples>=4 && clock-lossClock>=0.1
+        let span=now-(lossSince ?? now)
+        let advance=clock-lossClock
+        return samples>=4 && (sawOutput ? (span>=0.9 && advance>=0.1) : (span>=1.5 && advance>=0.5))
     }
 }
 final class PlayerState: ObservableObject {
@@ -4680,8 +4687,8 @@ final class PlayerState: ObservableObject {
         disarmStartupZeroClock("recovery_requested")
         return true
     }
-    // Native vout can appear briefly then vanish while the audio clock
-    // advances. The ordinary startup deadline may already have cleared.
+    // Native vout may never appear, or vanish while the playback clock
+    // advances. The ordinary startup deadline may be too late or already cleared.
     // Observe only the first native local session; never treat PiP, Cast,
     // hidden video, track/seek transitions or a recovery session as failure.
     private var startupNativeLoss=OMPStartupNativeLoss()
@@ -4947,7 +4954,7 @@ final class PlayerState: ObservableObject {
             recoverLocalVideo(item);return
         }
         if startupNativeLossNeedsRecovery(actual:actual,length:length,running:running),let item=current{
-            debugEvent("Local video startup native output lost while clock advances; bounded recovery")
+            debugEvent("Local video startup native output absent while clock advances; bounded recovery")
             NSLog("OMP local video startup native-output-loss watchdog requested recovery")
             recoverLocalVideo(item);return
         }
