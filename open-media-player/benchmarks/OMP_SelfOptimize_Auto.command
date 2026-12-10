@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.248: native app chat handoff; expose cached startup experiment rankings.
+# Unified supervisor V13.249: native app chat handoff; expose cached main-thread profile summaries.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9136,6 +9136,38 @@ def startup_profile_parse_retry(prior,sha):
  d=prior.get('diagnostic')
  return bool(prior.get('installed_sha')==sha and prior.get('policy')=='startup-main-profile-v3' and prior.get('state')=='INCONCLUSIVE' and prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL' and isinstance(d,dict) and d.get('status')=='main_thread_unavailable' and type(d.get('sampler_returncode')) is int and d['sampler_returncode']==0)
 
+def cached_startup_profiles(state_dir,sha):
+ # Diagnostic only: fixed fields from bounded, same-app profile stamps.
+ out={'new_measurement':False,'profiles':[]}
+ if not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{40}',sha):return out
+ allowed={'category_stack_line_counts':('swiftui_graph','appkit_window','media_engine','dyld_loader','graphics','main_runloop','synchronization'),'weighted_frame_max_samples':('swiftui_layout','appkit_window','media_engine','dyld_loader','graphics','main_runloop','omp_player_layout','omp_player_view','omp_document_open','omp_native_surface','omp_player_state','omp_library'),'terminal_frame_samples':('dyld_loader','swiftui_layout','appkit_window','media_engine','graphics','main_runloop','omp_app','unclassified','ambiguous'),'terminal_module_samples':('swiftui_layout','appkit_window','media_engine','dyld_loader','graphics','foundation','swift_runtime','objc_runtime','allocation','kernel','thread_dispatch','omp_app','module_unknown','module_other')}
+ for version in range(3,8):
+  policy='startup-main-profile-v'+str(version)
+  stamp=state_dir/(policy+'-'+sha+'.json')
+  try:
+   if stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size>4_000_000:continue
+   prior=json.loads(stamp.read_text())
+   if not isinstance(prior,dict) or prior.get('installed_sha')!=sha or prior.get('policy')!=policy:continue
+   runner=prior.get('runner_sha');state=prior.get('state')
+   if not isinstance(runner,str) or not re.fullmatch('[0-9a-f]{40}',runner) or state not in ('STARTED','COMPLETE','INCONCLUSIVE'):continue
+   item={'policy':policy,'runner_sha':runner,'state':state}
+   verified=prior.get('source_verified') is True and prior.get('process_stopped') is True and prior.get('quit_result')=='GRACEFUL'
+   item['source_and_quit_verified']=verified
+   d=prior.get('diagnostic')
+   if verified and isinstance(d,dict):
+    for k in ('main_thread_root_samples','main_stack_lines','weighted_frame_root_samples','terminal_frame_root_samples'):
+     n=d.get(k)
+     if type(n) is int and 0<n<=1_000_000:item[k]=n
+    for k,keys in allowed.items():
+     v=d.get(k)
+     limit=item.get('main_stack_lines') if k=='category_stack_line_counts' else item.get('weighted_frame_root_samples') if k=='weighted_frame_max_samples' else item.get('terminal_frame_root_samples')
+     if isinstance(v,dict) and v and limit is not None and all(a in keys and type(b) is int and 0<=b<=limit for a,b in v.items()):
+      if k.startswith('terminal_') and sum(v.values())!=limit:continue
+      item[k]=v
+   out['profiles'].append(item)
+  except (OSError,ValueError,TypeError,AttributeError):continue
+ return out
+
 def startup_profile_target(rows,files):
  # One fresh, verified slow trial only; never use a cached result or an error.
  available={name for name,_ in files}
@@ -10573,6 +10605,8 @@ try:
   if not row['process_stopped']:real_blocked=True
   atomic_json(profile_stamp,profile);atomic_json(root/'startup-main-profile.json',profile)
   print('VIDEO_STARTUP_PROFILE '+json.dumps(profile,separators=(',',':')),flush=True)
+ if profile_current and not full:
+  print('VIDEO_STARTUP_PROFILE_CACHE '+json.dumps(cached_startup_profiles(state_dir,installed_sha),separators=(',',':')),flush=True)
  if run_multivariant(rows,files):real_blocked=True
  if real_blocked:sys.exit(1)
  if not rows and not historical and not real_rows:sys.exit(2)
