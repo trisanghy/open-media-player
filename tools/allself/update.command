@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.62. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.63. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.62.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.63.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.62')
+    return w.replace('4.57','4.63')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -296,52 +296,155 @@ if __name__=='__main__':
     return w
 edit('web.py',rotation461)
 
-# 4.62: manual chat adoption is independent of controller ownership and
-# history parsing; all sends still use an exact OMP route and a local receipt.
-def patch462(w):
+# 4.63: active ChatGPT tab, hidden Chrome, five confirmed new sends.
+def patch463(w):
     def once(a,b):
         nonlocal w
-        if w.count(a)!=1:raise SystemExit('Không khớp nguồn 4.62: '+a[:150])
+        if w.count(a)!=1:raise SystemExit('4.63 anchor: '+a[:100])
         w=w.replace(a,b,1)
     def region(a,b,new):
         nonlocal w
         i=w.index(a);j=w.index(b,i);w=w[:i]+new+'\n\n'+w[j:]
-    once("    t=single_tab(snapshot_retry(),j['wid'],j['tid'])\n    if not t:return None\n    if project_home(t[2]):return t if not j.get('chat_key') else None", "    t=exact_tab(snapshot_retry(),j['wid'],j['tid'])\n    if not t:return None\n    if project_home(t[2]):return t if not j.get('chat_key') else None")
-    region('def adopt_manual_tab(t):','def manual_tab():','''def adopt_manual_tab(t):
+    region('def manual_candidate():','def explicit_omp_chat(url):','''def manual_home(url):
+    u=urlsplit(url)
+    return project_home(url) or (u.scheme=='https' and u.netloc=='chatgpt.com' and u.path in ('','/'))
+
+def manual_candidate():
+    j=load(ROOT/MANUAL_JOURNAL,{})
+    if not j.get('wid') or not j.get('tid'):return None
+    if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
+    t=exact_tab(snapshot_retry(),*pin_ids(j))
     if not t:return None
-    if not (project_home(t[2]) or explicit_omp_chat(t[2])):return None
-    # An OMP route can be opened by the user; no ownership or history-count gate.
-    # Sending still checks the exact tab/route and waits for a usable composer.
-    count=0
-    if not project_home(t[2]):
-        try:
-            observed=manual_status(t,'',-2)
-            if str(observed).isdigit():count=min(MANUAL_LIMIT,int(observed))
-        except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):pass
-    pin=dict(wid=t[0],tid=t[1],external_tab=True,confirmed_turns=count,created=time.time())
-    if not project_home(t[2]):pin['chat_key']=manual_route_key(t[2])
+    if manual_home(t[2]):return t if not j.get('chat_key') else None
+    key=manual_route_key(t[2])
+    if not key:return None
+    if j.get('chat_key'):return t if j['chat_key']==key else None
+    rec=load(ROOT/MANUAL_PENDING,{})
+    return t if rec and [str(rec.get('wid')),str(rec.get('tid'))]==list(t[:2]) else None
+
+ACTIVE_463="""tell application "Google Chrome"
+if (count of windows) is 0 then return ""
+set w to window 1
+set t to active tab of w
+return (id of w as text) & (ASCII character 9) & (id of t as text) & (ASCII character 9) & (URL of t as text)
+end tell"""
+def active_chat_tab(snap):
+    try:rows=parse_snapshot(apple(ACTIVE_463,timeout=4))
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,AttributeError):return None
+    if len(rows)!=1 or rows[0] not in snap:return None
+    t=rows[0]
+    return t if manual_home(t[2]) or manual_route_key(t[2]) else None
+
+def discover_omp_tab():
+    if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
+    snap=snapshot_retry()
+    t=active_chat_tab(snap)
+    if t:return t
+    candidates=[t for t in snap if project_home(t[2]) or explicit_omp_chat(t[2])]
+    return candidates[0] if len(candidates)==1 else None''')
+    region('def adopt_manual_tab(t):','def manual_tab():','''def adopt_manual_tab(t):
+    if not t or not (manual_home(t[2]) or manual_route_key(t[2])):return None
+    pin=dict(wid=t[0],tid=t[1],external_tab=True,count_scope='new-sends-463',confirmed_turns=0,created=time.time())
+    if not manual_home(t[2]):pin['chat_key']=manual_route_key(t[2])
     save(ROOT/MANUAL_JOURNAL,pin)
-    log(f'Đã kết nối tab OMP hiện có {t[1]} · không yêu cầu quyền sở hữu hoặc số lượt cũ')
+    minimize_owned(t)
+    log('Đã kết nối tab ChatGPT hiện tại; bắt đầu 0/5 lượt mới')
     return t''')
-    once("                candidate=discover_omp_tab()\n                if candidate and not rec:t=adopt_manual_tab(candidate)\n                elif candidate and rec and list(candidate[:2])==[rec.get('wid'),rec.get('tid')]:t=candidate", "                try:\n                    candidate=discover_omp_tab()\n                    if candidate and not rec:t=adopt_manual_tab(candidate)\n                    elif candidate and rec and list(candidate[:2])==[rec.get('wid'),rec.get('tid')]:t=candidate\n                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:\n                    log('Không đọc được tab OMP cũ; mở chat mới: '+str(e)[:120]);t=None")
-    once("            log('Đã đủ 5 lượt; xóa chat cũ ngay và mở chat mới để gửi.')\n            rotation_cleanup(ROTATION_DELETE,t,delete_before_new)","            if load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):\n                log('Đủ 5 lượt; giữ hội thoại do người dùng mở và chuyển chat mới.')\n            else:\n                log('Đã đủ 5 lượt; xóa chat cũ ngay và mở chat mới để gửi.')\n                rotation_cleanup(ROTATION_DELETE,t,delete_before_new)")
-    once("    if old:archive_before_new(old)\n    elif load(ROOT/ROTATION_ARCHIVE,{}).get('state') in ('PREPARED','CLICK_PENDING'):","    if old and not load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):archive_before_new(old)\n    elif load(ROOT/ROTATION_ARCHIVE,{}).get('state') in ('PREPARED','CLICK_PENDING'):")
-    once("                    rotation_cleanup(ROTATION_ARCHIVE,t,archive_before_new);archive_manual_session('explicit-new-chat')","                    if not load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):rotation_cleanup(ROTATION_ARCHIVE,t,archive_before_new)\n                    archive_manual_session('explicit-new-chat')")
-    once("        if not key or not pin.get('bootstrap') or not pin.get('confirmed_turns'):continue","        if pin.get('external_tab') or not key or not pin.get('bootstrap') or not pin.get('confirmed_turns'):continue")
-    once("    # Store new ownership separately; retain all old receipts and reports.\n", "    if not anchor and role=='manual-429':\n        anchor=next((x for x in snapshot if project_home(x[2]) or explicit_omp_chat(x[2])),None)\n    # Store new ownership separately; retain all old receipts and reports.\n")
-    once("    if not t:raise RuntimeError('Chưa xác minh được tab mới; giữ nguyên tab và báo cáo')", "    if not t and role=='manual-429':\n        candidates=[x for x in snapshot if x[1] not in before_ids and same_destination(x[2],url)]\n        if len(candidates)==1:t=candidates[0]\n    if not t:raise RuntimeError('Chưa xác minh được tab mới; giữ nguyên tab và báo cáo')")
-    once("    prune_other_tabs(t)\n    minimize_owned(t)\n    log('SINGLE_TAB READY: cửa sổ '+t[0]+' / tab '+t[1]+' · chỉ còn 1 tab Chrome')", "    if role!='manual-429':\n        prune_other_tabs(t);minimize_owned(t)\n    elif single_tab(snapshot_retry(),*t[:2]):minimize_owned(t)\n    log('OMP TAB READY: cửa sổ '+t[0]+' / tab '+t[1])")
-    once("def wait_composer(t,attempts=8,background=True,overwrite=False):", "def wait_composer(t,attempts=8,background=True,overwrite=False,allow_shared=False):")
-    once("            actual=single_tab(snapshot_retry(),*t[:2])\n            if not actual or not project_home(actual[2]):", "            actual=(exact_tab if allow_shared else single_tab)(snapshot_retry(),*t[:2])\n            if not actual or not project_home(actual[2]):")
+    once("    if project_home(t[2]) or j.get('chat_key'):return t","    if manual_home(t[2]) or j.get('chat_key'):return t")
+    once("MINIMIZE=CLOSE.replace('close w','set minimized of w to true')",'''MINIMIZE="""on run argv
+set wid to (item 1 of argv) as integer
+set tid to item 2 of argv
+set wanted to item 3 of argv
+tell application "Google Chrome"
+set w to window id wid
+repeat with n from 1 to count of tabs of w
+if ((id of tab n of w) as text) is tid and ((URL of tab n of w) as text) is wanted then
+set minimized of w to true
+return "OK"
+end if
+end repeat
+end tell
+error "Tab not found"
+end run"""''')
+    once('    # Store new ownership separately; retain all old receipts and reports.','    if not anchor and role==\'manual-429\':anchor=active_chat_tab(snapshot)\n    # Store new ownership separately; retain all old receipts and reports.')
+    once("    if not t:raise RuntimeError('Chưa xác minh được tab mới; giữ nguyên tab và báo cáo')","    if not t and role=='manual-429':\n        candidates=[x for x in snapshot if x[1] not in before_ids and same_destination(x[2],url)]\n        if len(candidates)==1:t=candidates[0]\n    if not t:raise RuntimeError('Chưa xác minh được tab mới; giữ nguyên tab và báo cáo')")
+    once('    rec.update(wid=t[0],tid=t[1])\n    if launch_matches','    rec.update(wid=t[0],tid=t[1])\n    if role==\'manual-429\':rec.update(manual_session=True,count_scope=\'new-sends-463\',confirmed_turns=0)\n    if launch_matches')
+    once("    prune_other_tabs(t)\n    minimize_owned(t)\n    log('SINGLE_TAB READY: cửa sổ '+t[0]+' / tab '+t[1]+' · chỉ còn 1 tab Chrome')","    if role!='manual-429':prune_other_tabs(t)\n    minimize_owned(t)\n    log('OMP TAB READY: '+t[0]+' / '+t[1])")
+    once('def wait_composer(t,attempts=8,background=True,overwrite=False):','def wait_composer(t,attempts=8,background=True,overwrite=False,allow_shared=False):')
+    once('            actual=single_tab(snapshot_retry(),*t[:2])\n            if not actual or not project_home(actual[2]):','            actual=(exact_tab if allow_shared else single_tab)(snapshot_retry(),*t[:2])\n            if not actual or not project_home(actual[2]):')
     for a in ["wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True,overwrite=overwrite)","wait_composer(t,attempts=80,background=True,overwrite=True)","wait_composer(open_window(PROJECT,role='manual-429'),attempts=80,background=True)"]:
         once(a,a[:-1]+',allow_shared=True)')
-    # Unknown tab readiness is a pre-submit problem; fall back once, not after a click.
-    once("        deadline=time.monotonic()+75\n        for _ in range(100):\n            if time.monotonic()>=deadline:raise RuntimeError('Composer chưa sẵn sàng; chưa gửi tin nhắn.')", "        external=bool(load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'))\n        deadline=time.monotonic()+(12 if external else 75)\n        for _ in range(180):\n            if time.monotonic()>=deadline:\n                if not external:raise RuntimeError('Composer chưa sẵn sàng; chưa gửi tin nhắn.')\n                t=prepare_new_manual('old-composer-unready',overwrite=False);external=False;deadline=time.monotonic()+75")
-    once("            if state=='DRAFT_PRESENT':raise RuntimeError('Có tệp đính kèm trong ô chat; không tự xóa tệp')\n            if state=='CLEAR_FAILED':raise RuntimeError('Không xóa được văn bản nháp; chưa gửi')\n            if time.monotonic()>=deadline:raise RuntimeError('Composer chưa sẵn sàng: '+state)","            if state in ('DRAFT_PRESENT','CLEAR_FAILED') and external:\n                t=prepare_new_manual('old-composer-draft',overwrite=False);external=False;deadline=time.monotonic()+75;continue\n            if state=='DRAFT_PRESENT':raise RuntimeError('Có bản nháp khác trong ô chat; không tự xóa')\n            if state=='CLEAR_FAILED':raise RuntimeError('Không xóa được văn bản nháp; chưa gửi')")
-    once("    return js(t,TEST_SEND_JS.replace('})(ROUTE,PROMPT,ACTION)','})('+','.join(json.dumps(x) for x in (t[2],prompt,'manual-'+action))+')'))", "    source=TEST_SEND_JS\n    if action=='stage' and load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):\n        source=source.replace(\"if(value()&&(!manual||action!=='stage'))\",\"if(value())\")\n    return js(t,source.replace('})(ROUTE,PROMPT,ACTION)','})('+','.join(json.dumps(x) for x in (t[2],prompt,'manual-'+action))+')'))")
-    once("        with patch.object(me,'manual_status',side_effect=['0','UNKNOWN','3']):\n            assert adopt_manual_tab(t)==t and manual_count(t)==3\n        prune.assert_called_once_with(t)\n        with patch.object(me,'manual_status',return_value='0'),patch.object(me,'prune_other_tabs') as prune:\n            try:adopt_manual_tab(t);raise AssertionError('unknown count adopted')\n            except RuntimeError:pass\n            prune.assert_not_called()\n            assert manual_count(t)==3", "        with patch.object(me,'manual_status',return_value='3'):\n            assert adopt_manual_tab(t)==t and manual_count(t)==3\n        prune.assert_not_called()\n        with patch.object(me,'manual_status',return_value='0'),patch.object(me,'prune_other_tabs') as prune:\n            assert adopt_manual_tab(t)==t and manual_count(t)==0\n            prune.assert_not_called()\n        with patch.object(me,'manual_status',side_effect=RuntimeError('loading')):\n            assert adopt_manual_tab(t)==t and manual_count(t)==0\n        assert load(ROOT/MANUAL_JOURNAL,{})['external_tab']\n        assert adopt_manual_tab(('1','3','https://chatgpt.com/c/unrelated')) is None")
+    once('    if old:archive_before_new(old)','    if old and not load(ROOT/MANUAL_JOURNAL,{}).get(\'external_tab\'):archive_before_new(old)')
+    once("                if t and not project_home(t[2]):\n                    rotation_cleanup(ROTATION_ARCHIVE,t,archive_before_new);archive_manual_session('explicit-new-chat')","                if t and not manual_home(t[2]):\n                    if not load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):rotation_cleanup(ROTATION_ARCHIVE,t,archive_before_new)\n                    archive_manual_session('explicit-new-chat')")
+    once("                candidate=discover_omp_tab()\n                if candidate and not rec:t=adopt_manual_tab(candidate)\n                elif candidate and rec and list(candidate[:2])==[rec.get('wid'),rec.get('tid')]:t=candidate","                try:\n                    candidate=discover_omp_tab()\n                    if candidate and not rec:t=adopt_manual_tab(candidate)\n                    elif candidate and rec and list(candidate[:2])==[rec.get('wid'),rec.get('tid')]:t=candidate\n                except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:\n                    log('Tab cũ chưa sẵn sàng; mở chat mới: '+str(e)[:120]);t=None")
+    i=w.index('        if t and not project_home(t[2]):\n            pin=load(ROOT/MANUAL_JOURNAL,{})');j=w.index('        if not t:t=wait_composer',i)
+    w=w[:i]+'''        if t:
+            pin=load(ROOT/MANUAL_JOURNAL,{})
+            if pin.get('external_tab') and pin.get('count_scope')!='new-sends-463' and not rec:
+                pin.update(count_scope='new-sends-463',confirmed_turns=0);save(ROOT/MANUAL_JOURNAL,pin)
+        if t and manual_count(t)>=MANUAL_LIMIT:
+            if not load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):rotation_cleanup(ROTATION_DELETE,t,delete_before_new)
+            log('Đủ 5 lượt mới; mở chat mới')
+            t=prepare_new_manual('five-confirmed-turns-delete',overwrite=True)
+'''+w[j:]
+    once("    return js(t,TEST_SEND_JS.replace('})(ROUTE,PROMPT,ACTION)','})('+','.join(json.dumps(x) for x in (t[2],prompt,'manual-'+action))+')'))","    source=TEST_SEND_JS\n    if action=='stage' and load(ROOT/MANUAL_JOURNAL,{}).get('external_tab'):\n        source=source.replace(\"if(value()&&(!manual||action!=='stage'))\",\"if(value())\")\n    return js(t,source.replace('})(ROUTE,PROMPT,ACTION)','})('+','.join(json.dumps(x) for x in (t[2],prompt,'manual-'+action))+')'))")
+    # Reuse old staging logic but make all proven pre-click failures recover once.
+    i=w.index('        deadline=time.monotonic()+75\n        for _ in range(100):');j=w.index("        log('Đã yêu cầu gửi; đang xác minh tin nhắn đã xuất hiện')",i)
+    block=w[i:j];k=block.index('        names=[f[\'name\'] for f in files]')
+    stage=block[:k].replace('time.monotonic()+75','time.monotonic()+18').replace('(project_home(t[2]) and project_home(live[2]))','(manual_home(t[2]) and manual_home(live[2]))')
+    stage='        try:\n'+''.join('    '+l if l.strip() else l for l in stage.splitlines(keepends=True))+'''        except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):
+            if route_attempt:raise
+            log('Composer cũ không gửi được; mở chat mới')
+            t=prepare_new_manual('pre-click-composer-recovery',overwrite=False);continue
+'''
+    submit=block[k:].replace('ready_deadline=time.monotonic()+60','ready_deadline=time.monotonic()+(60 if files else 18)')
+    old="            if result in ('SEND_NOT_READY','DRAFT_CHANGED','NOT_EMPTY','EDITOR_UNKNOWN','DRAFT_PRESENT','WRONG_ROUTE'):pending.unlink(missing_ok=True)"
+    assert submit.count(old)==1
+    submit=submit.replace(old,"""            if result in ('SEND_NOT_READY','DRAFT_CHANGED','NOT_EMPTY','EDITOR_UNKNOWN','DRAFT_PRESENT','WRONG_ROUTE'):
+                pending.unlink(missing_ok=True)
+                if not route_attempt:
+                    t=prepare_new_manual('proven-no-click-recovery',overwrite=False);continue""")
+    w=w[:i]+'        for route_attempt in range(2):\n'+''.join('    '+l if l.strip() else l for l in (stage+submit+'        break\n').splitlines(keepends=True))+w[j:]
+    once("  if (count of tabs of w) is 1 then\n   set t to tab 1 of w\n   if (id of t as text) is tid and (URL of t as text) is wanted then\n    if not (minimized of w) then\n     set minimized of w to true\n     set changedCount to changedCount + 1\n    end if\n   end if\n  end if","  repeat with n from 1 to count of tabs of w\n   set t to tab n of w\n   if (id of t as text) is tid and (URL of t as text) is wanted then\n    if not (minimized of w) then\n     set minimized of w to true\n     set changedCount to changedCount + 1\n    end if\n    exit repeat\n   end if\n  end repeat")
+    once("    for pin in pins:\n        if not isinstance(pin,dict):continue\n        uri=pin.get('bootstrap','')","    current=load(ROOT/MANUAL_JOURNAL,{})\n    if current.get('external_tab'):yield current\n    for pin in pins:\n        if not isinstance(pin,dict) or pin.get('external_tab'):continue\n        uri=pin.get('bootstrap','')")
+    once("        t=single_tab(snapshot,*ids)\n        if not t:continue\n        url=t[2];key=manual_route_key(url)","        t=(exact_tab if pin.get('external_tab') or pin.get('manual_session') else single_tab)(snapshot,*ids)\n        if not t:continue\n        url=t[2];key=manual_route_key(url)\n        if pin.get('external_tab'):\n            if (manual_home(url) and not pin.get('chat_key')) or (key and key==pin.get('chat_key')):targets[t[:2]]=t\n            continue")
+    once('    if not pins:return 0\n    targets=visibility_targets(tabs(),pins)\n    if not targets:return 0','    snapshot=tabs()\n    targets=visibility_targets(snapshot,pins)\n    if not targets:\n        active=active_chat_tab(snapshot)\n        if active:targets=[active]\n    if not targets:return 0')
+    once("        if not key or not pin.get('bootstrap') or not pin.get('confirmed_turns'):continue","        if pin.get('external_tab') or not key or not pin.get('bootstrap') or not pin.get('confirmed_turns'):continue")
+    # Existing test expected historical count; update to the new session contract.
+    i=w.index("        assert discover_omp_tab()==t\n",w.index('def rotation_453_selftest():'));j=w.index("    print('ALLSELF_ROTATION_454_SELFTEST_OK')",i)
+    w=w[:i]+'''        assert discover_omp_tab()==t
+        assert adopt_manual_tab(t)==t and manual_count(t)==0
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)),patch.object(me,'manual_status',side_effect=AssertionError('historic count')),patch.object(me,'minimize_owned') as hide,patch.object(me,'prune_other_tabs') as prune:
+        generic=('1','2','https://chatgpt.com/c/current');other=('1','3','https://example.com')
+        assert adopt_manual_tab(generic)==generic and manual_count(generic)==0
+        hide.assert_called_once_with(generic);prune.assert_not_called()
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'snapshot_retry',return_value=[generic,other,t]),patch.object(me,'apple',return_value='\\t'.join(generic)):
+            assert discover_omp_tab()==generic
+            assert manual_candidate() is None  # ambiguous same IDs must not be used
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'snapshot_retry',return_value=[generic,other]):assert manual_candidate()==generic
+        for n in range(5):assert record_manual_receipt(generic,dict(attempt=str(n),prompt='new'))==n+1
+        assert record_manual_receipt(generic,dict(attempt='4',prompt='new'))==5
+        assert visibility_targets([generic,other],list(visibility_pins()))==[generic]
+        assert adopt_manual_tab(('1','3','https://example.com')) is None
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'state'),patch.object(Path,'home',return_value=Path(d)),patch.object(time,'sleep'),patch.object(me,'minimize_owned'):
+        old=('1','2','https://chatgpt.com/c/current');fresh=('3','4',PROJECT);new=('3','4',PREFIX+'/c/new')
+        for failure in ('DRAFT_PRESENT','DRAFT_CHANGED'):
+            adopt_manual_tab(old)
+            def opened(*a,**k):
+                save(ROOT/MANUAL_JOURNAL,dict(wid='3',tid='4',confirmed_turns=0));return fresh
+            states=['DRAFT_PRESENT','STAGED','SUBMIT_REQUESTED'] if failure=='DRAFT_PRESENT' else ['STAGED','DRAFT_CHANGED','STAGED','SUBMIT_REQUESTED']
+            receipts=['0','SENT_PLAIN'] if failure=='DRAFT_PRESENT' else ['0','0','SENT_PLAIN']
+            with patch.object(me,'manual_tab',return_value=old),patch.object(me,'manual_candidate',return_value=new),patch.object(me,'manual_js',side_effect=states),patch.object(me,'manual_status',side_effect=receipts),patch.object(me,'open_window',side_effect=opened) as op,patch.object(me,'wait_composer',return_value=fresh),patch.object(me,'retire_manual_windows'):
+                assert 'Đã gửi' in manual_action('manual-send','retry safely');op.assert_called_once();assert manual_count(new)==1
+        adopt_manual_tab(old)
+        with patch.object(me,'manual_tab',return_value=old),patch.object(me,'manual_js',side_effect=['STAGED',sp.TimeoutExpired('submit',1)]),patch.object(me,'manual_status',return_value='0'),patch.object(me,'open_window') as op:
+            try:manual_action('manual-send','uncertain click');raise AssertionError('ambiguous click accepted')
+            except sp.TimeoutExpired:pass
+            op.assert_not_called();assert (ROOT/MANUAL_PENDING).exists()
+'''+w[j:]
     return w
-edit('web.py',patch462)
+
+edit('web.py',patch463)
 
 def adoption_mirror462(w):
     return once(w,"            t=web.single_tab(web.snapshot_retry(),j['wid'],j['tid'])","            t=web.exact_tab(web.snapshot_retry(),j['wid'],j['tid'])")
@@ -353,8 +456,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.62').replace('allself-457.','allself-462.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_462_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_462_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'462'")
-fd,tmp=tempfile.mkstemp(prefix='.allself462-',dir=out.parent)
+s=s.replace('4.57','4.63').replace('allself-457.','allself-463.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_463_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_463_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'463'")
+fd,tmp=tempfile.mkstemp(prefix='.allself463-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
