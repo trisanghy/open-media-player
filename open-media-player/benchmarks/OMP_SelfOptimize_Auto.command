@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.290: report native startup refresh eligibility from existing trace.
+# Unified supervisor V13.291: reuse exact field-tool Git objects and bound download retries.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7657,11 +7657,37 @@ if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   VIDEO_BINARY_HASH=$(shasum -a 256 "$BIN" | awk '{print $1}')
   if [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" = 1 ]; then
     echo 'OMP_PROGRESS 42 Kiểm tra riêng lỗi đen màn khi mở video bình thường'
-    # Both tools are fetched from this exact immutable source revision.
+    # Use only tools from this exact immutable source revision. Reuse local
+    # Git objects before making bounded network attempts; never use stale tools.
     FIELD_TOOLS="$DIR/field-tools"
     if ! mkdir -p "$FIELD_TOOLS"; then exec 9>&-; log 'FIELD_BLOCKED tool_directory'; finish; exit 1; fi
+    fetch_field_tool(){
+      local tool="$1" dest="$2" gd attempt tmp="$2.tmp.$"
+      [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || return 1
+      for gd in "$cache_root/fast-build-self-optimize-v1/source/.git" "$cache_root/source-verify-v1.git"; do
+        [ -d "$gd/objects" ] || continue
+        check_superseded
+        if GIT_NO_LAZY_FETCH=1 bounded 8 /usr/bin/git --git-dir="$gd" show "$REV:tools/screen-evidence/$tool" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+          mv -f "$tmp" "$dest" || return 1
+          log "FIELD_TOOL_READY tool=$tool source=git_object"
+          return 0
+        fi
+        rm -f "$tmp"
+      done
+      for attempt in 1 2 3; do
+        check_superseded
+        if bounded 35 /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/tools/screen-evidence/$tool" -o "$tmp" && [ -s "$tmp" ]; then
+          mv -f "$tmp" "$dest" || return 1
+          log "FIELD_TOOL_READY tool=$tool source=raw_https attempt=$attempt"
+          return 0
+        fi
+        rm -f "$tmp"
+        if [ "$attempt" != 3 ]; then sleep "$attempt"; fi
+      done
+      return 1
+    }
     for _tool in screen_evidence.py omp_black_screen_ab.py; do
-      if ! /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 30 "https://raw.githubusercontent.com/trisanghy/open-media-player/$REV/tools/screen-evidence/$_tool" -o "$FIELD_TOOLS/$_tool"; then
+      if ! fetch_field_tool "$_tool" "$FIELD_TOOLS/$_tool"; then
         exec 9>&-; log "FIELD_BLOCKED tool_download=$_tool"; finish; exit 1
       fi
     done
