@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.278: close verified installed app before field cold starts.
+# Unified supervisor V13.279: targeted native seek and bounded field evidence.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8542,6 +8542,7 @@ source.write_text(r'''
 import AppKit
 import CoreGraphics
 import ImageIO
+import ApplicationServices
 let a=CommandLine.arguments
 func selectedWindow(_ pid:Int,_ pip:Bool)->String{
  let all=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
@@ -8568,6 +8569,11 @@ case "quitchecked":
  // Recheck identity immediately before requesting termination.
  guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3] else{exit(4)}
  guard x.terminate() else{exit(3)}
+case "fieldseek":
+ guard a.count==4,let p=Int32(a[2]),let x=NSRunningApplication(processIdentifier:p),!x.isTerminated,let u=x.bundleURL,u.resolvingSymlinksInPath().path==a[3],NSWorkspace.shared.frontmostApplication?.processIdentifier==p else{exit(4)}
+ guard AXIsProcessTrusted() else{exit(6)}
+ guard let down=CGEvent(keyboardEventSource:nil,virtualKey:124,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:124,keyDown:false) else{exit(7)}
+ down.postToPid(p);up.postToPid(p)
 case "window", "pipwindow":
  let w=selectedWindow(Int(a[2])!,a[1]=="pipwindow");if !w.isEmpty{print(w)}
 case "snapshot":
@@ -8697,7 +8703,7 @@ def field_black_screen_suite():
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
    trace=root/(arm+'.log')
-   row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_trace_observed=False,trigger=None,process_stopped=False)
+   row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
    try:
     if index:
      stream=trace.open('w')
@@ -8736,6 +8742,8 @@ def field_black_screen_suite():
          row[phase].append(dict(t_s=round(now-start,3),fixture_colors=positive,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4)))
          ev.add(frame,verified=True,stamp=now)
          if first_capture is None:first_capture=now
+      except s.TimeoutExpired:
+       row['capture_timeouts']+=1
       finally:
        frame.unlink(missing_ok=True)
      # Do not perturb normal startup before the first delayed/triggered capture.
@@ -8743,19 +8751,24 @@ def field_black_screen_suite():
      if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2:
       if any(x['fixture_colors'] for x in row['before_seek']):break
       if snapshot()[0]!=pid:raise RuntimeError('seek_identity_changed')
-      script='tell application "System Events"\nif unix id of first application process whose frontmost is true is not '+str(pid)+' then error "OMP not frontmost"\nkey code 124\nend tell'
       seek_at=time.monotonic();ev.mark(seek_at)
       row['seek_requested']=True
-      q=run(['/usr/bin/osascript','-e',script],capture_output=True,timeout=5)
-      row['seek_command_rc']=q.returncode
+      try:
+       q=run([helper,'fieldseek',pid,app],capture_output=True,timeout=2)
+       row['seek_command_rc']=q.returncode
+       row['seek_command_status']={0:'posted_unconfirmed',4:'identity_or_focus_unverified',6:'accessibility_unavailable',7:'event_creation_failed'}.get(q.returncode,'helper_failed')
+      except s.TimeoutExpired:row['seek_command_status']='timeout'
+      except OSError:row['seek_command_status']='helper_unavailable'
+      # Always observe after the attempt, including failures. Posting is not delivery.
+      seek_at=time.monotonic()
      if seek_at is not None and time.monotonic()-seek_at>=3:break
-     if capture_started is not None and time.monotonic()-capture_started>=8:break
+     if seek_at is None and capture_started is not None and time.monotonic()-capture_started>=8:break
      time.sleep(.3)
     raw=trace.read_text(errors='replace') if trace.exists() else ''
     row['trace_samples']=samples(raw)[-60:]
     row['seek_trace_observed']='OMP_FIELD_TRACE seek ' in raw
     row['positive_after_seek']=any(x['fixture_colors'] for x in row['after_seek'])
-    row['result']='COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] else 'COLORS_OBSERVED' if any(x['fixture_colors'] for x in row['before_seek']) else 'PIXELS_UNVERIFIED'
+    row['result']='COLORS_OBSERVED' if any(x['fixture_colors'] for x in row['before_seek']) else 'COLORS_AFTER_SEEK_REQUEST' if row['positive_after_seek'] and row['seek_command_status']=='posted_unconfirmed' else 'COLORS_AFTER_UNVERIFIED_ATTEMPT' if row['positive_after_seek'] else 'INCONCLUSIVE' if row['seek_requested'] and (row['seek_command_status']!='posted_unconfirmed' or not row['after_seek']) else 'PIXELS_UNVERIFIED'
     row['evidence']=ev.finish(root/(arm+'.mp4'),row['result'],verify=True,source_verified=row['source_verified'])
    except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
     row['result']='INCONCLUSIVE';row['reason']=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
@@ -8770,7 +8783,7 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
-  return summary('COLLECTED' if permission and len(rows)==2 and all(r.get('before_seek') for r in rows) and rows[1].get('trace_samples') else 'PENDING')
+  return summary('COLLECTED' if permission and len(rows)==2 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
 
