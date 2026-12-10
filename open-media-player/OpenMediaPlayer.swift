@@ -3249,8 +3249,12 @@ final class PlayerState: ObservableObject {
         else{load(first)}
         if externalOpenRevision==0,first.kind == .video,first.url.isFileURL,
            current?.id==first.id,pendingResume==nil,!useFrameOutput,!casting{
-            startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
-            noteStartupNativeRefresh("armed")
+            if Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-disable-startup-refresh"){
+                noteStartupNativeRefresh("diagnostic_disabled")
+            }else{
+                startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
+                noteStartupNativeRefresh("armed")
+            }
         }else if externalOpenRevision != 0{noteStartupNativeRefresh("not_first_external")}
         else if pendingResume != nil{noteStartupNativeRefresh("resume_pending")}
         else{noteStartupNativeRefresh("ineligible_external")}

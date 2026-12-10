@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.294: preserve early window and classify recovered marker gaps.
+# Unified supervisor V13.295: paired early trace with and without startup native refresh.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8707,7 +8707,7 @@ def field_black_screen_suite():
   return list(dict.fromkeys(labels[v] for v in values))
  def startup_refresh_statuses(raw):
   import re
-  allowed={'armed','not_first_external','ineligible_external','resume_pending','expired','generation_changed','session_excluded','interaction','suspended','waiting_playing','waiting_seekable','waiting_native','waiting_surface','waiting_clock','seek_committed','requested'}
+  allowed={'armed','not_first_external','ineligible_external','resume_pending','expired','generation_changed','session_excluded','interaction','suspended','waiting_playing','waiting_seekable','waiting_native','waiting_surface','waiting_clock','seek_committed','requested','diagnostic_disabled'}
   return list(dict.fromkeys(v for v in re.findall(r'OMP_FIELD_TRACE startup_refresh status=([a-z_]+)\b',raw) if v in allowed))
  def unique_samples(raw):
   return sorted({x['uptime']:x for x in samples(raw)}.values(),key=lambda x:x['uptime'])
@@ -8716,8 +8716,15 @@ def field_black_screen_suite():
  def emit(row):
   rows.append(row)
   print('FIELD_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
+ def refresh_ab_result(rows):
+  on=next((x for x in rows if x['arm']=='early_trace_refresh_on'),{})
+  off=next((x for x in rows if x['arm']=='early_trace_refresh_off'),{})
+  def usable(x):
+   return bool(x.get('trace_samples') and x.get('source_verified') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_observed')==['software_selected'])
+  valid=bool(usable(on) and usable(off) and on.get('fixture_sha256') and on.get('fixture_sha256')==off.get('fixture_sha256') and on.get('startup_native_refresh_log_observed') is True and 'requested' in on.get('startup_native_refresh_statuses',[]) and off.get('startup_native_refresh_log_observed') is False and 'diagnostic_disabled' in off.get('startup_native_refresh_statuses',[]) and 'requested' not in off.get('startup_native_refresh_statuses',[]))
+  return dict(state='COMPARABLE_SINGLE_PAIR' if valid else 'INCONCLUSIVE',on_gaps=on.get('recovered_marker_gaps_before_seek'),off_gaps=off.get('recovered_marker_gaps_before_seek'),causal_proof=False)
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v4-real-trace',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v5-refresh-ab',refresh_ab=refresh_ab_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -8939,14 +8946,14 @@ def field_black_screen_suite():
   fixture=root/'portrait-mp4-h264.mp4'
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
-  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace')):
-   traced=arm=='trace_trigger_or_delayed'
-   early=arm=='early_capture_no_trace'
+  for index,arm in enumerate(('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off')):
+   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off')
+   early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off')
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
    check()
-   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*16,arm),flush=True)
+   print('OMP_PROGRESS %d Field black-screen %s'%(48+index*8,arm),flush=True)
    pid=None; logger=None; stream=None
    ev=FrameEvidence(max_frames=32)
    startup_ev=None
@@ -8959,6 +8966,7 @@ def field_black_screen_suite():
      time.sleep(.7)
     cmd=['/usr/bin/open','-a',app,fixture]
     if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
+    if arm=='early_trace_refresh_off':cmd.append('--omp-field-disable-startup-refresh')
     start=time.monotonic()
     run(cmd,check=True,capture_output=True,timeout=10)
     first_capture=None;seek_at=None;capture_started=None;frame_no=0
@@ -9069,7 +9077,7 @@ def field_black_screen_suite():
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
   real_rows,real_plan_info=real_trace_trials()
   if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
-  return summary('COLLECTED' if permission and len(rows)==3 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 else 'PENDING')
+  return summary('COLLECTED' if permission and len(rows)==5 and all(r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:]) else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
 
