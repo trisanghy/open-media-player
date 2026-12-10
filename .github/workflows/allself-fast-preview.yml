@@ -1,0 +1,40 @@
+name: All Self fast installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [tools/allself-web]
+    paths: ['tools/allself/**', '.github/workflows/allself-fast-preview.yml']
+permissions:
+  contents: read
+concurrency:
+  group: allself-fast-preview
+  cancel-in-progress: true
+jobs:
+  payload:
+    if: github.ref == 'refs/heads/tools/allself-web'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact source installer and run existing selftests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir -p "$HOME/Downloads"
+          cd tools/allself
+          bash base/Fix_AllSelf_V4.57.command "$PWD/base/Install_AllSelf_V2_OMP_LocalAI_V4.56.command" --build-only
+          bash update.command "$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command" --build-only
+          installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.80.command"
+          test -s "$installer"
+          mkdir -p "$RUNNER_TEMP/fast"
+          python3 pack-fast.py "$installer" "$RUNNER_TEMP/fast/fast-install.command"
+          bash "$RUNNER_TEMP/fast/fast-install.command" --selftest
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fast/source-sha.txt"
+          (cd "$RUNNER_TEMP/fast" && shasum -a 256 fast-install.command source-sha.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allself-fast-${{ github.sha }}-arm64
+          path: ${{ runner.temp }}/fast/
+          if-no-files-found: error
+          retention-days: 7
