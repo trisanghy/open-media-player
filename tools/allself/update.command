@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.01. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.02. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.01.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.02.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.01')
+    return w.replace('4.57','5.02')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -2914,7 +2914,7 @@ def swift497(w):
 edit('main.swift',swift497)
 
 
-# 5.01: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
+# 5.02: Telegram in-chat Live View, priority stop, and WebRTC event-loop ownership.
 def telegram498(w):
     w=once(w,'self.rtmp_fps497=15','self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock()')
     w=once(w,"        rtmp=rtmp_command497(text)",r'''        if text=='/stop':
@@ -3126,13 +3126,112 @@ def swift498(w):
     return w
 edit('main.swift',swift498)
 
+
+# 5.02: owner-only inline controls for every command group and live image settings.
+def telegram502(w):
+    w=once(w,'self.capture_lock498=threading.Lock()','self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None')
+    w=w.replace("'allowed_updates':['message']","'allowed_updates':['message','callback_query']")
+    w=once(w,'    def handle(self,u):',r'''    def menu502(self,group='main'):
+        self.call('sendMessage',{'chat_id':self.owner,'text':MENU_TITLES502[group],'reply_markup':menu_keyboard502(group),'link_preview_options':{'is_disabled':True}})
+    def callback502(self,u):
+        q=u.get('callback_query',{});m=q.get('message',{});sender=q.get('from',{});chat=m.get('chat',{})
+        if self.owner is None or sender.get('id')!=self.owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=self.owner:return
+        data=q.get('data','');qid=q.get('id')
+        if not isinstance(data,str) or not isinstance(qid,str):return
+        prefix,sep,action=data.partition(':')
+        if not sep or prefix not in ('as502','lv502'):return
+        if prefix=='lv502' and (m.get('message_id')!=self.live_message498 or not self.live_thread498 or not self.live_thread498.is_alive() or self.live_cancel498.is_set()):
+            self.call('answerCallbackQuery',{'callback_query_id':qid,'text':'Phiên Live đã hết hạn. Gửi /live để mở lại.'});return
+        if prefix=='lv502' and action not in LIVE_ACTIONS502:return
+        if prefix=='as502' and action not in MENU_ACTIONS502 and action not in MENU_TITLES502 and action not in ('confirm-stop','confirm-rs','cancel'):return
+        self.call('answerCallbackQuery',{'callback_query_id':qid})
+        if prefix=='as502' and action in MENU_TITLES502:self.menu502(action);return
+        if action=='cancel':self.menu_confirm502=None;return
+        if action in ('stop','rs'):
+            self.menu_confirm502=(action,time.monotonic()+30)
+            self.call('sendMessage',{'chat_id':self.owner,'text':'Xác nhận '+('dừng vòng tối ưu?' if action=='stop' else 'khởi động lại vòng tối ưu?'),'reply_markup':keyboard502([[('Xác nhận','confirm-'+action),('Hủy','cancel')]])});return
+        if action in ('confirm-stop','confirm-rs'):
+            requested=action[8:];pending=self.menu_confirm502;self.menu_confirm502=None
+            if not pending or pending[0]!=requested or time.monotonic()>pending[1]:self.send('Xác nhận đã hết hạn. Mở /menu để thử lại.');return
+            action=requested
+        self.handle({'update_id':u.get('update_id'),'message':{'chat':chat,'from':sender,'text':'/'+action}})
+    def handle(self,u):
+        if 'callback_query' in u:self.callback502(u);return''')
+    w=once(w,"        if text in ('/start','/help','/h'):",r'''        if text=='/menu':self.menu502();return
+        if text in ('/start','/help','/h'):''')
+    w=once(w,"        live=live_command498(text)\n        if live is not None:",r'''        if text in ('/live480','/live720','/live1080','/liveq45','/liveq65','/liveq85','/liveinfo'):
+            if text=='/liveinfo':self.live_details502=not self.live_details502
+            elif text.startswith('/liveq'):self.live_jpeg502=int(text[6:])
+            else:self.live_size502=int(text[5:])
+            self.live_revision502+=1
+            self.send('Live ảnh · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'% · thông tin '+('bật' if self.live_details502 else 'tắt'))
+            return
+        live=live_command498(text)
+        if live is not None:''')
+    w=once(w,"        if cmd=='status':\n            self.send('Live ảnh: '+self.live_info498+(' · '+str(self.live_interval498)+' giây/ảnh' if active else ''));return",r'''        if cmd=='status':
+            stats=self.live_stats502
+            self.send('Live ảnh: '+self.live_info498+' · '+str(self.live_interval498)+' giây/ảnh · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'%'+('\nẢnh gửi: '+str(stats.get('count',0))+' · '+str(stats.get('kb',0))+' KB · thời gian cập nhật gần nhất '+str(stats.get('latency',0))+'s' if active else ''));return''')
+    w=once(w,"        self.live_interval498=2 if cmd=='start' else int(cmd)","        if cmd!='start':self.live_interval498=int(cmd)\n        self.live_revision502+=1")
+    w=once(w,"        self.live_cancel498=threading.Event();self.live_message498=None;self.live_info498='đang mở'","        self.live_cancel498=threading.Event();self.live_message498=None;self.live_info498='đang mở';self.live_stats502={}")
+    w=once(w,"            deadline=time.monotonic()+600;last_hash=None;failures=0;cooldown=0","            deadline=time.monotonic()+600;last_hash=None;last_revision=-1;failures=0;cooldown=0")
+    w=once(w,"                        if not self.capture_lock498.acquire(timeout=.5):continue","                        started=time.monotonic();revision=self.live_revision502;size=self.live_size502;jpeg=self.live_jpeg502;interval=self.live_interval498;details=self.live_details502\n                        if not self.capture_lock498.acquire(timeout=.5):continue")
+    w=once(w,"['/usr/bin/sips','-Z','1280','-s','formatOptions','65',str(path)]","['/usr/bin/sips','-Z',str({480:854,720:1280,1080:1920}[size]),'-s','formatOptions',str(jpeg),str(path)]")
+    w=once(w,"                        if digest==last_hash:\n                            cancel.wait(self.live_interval498);continue","                        if digest==last_hash and revision==last_revision:\n                            cancel.wait(self.live_interval498);continue")
+    w=once(w,"                        caption='All Self · Live View 🔴 LIVE\\n'+time.strftime('%H:%M:%S')+' · '+str(self.live_interval498)+' giây/ảnh · /liveoff'",r'''                        caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · '+str(interval)+' giây/ảnh'
+                        if details:caption+='\n'+str(size)+'p tương đương · JPEG '+str(jpeg)+'% · '+str(round(len(data)/1024))+' KB · ảnh #'+str(self.live_stats502.get('count',0)+1)+' · cập nhật '+str(self.live_stats502.get('latency',0))+'s (lượt trước)' ''')
+    w=once(w,"                            self.live_message498=live_upload498(token,owner,self.live_message498,data,caption)\n                            last_hash=digest;failures=0;cooldown=0;self.live_info498='đang cập nhật'","                            self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details))\n                            self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(time.monotonic()-started,2)}\n                            last_hash=digest;last_revision=revision;failures=0;cooldown=0;self.live_info498='đang cập nhật'")
+    w=once(w,"def live_upload498(token,owner,message_id,data,caption):\n    fields={'chat_id':str(owner)}","def live_upload498(token,owner,message_id,data,caption,markup=None):\n    fields={'chat_id':str(owner)}\n    if markup is not None:fields['reply_markup']=json.dumps(markup,ensure_ascii=False)")
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+MENU_TITLES502={'main':'All Self · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký'}
+MENU_ROWS502={
+    'main':[[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Hướng dẫn','h')]],
+    'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
+    'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
+    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')]],
+    'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
+    'runner':[[('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
+    'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]]
+}
+MENU_ACTIONS502=frozenset(action for rows in MENU_ROWS502.values() for row in rows for _,action in row if action not in MENU_TITLES502)
+LIVE_ACTIONS502=frozenset(action for row in MENU_ROWS502['photo'] for _,action in row if action!='live')
+def keyboard502(rows,prefix='as502'):
+    return {'inline_keyboard':[[{'text':label,'callback_data':prefix+':'+action} for label,action in row] for row in rows]}
+def menu_keyboard502(group):
+    rows=MENU_ROWS502[group]
+    return keyboard502(rows+([[('← Menu','main')]] if group!='main' else []))
+def live_keyboard502(interval,size,jpeg,details):
+    def chosen(value,current,label):return ('✓ ' if value==current else '')+label
+    return keyboard502([
+        [(chosen(i,interval,str(i)+'s'),'live'+str(i)) for i in (1,2,5)],
+        [(chosen(i,size,str(i)+'p'),'live'+str(i)) for i in (480,720,1080)],
+        [(chosen(i,jpeg,str(i)+'%'),'liveq'+str(i)) for i in (45,65,85)],
+        [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
+    ],'lv502')
+'''+w[at:]
+    w=once(w,"        assert live_calls==['start','1','2','5','status','off']",r'''        assert live_calls==['start','1','2','5','status','off']
+        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==5
+        assert live_keyboard502(1,720,65,True)['inline_keyboard'][0][0]['text']=='✓ 1s'
+        assert 'stfps30' in MENU_ACTIONS502 and 'sendlog' in MENU_ACTIONS502 and 'stop' in MENU_ACTIONS502
+        cb_events=[];saved_call=b.call;b.call=lambda m,p=None:cb_events.append((m,p))
+        def cb(uid,data,typ='private',mid=10):
+            return {'update_id':98,'callback_query':{'id':'cb','data':data,'from':{'id':uid},'message':{'message_id':mid,'chat':{'id':uid,'type':typ}}}}
+        b.handle(cb(7,'as502:photo'));b.handle(cb(8,'as502:photo','group'));assert not cb_events
+        b.handle(cb(8,'as502:photo'));assert [x[0] for x in cb_events]==['answerCallbackQuery','sendMessage']
+        b.handle(cb(8,'as502:stop'));assert b.menu_confirm502[0]=='stop' and not (session/'stop-request498.json').exists()
+        b.handle(cb(8,'as502:cancel'));assert b.menu_confirm502 is None
+        b.handle(cb(8,'lv502:liveoff'));assert cb_events[-1][0]=='answerCallbackQuery'
+        b.call=saved_call''')
+    return w
+edit('telegram_bot.py',telegram502)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.01').replace('allself-457.','allself-501.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_501_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_501_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'501'")
-fd,tmp=tempfile.mkstemp(prefix='.allself501-',dir=out.parent)
+s=s.replace('4.57','5.02').replace('allself-457.','allself-502.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_502_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_502_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'502'")
+fd,tmp=tempfile.mkstemp(prefix='.allself502-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
