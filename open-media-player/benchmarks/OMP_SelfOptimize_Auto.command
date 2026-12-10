@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.267: measure multimedia cold start and UI in one report on the same app.
+# Unified supervisor V13.268: repeat same-build intermittent warm video frame loss.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8726,11 +8726,14 @@ def warm_recovery_retest_needed(record,rows,sha,name):
   state=row.get('state')
   if isinstance(state,dict) and type(state.get('recoveryCount')) is int and state['recoveryCount']>0 and row.get('synthetic_source_verified') is True:return True
  return False
-def add_warm_recovery_confirmation(modes,needed):
+def warm_no_frame_retest_needed(record,rows,sha,name):
+ if record.get('measured_sha')!=sha:return False
+ return any(isinstance(row,dict) and row.get('format')==name and row.get('scenario')=='app_then_file' and row.get('result')=='NO_FRAME' and row.get('synthetic_source_verified') is True for row in rows)
+def add_warm_recovery_confirmation(modes,needed,minimum=2):
  if needed:
   warm_repeats=[rep for mode,rep in modes if mode=='app_then_file']
-  if len(warm_repeats)<2:
-   modes=modes+[('app_then_file',max(warm_repeats,default=0)+1)]
+  start=max(warm_repeats,default=0)+1
+  modes=modes+[('app_then_file',rep) for rep in range(start,start+max(0,minimum-len(warm_repeats)))]
  return modes
 def adaptive_modes(count,cached_warm,pip_needed,cold_crashed,cold_unstable):
  # A known zero-clock failure needs repeated cold-document evidence, not two warm runs.
@@ -8780,9 +8783,12 @@ for name,*_ in ([] if pip_next_mode else formats):
  # A measured warm startup SLOW with renderer recovery needs two warm attempts
  # on the same binary before attributing a one-off delay to the player.
  warm_recovery_retest=bool(cold_needed and not cached_warm and warm_recovery_retest_needed(cold_record,cached_cold_rows.get(cold_record.get('evidence'),[]),installed_sha,name))
- modes=add_warm_recovery_confirmation(modes,warm_recovery_retest)
+ # The same H264 binary produced NO_FRAME and PASS in consecutive warm trials.
+ # Retain the cold-document trial; require three warm trials for this risk.
+ warm_no_frame_retest=bool(cold_needed and not cached_warm and warm_no_frame_retest_needed(cold_record,cached_cold_rows.get(cold_record.get('evidence'),[]),installed_sha,name))
+ modes=add_warm_recovery_confirmation(modes,warm_recovery_retest or warm_no_frame_retest,3 if warm_no_frame_retest else 2)
  warm_skipped=bool(cached_warm and not any(mode=='app_then_file' for mode,rep in modes))
- plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable,'warm_recovery_retest':warm_recovery_retest,'warm_cached_skip':warm_skipped,'warm_pass_cache':cached_warm if warm_skipped else None}
+ plan[name]={'modes':modes,'pip_cycles':2 if pip_needed and (name in risk or latency_probe or hevc_visual_probe or current_pip_probe) else 1 if pip_needed else 0,'cold_required':cold_needed,'pip_required':pip_needed,'latency_probe_v13114':latency_probe,'hevc_visual_probe_v13135':hevc_visual_probe,'current_pip_probe':current_pip_probe,'h264_confirmation_v13158':name=='portrait-mp4-h264' and h264_confirmation,'cold_clock_retest':cold_unstable,'warm_recovery_retest':warm_recovery_retest,'warm_no_frame_retest':warm_no_frame_retest,'warm_cached_skip':warm_skipped,'warm_pass_cache':cached_warm if warm_skipped else None}
 if not pip_next_mode:
  print('VIDEO_PLAN '+json.dumps({'policy':'deep132-v1' if full else 'adaptive-risk-v1','installed_sha':installed_sha,'profiles':plan,'cold_planned':sum(len(x['modes']) for x in plan.values()),'pip_planned':sum(len(x['modes'])*x['pip_cycles'] for x in plan.values())},separators=(',',':')),flush=True)
 def remember(category,row):
