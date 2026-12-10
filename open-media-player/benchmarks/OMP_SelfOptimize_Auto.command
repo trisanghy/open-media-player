@@ -1,7 +1,8 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.245: pass live supervisor PID to ACK2 watcher; retain continuous optimization.
+# Unified supervisor V13.246: native app chat handoff; no legacy browser delivery in app mode.
+# OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -590,6 +591,7 @@ PY
   unset OMP_RESUME_INLINE_MARKER OMP_RECOVERY_EXISTING_CARD OMP_RECOVERY_THREAD_FULL_MARKER OMP_CACHE_RESEND_STATUS OMP_RECOVERY_MEASURED_SHA
   set -- --resend "$test_report"
 fi
+if [ -n "${OMP_APP_CHAT_HANDOFF_DIR:-}" ] && [ "${1:-}" != "--once" ]; then echo "OMP_APP_CHAT_MODE: only --once is permitted"; exit 2; fi
 if [ "${1:-}" = "--once" ]; then shift; [ "$#" -eq 0 ] || exit 2; fi
 REPO=https://github.com/trisanghy/open-media-player.git
 REF=refs/heads/experiment/open-media-player-self-optimize
@@ -713,6 +715,34 @@ run_remote_iteration(){
   [ -s "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] &&
     grep -Fxq "Target commit: $sha" "$report" || return 1
   [ "$(latest_head)" = "$sha" ] || return 44
+  # The native app owns transport. The runner only publishes the exact
+  # sanitized report and prompt, never stages or submits in Chrome.
+  if [ -n "${OMP_APP_CHAT_HANDOFF_DIR:-}" ]; then
+    python3 - "$OMP_APP_CHAT_HANDOFF_DIR" "$report" "$sha" <<'OMP_APP_CHAT_HANDOFF_PY'
+import hashlib,json,os,pathlib,re,secrets,sys,time
+folder,source=map(pathlib.Path,sys.argv[1:3]);sha=sys.argv[3]
+if not re.fullmatch(r'[0-9a-f]{40}',sha):sys.exit(1)
+if not folder.is_dir() or folder.is_symlink() or folder.stat().st_uid!=os.getuid():sys.exit(1)
+if (folder/'request.json').exists():sys.exit(1)
+raw=source.read_bytes()
+if not raw or len(raw)>64*1024*1024 or b'Target commit: '+sha.encode() not in raw.splitlines():sys.exit(1)
+marker='OMP-SELFOPT3-'+str(int(time.time()))+'-'+str(secrets.randbelow(900000000)+100000000)
+name=marker+'.txt'
+with (folder/name).open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+prompt=(marker+' - Analyze this OMP Self Optimize benchmark in the attached TXT. '
+        'OMP_EXECUTION_V1: this is an execution task, not advice only. Read the report AUDIT_SCOPE and current HEAD of trisanghy/open-media-player on experiment/open-media-player-self-optimize. '
+        'Implement only evidence-backed fixes on that branch, increment the appropriate version for changed code, run available checks, commit and verify remote HEAD. '
+        'Never modify main/lab, fabricate checks, or create empty commits. If blocked or no justified change, explain why. '
+        'Begin with OMP_ACK: '+marker+' on its own line; finish with OMP_ACK_DONE: '+marker+' on its own final line. No Git ACK or terminal commit. Reply in Vietnamese.')
+req=dict(protocol=1,marker=marker,sha=sha,sha256=hashlib.sha256(raw).hexdigest(),text=prompt,files=[str(folder/name)])
+tmp=folder/'request.tmp'
+with tmp.open('x',encoding='utf-8') as f:json.dump(req,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+os.replace(tmp,folder/'request.json')
+OMP_APP_CHAT_HANDOFF_PY
+    [ "$?" = 0 ] || return 43
+    echo 'OMP_PROGRESS 95 Báo cáo đã chuyển sang khung chat All Self; runner không gửi Chrome'
+    return 0
+  fi
   # Measurement and delivery have separate ownership. A functional HEAD may
   # be measured while an older submit is unresolved; never touch its journal.
   if [ -n "${OMP_DEFERRED_HEAD_FILE:-}" ]; then
