@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.243: recognize terminal ACK in plain mirrors and display durable report completion.
+# Unified supervisor V13.244: continuous optimization after final ACK without requiring a new commit.
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
@@ -718,6 +718,11 @@ run_remote_iteration(){
   if [ -n "${OMP_DEFERRED_HEAD_FILE:-}" ]; then
     omp_publish_report_pointer "$OMP_DEFERRED_HEAD_FILE" "$report" || return 43
     echo "OMP_HEAD_MEASUREMENT_RETAINED head=$sha report=$report worker_rc=$rc; no browser mutation"
+    return 0
+  fi
+  if omp_report_already_done "$report"; then
+    echo 'OMP_REPORT_ALREADY_DONE: exact evidence retained; no duplicate delivery'
+    wait_for_head_or_timeout "$sha" 15
     return 0
   fi
   if ! omp_publish_report_pointer "$OMP_PENDING_REPORT_FILE" "$report"; then
@@ -1900,7 +1905,33 @@ OMP_FINAL_VERIFY_PY
   echo 'OMP_PROGRESS 100 Hoàn thành tất cả giai đoạn và kiểm thử hồi quy'
   return 0
 }
-# Terminal lifecycle: park only on the verified HEAD, keeping supervisor lock.
+# Report completion is a per-report fact, never an optimization stop condition.
+omp_continuation_decision(){
+  local pending1="$1" pending2="$2" done_epoch="$3" now="$4" cooldown="$5"
+  if [ "$pending1" = 1 ]; then printf '%s\n' ack1; return 0; fi
+  if [ "$pending2" = 1 ]; then printf '%s\n' ack2; return 0; fi
+  if [[ "$done_epoch" =~ ^[0-9]{1,10}$ && "$now" =~ ^[0-9]{1,10}$ && "$cooldown" =~ ^[0-9]{1,3}$ ]] &&
+     [ "$done_epoch" -gt 0 ] && [ "$now" -ge "$done_epoch" ] && [ "$((now-done_epoch))" -lt "$cooldown" ]; then
+    printf '%s\n' cooldown; return 0
+  fi
+  printf '%s\n' next
+}
+# Only discard a pending pointer, never evidence, on an exact immutable digest
+# match with a durable local protocol-2 final ACK.
+omp_report_already_done(){
+  local report="$1" digest d line
+  [ -f "$report" ] && [ -O "$report" ] && [ ! -L "$report" ] || return 1
+  digest=$(shasum -a 256 "$report" | awk '{print $1}') || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  for d in "$STATE_DIR"/delivery-tx-v1/*; do
+    omp_ack2_is "$d" && [ -s "$d/ack2-epoch" ] || continue
+    grep -Fxq "OMP_EVIDENCE_SHA256=$digest" "$d/payload.txt" || continue
+    line=$(omp_report_ack_line "$d") || continue
+    [ "${line##* }" = "$digest" ] && return 0
+  done
+  return 1
+}
+# Terminal lifecycle: keep supervisor lock and watch HEAD during bounded delays.
 # Persist non-sensitive state; never mutate sealed reports or delivery journals.
 # A delivered report is never replayed just because a timer expires.
 # All Self owns transport; the exact durable Git receipt and new HEAD drive
@@ -1981,9 +2012,19 @@ if [ "${1:-}" = "--loop" ]; then
   printf 'OMP_ROUND %s\n' "$DISPLAY_ROUND"
   FAILURES=0
   WAIT_DISPLAY_KEY=""
-  omp_ack2_worker "$$" "${OMP_ONECLICK_GENERATION_SHA:-${OMP_RUNNER_SHA:-}}" >>"$STATE_DIR/ack2-watcher.log" 2>&1 &
-  echo "OMP_ACK2_BACKGROUND pid=$!"
+  ACK_WORKER_PID=""
+  FINAL_REVIEW_CHECKED=""
   while :; do
+    # Recover an unexpectedly exited watcher without spawning a second live one.
+    if [ -z "$ACK_WORKER_PID" ] || ! kill -0 "$ACK_WORKER_PID" 2>/dev/null; then
+      if [ -n "$ACK_WORKER_PID" ]; then
+        wait "$ACK_WORKER_PID" 2>/dev/null || true
+        echo "OMP_ACK2_WATCHER_RESTART prior_pid=$ACK_WORKER_PID"
+      fi
+      omp_ack2_worker "$" "${OMP_ONECLICK_GENERATION_SHA:-${OMP_RUNNER_SHA:-}}" >>"$STATE_DIR/ack2-watcher.log" 2>&1 &
+      ACK_WORKER_PID=$!
+      echo "OMP_ACK2_BACKGROUND pid=$ACK_WORKER_PID"
+    fi
     # Polling HEAD is not a new benchmark. Preserve 95/100% while a cached
     # result is pending; emit 0% only when an actual new round begins.
     CURRENT=$(latest_head) || { echo 'Không lấy được phiên bản mới nhất; thử lại sau 10 giây.'; sleep 10; continue; }
@@ -1999,27 +2040,29 @@ if [ "${1:-}" = "--loop" ]; then
       exit 46
     fi
     # No status, timeout or individual benchmark can signal global completion.
-    if omp_verify_final_completion "$CURRENT" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}"; then
-      echo "OMP_REVIEW_COMPLETE_HEAD_WATCH_CONTINUES head=$CURRENT"
-      wait_for_head_or_timeout "$CURRENT" 30; continue
+    if [ "$FINAL_REVIEW_CHECKED" != "$CURRENT" ] && omp_verify_final_completion "$CURRENT" "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}"; then
+      FINAL_REVIEW_CHECKED="$CURRENT"
+      echo "OMP_REVIEW_COMPLETE_CONTINUOUS_OPTIMIZATION head=$CURRENT"
+      # Certification is retained as evidence; continuous mode is not terminal.
     fi
     # New functional HEAD must never wait for browser execution telemetry.
     # Reuse a running agent; start the windowless service when absent.
     if [ "${OMP_ALLSELF_BACKGROUND:-0}" != 1 ] && [ -f "${OMP_MOUSE_AGENT_LAUNCHER:-/nonexistent}" ]; then
       /bin/bash "$OMP_MOUSE_AGENT_LAUNCHER" --mouse-agent-start >>"$STATE_DIR/mouse-service.log" 2>&1 || true
     fi
-    # A journal on the current measured source is a completed handoff, not
-    # permission to benchmark again. ACK retries run independently below.
+    # In-flight delivery owns its immutable report. A finished delivery
+    # never blocks a fresh adaptive measurement on the same verified HEAD.
     current_journal=0
     current_ack1_pending=0
     current_ack2_pending=0
-    current_ack2_done=0
+    current_done_epoch=0
     for d in "$STATE_DIR"/delivery-tx-v1/*; do
       [ "$(cat "$d/source" 2>/dev/null)" = "$CURRENT" ] || continue
       if omp_ack2_is "$d"; then
         current_journal=1
-        if [ -s "$d/ack2-epoch" ]; then
-          current_ack2_done=1
+        done_epoch=$(cat "$d/ack2-epoch" 2>/dev/null) || done_epoch=0
+        if [[ "$done_epoch" =~ ^[0-9]{1,10}$ ]] && [ "$done_epoch" -gt 0 ]; then
+          [ "$done_epoch" -le "$current_done_epoch" ] || current_done_epoch="$done_epoch"
         elif [ -s "$d/ack1-epoch" ]; then
           current_ack2_pending=1
         else
@@ -2030,21 +2073,21 @@ if [ "${1:-}" = "--loop" ]; then
       fi
     done
     if [ "$current_journal" = 1 ]; then
-      journal_phase=legacy
-      if [ "$current_ack1_pending" = 1 ]; then journal_phase=ack1
-      elif [ "$current_ack2_pending" = 1 ]; then journal_phase=ack2
-      elif [ "$current_ack2_done" = 1 ]; then journal_phase=done; fi
+      journal_phase=$(omp_continuation_decision "$current_ack1_pending" "$current_ack2_pending" "$current_done_epoch" "$(date +%s)" 15)
       if [ "$WAIT_DISPLAY_KEY" != "$CURRENT:journal:$journal_phase" ]; then
         case "$journal_phase" in
-          ack1) echo 'OMP_PROGRESS 95 Đang chờ ACK đầu; theo dõi HEAD độc lập';;
-          ack2) echo 'OMP_PROGRESS 96 ACK đầu đã nhận; đang chờ ACK cuối';;
-          done) echo "OMP_ROUND_ACK2_COMPLETE head=$CURRENT; no_more_retries; watching HEAD"
-                echo 'OMP_PROGRESS 100 ACK cuối đã nhận; xử lý báo cáo hoàn tất; theo dõi phiên bản mới';;
+          ack1) echo 'OMP_PROGRESS 95 Đang chờ ACK đầu; tự phục hồi theo bộ đếm 180 giây';;
+          ack2) echo 'OMP_PROGRESS 96 ACK đầu đã nhận; tự phục hồi nếu thiếu ACK cuối sau 600 giây';;
+          cooldown) echo "OMP_ROUND_ACK2_COMPLETE head=$CURRENT; next_round_without_commit"
+                    echo 'OMP_PROGRESS 100 ACK cuối đã nhận; tự bắt đầu vòng tối ưu mới';;
+          next) echo "OMP_CONTINUOUS_NEXT_ROUND head=$CURRENT reason=report_complete_no_commit_required";;
         esac
-        echo "OMP_ROUND_WAIT_HEAD head=$CURRENT phase=$journal_phase; ACK worker owns retries"
         WAIT_DISPLAY_KEY="$CURRENT:journal:$journal_phase"
       fi
-      wait_for_head_or_timeout "$CURRENT" 3; continue
+      case "$journal_phase" in
+        ack1|ack2|cooldown) wait_for_head_or_timeout "$CURRENT" 3; continue;;
+        next) ;; # Never resend a completed report or park solely on HEAD.
+      esac
     fi
     # A prior generation may have retained a deferred report. Promote only
     # the exact current report; old evidence stays intact on disk.
@@ -2062,13 +2105,18 @@ if [ "${1:-}" = "--loop" ]; then
     WAIT_DISPLAY_KEY=""
     # Reuse a complete measurement before starting a new round.
     if { [ "$FORCE_FIRST" != 1 ] || [ "$ROUND" != 0 ]; }; then
-      if [ "$OMP_TEST_SCOPE" = ui ] && reuse_completed_log "$CURRENT"; then continue; fi
+      if [ "$current_journal" = 0 ] && [ "$OMP_TEST_SCOPE" = ui ] && reuse_completed_log "$CURRENT"; then continue; fi
     fi
     # A report that was definitely not submitted can be retried, without
     # repeating the expensive build/benchmark. Ambiguous sends stay in outbox.
     if [ -s "$OMP_PENDING_REPORT_FILE" ]; then
       PENDING=$(cat "$OMP_PENDING_REPORT_FILE")
       case "$PENDING" in "$STATE_DIR"/outbox/*/report-sanitized.txt) ;; *) PENDING="";; esac
+      if [ -n "$PENDING" ] && [ -s "$PENDING" ] && omp_report_already_done "$PENDING"; then
+        echo 'OMP_PENDING_ALREADY_DONE: exact evidence retained; remove only completed pointer'
+        rm -f "$OMP_PENDING_REPORT_FILE"
+        PENDING=""
+      fi
       if [ -n "$PENDING" ] && [ -s "$PENDING" ]; then
         PENDING_SHA=$(sed -n 's/^Target commit: \([0-9a-f]\{40\}\)$/\1/p' "$PENDING" | head -1)
         if [ "$PENDING_SHA" = "$CURRENT" ] && [ "$HOLD" != "$CURRENT" ]; then
@@ -2137,10 +2185,10 @@ if [ "${1:-}" = "--loop" ]; then
         printf '%s\n' "$CURRENT" > "$OMP_HOLD_SHA_FILE"
         printf '%s\n' "$CURRENT" > "$OMP_CONFIRMED_SHA_FILE"
         FAILURES=0
-        echo "Vòng $ROUND kết thúc (mã $RC); tiếp tục chờ phiên bản mới.";;
+        echo "Vòng $ROUND kết thúc (mã $RC); tự tiếp tục sau khi hoàn tất báo cáo, không cần commit mới.";;
       43|45)
         if [ -s "$OMP_HOLD_SHA_FILE" ] && [ "$(cat "$OMP_HOLD_SHA_FILE")" = "$CURRENT" ]; then
-          echo 'Đã thử gửi báo cáo; chờ phiên bản mới, không gửi trùng.'
+          echo 'Đã thử gửi báo cáo; tự đối soát ACK, không gửi trùng.'
         else
           echo 'OMP_PROGRESS 95 Chưa gửi xong; giữ vòng hiện tại và thử gửi lại'
           # No recoverable report: allow another diagnostic round after cooldown.
@@ -2398,6 +2446,7 @@ OMP_EXECUTION_V1: Sau khi đọc file báo cáo, phát đúng dòng OMP_ACK: MAR
 OMP_MULTI_VARIANT_V1 — CHÍNH SÁCH BẤT BIẾN (Sang yêu cầu): tối đa hóa cải thiện mỗi lần build, không tối đa hóa số vòng. Mỗi vòng còn nút thắt hiệu năng: nghiên cứu 5–10 patch độc lập có căn cứ, gồm kiến trúc thay thế lớn nếu phù hợp (Swift/AppKit/Metal/Rust/C++/bộ giải mã), chọn nhóm khả thi, tích hợp các phương án tương thích trong một binary bằng cờ thử nghiệm process-local, mặc định sản xuất giữ baseline. Không bắt buộc đủ số nếu thiếu giả thuyết an toàn; ghi lý do, không tạo patch giả. Những phương án bắt buộc đổi build/link riêng thì tách nhóm và giải thích. Đo cùng SHA/binary, fixture/scenario/codec, nguồn điện, observer và ngưỡng; xác minh app thực sự nhận cờ, ghi baseline, từng biến thể, thứ tự chạy, số lượt hợp lệ, median/max, delta ghép cặp, lỗi và giới hạn thời gian. Sàng lọc 2 lượt/arm xen kẽ baseline; giữ tối đa 3 ứng viên có cả hai lượt cải thiện, median gain >= max(30ms,5% baseline), không lỗi hình/clock/quit hoặc max chậm hơn baseline quá 50ms; đo xác nhận 3 block mới cùng baseline, thử tổ hợp không xung đột như một arm độc lập, không cộng giả hiệu quả. Một suite tối đa 27 lượt, ngân sách mềm 300s (không cắt ngang quit), cho phép AC hoặc pin, không dừng khi cắm/rút sạc; ghi nguồn trước/sau từng lượt, chỉ so sánh cặp cùng nguồn đã biết, cặp khác nguồn hoặc không xác minh là INCONCLUSIVE; dừng khi HEAD đổi/quit không xác minh; OMP_MULTI_VARIANT=0 tắt. Các giá trị này là bộ lọc thử nghiệm startup, không phải ngưỡng PASS gốc. Không suy diễn P95 từ 2–3 mẫu; CANDIDATE chỉ là ứng viên, không phải PASS hay thắng cuối cùng: phải kiểm tra hồi quy UI, thao tác, PiP, video thật, bộ nhớ, quyền/signing, chất lượng và xác nhận lại default trên SHA mới. Không ghi experiment vào ledger PASS/matrix, không thay gate, không lấy dữ liệu cache làm số đo mới. VIDEO_MULTI_VARIANT ghi registry, app SHA, runner SHA, baseline, patches, samples, screen_ranking, confirm_ranking, combined_members, candidate_config và trạng thái CANDIDATE/NO_WINNER/INCONCLUSIVE/SKIP. Đọc kết quả này trước khi thiết kế nhóm patch mới; nếu CANDIDATE, xác minh/cải tiến default và loại mã thử nghiệm thất bại sau hồi quy; nếu NO_WINNER, đổi giả thuyết thay vì lặp; nếu SKIP/INCONCLUSIVE, xử lý lý do, không báo thắng. Không đo lại cùng app SHA + registry vô ích hoặc do lỗi gửi; khi đổi giả thuyết cập nhật registry/policy và app telemetry tương ứng. Runner thực thi tự động nhóm startup video theo registry hiện tại (v4: kiểm tra riêng layout cột/hàng SwiftUI stack so với fixed shell; kết hợp chỉ khi cả hai đạt; không lặp v3 header đã NO_WINNER), các phase UI/gesture/kiến trúc phải bổ sung adapter/registry theo kịch bản thật trước khi tuyên bố đã tự đo. Chỉ sửa nhánh self-optimize, preserve 5 ACK + ledger, fast-forward, không main/lab, không hạ ngưỡng để làm đẹp số liệu, không gửi nội dung media cá nhân.
 OMP_ACK_PROTOCOL=2
 OMP_HEAD_WATCH_V1: HEAD monitoring is independent of both ACKs and retries.
+OMP_CONTINUOUS_OPTIMIZATION_V1: Luôn tự tiếp tục tối ưu sau ACK cuối, kể cả NO_CHANGE/BLOCKED hoặc không có commit mới. HEAD mới ưu tiên ngay; nếu HEAD không đổi, sau khoảng nghỉ 15 giây chạy phép đo adaptive mới, giữ binary/cache hợp lệ, không gửi lại báo cáo đã ACK cuối. Không lặp patch hoặc registry A/B đã hoàn thành; ưu tiên giả thuyết độc lập, dữ liệu mới và chẩn đoán khả thi trên Mac khi phiên AI không có runtime. PASS/chứng nhận là mốc kiểm chứng, không phải lệnh dừng chế độ loop. Giữ nguyên ngưỡng, dữ liệu riêng tư, khóa độc quyền, quyền truy cập, quota và nút dừng chủ động.
 OMP_FINAL_GATE_V1: Chỉ khi tất cả giai đoạn và hồi quy cùng app SHA/binary đã đạt, ghi OMP_Final_Review.json trong benchmarks (schema=omp-final-review-v1; app_sha; binary_sha256; unresolved=[]; architecture={reviewed:true,candidates:[{name,evidence,decision}]}; video và ui_system mỗi mục {marker,sha256} trỏ tới báo cáo đã ACK). Video phải full matrix current verified và gate ready, UI phải 118/118 mới + baseline + 20 system/3 recovery PASS. Đính kèm comment # OMP_FINAL_REVIEW_V1 <SHA256 của JSON> vào launcher cùng commit. Runner kiểm tra hash, cùng binary, ACK, báo cáo gốc, HEAD và không còn báo cáo chưa giải quyết; thiếu bất kỳ bằng chứng nào tiếp tục tối ưu, không tự ghi chứng nhận giả.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_VIDEO_HANDOFF
@@ -2419,6 +2468,7 @@ OMP_EXECUTION_V1: Sau khi đọc file báo cáo, phát đúng dòng OMP_ACK: MAR
 OMP_MULTI_VARIANT_V1 — CHÍNH SÁCH BẤT BIẾN (Sang yêu cầu): tối đa hóa cải thiện mỗi lần build, không tối đa hóa số vòng. Mỗi vòng còn nút thắt hiệu năng: nghiên cứu 5–10 patch độc lập có căn cứ, gồm kiến trúc thay thế lớn nếu phù hợp (Swift/AppKit/Metal/Rust/C++/bộ giải mã), chọn nhóm khả thi, tích hợp các phương án tương thích trong một binary bằng cờ thử nghiệm process-local, mặc định sản xuất giữ baseline. Không bắt buộc đủ số nếu thiếu giả thuyết an toàn; ghi lý do, không tạo patch giả. Những phương án bắt buộc đổi build/link riêng thì tách nhóm và giải thích. Đo cùng SHA/binary, fixture/scenario/codec, nguồn điện, observer và ngưỡng; xác minh app thực sự nhận cờ, ghi baseline, từng biến thể, thứ tự chạy, số lượt hợp lệ, median/max, delta ghép cặp, lỗi và giới hạn thời gian. Sàng lọc 2 lượt/arm xen kẽ baseline; giữ tối đa 3 ứng viên có cả hai lượt cải thiện, median gain >= max(30ms,5% baseline), không lỗi hình/clock/quit hoặc max chậm hơn baseline quá 50ms; đo xác nhận 3 block mới cùng baseline, thử tổ hợp không xung đột như một arm độc lập, không cộng giả hiệu quả. Một suite tối đa 27 lượt, ngân sách mềm 300s (không cắt ngang quit), cho phép AC hoặc pin, không dừng khi cắm/rút sạc; ghi nguồn trước/sau từng lượt, chỉ so sánh cặp cùng nguồn đã biết, cặp khác nguồn hoặc không xác minh là INCONCLUSIVE; dừng khi HEAD đổi/quit không xác minh; OMP_MULTI_VARIANT=0 tắt. Các giá trị này là bộ lọc thử nghiệm startup, không phải ngưỡng PASS gốc. Không suy diễn P95 từ 2–3 mẫu; CANDIDATE chỉ là ứng viên, không phải PASS hay thắng cuối cùng: phải kiểm tra hồi quy UI, thao tác, PiP, video thật, bộ nhớ, quyền/signing, chất lượng và xác nhận lại default trên SHA mới. Không ghi experiment vào ledger PASS/matrix, không thay gate, không lấy dữ liệu cache làm số đo mới. VIDEO_MULTI_VARIANT ghi registry, app SHA, runner SHA, baseline, patches, samples, screen_ranking, confirm_ranking, combined_members, candidate_config và trạng thái CANDIDATE/NO_WINNER/INCONCLUSIVE/SKIP. Đọc kết quả này trước khi thiết kế nhóm patch mới; nếu CANDIDATE, xác minh/cải tiến default và loại mã thử nghiệm thất bại sau hồi quy; nếu NO_WINNER, đổi giả thuyết thay vì lặp; nếu SKIP/INCONCLUSIVE, xử lý lý do, không báo thắng. Không đo lại cùng app SHA + registry vô ích hoặc do lỗi gửi; khi đổi giả thuyết cập nhật registry/policy và app telemetry tương ứng. Runner thực thi tự động nhóm startup video theo registry hiện tại (v4: kiểm tra riêng layout cột/hàng SwiftUI stack so với fixed shell; kết hợp chỉ khi cả hai đạt; không lặp v3 header đã NO_WINNER), các phase UI/gesture/kiến trúc phải bổ sung adapter/registry theo kịch bản thật trước khi tuyên bố đã tự đo. Chỉ sửa nhánh self-optimize, preserve 5 ACK + ledger, fast-forward, không main/lab, không hạ ngưỡng để làm đẹp số liệu, không gửi nội dung media cá nhân.
 OMP_ACK_PROTOCOL=2
 OMP_HEAD_WATCH_V1: HEAD monitoring is independent of both ACKs and retries.
+OMP_CONTINUOUS_OPTIMIZATION_V1: Luôn tự tiếp tục tối ưu sau ACK cuối, kể cả NO_CHANGE/BLOCKED hoặc không có commit mới. HEAD mới ưu tiên ngay; nếu HEAD không đổi, sau khoảng nghỉ 15 giây chạy phép đo adaptive mới, giữ binary/cache hợp lệ, không gửi lại báo cáo đã ACK cuối. Không lặp patch hoặc registry A/B đã hoàn thành; ưu tiên giả thuyết độc lập, dữ liệu mới và chẩn đoán khả thi trên Mac khi phiên AI không có runtime. PASS/chứng nhận là mốc kiểm chứng, không phải lệnh dừng chế độ loop. Giữ nguyên ngưỡng, dữ liệu riêng tư, khóa độc quyền, quyền truy cập, quota và nút dừng chủ động.
 OMP_FINAL_GATE_V1: Chỉ khi tất cả giai đoạn và hồi quy cùng app SHA/binary đã đạt, ghi OMP_Final_Review.json trong benchmarks (schema=omp-final-review-v1; app_sha; binary_sha256; unresolved=[]; architecture={reviewed:true,candidates:[{name,evidence,decision}]}; video và ui_system mỗi mục {marker,sha256} trỏ tới báo cáo đã ACK). Video phải full matrix current verified và gate ready, UI phải 118/118 mới + baseline + 20 system/3 recovery PASS. Đính kèm comment # OMP_FINAL_REVIEW_V1 <SHA256 của JSON> vào launcher cùng commit. Runner kiểm tra hash, cùng binary, ACK, báo cáo gốc, HEAD và không còn báo cáo chưa giải quyết; thiếu bất kỳ bằng chứng nào tiếp tục tối ưu, không tự ghi chứng nhận giả.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_HANDOFF_V17
@@ -10800,7 +10850,12 @@ while :; do
   case "${1:-}" in --delivery-test|--delivery-reconcile) exit "$RC";; esac
   case "$RC" in
     130|143) exit 130;;
-    48) if [ "$(sed -n '1p' "$STATE_DIR/final-completion-v1" 2>/dev/null)" = "$SHA" ] && [ "$(head_sha)" = "$SHA" ]; then echo "OMP_ALL_OPTIMIZATION_COMPLETE head=$SHA"; exit 0; fi;;
+    48) if [ "$(sed -n '1p' "$STATE_DIR/final-completion-v1" 2>/dev/null)" = "$SHA" ] && [ "$(head_sha)" = "$SHA" ]; then
+          echo "OMP_ALL_OPTIMIZATION_COMPLETE head=$SHA"
+          [ "$CONTINUOUS" = 1 ] || exit 0
+          echo 'OMP_CONTINUOUS_REVIEW_RESTART: continue optimization after certification'
+          sleep 15; continue
+        fi;;
     44|46) launcher_stage "Đang chuyển sang vòng mới" "$SHA"; continue;;
   esac
   [ "$CONTINUOUS" = 1 ] || exit "$RC"
