@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.262: diagnose real PiP EOF stalls, preserve failures during recovery, and reject stale animation traces.
+# Unified supervisor V13.263: enforce same-aspect real PiP frame stability across video switches.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -10809,9 +10809,9 @@ def pip_real_frame_suite():
   except (OSError,ValueError,s.SubprocessError):pass
   finally:png.unlink(missing_ok=True)
   return begin,time.monotonic(),ratio
- def observe(d,idx,t0,kind):
+ def observe(d,idx,t0,kind,same_aspect=False,baseline_edge=None):
   nonlocal pending
-  samples=[];first=None;settled=None;streak=0;start_clock=None;late_bad=0;post=0;advance=None;animation=[];mode='not_observed';animation_seen=False;requested=False
+  samples=[];first=None;settled=None;streak=0;start_clock=None;late_bad=0;post=0;advance=None;animation=[];mode='not_observed';animation_seen=False;requested=False;same_aspect_bad=0
   while time.monotonic()<t0+5:
    check();q=receipt(d,'status',seconds=2);now=time.monotonic();actual=q.get('benchmarkPiPPlaylistIndex')
    if actual==idx+1 and idx+1<len(metadata):advance=now;break
@@ -10822,8 +10822,9 @@ def pip_real_frame_suite():
    good=actual==idx and q.get('pip') is True and real_output(q) and math.isfinite(clock) and clock>=0
    if good and first is None:first=now;start_clock=clock
    stable=good and err is not None and err<=.03 and g.get('animating') is not True
-   samples.append({'t_s':now-t0,'source_index':actual,'clock_s':clock,'output_ready':good,'window_ratio':ratio,'relative_error':err,'animating':g.get('animating'),'long_edge':max(w,h) if ratio else None})
+   samples.append({'t_s':now-t0,'source_index':actual,'clock_s':clock,'output_ready':good,'window_ratio':ratio,'relative_error':err,'animating':g.get('animating'),'long_edge':max(w,h) if ratio else None,'metadata_pending':g.get('metadata_pending'),'display_aspect_verified':g.get('display_aspect_verified')})
    trace=q.get('benchmarkPiPAnimationSamples',[]);trace_mode=q.get('benchmarkPiPAnimationMode','')
+   if actual==idx and same_aspect and (g.get('animating') is True or (err is not None and err>.03) or (ratio is not None and baseline_edge is not None and abs(max(w,h)-baseline_edge)>2) or (trace_mode=='animated' and bool(trace))):same_aspect_bad+=1
    if actual==idx and g.get('animating') is True:animation_seen=True
    if actual==idx and animation_seen and trace_mode=='animated' and len(trace)>len(animation):animation=trace;mode=trace_mode
    if settled is not None:
@@ -10843,7 +10844,8 @@ def pip_real_frame_suite():
   elif kind!='setup' and settled-t0>1.5:reasons.append('auto_detection_to_settle_limit_exceeded' if kind=='auto' else 'settle_limit_exceeded')
   if late_bad:reasons.append('post_settle_regression')
   if post<2:reasons.append('post_settle_samples_insufficient')
-  return {'result':'PASS' if not reasons else 'FAIL','failure_reasons':reasons,'first_output_s':None if first is None else first-t0,'stable_geometry_and_clock_s':None if settled is None else settled-t0,'post_settle_good_samples':post,'late_bad_samples':late_bad,'samples':samples,'animation_samples':animation,'animation_mode':mode,'capture_requested':requested,'visual_verified':False,'natural_advance_seen':advance is not None},advance
+  if same_aspect_bad:reasons.append('same_aspect_frame_changed')
+  return {'result':'PASS' if not reasons else 'FAIL','failure_reasons':reasons,'first_output_s':None if first is None else first-t0,'stable_geometry_and_clock_s':None if settled is None else settled-t0,'post_settle_good_samples':post,'late_bad_samples':late_bad,'samples':samples,'animation_samples':animation,'animation_mode':mode,'capture_requested':requested,'visual_verified':False,'natural_advance_seen':advance is not None,'same_aspect_expected':same_aspect,'same_aspect_bad_samples':same_aspect_bad,'baseline_long_edge':baseline_edge},advance
  def wait_auto(d,idx):
   begin=time.monotonic();end=begin+metadata[idx]['duration_s']+5
   recent=[];max_clock=None;count=0
@@ -10929,9 +10931,11 @@ def pip_real_frame_suite():
      tier=priority(remaining[0])[0]
      eligible_tier=[x for x in remaining if priority(x)[0]==tier]
      opposite=[x for x in eligible_tier if (x[1]['expected_display_ratio']<1)!=(last['expected_display_ratio']<1)]
-     pick=(opposite or eligible_tier)[0];remaining.remove(pick);ordered.append(pick)
+     same=[x for x in eligible_tier if abs(x[1]['expected_display_ratio']-last['expected_display_ratio'])<=max(.001,last['expected_display_ratio']*.002)]
+     # Reserve regular same-aspect pairs as well as orientation changes.
+     pick=((same if len(ordered)%4==3 else []) or opposite or eligible_tier)[0];remaining.remove(pick);ordered.append(pick)
     selected=[i for i,m in ordered];metadata=[m for i,m in ordered]
-    print('PIP_NEXT_PLAN '+json.dumps({'policy':'pip-real-frame-switch-v2','candidates':candidate_count,'scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(selected),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_portrait_available':sum(1.5<=m['duration_s']<=2.5 and m['expected_display_ratio']<1 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'metadata':metadata,'old_tests_disabled':True}),flush=True)
+    print('PIP_NEXT_PLAN '+json.dumps({'policy':'pip-real-frame-switch-v3','candidates':candidate_count,'scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(selected),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_portrait_available':sum(1.5<=m['duration_s']<=2.5 and m['expected_display_ratio']<1 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'metadata':metadata,'old_tests_disabled':True}),flush=True)
     if permission:executor=ThreadPoolExecutor(max_workers=1)
     atomic_json(d/'pip-library-selection.json',selected)
     q=receipt(d,'video_pip_library_load',seconds=10)
@@ -10966,6 +10970,11 @@ def pip_real_frame_suite():
      if checked_quit_pids()!=[pid] or out([helper,'path',pid])!=str(app):raise RuntimeError('app_identity_changed')
      current=receipt(d,'status',seconds=2).get('benchmarkPiPPlaylistIndex')
      row={'step':'next-'+str(idx),'target_index':idx,**metadata[idx]}
+     previous_ratio=metadata[idx-1]['expected_display_ratio']
+     same_aspect=abs(metadata[idx]['expected_display_ratio']-previous_ratio)<=max(.001,previous_ratio*.002)
+     previous=rows[-1] if rows else setup;previous=previous.get('recovery',previous)
+     baseline=next((x['long_edge'] for x in reversed(previous.get('samples',[])) if x.get('source_index')==idx-1 and x.get('relative_error') is not None and x['relative_error']<=.03 and x.get('animating') is not True and x.get('long_edge') is not None),None) if same_aspect else None
+     row.update(same_aspect_expected=same_aspect,baseline_long_edge=baseline)
      if advance is not None or current==idx or metadata[idx-1]['duration_s']<8:
       kind='auto'
       row.update(step='auto-'+str(idx),latency_origin='first_detected_next_index_not_eof')
@@ -10983,7 +10992,7 @@ def pip_real_frame_suite():
           recovery_kind='manual_next';t0=time.monotonic()
           if receipt(d,'video_pip_next').get('result')!='ok':raise RuntimeError('manual_next_rejected')
          else:raise RuntimeError('unexpected_playlist_index')
-         observed,advance=observe(d,idx,t0,'manual')
+         observed,advance=observe(d,idx,t0,'manual',same_aspect,baseline)
          row['recovery']={'kind':recovery_kind,**observed}
         except (OSError,ValueError,RuntimeError,TimeoutError,s.SubprocessError):
          emit(row);raise
@@ -10996,7 +11005,7 @@ def pip_real_frame_suite():
       q=receipt(d,'video_pip_next')
       if q.get('result')!='ok':emit(dict(row,result='FAIL',failure_reasons=['command_rejected']));raise RuntimeError('manual_next_rejected')
       row['ipc_ack_s']=time.monotonic()-t0
-     observed,advance=observe(d,idx,t0,kind);row.update(observed);emit(row)
+     observed,advance=observe(d,idx,t0,kind,same_aspect,baseline);row.update(observed);emit(row)
    finally:
     if executor is not None:executor.shutdown(wait=True,cancel_futures=True)
     if loaded and proc is not None and proc.poll() is None:
@@ -11022,7 +11031,7 @@ def pip_real_frame_suite():
  traversal=[r for r in rows if r['step'].startswith(('next-','auto-')) and r['step']!='next-control']
  expected=max(0,len(metadata)-1)+(4 if len(anchors)==2 else 0)
  complete=bool(expected and len(rows)==expected and counts.get('PASS')==expected and setup.get('result')=='PASS' and error is None and quit_proof.get('quit_result')=='GRACEFUL' and quit_proof.get('process_stopped'))
- summary={'policy':'pip-real-frame-switch-v2','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':expected,'measured':len(rows),'missing':max(0,expected-len(rows)),'counts':counts,'library_candidates':candidate_count,'metadata_scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'near_two_second_targets_observed':len({r['target_index'] for r in traversal if 1.5<=r['duration_s']<=2.5}),'natural_next_cases':sum(r['step'].startswith('auto-') for r in traversal),'natural_next_timeout_cases':sum('natural_next_not_observed' in r.get('failure_reasons',[]) for r in traversal),'recovered_timeout_cases':sum(r.get('recovery',{}).get('result')=='PASS' for r in traversal),'control_cases':len(rows)-len(traversal),'visual_verified':False,'pass_scope':'IPC_output_clock_and_geometry_only','capture_policy':'nonblocking_private_geometry_diagnostics_no_content_identity_claim','captures':capture_rows,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
+ summary={'policy':'pip-real-frame-switch-v3','installed_sha':installed_sha,'runner_sha':target_sha,'coldstart_paused':True,'legacy_ledger_unchanged':True,'expected':expected,'measured':len(rows),'missing':max(0,expected-len(rows)),'counts':counts,'library_candidates':candidate_count,'metadata_scanned':scanned,'scan_complete':scanned==candidate_count,'eligible':len(pool),'selected':len(metadata),'short_selected':sum(m['duration_s']<8 for m in metadata),'near_two_second_available':sum(1.5<=m['duration_s']<=2.5 for _,m in pool),'near_two_second_selected':sum(1.5<=m['duration_s']<=2.5 for m in metadata),'near_two_second_targets_observed':len({r['target_index'] for r in traversal if 1.5<=r['duration_s']<=2.5}),'natural_next_cases':sum(r['step'].startswith('auto-') for r in traversal),'natural_next_timeout_cases':sum('natural_next_not_observed' in r.get('failure_reasons',[]) for r in traversal),'recovered_timeout_cases':sum(r.get('recovery',{}).get('result')=='PASS' for r in traversal),'same_aspect_cases':sum(r.get('same_aspect_expected') is True for r in traversal),'same_aspect_frame_change_cases':sum('same_aspect_frame_changed' in r.get('failure_reasons',[]) or 'same_aspect_frame_changed' in r.get('recovery',{}).get('failure_reasons',[]) for r in traversal),'control_cases':len(rows)-len(traversal),'visual_verified':False,'pass_scope':'IPC_output_clock_and_geometry_only','capture_policy':'nonblocking_private_geometry_diagnostics_no_content_identity_claim','captures':capture_rows,'screen_capture_permission':permission,'quit_result':quit_proof.get('quit_result'),'process_stopped':quit_proof.get('process_stopped'),'completion_state':'COMPLETE' if complete else 'PENDING' if rows else 'BLOCKED','error':error}
  atomic_json(root/'pip-real-frame-summary.json',summary)
  print('PIP_NEXT_SUMMARY '+json.dumps(summary,separators=(',',':')),flush=True)
  return 0 if complete else 1

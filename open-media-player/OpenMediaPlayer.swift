@@ -8618,6 +8618,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var ratioOrder:[String]=[]
     private var geometryMediaID:String?
     private var metadataAspect:CGFloat?
+    private var localMetadataPending=false
+    private var fallbackAspectSample:CGFloat?
     private var geometryGeneration=UUID()
     private var applyingAspect=false
     var active:Bool{panel != nil}
@@ -8629,7 +8631,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     fileprivate func benchmarkWindowGeometry()->[String:Any]{
         guard benchmarkTrackTransitions,let panel else{return [:]}
         let f=panel.frame
-        return ["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge)]
+        return ["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge),"metadata_pending":localMetadataPending,"display_aspect_verified":metadataAspect != nil]
     }
     fileprivate func benchmarkResetTransition(){
         benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
@@ -8665,7 +8667,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                 if let ratio=await Self.readDisplayAspect(item.url),!Task.isCancelled,self.panel != nil{
                     self.cacheRatio(ratio,id:item.id)
                     if self.geometryMediaID==item.id,self.state?.current?.id==item.id{
-                        self.metadataAspect=ratio;self.lastAspectSample=0
+                        self.metadataAspect=ratio;self.localMetadataPending=false;self.fallbackAspectSample=nil;self.lastAspectSample=0
                     }
                 }
             }
@@ -8676,9 +8678,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         aspectTimer?.invalidate();aspectTimer=nil
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
-        geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0
-        guard item.kind == .video,item.url.isFileURL,let ratio=ratioCache[item.id] else{return}
-        geometryMediaID=item.id;metadataAspect=ratio
+        geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0;fallbackAspectSample=nil
+        localMetadataPending=item.kind == .video && item.url.isFileURL
+        if benchmarkTrackTransitions{benchmarkResetTransition()}
+        guard localMetadataPending,let ratio=ratioCache[item.id] else{return}
+        geometryMediaID=item.id;metadataAspect=ratio;localMetadataPending=false
         // Queue the prepared geometry for the next main-run-loop turn.
         // The synchronous load must first replace the old playback engine.
         // Never resize/reconfigure the outgoing video's native drawable.
@@ -8693,22 +8697,24 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private func updateMediaGeometry(_ state:PlayerState){
         let item=state.current
         guard item?.id != geometryMediaID else{return}
-        geometryMediaID=item?.id;metadataAspect=nil
+        geometryMediaID=item?.id;metadataAspect=nil;localMetadataPending=false;fallbackAspectSample=nil
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
         guard let item,item.kind == .video,item.url.isFileURL else{return}
         if let ratio=ratioCache[item.id]{metadataAspect=ratio;lastAspectSample=0;return}
+        localMetadataPending=true
         let generation=geometryGeneration,url=item.url
         // Local video rotation and pixel/display dimensions can differ from
         // libVLC's coded width/height. Resolve asynchronously once per source.
         metadataTask=Task{ @MainActor [weak self] in
-            guard let ratio=await Self.readDisplayAspect(url),!Task.isCancelled,let self,
-                  self.geometryGeneration==generation,self.panel != nil,
+            let ratio=await Self.readDisplayAspect(url)
+            guard !Task.isCancelled,let self,self.geometryGeneration==generation,self.panel != nil,
                   self.state?.current?.id==item.id else{return}
-            // Publish metadata on MainActor only. The main-run-loop timer
-            // owns NSWindow frame changes, not the async AVAsset completion.
-            self.cacheRatio(ratio,id:item.id)
-            self.metadataAspect=ratio
+            // Keep the old panel frame until display metadata resolves.
+            // A failed AVFoundation read allows a measured decoder fallback;
+            // do not overwrite a successful neighbor prewarm with nil.
+            self.localMetadataPending=false;self.fallbackAspectSample=nil
+            if let ratio{self.cacheRatio(ratio,id:item.id);self.metadataAspect=ratio}
             self.lastAspectSample=0
         }
     }
@@ -8717,6 +8723,9 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         // accounts for rotation. Do not let coded CPU raster dimensions
         // reverse a prepared portrait/landscape transition.
         if let metadataAspect{return metadataAspect}
+        // Coded raster dimensions can be landscape for a rotated portrait.
+        // Never resize on this provisional geometry during a local switch.
+        if localMetadataPending{return nil}
         if host.sizingPlayer === state.player,state.useFrameOutput,state.frameOutput.frameCount>0,
            let frame=state.frameOutput.snapshotImage(),let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
         guard host.sizingPlayer === state.player else{return nil}
@@ -8744,9 +8753,15 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard let host,preparedRatio != nil || metadataAspect != nil ||
               (host.sizingPlayer === state.player && (state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0))),
               let next=preparedRatio ?? activeAspect(state,host) else{return}
+        // Unsupported local formats: require two agreeing ready-output samples.
+        if preparedRatio==nil,metadataAspect==nil,state.current?.kind == .video,state.current?.url.isFileURL == true{
+            let previous=fallbackAspectSample;fallbackAspectSample=next
+            guard let previous,abs(next-previous)<=max(0.001,previous*0.002) else{return}
+        }
         let old=panel.frame,available=screen.visibleFrame
         let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
-        let mismatch=abs(old.width-old.height*next)>1
+        // Ignore pixel rounding but reconcile interrupted real animations.
+        let mismatch=abs(old.width-old.height*next)>max(1,next)
         guard aspectChanged || mismatch else{return}
         applyingAspect=true
         defer{applyingAspect=false}
@@ -8986,6 +9001,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         state?.pipPrepareIncoming=nil
         ratioCache.removeAll();ratioOrder.removeAll()
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
+        localMetadataPending=false;fallbackAspectSample=nil
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         mark("cancel_tasks")
         let owner=state,video=host
