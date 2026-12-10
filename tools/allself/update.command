@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.83. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.84. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.83.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.84.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.83')
+    return w.replace('4.57','4.84')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1521,7 +1521,7 @@ def swift478(w):
 edit('main.swift',swift478)
 
 
-# 4.83: recover read-only mirror when Chrome navigates mid-read.
+# 4.84: recover read-only mirror when Chrome navigates mid-read.
 def mirror479(w):
     w=once(w,"def snapshot(auto=False,last='',manual=False,test='',resend=False):","def snapshot(auto=False,last='',manual=False,test='',resend=False,_target479=None,_retry479=True):")
     w=once(w,"    else:t=pinned(True) if manual else pinned()","    else:t=_target479 if _target479 is not None else (pinned(True) if manual else pinned())")
@@ -1569,7 +1569,7 @@ edit('main.swift',swift479)
 
 
 
-# 4.83: one transport only in the native app. The runner measures and exits.
+# 4.84: one transport only in the native app. The runner measures and exits.
 # The actual NSButton is clicked after the validated report is in the app composer.
 def supervisor480(w):
     w=once(w,'resend_mode = sys.argv[1:] == ["--resend-latest"]','resend_mode = sys.argv[1:] == ["--resend-latest"]\napp_mode=bool(os.environ.get("OMP_APP_CHAT_HANDOFF_DIR"))\nif app_mode and resend_mode:raise SystemExit(2)')
@@ -1727,7 +1727,7 @@ def swift480(w):
 edit('main.swift',swift480)
 
 
-# 4.83: controller contention is transient, not an immediate runner failure.
+# 4.84: controller contention is transient, not an immediate runner failure.
 # The kernel lock remains the sole authority. Never unlink or kill its owner.
 def supervisor481(w):
     a=w.index("with open(root/'controller.lock','a') as lock:")
@@ -1771,13 +1771,162 @@ def swift481(w):
                 else{self.autoLoop480=false;self.status.stringValue="Runner kết thúc rc=\\(proc.terminationStatus); không dùng luồng gửi cũ";self.refreshControls()}''')
 edit('main.swift',swift481)
 
+
+# 4.84: private Telegram command menu and configurable chat rollover.
+def telegram484(w):
+    w=once(w,'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib',
+           'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid')
+    w=once(w,'self.failures=0','self.failures=0;self.capture=None')
+    w=once(w,'    def snapshot(self):',r'''    def upload_capture(self,path,seconds):
+        size=path.stat().st_size
+        if not 0<size<=45*1024*1024:raise BotError('Tệp ghi màn hình trống hoặc vượt 45 MB.')
+        method,field,mime=('sendVideo','video','video/quicktime') if seconds else (('sendPhoto','photo','image/png') if size<9*1024*1024 else ('sendDocument','document','image/png'))
+        boundary='allself-'+uuid.uuid4().hex
+        head=('--'+boundary+'\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n'+str(self.owner)+'\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="'+field+'"; filename="'+path.name+'"\r\nContent-Type: '+mime+'\r\n\r\n').encode()
+        body=head+path.read_bytes()+('\r\n--'+boundary+'--\r\n').encode()
+        req=urllib.request.Request('https://api.telegram.org/bot'+self.token+'/'+method,data=body,headers={'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
+        try:
+            with OPENER.open(req,timeout=90) as resp:result=json.loads(resp.read(2000000))
+        except (OSError,ValueError):raise BotError('Không xác minh được tải tệp lên Telegram.') from None
+        if not result.get('ok'):raise BotError('Telegram từ chối tệp ghi màn hình.')
+    def capture_screen(self,seconds):
+        if self.capture and self.capture.is_alive():self.send('Đang chụp hoặc quay màn hình; thử lại sau.');return
+        def work():
+            try:
+                with tempfile.TemporaryDirectory(prefix='allself-capture-') as td:
+                    path=pathlib.Path(td)/('allself-screen.mov' if seconds else 'allself-screen.png')
+                    args=['/usr/sbin/screencapture','-x']+(['-v','-V',str(seconds)] if seconds else ['-m','-t','png'])+[str(path)]
+                    proc=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=seconds+20)
+                    if proc.returncode or not path.is_file():raise BotError('Không ghi được màn hình; kiểm tra quyền Screen Recording trên Mac.')
+                    self.upload_capture(path,seconds)
+            except (BotError,OSError,subprocess.TimeoutExpired) as e:
+                try:self.send(str(e) if isinstance(e,BotError) else 'Không ghi được màn hình; kiểm tra quyền trên Mac.')
+                except BotError:pass
+        self.send('Bắt đầu quay '+str(seconds)+' giây.' if seconds else 'Đang chụp màn hình Mac.')
+        self.capture=threading.Thread(target=work,daemon=True);self.capture.start()
+    def snapshot(self):''')
+    w=once(w,'/help để xem lệnh.','/h để xem lệnh.')
+    a=w.index("        if text in ('/start','/help'):")
+    b=w.index("        if (self.session/'request.json').exists()",a)
+    w=w[:a]+r'''        if text in ('/start','/help','/h'):
+            self.send('All Self\n/h – hướng dẫn\n/status – vòng test mới nhất\n/s – chụp màn hình Mac\n/r 15 – quay màn hình 15 giây (1–60)\n/chat – nội dung chat hiện trong All Self\n/rs – dừng và bắt đầu lại vòng test\n/lc10 – đổi số lượt trước khi mở chat mới (1–100)\nGửi văn bản tự do để chat ChatGPT.\n/log – nhật ký (lệnh cũ).');return
+        d=self.snapshot()
+        if text=='/status':
+            self.send((d.get('status','Mac chưa cập nhật')+'\n'+d.get('progress','')+'\n'+d.get('chat_status','')+('\nGiới hạn lượt: '+str(d['chat_limit']) if 'chat_limit' in d else '')).strip());return
+        if text=='/chat':
+            if not d or not d.get('live'):self.send('Chat chưa đồng bộ trực tiếp; thử lại khi All Self hiển thị chat hiện tại.');return
+            transcript=d.get('text','')
+            self.send('Nội dung chat đang hiển thị:\n'+transcript if transcript else 'Chat hiện tại chưa có nội dung.');return
+        if text=='/log':self.send('Nhật ký gần nhất:\n'+(d.get('log','')[-6500:] or 'Chưa có nhật ký.'));return
+        if text=='/s':self.capture_screen(0);return
+        if re.fullmatch(r'/r(?:\s*\d+)?',text):
+            match=re.fullmatch(r'/r\s*(\d{1,3})',text)
+            seconds=int(match[1]) if match else 0
+            if not 1<=seconds<=60:self.send('Cú pháp /r 15 (1–60 giây).');return
+            self.capture_screen(seconds);return
+        command='text'
+        if text=='/rs':command='restart'
+        elif re.fullmatch(r'/lc(?:\s*\d+)?',text):
+            match=re.fullmatch(r'/lc\s*(\d{1,3})',text)
+            limit=int(match[1]) if match else 0
+            if not 1<=limit<=100:self.send('Cú pháp /lc10 hoặc /lc 10 (1–100 lượt).');return
+            command='limit';text=str(limit)
+        elif text.startswith('/send '):text=text[6:].strip()
+        elif text.startswith('/'):self.send('Lệnh không hỗ trợ. /h');return
+        if not d or self.pending or (command=='text' and (not d.get('free') or d.get('busy'))):self.send('All Self đang bận hoặc chưa sẵn sàng. Yêu cầu chưa gửi; dùng /status và thử lại.');return
+        if not text or len(text)>12000:self.send('Tin nhắn trống hoặc quá dài (tối đa 12.000 ký tự).');return
+'''+w[b:]
+    w=once(w,"{'id':req,'text':text,'epoch':time.time()}","{'id':req,'text':text,'command':command,'epoch':time.time()}")
+    w=once(w,"        assert all(p['chat_id']==8 for m,p in events)",r'''        assert all(p['chat_id']==8 for m,p in events)
+        b.handle(msg(8,'/h'));assert '/lc10' in events[-1][1]['text']
+        b.handle(msg(8,'/chat'));assert 'private input' in events[-1][1]['text'] and 'hello' in events[-1][1]['text']
+        captures=[];b.capture_screen=lambda seconds:captures.append(seconds)
+        b.handle(msg(8,'/s'));b.handle(msg(8,'/r 15'));b.handle(msg(8,'/r15'));b.handle(msg(8,'/r 0'));b.handle(msg(7,'/s'));b.handle(msg(8,'/s','group'))
+        assert captures==[0,15,15]
+        (session/'request.json').unlink(missing_ok=True)
+        b.handle(msg(8,'/lc0',n=3));assert not (session/'request.json').exists()
+        b.handle(msg(8,'/lc10',n=4));assert read(session/'request.json')['command']=='limit' and read(session/'request.json')['text']=='10'
+        (session/'request.json').unlink();b.pending=None
+        write(session/'snapshot.json',{'epoch':time.time(),'free':False,'busy':True,'worker':True})
+        b.handle(msg(8,'/rs',n=5));assert read(session/'request.json')['command']=='restart'
+        (session/'request.json').unlink();b.pending=None
+        b.handle(msg(8,'văn bản tự do',n=6));assert not (session/'request.json').exists()
+        write(session/'snapshot.json',{'epoch':time.time(),'free':True,'busy':False})
+        b.handle(msg(8,'văn bản tự do',n=7));assert read(session/'request.json')['command']=='text' and read(session/'request.json')['text']=='văn bản tự do'
+        assert all(p['chat_id']==8 for m,p in events)''')
+    return w
+edit('telegram_bot.py',telegram484)
+
+def web484(w):
+    w=once(w,'MANUAL_LIMIT=5',r'''def configured_chat_limit484():
+    try:
+        n=json.loads((ROOT/'chat-limit.json').read_text(encoding='utf-8')).get('limit')
+        if type(n) is int and 1<=n<=100:return n
+    except (OSError,ValueError,AttributeError):pass
+    return 5
+MANUAL_LIMIT=configured_chat_limit484()''')
+    w=w.replace('{n}/5);','{n}/{MANUAL_LIMIT});').replace('{manual_count(current)}/5);','{manual_count(current)}/{MANUAL_LIMIT});').replace('{count}/5 lượt','{count}/{MANUAL_LIMIT} lượt')
+    w=w.replace("return 'Chat mới sẵn sàng · 0/5 lượt; giữ nguyên một tab Chrome.'","return f'Chat mới sẵn sàng · 0/{MANUAL_LIMIT} lượt; giữ nguyên một tab Chrome.'")
+    return w
+edit('web.py',web484)
+
+def swift484(w):
+    w=once(w,'    var telegramLiveAt:TimeInterval=0,telegramLiveRoute="",telegramBusy=false',r'''    var telegramLiveAt:TimeInterval=0,telegramLiveRoute="",telegramBusy=false
+    var telegramRestart484=false
+    var chatLimit484:Int {
+        let n=telegramRead(root.appendingPathComponent("chat-limit.json"))["limit"] as? Int ?? 5
+        return (1...100).contains(n) ? n:5
+    }''')
+    w=once(w,'"\n/status · /chat · /log · gửi văn bản để chat thử."','"\n/h · /status · /s · /r 15 · /chat · /rs · /lc10 · hoặc gửi văn bản."')
+    w=once(w,'    @objc func stop(){\n        autoLoop480=false;','    @objc func stop(){\n        telegramRestart484=false\n        autoLoop480=false;')
+    w=once(w,'        let now=Date().timeIntervalSince1970\n        let free=worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !telegramBusy',r'''        if telegramRestart484 && worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !stopRequested {
+            telegramRestart484=false
+            if pendingDraft458==nil && attachedFiles.isEmpty && chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                start()
+            } else {status.stringValue="Không tự khởi động lại: có nháp đang chờ";refreshControls()}
+        }
+        let now=Date().timeIntervalSince1970
+        let free=worker==nil && browserHelper==nil && auxiliary==nil && !manualBusy && !telegramBusy && !telegramRestart484''')
+    w=once(w,'"text":String(chatText.suffix(24000)),"log"','"text":chatText,"chat_limit":chatLimit484,"log"')
+    w=once(w,'        guard free else{reply("All Self đang bận. Tin nhắn chưa gửi; thử lại sau khi runner dừng.");return}',r'''        let command=req["command"] as? String ?? "text"
+        if command=="limit" {
+            guard let limit=Int(text),(1...100).contains(limit) else{reply("Giới hạn không hợp lệ.");return}
+            do {
+                try telegramWrite(["limit":limit],to:root.appendingPathComponent("chat-limit.json"))
+                reply("Đã lưu \(limit) lượt/chat; áp dụng từ tác vụ chat kế tiếp.")
+            } catch {reply("Không lưu được giới hạn chat.")}
+            return
+        }
+        if command=="restart" {
+            guard !telegramRestart484,!manualBusy,browserHelper==nil,auxiliary==nil,pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                reply("Chưa thể khởi động lại: đang gửi hoặc có nháp. Giữ nguyên báo cáo.");return
+            }
+            if worker != nil {
+                guard autoLoop480 else{reply("Runner không thuộc vòng All Self tự động.");return}
+                stop();telegramRestart484=true
+                reply("Đã yêu cầu dừng runner; tự bắt đầu lại khi runner cũ thoát.")
+            } else {
+                guard !autoLoop480 else{reply("Vòng hiện tại đang chờ ChatGPT hoặc ACK; không gửi lại báo cáo đã gửi.");return}
+                start()
+                reply(worker != nil ? "Đã khởi động vòng test." : "Chưa khởi động được; kiểm tra /status.")
+            }
+            return
+        }
+        guard command=="text",free else{reply("All Self đang bận. Tin nhắn chưa gửi; thử lại sau khi runner dừng.");return}''')
+    w=once(w,r'?? "—")/5 · Enter gửi',r'?? "—")/\(chatLimit484) · Enter gửi')
+    w=once(w,'((count ?? 0)>=5 ?', '((count ?? 0)>=chatLimit484 ?')
+    w=w.replace(r'\(count)/5 lượt',r'\(count)/\(self.chatLimit484) lượt').replace('count>=5 ?','count>=self.chatLimit484 ?')
+    w=w.replace('Chat mới sẵn sàng · 0/5 lượt',r'Chat mới sẵn sàng · 0/\(self.chatLimit484) lượt')
+    return w
+edit('main.swift',swift484)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.83').replace('allself-457.','allself-483.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_483_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_483_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'483'")
-fd,tmp=tempfile.mkstemp(prefix='.allself483-',dir=out.parent)
+s=s.replace('4.57','4.84').replace('allself-457.','allself-484.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_484_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_484_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'484'")
+fd,tmp=tempfile.mkstemp(prefix='.allself484-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
