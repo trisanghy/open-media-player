@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 4.85. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 4.86. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.85.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.86.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','4.85')
+    return w.replace('4.57','4.86')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -1974,13 +1974,254 @@ def swift485(w):
     return w
 edit('main.swift',swift485)
 
+
+# 4.86: opt-in direct WebRTC screen viewing. Cloudflare carries signaling only.
+def telegram486(w):
+    w=once(w,'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid',
+        'import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pathlib, subprocess, tempfile, threading, uuid, shutil')
+    w=once(w,'self.failures=0;self.capture=None','self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None')
+    w=once(w,"        d=self.snapshot()\n        if text=='/status':","        stream=stream_command486(text)\n        if stream is not None:self.stream_control486(stream);return\n        d=self.snapshot()\n        if text=='/status':")
+    w=once(w,r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.',r'\n/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n/st hoặc /stream – xem màn hình trực tiếp\n/st480 · /st720 · /st1080 – chất lượng\n/stfps15 · /stfps30 – tốc độ\n/ststatus – trạng thái · /stoff – tắt\nTiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.')
+    w=once(w,'    def snapshot(self):',r'''    def stream_stop486(self):
+        p=self.stream_proc
+        if p is None:return True
+        if p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                self.send('Đang dọn stream; thử /stoff lại sau.');return False
+        if self.stream_dir:shutil.rmtree(self.stream_dir,ignore_errors=True)
+        self.stream_proc=None;self.stream_dir=None;self.stream_last=None
+        return True
+    def stream_control486(self,cmd):
+        if cmd=='off':
+            if self.stream_stop486():self.send('Đã tắt Live View.')
+            return
+        if cmd=='status':
+            d=read(self.stream_dir/'stream-state.json',{}) if self.stream_dir else {}
+            self.send('Live View '+str(self.stream_height)+' · '+str(self.stream_fps)+' FPS: '+(d.get('message','Đang khởi động') if self.stream_proc and self.stream_proc.poll() is None else 'đã tắt'));return
+        old=(self.stream_height,self.stream_fps)
+        if cmd in ('480','720','1080'):self.stream_height=int(cmd)
+        if cmd in ('fps15','fps30'):self.stream_fps=int(cmd[3:])
+        if self.stream_proc and self.stream_proc.poll() is None and old==(self.stream_height,self.stream_fps):
+            d=read(self.stream_dir/'stream-state.json',{})
+            self.send('Link xem riêng (tự hết hạn):\n'+d['url'] if d.get('url') else 'Đang khởi động Live View.');return
+        if not self.stream_stop486():return
+        py=self.root/'stream-venv'/'bin'/'python'
+        if not py.is_file():
+            self.send('Mac chưa cài bộ stream. Cài ffmpeg, cloudflared và môi trường stream-venv theo lệnh cài đặt All Self, rồi thử /st.');return
+        folder=pathlib.Path(tempfile.mkdtemp(prefix='live-',dir=self.root))
+        try:
+            self.stream_proc=subprocess.Popen([str(py),__file__,'stream486',str(folder),str(self.stream_height),str(self.stream_fps)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.stream_dir=folder;self.stream_last=None
+            self.send('Đang mở Live View '+str(self.stream_height)+' · '+str(self.stream_fps)+' FPS. Chỉ xem, không điều khiển Mac.')
+        except OSError:
+            shutil.rmtree(folder,ignore_errors=True);self.send('Không khởi động được bộ stream trên Mac.')
+    def stream_tick486(self):
+        if self.stream_proc is None:return
+        d=read(self.stream_dir/'stream-state.json',{})
+        phase=d.get('phase','starting')
+        if phase!=self.stream_last and phase in ('ready','connected','error','ended'):
+            if phase=='ready':
+                self.send('Bấm link và chọn Xem màn hình (link riêng, tối đa 10 phút):\n'+d['url'])
+            elif phase=='connected':self.send('Live View đã kết nối trực tiếp.')
+            else:self.send(d.get('message','Live View đã dừng.'))
+            self.stream_last=phase
+        if self.stream_proc.poll() is not None:
+            if phase not in ('error','ended'):self.send('Live View đã thoát; kiểm tra quyền ghi màn hình và bộ cài stream.')
+            self.stream_stop486()
+    def snapshot(self):''')
+    w=once(w,'    def tick(self):\n        if self.pending:', '    def tick(self):\n        self.stream_tick486()\n        if self.pending:')
+    w=once(w,"        assert all(p['chat_id']==8 for m,p in events)\n    print(",r'''        calls=[];b.stream_control486=lambda cmd:calls.append(cmd)
+        for suffix in ('','off','480','720','1080','fps15','fps30','status'):
+            for prefix in ('/st','/stream'):b.handle(msg(8,prefix+suffix,n=11))
+        b.handle(msg(7,'/st'));b.handle(msg(8,'/st','group'));b.handle(msg(8,'/st720p'))
+        assert calls==[s or 'start' for s in ('','off','480','720','1080','fps15','fps30','status') for _ in range(2)]
+        assert stream_command486('/st720p') is None
+        assert authorized486('Bearer abc','abc') and not authorized486('Bearer bad','abc')
+        assert 'h264_videotoolbox' in ffmpeg_args486('ffmpeg','2',720,15)
+        assert '2:none' in ffmpeg_args486('ffmpeg','2',720,15)
+        assert all(p['chat_id']==8 for m,p in events)
+    print(''')
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+# Private, bounded WebRTC helper, launched only from an authorized bot command.
+import asyncio, contextlib, secrets, signal
+STREAM_TTL486=600
+QUALITY486={480:'900k',720:'1800k',1080:'3500k'}
+TUNNEL486=re.compile(r'https://[a-z0-9-]+\.trycloudflare\.com\b')
+SCREEN486=re.compile(r'\[(\d+)\]\s+Capture screen 0\s*
+with zipfile.ZipFile(packed,'w') as z:
+    for i,data in entries.values():z.writestr(i,data)
+b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
+s=once(s,digest,hashlib.sha256(b).hexdigest())
+s=s.replace('4.57','4.86').replace('allself-457.','allself-486.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_486_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_486_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'486'")
+fd,tmp=tempfile.mkstemp(prefix='.allself486-',dir=out.parent)
+try:
+    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
+    os.chmod(tmp,0o700);os.replace(tmp,out)
+finally:
+    if os.path.exists(tmp):os.unlink(tmp)
+print('Đã tạo:',out)
+PY
+/bin/bash -n "$out"
+/bin/bash "$out" --selftest
+if [ "${2:-}" = --build-only ]; then exit 0; fi
+if [ "$(uname -s)" != Darwin ]; then exit 0; fi
+exec /bin/bash "$out"
+,re.M)
+def stream_command486(text):
+    m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status)?',text)
+    return (m[1] or 'start') if m else None
+def authorized486(value,token):
+    return isinstance(value,str) and hmac.compare_digest(value,'Bearer '+token)
+def binary486(name):
+    for path in (shutil.which(name),'/opt/homebrew/bin/'+name,'/usr/local/bin/'+name):
+        if path and os.path.isfile(path) and os.access(path,os.X_OK):return path
+    raise RuntimeError('Thiếu '+name+' trên Mac.')
+def stream_state486(folder,phase,message='',**kw):
+    write(folder/'stream-state.json',dict(phase=phase,message=message,**kw))
+def ffmpeg_args486(ffmpeg,index,height,fps):
+    if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
+    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-an','-vf','scale=-2:'+str(height),'-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','baseline','-b:v',QUALITY486[height],'-g',str(fps),'-bf','0','-f','mpegts','-mpegts_flags','resend_headers','-flush_packets','1','pipe:1']
+STREAM_PAGE486="""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>All Self Live</title><style>body{background:#14171a;color:#eee;font:16px system-ui;margin:16px}video{width:100%;max-height:80vh;background:#000}button{padding:12px;font:inherit}p{overflow-wrap:anywhere}</style><h2>All Self · Live View</h2><video id="v" playsinline muted autoplay controls></video><p id="s">Chỉ xem · không điều khiển Mac.</p><button id="b">Xem màn hình</button><script>
+let token=location.hash.slice(1),pc;history.replaceState(null,"",location.pathname);
+const status=document.getElementById("s"),button=document.getElementById("b"),video=document.getElementById("v");
+button.onclick=async()=>{
+ button.disabled=true;
+ try {
+  if(!/^[A-Za-z0-9_-]{40,}$/.test(token))throw Error("Link thiếu mã hoặc đã mở lại. Xin link mới qua /st.");
+  pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+  pc.addTransceiver("video",{direction:"recvonly"});
+  pc.ontrack=e=>{video.srcObject=e.streams[0]||new MediaStream([e.track]);video.play().catch(()=>{});};
+  pc.onconnectionstatechange=()=>{status.textContent="WebRTC: "+pc.connectionState+(pc.connectionState==="failed"?" · Thử Wi-Fi hoặc mạng khác; mạng này có thể cần TURN.":"");};
+  status.textContent="Đang tạo kết nối trực tiếp...";
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((resolve,reject)=>{if(pc.iceGatheringState==="complete"){resolve();return;}const t=setTimeout(()=>reject(Error("ICE timeout")),15000);pc.addEventListener("icegatheringstatechange",()=>{if(pc.iceGatheringState==="complete"){clearTimeout(t);resolve();}});});
+  const res=await fetch("/offer",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},body:JSON.stringify(pc.localDescription),signal:AbortSignal.timeout(45000)});
+  if(!res.ok)throw Error(await res.text());
+  await pc.setRemoteDescription(await res.json());
+  status.textContent="Đang kết nối video trực tiếp...";
+ }catch(e){if(pc)pc.close();status.textContent=String(e);button.disabled=false;}
+};
+window.addEventListener("pagehide",()=>{if(pc)pc.close();});
+</script></html>"""
+async def stop_child486(p):
+    if p is None or p.poll() is not None:return
+    with contextlib.suppress(ProcessLookupError):p.terminate()
+    try:await asyncio.to_thread(p.wait,3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):p.kill()
+        await asyncio.to_thread(p.wait)
+async def stream_run486(folder,height,fps):
+    from aiohttp import web
+    from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer, RTCRtpSender
+    from aiortc.contrib.media import MediaPlayer
+    ffmpeg=binary486('ffmpeg');cloudflared=binary486('cloudflared')
+    parent=os.getppid();token=secrets.token_urlsafe(32);deadline=time.monotonic()+STREAM_TTL486
+    stop=asyncio.Event();loop=asyncio.get_running_loop()
+    for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stop.set)
+    pc=None;player=None;capture=None;tunnel=None;runner=None;logfile=None
+    connected=False;offer_busy=False;ready_at=0;offer_at=0;reason='Live View đã dừng.'
+    headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"}
+    async def page(req):return web.Response(text=STREAM_PAGE486,content_type='text/html',headers=headers)
+    async def offer(req):
+        nonlocal pc,player,capture,offer_busy,offer_at,connected,reason
+        if not authorized486(req.headers.get('Authorization'),token):return web.Response(status=403,text='Link không hợp lệ.',headers=headers)
+        if stop.is_set() or time.monotonic()>=deadline:return web.Response(status=410,text='Stream đã hết hạn.',headers=headers)
+        if offer_busy or pc is not None:return web.Response(status=409,text='Đã có phiên xem. Dùng /stoff rồi /st để mở lại.',headers=headers)
+        offer_busy=True;offer_at=time.monotonic()
+        try:
+            data=await req.json()
+            if data.get('type')!='offer' or not isinstance(data.get('sdp'),str):raise ValueError('SDP không hợp lệ.')
+            # Never select a camera: only the explicitly named screen device.
+            result=await asyncio.to_thread(subprocess.run,[ffmpeg,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
+            found=SCREEN486.search(result.stderr.decode(errors='replace'))
+            if not found:raise RuntimeError('Không thấy Capture screen 0. Kiểm tra quyền ghi màn hình trên Mac.')
+            capture=subprocess.Popen(ffmpeg_args486(ffmpeg,found[1],height,fps),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+            try:
+                player=await asyncio.wait_for(asyncio.to_thread(MediaPlayer,capture.stdout,format='mpegts',options={'probesize':'32768','analyzeduration':'1000000'},decode=False),15)
+            except asyncio.TimeoutError:
+                await stop_child486(capture);raise RuntimeError('Mac không xuất video màn hình; kiểm tra Screen Recording và VideoToolbox.')
+            if not player.video:raise RuntimeError('Không đọc được video H.264.')
+            pc=RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls='stun:stun.l.google.com:19302')]))
+            @pc.on('connectionstatechange')
+            async def on_state():
+                nonlocal connected,reason
+                if pc.connectionState=='connected':
+                    connected=True;stream_state486(folder,'connected','Đã kết nối trực tiếp.')
+                elif pc.connectionState in ('failed','closed'):
+                    reason='Kết nối trực tiếp đã đóng hoặc thất bại. Thử mạng khác nếu cần.';stop.set()
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=data['sdp'],type='offer'))
+            if len(pc.getTransceivers())!=1 or pc.getTransceivers()[0].kind!='video':raise ValueError('Chỉ hỗ trợ một luồng video.')
+            pc.addTrack(player.video)
+            for t in pc.getTransceivers():
+                t.direction='sendonly'
+                codecs=[c for c in RTCRtpSender.getCapabilities('video').codecs if c.mimeType.lower()=='video/h264']
+                t.setCodecPreferences(codecs)
+            await asyncio.wait_for(pc.setLocalDescription(await pc.createAnswer()),20)
+            return web.json_response({'sdp':pc.localDescription.sdp,'type':pc.localDescription.type},headers=headers)
+        except Exception as e:
+            reason=str(e) if isinstance(e,RuntimeError) else 'Không tạo được kết nối WebRTC. Kiểm tra mạng hoặc quyền ghi màn hình.'
+            stop.set()
+            return web.Response(status=503,text=reason,headers=headers)
+        finally:offer_busy=False
+    try:
+        app=web.Application(client_max_size=131072)
+        app.router.add_get('/',page);app.router.add_post('/offer',offer)
+        runner=web.AppRunner(app,access_log=None,shutdown_timeout=2);await runner.setup()
+        site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+        port=runner.addresses[0][1]
+        logpath=folder/'tunnel.log';logfile=open(logpath,'wb')
+        tunnel=subprocess.Popen([cloudflared,'tunnel','--no-autoupdate','--url','http://127.0.0.1:'+str(port)],stdin=subprocess.DEVNULL,stdout=logfile,stderr=subprocess.STDOUT)
+        start=time.monotonic()
+        while not stop.is_set() and time.monotonic()-start<40 and os.getppid()==parent:
+            if tunnel.poll() is not None:raise RuntimeError('Cloudflare Tunnel đã thoát; kiểm tra kết nối Mac.')
+            m=TUNNEL486.search(logpath.read_text(errors='replace')[-65536:])
+            if m:
+                ready_at=time.monotonic();stream_state486(folder,'ready','Đang chờ người xem.',url=m[0]+'/#'+token);break
+            await asyncio.sleep(.5)
+        if not ready_at:raise RuntimeError('Không tạo được HTTPS tunnel trong 40 giây.')
+        while not stop.is_set():
+            now=time.monotonic()
+            if now>=deadline:reason='Live View hết hạn sau 10 phút.';break
+            if os.getppid()!=parent:reason='All Self đã tắt.';break
+            if tunnel.poll() is not None:reason='Tunnel đã ngắt.';break
+            if capture is not None and capture.poll() is not None:reason='Mất video màn hình Mac.';break
+            if not connected and now-(offer_at or ready_at)>90:reason='Không có kết nối người xem sau 90 giây.';break
+            await asyncio.sleep(.5)
+    finally:
+        stop.set()
+        # End capture first so MediaPlayer's demux thread can unblock.
+        await stop_child486(capture)
+        if pc is not None:await pc.close()
+        if player is not None and player.video is not None:player.video.stop()
+        if runner is not None:await runner.cleanup()
+        await stop_child486(tunnel)
+        if logfile:logfile.close()
+    stream_state486(folder,'ended',reason)
+    if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
+
+def stream_main486(folder,height,fps):
+    try:
+        stream_state486(folder,'starting','Đang mở HTTPS tunnel.')
+        asyncio.run(stream_run486(folder,height,fps))
+    except Exception as e:
+        message='Thiếu thư viện aiortc/aiohttp trong stream-venv.' if isinstance(e,ImportError) else (str(e) if isinstance(e,RuntimeError) else 'Không mở được Live View; kiểm tra quyền và kết nối Mac.')
+        with contextlib.suppress(OSError):stream_state486(folder,'error',message)
+
+'''+w[at:]
+    w=once(w,"    elif len(sys.argv)==4 and sys.argv[1]=='run':","    elif len(sys.argv)==5 and sys.argv[1]=='stream486':stream_main486(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))\n    elif len(sys.argv)==4 and sys.argv[1]=='run':")
+    return w
+edit('telegram_bot.py',telegram486)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','4.85').replace('allself-457.','allself-485.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_485_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_485_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'485'")
-fd,tmp=tempfile.mkstemp(prefix='.allself485-',dir=out.parent)
+s=s.replace('4.57','4.86').replace('allself-457.','allself-486.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_486_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_486_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'486'")
+fd,tmp=tempfile.mkstemp(prefix='.allself486-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
