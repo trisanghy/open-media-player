@@ -230,7 +230,7 @@ class Bot:
         active=self.live_thread498 is not None and self.live_thread498.is_alive()
         if cmd=='status':
             stats=self.live_stats502
-            self.send('Live ảnh: '+self.live_info498+' · '+str(self.live_interval498)+' giây/ảnh · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'%'+('\nẢnh gửi: '+str(stats.get('count',0))+' · '+str(stats.get('kb',0))+' KB · thời gian cập nhật gần nhất '+str(stats.get('latency',0))+'s' if active else ''));return
+            self.send('Live ảnh: '+self.live_info498+' · '+str(self.live_interval498)+' giây/ảnh mục tiêu · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'%'+('\nẢnh gửi: '+str(stats.get('count',0))+' · '+str(stats.get('kb',0))+' KB · thời gian cập nhật gần nhất '+str(stats.get('latency',0))+'s'+(' · thực tế '+str(stats['gap'])+'s/ảnh' if stats.get('gap') is not None else '') if active else ''));return
         if cmd=='off':
             self.live_restart531=None
             self.live_cancel498.set()
@@ -268,14 +268,17 @@ class Bot:
                             if not 0<len(data)<9*1024*1024:raise RuntimeError('Ảnh màn hình quá lớn hoặc trống.')
                         finally:self.capture_lock498.release()
                         if cancel.is_set():break
+                        captured=time.monotonic()
                         digest=hashlib.sha256(data).digest()
                         if digest==last_hash and revision==last_revision:
-                            cancel.wait(self.live_interval498);continue
-                        caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · '+str(interval)+' giây/ảnh'
-                        if details:caption+='\n'+str(size)+'p tương đương · JPEG '+str(jpeg)+'% · '+str(round(len(data)/1024))+' KB · ảnh #'+str(self.live_stats502.get('count',0)+1)+' · cập nhật '+str(self.live_stats502.get('latency',0))+'s (lượt trước)' 
+                            cancel.wait(live_wait533(interval,started,time.monotonic()));continue
+                        caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · mục tiêu '+str(interval)+' giây/ảnh' 
+                        if details:caption+='\n'+str(size)+'p tương đương · JPEG '+str(jpeg)+'% · '+str(round(len(data)/1024))+' KB · ảnh #'+str(self.live_stats502.get('count',0)+1)+(' · thực tế '+str(self.live_stats502['gap'])+'s/ảnh' if self.live_stats502.get('gap') is not None else '')+('\nChụp/nén '+str(self.live_stats502['capture'])+'s · tải '+str(self.live_stats502['upload'])+'s (lượt trước)' if 'capture' in self.live_stats502 else '') 
                         try:
                             self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details))
-                            self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(time.monotonic()-started,2)}
+                            finished=time.monotonic()
+                            prior=self.live_stats502.get('finished')
+                            self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(finished-started,2),'capture':round(captured-started,2),'upload':round(finished-captured,2),'finished':finished,'gap':round(finished-prior,2) if prior is not None else None}
                             last_hash=digest;last_revision=revision;failures=0;cooldown=0;self.live_info498='đang cập nhật'
                         except LiveRetry498 as e:
                             cooldown=max(e.seconds,min(30,max(2,cooldown*2)))
@@ -285,7 +288,7 @@ class Bot:
                             failures+=1;self.live_info498='lỗi tải ảnh; đang thử lại'
                             if failures>=3:raise RuntimeError('Không cập nhật được ảnh Telegram sau 3 lần. Gửi /live để mở phiên mới.')
                             cancel.wait(5*failures);continue
-                        cancel.wait(self.live_interval498)
+                        cancel.wait(live_wait533(interval,started,time.monotonic()))
                 self.live_info498='đã tắt'
             except Exception as e:
                 self.live_info498='đã dừng vì lỗi'
@@ -384,8 +387,23 @@ class Bot:
             self.send('All Self '+module_app_version508()+' · Telegram module '+MODULE_VERSION508+' · ABI '+str(MODULE_ABI508)+' · PID '+str(os.getpid())+' · session '+self.session.name[-8:]);return
         if os.environ.get('ALLSELF_MODULE_CHILD508')!='1':
             self.send('Cần bộ nạp All Self 5.08 trở lên để cập nhật module độc lập.');return
+        if cmd=='update':
+            if self.snapshot().get('updating_aso'):
+                self.send('All Self đang cập nhật toàn bộ; chưa cập nhật riêng module.');return
+            if getattr(self,'module_update532',None) is not None:
+                self.send('Đã nhận /update; đang tự dọn tác vụ, không cần gửi lại.');return
+            self.module_update532=time.monotonic()
+            self.module_stopping532=set()
+            self.live_restart531=None
+            self.live_cancel498.set()
+            self.send('Đã nhận /update. Tự dừng Live/RTMP/WebRTC, chờ tin đang gửi hoặc quay đang hoàn tất; giữ hàng đợi, không dừng benchmark.')
+            return
+        if getattr(self,'module_update532',None) is not None:
+            self.send('Đang chuẩn bị cập nhật module; chưa thực hiện lệnh này.');return
         if self.pending or self.stop_request498 is not None or (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()) or any(p is not None and p.poll() is None for p in (self.stream_proc,self.rtmp_proc497)):
             self.send('Hãy dừng Live/RTMP/WebRTC và chờ tác vụ Telegram đang xử lý hoàn tất. Không cần dừng benchmark.');return
+        self.apply_module532(cmd)
+    def apply_module532(self,cmd):
         try:
             store=module_store508(self.root)
             if cmd=='update':
@@ -402,6 +420,35 @@ class Bot:
         # Parent owns restart. The app and benchmark processes are not replaced.
         try:self.send(message)
         finally:raise SystemExit(75)
+    def module_quiesce532(self):
+        if getattr(self,'module_update532',None) is None:return
+        self.live_restart531=None
+        self.live_cancel498.set()
+        for attr,cleanup in (('rtmp_proc497',self.rtmp_stop497),('stream_proc',self.stream_stop486)):
+            proc=getattr(self,attr)
+            if proc is None:continue
+            if proc.poll() is not None:
+                cleanup()
+            elif proc not in self.module_stopping532:
+                try:proc.terminate()
+                except ProcessLookupError:pass
+                self.module_stopping532.add(proc)
+        # Never SIGKILL a relay parent that may still be cleaning its FFmpeg child.
+        if time.monotonic()-self.module_update532>90 and any(p is not None and p.poll() is None for p in (self.rtmp_proc497,self.stream_proc)):
+            self.module_update532=None
+            self.send('Chưa xác nhận luồng video đã dừng; giữ nguyên module, tránh bỏ sót tiến trình phát.')
+    def module_update_tick532(self,offset):
+        if getattr(self,'module_update532',None) is None:return
+        if self.snapshot().get('updating_aso'):
+            self.module_update532=None;return
+        if self.pending or self.stop_request498 is not None or (self.session/'request.json').exists() or (self.session/'settings-pending523.json').exists():return
+        if (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()):return
+        if any(p is not None for p in (self.rtmp_proc497,self.stream_proc)):return
+        # Confirm every already processed Telegram update before switching child.
+        # Updates returned by this call are NOT acknowledged beyond offset.
+        self.call('getUpdates',{'offset':offset,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
+        self.module_update532=None
+        self.apply_module532('update')
     def settings523(self):
         d=self.snapshot()
         if d.get('telegram_settings_abi523')!=1:
@@ -693,7 +740,7 @@ class Bot:
                 self.pending=(rid,time.monotonic());return
             d['state']='unknown';write(p/'entry.json',d)
             self.send('Một tin Telegram cũ chưa xác minh; giữ bản lưu, không tự gửi lại.')
-        if request.exists():return
+        if request.exists() or getattr(self,'module_update532',None) is not None:return
         for p,d in rows:
             if d.get('state')!='queued':continue
             if len(d.get('files',[]))>1 and fresh.get('telegram_album_abi521')!=1:
@@ -721,6 +768,10 @@ class Bot:
                 write(self.root/'owner.json',{'owner':uid,'token_id':self.token_id});self.owner=uid;self.code='';self.send('Đã kết nối All Self OMP. /h để xem lệnh.');self.last_reply=None
             return
         if uid!=self.owner:return
+        if getattr(self,'module_update532',None) is not None and not (m.get('photo') or m.get('document') or m.get('video')):
+            command=text.split(' ',1)[0]
+            if command.startswith('/') and command not in ('/update','/version','/status','/h','/help','/menu','/chat','/log','/send','/batch','/sendbatch','/livestatus','/rtmpstatus','/ststatus'):
+                self.send('Đang tự cập nhật module; chưa thực hiện lệnh này.');return
         if not (m.get('photo') or m.get('document') or m.get('video')) and text.split(' ',1)[0] in ('/batch','/sendbatch'):
             self.collection_command521(u,text);return
         if m.get('photo') or m.get('document') or m.get('video'):
@@ -845,6 +896,7 @@ class Bot:
         return now-prior[1]>=6
 
     def tick(self):
+        self.module_quiesce532()
         self.live_restart_tick531()
         self.stream_tick486()
         self.rtmp_tick497()
@@ -916,7 +968,7 @@ class Bot:
                         self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
                         raise
                     offset=max(offset,u['update_id']+1)
-                self.tick();self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.7)
+                self.tick();self.module_update_tick532(offset);self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.7)
             except BotError as e:self.state(str(e));time.sleep(5)
 
 def ingress517_selftest():
@@ -1184,8 +1236,50 @@ def live_restart_selftest531():
         assert b.live_restart531 is None and b.live_cancel498.is_set()
     print('ALLSELF_LIVE_RESTART_531_SELFTEST_OK')
 
+def auto_module_selftest532():
+    from unittest.mock import patch,Mock
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'worker':True,'free':False,'busy':True})
+        p=Mock();p.poll.return_value=None;b.rtmp_proc497=p
+        q=Mock();q.poll.return_value=None;b.stream_proc=q
+        b.live_thread498=Mock();b.live_thread498.is_alive.return_value=True
+        b.live_restart531='1'
+        b.pending=('10',time.monotonic())
+        with patch.dict(os.environ,{'ALLSELF_MODULE_CHILD508':'1'}),patch.object(b,'apply_module532') as apply:
+            b.module_command508('update')
+            assert b.live_cancel498.is_set() and b.live_restart531 is None
+            b.module_quiesce532();b.module_quiesce532()
+            p.terminate.assert_called_once();q.terminate.assert_called_once()
+            b.module_update_tick532(20);apply.assert_not_called()
+            p.poll.return_value=0;q.poll.return_value=0
+            b.module_quiesce532()
+            assert b.rtmp_proc497 is None and b.stream_proc is None
+            b.live_thread498.is_alive.return_value=False
+            b.pending=None
+            b.enqueue517({'update_id':21},'queued')
+            assert b.ingress_rows517()[0][1]['state']=='queued'
+            assert not (session/'request.json').exists()
+            b.module_update_tick532(22)
+            apply.assert_called_once_with('update')
+            assert any(m=='getUpdates' and d['offset']==22 for m,d in sent)
+            assert b.module_update532 is None
+            b.pump517();assert read(session/'request.json',{})['id']=='21'
+            assert not (session/'stop-request498.json').exists()
+    print('ALLSELF_MODULE_AUTO_UPDATE_532_SELFTEST_OK')
+
+def live_pace_selftest533():
+    assert abs(live_wait533(1,0,.3)-.7)<1e-9
+    assert live_wait533(1,0,4.73)==.05
+    assert live_wait533(2,0,3)==.05
+    assert live_wait533(5,0,2)==3
+    assert live_wait533(1,1,1)==1
+    print('ALLSELF_LIVE_PACE_533_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -2223,6 +2317,10 @@ def live_command498(text):
     return (m[1] or 'start') if m else None
 class LiveRetry498(Exception):
     def __init__(self,seconds):self.seconds=max(1,min(600,int(seconds)))
+def live_wait533(interval,started,now):
+    # A slow upload has already consumed the interval. No extra full sleep.
+    # One capture/upload at a time; no catch-up burst or queued stale frames.
+    return max(.05,float(interval)-max(0.,now-started))
 def live_upload498(token,owner,message_id,data,caption,markup=None):
     fields={'chat_id':str(owner)}
     if markup is not None:fields['reply_markup']=json.dumps(markup,ensure_ascii=False)
@@ -2329,7 +2427,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.18"
+MODULE_VERSION508="1.0.20"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
