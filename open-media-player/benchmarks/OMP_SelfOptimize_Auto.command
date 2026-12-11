@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.316: matched native/settled/CPU single-shot screening.
+# Unified supervisor V13.317: de-alias late marker samples and verify ordinary startup.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8819,6 +8819,8 @@ def field_black_screen_suite():
  field_arms+=tuple(idle_arms)
  gap_only=os.environ.get('OMP_FIELD_NATIVE_GAP_ONLY','1')=='1'
  matched_focus=gap_only and os.environ.get('OMP_FIELD_MATCHED_RENDERER','1')=='1'
+ default_focus=matched_focus and os.environ.get('OMP_FIELD_DEFAULT_STARTUP_CHECK','1')=='1'
+ default_arms=('early_capture_no_trace','early_trace_default')
  focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','0' if matched_focus else '1')=='1'
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
  if focused_shell:shell_arms['early_trace_shell_eager_both']=(True,True)
@@ -8834,6 +8836,7 @@ def field_black_screen_suite():
    field_arms=tuple(name for pair,renderers in enumerate(order,1) for name in ([f'native_early_control_{pair}']+[f'{renderer}_single_shot_2s_{pair}' for renderer in renderers]))
   else:field_arms=tuple(gap_arms)
   if focused_shell:field_arms+=tuple(shell_arms)
+  if default_focus:field_arms+=default_arms
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
@@ -8906,7 +8909,12 @@ def field_black_screen_suite():
    request=shot.get('request_s',99) if shot else 99
    completed=shot.get('t_s',99) if shot else 99
    timing=bool(shot and timely(shot))
-   history=bool(attempts and (attempts[0]<1.7 and any(f.get('request_s',99)<1.7 for f in frames) if mode=='early' else shot and len(attempts)==2 and attempts[0]==request and frames[0] is shot and 6.2<=attempts[1]<=6.65))
+   # Keep a single observation before 6.2s; add a late phase-opposed
+   # sample at 7.2s. The 2s/6.2s pair can alias a two-second marker cycle.
+   late_phase_frames=[f for f in frames if 6.2<=f.get('request_s',99)<=7.65 and f.get('request_s',99)<=f.get('t_s',99)<=7.95 and f.get('t_s',99)-f.get('request_s',0)<=.300001]
+   third=next((f for f in late_phase_frames if len(attempts)==3 and f.get('request_s')==attempts[2] and 7.2<=attempts[2]<=7.65),None)
+   history=bool(attempts and (attempts[0]<1.7 and any(f.get('request_s',99)<1.7 for f in frames) if mode=='early' else shot and len(attempts)==3 and len(frames)==3 and attempts[0]==request and frames[0] is shot and frames[1].get('request_s')==attempts[1] and 6.2<=attempts[1]<=6.65 and third is frames[2]))
+   late_motion=moving(late_phase_frames)
    trace=r.get('renderer_trace_scoped',{});refresh=r.get('startup_refresh_evidence',{})
    ss=r.get('trace_samples',[]);clock_delta=max((x.get('clock',0) for x in ss),default=0)-min((x.get('clock',0) for x in ss),default=0)
    later=any(f.get('fixture_colors') is True and 5.75<=f.get('request_s',0)<=6.65 and f.get('request_s',99)<=f.get('t_s',99)<=6.95 and f.get('t_s',99)-f.get('request_s',0)<=.300001 for f in frames)
@@ -8921,7 +8929,7 @@ def field_black_screen_suite():
    else:mode_ok=mode_ok and not settled_events
    if renderer=='cpu':mode_ok=mode_ok and trace.get('frame_delta',0)>0 and refresh.get('statuses')==['ineligible_external']
    if not (r.get('result')!='INCONCLUSIVE' and r.get('process_stopped') and r.get('fixture_sha256') and r.get('startup_decoder_policy_scoped')==['software_selected'] and mode_ok and not trace.get('intervention') and not r.get('seek_requested') and refresh.get('observed') is False and not refresh.get('conflict') and clock_delta>1 and r.get('chrome_policy_verified')):reasons.append('policy_source_or_trace_unverified')
-   trials.append(dict(arm=r['arm'],mode=mode,pair=pair,comparable=not reasons,marker_at_2s=shot.get('fixture_colors') if shot else None,request_s=request if shot else None,completed_s=completed if shot else None,target_request_late_ms=round(max(0,request-2)*1000) if shot else None,capture_duration_ms=round((completed-request)*1000) if shot else None,late_marker_observed=later,clock_delta_s=round(clock_delta,3),fixture_sha256=r.get('fixture_sha256'),source_motion_verified=r.get('source_verified',False),source_marker_observed=any(f.get('fixture_colors') for f in frames),reasons=reasons))
+   trials.append(dict(arm=r['arm'],mode=mode,pair=pair,comparable=not reasons,marker_at_2s=shot.get('fixture_colors') if shot else None,request_s=request if shot else None,completed_s=completed if shot else None,target_request_late_ms=round(max(0,request-2)*1000) if shot else None,capture_duration_ms=round((completed-request)*1000) if shot else None,late_marker_observed=later,clock_delta_s=round(clock_delta,3),fixture_sha256=r.get('fixture_sha256'),source_motion_verified=r.get('source_verified',False),late_motion_observed=late_motion,source_marker_observed=any(f.get('fixture_colors') for f in frames),reasons=reasons))
   pairs=[]
   for pair in (1,2,3):
    a=next((x for x in trials if x['pair']==pair and x['mode']=='early'),None);c=next((x for x in trials if x['pair']==pair and x['mode']=='single'),None)
@@ -8940,8 +8948,8 @@ def field_black_screen_suite():
    if len({x['fixture_sha256'] for x in group.values()})!=1:continue
    if max(x['request_s'] for x in group.values())-min(x['request_s'] for x in group.values())>.35:continue
    if max(x['completed_s'] for x in group.values())-min(x['completed_s'] for x in group.values())>.45:continue
-   pairs.append(dict(pair=pair,markers={renderer:x['marker_at_2s'] for renderer,x in group.items()}))
-  return dict(state='SCREENING_ONLY' if len(pairs)==3 else 'INCONCLUSIVE',valid_triplets=len(pairs),missing_at_2s={renderer:sum(not x['markers'][renderer] for x in pairs) for renderer in trials},triplets=pairs,trials=trials,visual_pass=False,causal_proof=False,pre_capture_pixels='UNOBSERVED')
+   pairs.append(dict(pair=pair,markers={renderer:x['marker_at_2s'] for renderer,x in group.items()},late_motion={renderer:x['late_motion_observed'] for renderer,x in group.items()}))
+  return dict(state='SCREENING_ONLY' if len(pairs)==3 else 'INCONCLUSIVE',valid_triplets=len(pairs),missing_at_2s={renderer:sum(not x['markers'][renderer] for x in pairs) for renderer in trials},triplets=pairs,late_motion_observed_counts={renderer:sum(x['late_motion'][renderer] for x in pairs) for renderer in trials},trials=trials,visual_pass=False,causal_proof=False,pre_capture_pixels='UNOBSERVED')
  def focused_shell_result(rows):
   trials=[]
   if focused_shell:
@@ -8955,9 +8963,18 @@ def field_black_screen_suite():
   hashes={x['fixture_sha256'] for x in trials if x['comparable']}
   complete=bool(focused_shell and len(trials)==len(shell_arms) and len(hashes)==1 and all(x['comparable'] for x in trials))
   return dict(state=('SCREENING_ONLY' if complete else 'INCONCLUSIVE') if focused_shell else 'NOT_REQUESTED',valid_trials=sum(x['comparable'] for x in trials),expected_trials=len(shell_arms) if focused_shell else 0,collection_complete=complete,trials=trials,diagnostic_only=True,visual_ready_verified=False,causal_proof=False,visual_pass=False)
+ def default_focus_collected(rows):
+  # Collection and result are separate: a missing marker or a non-CPU
+  # default policy is a measured outcome, not a reason to erase the run.
+  for arm in default_arms:
+   x=next((r for r in rows if r.get('arm')==arm),{})
+   f=x.get('before_seek',[])
+   if not (x.get('process_stopped') and x.get('fixture_sha256') and x.get('result')!='INCONCLUSIVE' and not x.get('seek_requested') and len(f)>=10 and f[0]['t_s']<2 and f[-1]['t_s']>=8):return False
+   if arm=='early_trace_default' and not x.get('trace_samples'):return False
+  return True
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
-  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete'])
+  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete']) and (not default_focus or default_focus_collected(rows))
   traced={'native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   early={'early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   for r in rows:
@@ -8971,7 +8988,7 @@ def field_black_screen_suite():
    if idle and (not r.get('document_same_pid') or r.get('idle_wait_s',0)<idle[0]):return False
   return True
  def summary(state,reason=None):
-  data=dict(policy='field-matched-renderer-screening-v1' if matched_focus else 'field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),matched_renderer_ab=matched_renderer_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-matched-renderer-screening-v2' if matched_focus else 'field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),matched_renderer_ab=matched_renderer_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),default_startup_collection=('COLLECTED' if default_focus_collected(rows) else 'PENDING') if default_focus else 'NOT_REQUESTED',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9275,6 +9292,7 @@ def field_black_screen_suite():
    idle=idle_arms.get(arm)
    shell_override=shell_arms.get(arm)
    shell_focus=focused_shell and shell_override is not None
+   ordinary_focus=default_focus and arm in default_arms
    if idle:traced=idle[1];early=True
    if shell_override is not None:traced=True;early=True
    check()
@@ -9287,7 +9305,7 @@ def field_black_screen_suite():
    startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
-   if gap:row.update(observer_policy='early_window' if early else 'single_shot_2s_then_6_2s',pair_index=gap[1],capture_attempts=[],chrome_policy_requested=dict(eager_transport=False,eager_library=False))
+   if gap:row.update(observer_policy='early_window' if early else 'single_shot_2s_then_6_2s_7_2s',pair_index=gap[1],capture_attempts=[],chrome_policy_requested=dict(eager_transport=False,eager_library=False))
    ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default') or shell_override is not None
    pre_document_raw=''
    trial_fixture=fixture
@@ -9375,9 +9393,9 @@ def field_black_screen_suite():
      signal_reason=detect(unique_samples(scoped_now)) if traced and not idle else None
      single=bool(gap and gap[0]=='single')
      shot_index=len(row.get('capture_attempts',[]))
-     shot_due=single and shot_index<2 and elapsed>=(2.0,6.2)[shot_index]
+     shot_due=single and shot_index<3 and elapsed>=(2.0,6.2,7.2)[shot_index]
      if gap and elapsed>=8:break
-     if shell_focus and elapsed>=11:break
+     if (shell_focus or ordinary_focus) and elapsed>=11:break
      if capture_started is None and (shot_due if single else ((early and pid and win) if gap else (elapsed>=6.2 if arm in ('native_delayed_control','native_settled_delayed') else ((early and pid and win) or signal_reason or elapsed>=8)))):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
@@ -9419,9 +9437,9 @@ def field_black_screen_suite():
      # require a fresh motion window rather than any historical color change.
      recent=[x for x in row['before_seek'] if x['t_s']>=elapsed-2.5]
      if gap:
-      if single and len(row['capture_attempts'])>=2:break
+      if single and len(row['capture_attempts'])>=3:break
       time.sleep(.05 if single else .15);continue
-     if shell_focus:
+     if shell_focus or ordinary_focus:
       time.sleep(.3);continue
      if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2 and (not early or elapsed>=10):
       if moving(recent if early else row['before_seek']):break
