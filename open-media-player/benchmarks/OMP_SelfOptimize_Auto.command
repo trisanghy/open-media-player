@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.315: bounded native observer timing and replicated UI-shell screening.
+# Unified supervisor V13.316: matched native/settled/CPU single-shot screening.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8818,14 +8818,22 @@ def field_black_screen_suite():
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
  gap_only=os.environ.get('OMP_FIELD_NATIVE_GAP_ONLY','1')=='1'
- focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','1')=='1'
+ matched_focus=gap_only and os.environ.get('OMP_FIELD_MATCHED_RENDERER','1')=='1'
+ focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','0' if matched_focus else '1')=='1'
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
  if focused_shell:shell_arms['early_trace_shell_eager_both']=(True,True)
  shell_arms.update({name+'_repeat':flags for name,flags in reversed(tuple(shell_arms.items()))})
  field_arms+=tuple(shell_arms)
  # Keep observer A/B independent of UI changes; the shell block uses CPU only.
  gap_arms={'native_early_control_1':('early',1),'native_single_shot_2s_1':('single',1),'native_single_shot_2s_2':('single',2),'native_early_control_2':('early',2),'native_early_control_3':('early',3),'native_single_shot_2s_3':('single',3)}
- if gap_only:field_arms=tuple(gap_arms)+(tuple(shell_arms) if focused_shell else ())
+ matched_arms={f'{renderer}_single_shot_2s_{pair}':('single',pair) for pair in (1,2,3) for renderer in ('settled','cpu')}
+ if gap_only:
+  if matched_focus:
+   # Counterbalance three renderer policies across independent fresh launches.
+   order=(('native','settled','cpu'),('cpu','native','settled'),('settled','cpu','native'))
+   field_arms=tuple(name for pair,renderers in enumerate(order,1) for name in ([f'native_early_control_{pair}']+[f'{renderer}_single_shot_2s_{pair}' for renderer in renderers]))
+  else:field_arms=tuple(gap_arms)
+  if focused_shell:field_arms+=tuple(shell_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
@@ -8882,13 +8890,14 @@ def field_black_screen_suite():
    if x.get('arm') not in idle_arms:continue
    result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),dispatch_trace=x.get('idle_dispatch_trace',{'state':'NOT_COLLECTED'}),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
   return result
- def native_gap_result(rows):
+ def native_gap_result(rows,arms=None,renderer='native'):
+  arms=gap_arms if arms is None else arms
   # Request/completion bracket the capture command, not an exact compositor timestamp.
   # Both arms require a later marker; missing late evidence stays inconclusive.
   trials=[]
   for r in rows:
-   if r.get('arm') not in gap_arms:continue
-   mode,pair=gap_arms[r['arm']];frames=r.get('before_seek',[])
+   if r.get('arm') not in arms:continue
+   mode,pair=arms[r['arm']];frames=r.get('before_seek',[])
    attempts=r.get('capture_attempts',[])
    def timely(f):
     req=f.get('request_s',99);end=f.get('t_s',99)
@@ -8906,13 +8915,33 @@ def field_black_screen_suite():
    if not history:reasons.append('capture_history_unverified')
    if not later:reasons.append('late_source_marker_unverified')
    if not shot or type(shot.get('fixture_colors')) is not bool:reasons.append('target_marker_unverified')
-   if not (r.get('result')!='INCONCLUSIVE' and r.get('process_stopped') and r.get('fixture_sha256') and r.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('cpu_modes')==[0] and trace.get('native_active_samples',0)>=3 and not trace.get('intervention') and not r.get('seek_requested') and refresh.get('observed') is False and not refresh.get('conflict') and clock_delta>1 and r.get('chrome_policy_verified')):reasons.append('policy_source_or_trace_unverified')
+   mode_ok=trace.get('cpu_modes')==([1] if renderer=='cpu' else [0]) and trace.get('native_active_samples',0)>=3
+   settled_events=[event for event in r.get('native_events',[]) if event.startswith('event=settled_rebind ')]
+   if renderer=='settled':mode_ok=mode_ok and len(settled_events)==1
+   else:mode_ok=mode_ok and not settled_events
+   if renderer=='cpu':mode_ok=mode_ok and trace.get('frame_delta',0)>0 and refresh.get('statuses')==['ineligible_external']
+   if not (r.get('result')!='INCONCLUSIVE' and r.get('process_stopped') and r.get('fixture_sha256') and r.get('startup_decoder_policy_scoped')==['software_selected'] and mode_ok and not trace.get('intervention') and not r.get('seek_requested') and refresh.get('observed') is False and not refresh.get('conflict') and clock_delta>1 and r.get('chrome_policy_verified')):reasons.append('policy_source_or_trace_unverified')
    trials.append(dict(arm=r['arm'],mode=mode,pair=pair,comparable=not reasons,marker_at_2s=shot.get('fixture_colors') if shot else None,request_s=request if shot else None,completed_s=completed if shot else None,target_request_late_ms=round(max(0,request-2)*1000) if shot else None,capture_duration_ms=round((completed-request)*1000) if shot else None,late_marker_observed=later,clock_delta_s=round(clock_delta,3),fixture_sha256=r.get('fixture_sha256'),source_motion_verified=r.get('source_verified',False),source_marker_observed=any(f.get('fixture_colors') for f in frames),reasons=reasons))
   pairs=[]
   for pair in (1,2,3):
    a=next((x for x in trials if x['pair']==pair and x['mode']=='early'),None);c=next((x for x in trials if x['pair']==pair and x['mode']=='single'),None)
    if a and c and a['comparable'] and c['comparable'] and a['fixture_sha256']==c['fixture_sha256'] and abs(a['request_s']-c['request_s'])<=.35 and abs(a['completed_s']-c['completed_s'])<=.45:pairs.append(dict(pair=pair,early_marker=a['marker_at_2s'],single_marker=c['marker_at_2s']))
   return dict(state='SCREENING_ONLY' if len(pairs)==3 else 'INCONCLUSIVE',valid_pairs=len(pairs),early_missing_at_2s=sum(not x['early_marker'] for x in pairs),single_shot_missing_at_2s=sum(not x['single_marker'] for x in pairs),censored_or_late=sum('target_capture_missing_or_late' in x['reasons'] for x in trials),invalid_runs=sum(not x['comparable'] for x in trials),pairs=pairs,trials=trials,causal_proof=False,visual_pass=False,pre_capture_pixels='UNOBSERVED')
+ def matched_renderer_result(rows):
+  if not matched_focus:return dict(state='NOT_REQUESTED',visual_pass=False,causal_proof=False)
+  trials={}
+  for renderer in ('native','settled','cpu'):
+   arms={name:pair for name,pair in (gap_arms if renderer=='native' else matched_arms).items() if name.startswith(renderer+'_single_shot_')}
+   trials[renderer]=native_gap_result(rows,arms,renderer)['trials']
+  pairs=[]
+  for pair in (1,2,3):
+   group={renderer:next((x for x in items if x['pair']==pair),None) for renderer,items in trials.items()}
+   if not all(x and x['comparable'] for x in group.values()):continue
+   if len({x['fixture_sha256'] for x in group.values()})!=1:continue
+   if max(x['request_s'] for x in group.values())-min(x['request_s'] for x in group.values())>.35:continue
+   if max(x['completed_s'] for x in group.values())-min(x['completed_s'] for x in group.values())>.45:continue
+   pairs.append(dict(pair=pair,markers={renderer:x['marker_at_2s'] for renderer,x in group.items()}))
+  return dict(state='SCREENING_ONLY' if len(pairs)==3 else 'INCONCLUSIVE',valid_triplets=len(pairs),missing_at_2s={renderer:sum(not x['markers'][renderer] for x in pairs) for renderer in trials},triplets=pairs,trials=trials,visual_pass=False,causal_proof=False,pre_capture_pixels='UNOBSERVED')
  def focused_shell_result(rows):
   trials=[]
   if focused_shell:
@@ -8928,7 +8957,7 @@ def field_black_screen_suite():
   return dict(state=('SCREENING_ONLY' if complete else 'INCONCLUSIVE') if focused_shell else 'NOT_REQUESTED',valid_trials=sum(x['comparable'] for x in trials),expected_trials=len(shell_arms) if focused_shell else 0,collection_complete=complete,trials=trials,diagnostic_only=True,visual_ready_verified=False,causal_proof=False,visual_pass=False)
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
-  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not focused_shell or focused_shell_result(rows)['collection_complete'])
+  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete'])
   traced={'native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   early={'early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   for r in rows:
@@ -8942,7 +8971,7 @@ def field_black_screen_suite():
    if idle and (not r.get('document_same_pid') or r.get('idle_wait_s',0)<idle[0]):return False
   return True
  def summary(state,reason=None):
-  data=dict(policy='field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-matched-renderer-screening-v1' if matched_focus else 'field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),matched_renderer_ab=matched_renderer_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9241,7 +9270,7 @@ def field_black_screen_suite():
   for index,arm in enumerate(field_arms):
    traced=arm in ('native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
-   gap=gap_arms.get(arm) if gap_only else None
+   gap=(gap_arms.get(arm) or matched_arms.get(arm)) if gap_only else None
    if gap:traced=True;early=gap[0]=='early'
    idle=idle_arms.get(arm)
    shell_override=shell_arms.get(arm)
@@ -9281,7 +9310,9 @@ def field_black_screen_suite():
     if arm in ('early_trace_refresh_on','early_trace_refresh_off'):cmd.append('--omp-field-startup-native')
     if arm in ('native_delayed_control','native_settled_delayed'):
      cmd.extend(['--omp-field-disable-startup-refresh','--omp-field-startup-native-settled' if arm=='native_settled_delayed' else '--omp-field-startup-native'])
-    if gap:cmd.extend(['--omp-field-disable-startup-refresh','--omp-field-startup-native','-media.startup.legacyStartupHardwareDecode','NO'])
+    if gap:
+     renderer_flag='--omp-field-startup-native-settled' if arm.startswith('settled_') else '--omp-field-startup-cpu' if arm.startswith('cpu_') else '--omp-field-startup-native'
+     cmd.extend(['--omp-field-disable-startup-refresh',renderer_flag,'-media.startup.legacyStartupHardwareDecode','NO'])
     if gap or arm in ('native_delayed_control','native_settled_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off'):
      cmd.extend(['-media.startup.legacyEagerTransport','NO','-media.startup.legacyEagerLibraryRegions','NO'])
     if arm=='early_trace_cpu_refresh_off':cmd.append('--omp-field-startup-cpu')
