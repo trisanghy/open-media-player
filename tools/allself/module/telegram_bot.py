@@ -400,7 +400,7 @@ class Bot:
             raise BotError('Telegram chưa cung cấp đường dẫn tải hợp lệ.')
         remote_size=meta.get('file_size',0)
         if type(remote_size) is not int or not 0<=remote_size<=limit:raise BotError('Tệp vượt 20 MB.')
-        name='photo.jpg' if photo else str(media.get('file_name') or 'document')
+        name=('photo-'+folder.name+'.jpg') if photo else str(media.get('file_name') or 'document')
         name=name.replace('\\','/').split('/')[-1]
         name=re.sub(r'[\x00-\x1f\x7f:]', '_',name).strip(' .')
         if not name or name in ('entry.json','payload.part'):name='document'
@@ -566,7 +566,10 @@ class Bot:
         if stream is not None:self.stream_control486(stream);return
         d=self.snapshot()
         if text=='/status':
-            self.send((d.get('status','Mac chưa cập nhật')+'\n'+d.get('progress','')+'\n'+d.get('chat_status','')+('\nGiới hạn lượt: '+str(d['chat_limit']) if 'chat_limit' in d else '')).strip());return
+            queue=self.ingress_rows517() if self.ingress_available517() else []
+            counts={state:sum(x.get('state')==state for _,x in queue) for state in ('queued','claimed','unknown')}
+            extra='\nTelegram: '+str(counts['queued'])+' chờ · '+str(counts['claimed'])+' đang xử lý/chờ Mac · '+str(counts['unknown'])+' chưa xác minh (giữ bản lưu)' if self.ingress_available517() else ''
+            self.send((d.get('status','Mac chưa cập nhật')+'\n'+d.get('progress','')+'\n'+d.get('chat_status','')+('\nGiới hạn lượt: '+str(d['chat_limit']) if 'chat_limit' in d else '')+extra+'\nModule Telegram: '+MODULE_VERSION508).strip());return
         if text=='/chat':
             if not d or not d.get('live'):self.send('Chat chưa đồng bộ trực tiếp; thử lại khi All Self hiển thị chat hiện tại.');return
             transcript=d.get('text','')
@@ -615,7 +618,11 @@ class Bot:
             else:
                 queued=self.ingress_available517() and any(x.get('id')==req and x.get('state')=='claimed' for _,x in self.ingress_rows517())
                 waiting=queued and read(self.session/'request.json',{}).get('id')==req
-                if not waiting and time.monotonic()-started>(650 if queued else 150):
+                if waiting:
+                    # Queue wait is not delivery time: the benchmark may still be running.
+                    self.pending=(req,time.monotonic())
+                budget=220 if queued and self.snapshot().get('telegram_bounded_delivery519')==1 else (650 if queued else 150)
+                if not waiting and time.monotonic()-started>budget:
                     self.finish517(req,'unknown');self.pending=None
                     self.send('Hết thời gian xác minh gửi. Không tự gửi lại; kiểm tra /chat.')
         self.pump517()
@@ -682,7 +689,7 @@ def ingress517_selftest():
         assert read(session/'ingress-priority517.json')['count']==2
         assert not (session/'stop-request498.json').exists()
         b.handle(msg(3,'second'));assert len(b.ingress_rows517())==2
-        b.pending=('2',time.monotonic()-700);b.tick();assert b.pending[0]=='2'
+        b.pending=('2',time.monotonic()-700);b.tick();assert b.pending[0]=='2' and time.monotonic()-b.pending[1]<5
         (session/'request.json').unlink();write(session/'result.json',{'id':'2','message':'Đã gửi và xác minh tin nhắn trên Chrome.'})
         b.tick();assert read(session/'request.json')['id']=='3'
         (session/'request.json').unlink();write(session/'result.json',{'id':'3','message':'unknown'})
@@ -1866,7 +1873,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.7"
+MODULE_VERSION508="1.0.9"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
@@ -1921,7 +1928,7 @@ def module_update508(store):
     digest,version=module_validate508(data,manifest)
     current=module_selection508(store)
     if current['active']==digest or hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()==digest:return False,version
-    if tuple(map(int,version.split('.')))<=tuple(map(int,MODULE_VERSION508.split('.'))):raise ValueError('non-increasing module version')
+    if tuple(map(int,version.split('.')))<=tuple(map(int,MODULE_VERSION508.split('.'))):return False,MODULE_VERSION508
     fd,tmp=tempfile.mkstemp(prefix='candidate-',suffix='.py',dir=store)
     try:
         with os.fdopen(fd,'wb') as f:f.write(data)
@@ -1939,6 +1946,17 @@ def module_rollback508(store):
     write(store/'selection.json',{'active':previous,'previous':current['active']})
     return True
 def module_supervise508(root,session):
+    import fcntl
+    lock=root/'bot-supervisor519.lock'
+    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'a') as lease:
+        try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            write(session/'state.json',{'status':'Telegram: một bot All Self khác đang hoạt động.','epoch':time.time()})
+            return 1
+        return module_supervise_locked519(root,session)
+
+def module_supervise_locked519(root,session):
     store=module_store508(root);builtin=pathlib.Path(__file__).resolve()
     env={**os.environ,'ALLSELF_MODULE_CHILD508':'1','ALLSELF_MODULE_BUILTIN508':str(builtin)}
     stopped=False;recovered=False;child=None
@@ -1964,7 +1982,7 @@ def module_supervise508(root,session):
         if rc==75:continue
         if path!=builtin and not recovered and time.monotonic()-start<20:
             recovered=True
-            write(store/'selection.json',{'active':'builtin','previous':None})
+            time.sleep(2)
             continue
         return rc or 0
     return 0
