@@ -652,10 +652,11 @@ class Bot:
                 updates=self.call('getUpdates',{'offset':offset,'timeout':3,'allowed_updates':['message','callback_query']}) or []
                 for u in updates:
                     # Stale control commands must not unexpectedly restart or update the Mac.
-                    m=u.get('message',{});q=u.get('callback_query',{});stamp=m.get('date',q.get('message',{}).get('date',0))
+                    m=u.get('message',{});stamp=m.get('date',0)
+                    # A callback's message date is the menu creation time, not the click time.
                     body=m.get('text','')
                     stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300
-                    if stale and (q or (isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '))):
+                    if stale and isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '):
                         offset=max(offset,u['update_id']+1);continue
                     try:self.handle(u)
                     except SystemExit:
@@ -1865,7 +1866,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.6"
+MODULE_VERSION508="1.0.7"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
