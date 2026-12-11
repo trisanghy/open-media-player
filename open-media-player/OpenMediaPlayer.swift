@@ -9669,14 +9669,32 @@ private final class OMPScrollThumbOverlay:NSView{
         horizontalTrack=NSRect(x:viewport.minX+2,y:max(viewport.minY,viewport.maxY-3),width:max(0,viewport.width-4),height:2)
         verticalThumb=vertical ? thumb(clip,track:verticalTrack,vertical:true):.zero
         horizontalThumb=horizontal ? thumb(clip,track:horizontalTrack,vertical:false):.zero
-        if oldV != verticalThumb{setNeedsDisplay(oldV.union(verticalThumb).insetBy(dx:-1,dy:-1))}
-        if oldH != horizontalThumb{setNeedsDisplay(oldH.union(horizontalThumb).insetBy(dx:-1,dy:-1))}
+        invalidateThumbChange(from:oldV,to:verticalThumb)
+        invalidateThumbChange(from:oldH,to:horizontalThumb)
+    }
+    // Keep the native thumb geometry and antialiasing margin. A large jump
+    // must not dirty the entire strip between the previous and next thumb.
+    private func invalidateThumbChange(from old:NSRect,to new:NSRect){
+        guard old != new else{return}
+        if old.isEmpty{
+            if !new.isEmpty{setNeedsDisplay(new.insetBy(dx:-1,dy:-1))}
+        }else if new.isEmpty{
+            setNeedsDisplay(old.insetBy(dx:-1,dy:-1))
+        }else{
+            let previous=old.insetBy(dx:-1,dy:-1),next=new.insetBy(dx:-1,dy:-1)
+            if previous.intersects(next){setNeedsDisplay(previous.union(next))}
+            else{setNeedsDisplay(previous);setNeedsDisplay(next)}
+        }
     }
     override func draw(_ dirtyRect:NSRect){
+        // AppKit may coalesce invalidations; needsToDraw checks the actual
+        // dirty region rather than only its enclosing rectangle.
+        let drawVertical = !verticalThumb.isEmpty && needsToDraw(verticalThumb.insetBy(dx:-1,dy:-1))
+        let drawHorizontal = !horizontalThumb.isEmpty && needsToDraw(horizontalThumb.insetBy(dx:-1,dy:-1))
+        guard drawVertical || drawHorizontal else{return}
         NSColor.labelColor.withAlphaComponent(0.42).setFill()
-        for rect in [verticalThumb,horizontalThumb] where !rect.isEmpty{
-            NSBezierPath(roundedRect:rect,xRadius:1,yRadius:1).fill()
-        }
+        if drawVertical{NSBezierPath(roundedRect:verticalThumb,xRadius:1,yRadius:1).fill()}
+        if drawHorizontal{NSBezierPath(roundedRect:horizontalThumb,xRadius:1,yRadius:1).fill()}
     }
     private func axis(at point:NSPoint)->Bool?{
         if !verticalThumb.isEmpty,verticalTrack.insetBy(dx:-5,dy:0).contains(point){return true}
