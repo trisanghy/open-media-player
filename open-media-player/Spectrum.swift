@@ -538,7 +538,13 @@ struct OMPSpectrumView:View,Equatable{
             if active{
                 animatedCanvas
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
-                        frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
+                        let initial=OMPSpectrumFrames()
+                        frameStore.frames=initial
+                        // Native display-link renderers consume the plain store, not
+                        // SwiftUI state. Avoid invalidating the native host when
+                        // starting or resuming analysis on that path.
+                        if reduceMotion{frames=initial}
+                        else if #available(macOS 14.0,*){}else{frames=initial}
                         let reader=frameStore.reader
                         // A/B experiment: 100 ms analysis, unchanged display refresh.
                         // Preserve both earlier sampling intervals as opt-in controls.
@@ -1202,21 +1208,35 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         }
         required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
         override var isOpaque:Bool{false}
-        override func layout(){super.layout();syncSize();changed?()}
+        private var hadInvalidGeometry=false
+        override func layout(){
+            super.layout()
+            // An unchanged layout cannot alter the drawable configuration.
+            // Visibility/window lifecycle notifications still refresh the
+            // coordinator, and updateNSView still applies preference changes.
+            if syncSize(){changed?()}
+        }
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
         override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
-        func syncSize(){
-            guard bounds.width>0,bounds.height>0 else{return}
+        @discardableResult func syncSize()->Bool{
+            // Preserve the notification for empty bounds and invalid pixels.
+            // Recovery to the old drawable size must notify as well: the
+            // coordinator may have cached zero bounds while it was hidden.
+            guard bounds.width>0,bounds.height>0 else{hadInvalidGeometry=true;return true}
             let pixels=convertToBacking(bounds).size
-            guard pixels.width>=1,pixels.height>=1 else{return}
+            guard pixels.width>=1,pixels.height>=1 else{hadInvalidGeometry=true;return true}
+            let recovered=hadInvalidGeometry
+            hadInvalidGeometry=false
             let scale=window?.backingScaleFactor ?? 1
-            // Do not open a Core Animation transaction for unchanged geometry.
-            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return}
+            // Do not open a Core Animation transaction or refresh the display
+            // coordinator on repeated valid layout with unchanged geometry.
+            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return recovered}
             CATransaction.begin();CATransaction.setDisableActions(true)
             if metal.frame != bounds{metal.frame=bounds}
             if metal.contentsScale != scale{metal.contentsScale=scale}
             if metal.drawableSize != pixels{metal.drawableSize=pixels}
             CATransaction.commit()
+            return true
         }
     }
     final class Coordinator:NSObject,CAMetalDisplayLinkDelegate{
