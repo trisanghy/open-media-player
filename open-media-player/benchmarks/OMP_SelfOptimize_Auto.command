@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.320: prioritize ordinary startup and diagnose quit identity changes.
+# Unified supervisor V13.321: include idle document verification in matched field screening.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8821,6 +8821,7 @@ def field_black_screen_suite():
  matched_focus=gap_only and os.environ.get('OMP_FIELD_MATCHED_RENDERER','1')=='1'
  default_focus=matched_focus and os.environ.get('OMP_FIELD_DEFAULT_STARTUP_CHECK','1')=='1'
  default_arms=('early_capture_no_trace','early_trace_default')
+ idle_focus=matched_focus and os.environ.get('OMP_FIELD_IDLE_DOCUMENT_CHECK','1')=='1'
  # Default startup shows a sampled ~2s sidebar delay; collect the existing
  # replicated CPU-only chrome factorial while preserving explicit opt-out.
  focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','1')=='1'
@@ -8839,6 +8840,7 @@ def field_black_screen_suite():
   else:field_arms=tuple(gap_arms)
   # Preserve ordinary-startup evidence if a later diagnostic chrome arm blocks.
   if default_focus:field_arms+=default_arms
+  if idle_focus:field_arms+=tuple(idle_arms)
   if focused_shell:field_arms+=tuple(shell_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
@@ -8975,9 +8977,17 @@ def field_black_screen_suite():
    if not (x.get('process_stopped') and x.get('fixture_sha256') and x.get('result')!='INCONCLUSIVE' and not x.get('seek_requested') and len(f)>=10 and f[0]['t_s']<2 and f[-1]['t_s']>=8):return False
    if arm=='early_trace_default' and not x.get('trace_samples'):return False
   return True
+ def idle_focus_collected(rows):
+  for arm,(wait,traced,_) in idle_arms.items():
+   r=next((x for x in rows if x.get('arm')==arm),{})
+   f=r.get('before_seek',[])
+   if not (r.get('process_stopped') and r.get('source_verified') and r.get('document_same_pid') and r.get('idle_wait_s',0)>=wait and r.get('fixture_sha256') and r.get('result') not in (None,'INCONCLUSIVE') and f and f[0]['t_s']<8):return False
+   if traced and not r.get('trace_samples'):return False
+   if r.get('seek_requested') and (r.get('seek_command_status')!='posted_unconfirmed' or not r.get('after_seek')):return False
+  return True
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
-  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete']) and (not default_focus or default_focus_collected(rows))
+  if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete']) and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows))
   traced={'native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   early={'early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   for r in rows:
@@ -8991,7 +9001,7 @@ def field_black_screen_suite():
    if idle and (not r.get('document_same_pid') or r.get('idle_wait_s',0)<idle[0]):return False
   return True
  def summary(state,reason=None):
-  data=dict(policy='field-matched-renderer-screening-v2' if matched_focus else 'field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),matched_renderer_ab=matched_renderer_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),default_startup_collection=('COLLECTED' if default_focus_collected(rows) else 'PENDING') if default_focus else 'NOT_REQUESTED',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-matched-renderer-screening-v2' if matched_focus else 'field-native-observer-and-shell-screening-v2' if focused_shell else 'field-native-observer-screening-v2' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),matched_renderer_ab=matched_renderer_result(rows),ui_shell_factorial=focused_shell_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),idle_document_collection=('COLLECTED' if idle_focus_collected(rows) else 'PENDING') if (idle_focus or not gap_only) else 'NOT_REQUESTED',refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),default_startup_collection=('COLLECTED' if default_focus_collected(rows) else 'PENDING') if default_focus else 'NOT_REQUESTED',installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
