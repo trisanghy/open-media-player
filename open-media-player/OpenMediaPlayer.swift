@@ -14121,6 +14121,14 @@ struct PlayerView: View {
         state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
         state.fieldTraceChromeActivation("chrome_transport")
     }
+    // Ordinary launches show the lightweight navigation immediately, without
+    // mounting the library graph or computing its filtered item count.
+    // Preserve explicit full-library A/B overrides and legacy IPC benchmarks.
+    private static let startupNavigationEarly:Bool = {
+        let explicitLibraryOverride=UserDefaults.standard.object(forKey:"media.startup.legacyEagerLibraryRegions") != nil
+        let args=ProcessInfo.processInfo.arguments
+        return !explicitLibraryOverride && !args.contains("--omp-benchmark-dir")
+    }()
     private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
     private var startupLibraryRegionsActive:Bool {
         startupLibraryRegionsReady || Self.legacyEagerStartupLibrary || OMPLaunchFlags.ci ||
@@ -17123,7 +17131,11 @@ struct PlayerView: View {
     private func nav(_ value:String,_ label:String,_ symbol:String,style:SidebarStyle)->some View {
         OMPSidebarNavButton(text:style.strings.text(label),symbol:symbol,selected:style.section==value,
             accent:style.accent,reduceMotion:style.reduceMotion,effectsEnabled:style.effects,
-            action:{changeSection(value)})
+            action:{
+                // User navigation is explicit demand; do not wait for the idle gate.
+                if !startupLibraryRegionsActive{activateStartupLibraryRegions()}
+                changeSection(value)
+            })
     }
     func time(_ value: Double) -> String {
         let seconds = Int(max(0,min(value.isFinite ? value : 0, 999999)))
@@ -17155,7 +17167,14 @@ struct PlayerView: View {
                         ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon,style:style)}
                     }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:.infinity)
-            Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
+            Group{
+                if startupLibraryRegionsActive{
+                    Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count)))
+                }else{
+                    // Reserve the footer without evaluating visible or reporting a false zero.
+                    Text(" ").accessibilityHidden(true)
+                }
+            }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
         }.frame(width:218).frame(maxHeight:.infinity)
             // Let the blurred cover show through the navigation while music plays.
             .background(background).clipped()
@@ -19690,6 +19709,7 @@ struct PlayerView: View {
         // Only mounted regions resolve their view values in normal operation.
         let eagerRegions=Self.legacyEagerPlayerRegions || OMPLaunchFlags.ci
         let libraryRegionsActive=startupLibraryRegionsActive
+        let sidebarNavigationActive=libraryRegionsActive || Self.startupNavigationEarly
         let sidebarContent=OMPPlayerDeferredRegion(eager:eagerRegions && showSidebar,build:{
             makePlayerSidebarRegion()
         })
@@ -19723,7 +19743,7 @@ struct PlayerView: View {
                 rowLayout{
                     if showSidebar{
                         Group{
-                            if libraryRegionsActive{sidebarContent}
+                            if sidebarNavigationActive{sidebarContent}
                             else{Color.clear.frame(width:218).frame(maxHeight:.infinity).accessibilityHidden(true)}
                         }.layoutPriority(1)
                         Divider()
