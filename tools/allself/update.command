@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.15. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.16. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.15.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.16.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.15')
+    return w.replace('4.57','5.16')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4110,13 +4110,62 @@ s=once(s,'if [ "${1:-}" = --selftest ]; then\n'.replace('\\$','$'),r'''if [ "${1
     echo ALLSELF_SYSTEM_PYTHON_515_SELFTEST_OK
   fi'''.replace('\\$','$')+'\n')
 
+# 5.16: a manual UI action owns the next chat operation, not the auto ACK.
+# Keep the kernel locks and the same-payload receipt/deduplication policy.
+def web516(w):
+    w=once(w,'''            if rec and (rec.get('prompt')!=prompt or (target and not same_manual_chat(target,rec))):
+                raise RuntimeError('Có lượt gửi khác chưa xác minh; giữ nguyên báo cáo và kiểm tra lượt trước.')''','''            # Report is a new explicit payload. The common manual-send path
+            # below reconciles or defers a different old receipt, and still
+            # blocks an identical unconfirmed submit.''')
+    return w
+edit('web.py',web516)
+
+def swift516(w):
+    # The job launcher rejects timeouts above 600 seconds before Chrome runs.
+    w=once(w,'action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 3600','action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 600')
+    w=once(w,'resendButton.isEnabled=free && !autoLoop480 && !watchdogRestart509','resendButton.isEnabled=free && !watchdogRestart509')
+    w=once(w,'    @objc func resetChat470(){runBrowser("chat-reset-470",text:"",manual:true){rc,_ in if rc==0{self.pendingDraft458=nil}}}',r'''    // Stop only the automatic continuation; leave reports and receipts on disk.
+    // A running benchmark or an active Chrome delivery still owns its lock.
+    func leaveAutoWait516(){
+        guard worker==nil else{return}
+        if autoLoop480 || autoNextScheduled480 {
+            autoLoop480=false;autoNextScheduled480=false
+            autoAccepted480=false;autoMarker480="";autoPrompt480=""
+            append("ALLSELF_MANUAL_516 Thao tác tay: bỏ chờ ACK tự động; giữ báo cáo và journal.\n")
+            refreshControls()
+        }
+    }
+    @objc func resetChat470(){
+        guard !quitting,!asoUpdatePending512,worker==nil,browserHelper==nil,auxiliary==nil else{chatStatus.stringValue="Chrome đang xử lý tác vụ; thử Chat mới khi tác vụ kết thúc.";return}
+        leaveAutoWait516()
+        runBrowser("chat-reset-470",text:"",manual:true){rc,_ in
+            if rc==0{self.pendingDraft458=nil;self.nextCheck458=Double.greatestFiniteMagnitude}
+        }
+    }''')
+    w=once(w,'        if let sent=pendingDraft458,sent.text==text && sent.files==files{checkManual();return}',r'''        // The automatic handoff uses the same button. Do not cancel its
+        // first submission or safe retry. A new user message supersedes ACK wait.
+        if autoLoop480 && (autoAccepted480 || text != autoPrompt480) {leaveAutoWait516()}
+        if let sent=pendingDraft458,sent.text==text && sent.files==files{checkManual();return}''')
+    w=once(w,'        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil,pendingDraft458==nil else{chatStatus.stringValue="Có tác vụ đang chạy hoặc lượt gửi chưa xác minh";return}', '        guard !quitting,!asoUpdatePending512,worker==nil,browserHelper==nil,auxiliary==nil else{chatStatus.stringValue="Có tác vụ đang chạy; chưa gửi báo cáo";return}')
+    w=once(w,'        runBrowser("report-draft-475",text:"",manual:true){rc,result in','        leaveAutoWait516()\n        runBrowser("report-draft-475",text:"",manual:true){rc,result in')
+    w=once(w,'self.attachedFiles.isEmpty,self.pendingDraft458==nil else{self.chatStatus.stringValue="Giữ nháp hiện tại; chưa gửi báo cáo";return}','self.attachedFiles.isEmpty else{self.chatStatus.stringValue="Giữ nháp hiện tại; chưa gửi báo cáo";return}')
+    w=once(w,'guard !quitting,!stopRequested,!telegramRestart484,browserHelper==nil,auxiliary==nil,!manualBusy,!telegramBusy,pendingDraft458==nil,','guard !quitting,!stopRequested,!telegramRestart484,!asoUpdatePending512,browserHelper==nil,auxiliary==nil,!manualBusy,!telegramBusy,')
+    w=once(w,'''        guard worker != nil ? autoLoop480 : !autoLoop480 else {
+            return "Chưa gửi log: vòng đang chờ bàn giao hoặc ACK. Thử lại sau."
+        }''','''        guard worker == nil || autoLoop480 else {
+            return "Chưa gửi log: runner khác đang hoạt động."
+        }
+        leaveAutoWait516()''')
+    return w
+edit('main.swift',swift516)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.15').replace('allself-457.','allself-515.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_515_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_515_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'515'")
-fd,tmp=tempfile.mkstemp(prefix='.allself515-',dir=out.parent)
+s=s.replace('4.57','5.16').replace('allself-457.','allself-516.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_516_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_516_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'516'")
+fd,tmp=tempfile.mkstemp(prefix='.allself516-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
