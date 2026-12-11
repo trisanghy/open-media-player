@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.318: include replicated startup chrome screening in matched renderer runs.
+# Unified supervisor V13.319: reduce startup chrome observation blind window.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8842,7 +8842,7 @@ def field_black_screen_suite():
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
-  result=dict(policy='sampled-window-region-texture-v2',state='INCONCLUSIVE',diagnostic_only=True,visual_ready_verified=False,first_video_color_s=first,first_window_sample_s=frames[0]['t_s'] if frames else None,regions={})
+  result=dict(policy='sampled-window-region-texture-v2',state='INCONCLUSIVE',diagnostic_only=True,visual_ready_verified=False,first_video_color_s=first,first_window_sample_s=frames[0]['t_s'] if frames else None,first_window_request_s=frames[0].get('request_s') if frames else None,first_sample_marker=bool(frames[0]['fixture_colors']) if frames else None,pre_capture_pixels='UNOBSERVED',observation_schedule=row.get('chrome_observation_schedule'),regions={})
   if not row.get('source_verified') or row.get('seek_requested') or first is None or len(frames)<5:return result
   late=[f for f in frames if f['t_s']>=8 and f['fixture_colors']]
   if len(late)<3:return result
@@ -8961,7 +8961,7 @@ def field_black_screen_suite():
     trace=r.get('renderer_trace_scoped',{});frames=r.get('before_seek',[])
     observation=r.get('ui_shell_observation',{})
     valid=bool(r.get('result')!='INCONCLUSIVE' and r.get('process_stopped') and r.get('fixture_sha256') and r.get('source_verified') and r.get('chrome_policy_verified') and not r.get('seek_requested') and not trace.get('intervention') and trace.get('cpu_modes')==[1] and trace.get('active_samples',0)>=3 and r.get('startup_decoder_policy_scoped')==['software_selected'] and frames and frames[0]['t_s']<2 and frames[-1]['t_s']>=8)
-    trials.append(dict(arm=arm,comparable=valid,policy=shell_arms[arm],fixture_sha256=r.get('fixture_sha256'),first_video_color_s=r.get('first_fixture_color_observed_s'),first_motion_s=r.get('first_motion_observed_s'),missing_markers=sum(not f.get('fixture_colors') for f in frames),marker_gaps=r.get('recovered_marker_gaps_before_seek',[]),regions=observation.get('regions',{}),observation_state=observation.get('state'),chrome_events=r.get('native_events',[])))
+    trials.append(dict(arm=arm,comparable=valid,policy=shell_arms[arm],fixture_sha256=r.get('fixture_sha256'),first_video_color_s=r.get('first_fixture_color_observed_s'),first_motion_s=r.get('first_motion_observed_s'),missing_markers=sum(not f.get('fixture_colors') for f in frames),marker_gaps=r.get('recovered_marker_gaps_before_seek',[]),regions=observation.get('regions',{}),observation_state=observation.get('state'),first_window_sample_s=observation.get('first_window_sample_s'),first_window_request_s=observation.get('first_window_request_s'),first_sample_marker=observation.get('first_sample_marker'),pre_capture_pixels='UNOBSERVED',observation_schedule=observation.get('observation_schedule'),chrome_events=r.get('native_events',[])))
   hashes={x['fixture_sha256'] for x in trials if x['comparable']}
   complete=bool(focused_shell and len(trials)==len(shell_arms) and len(hashes)==1 and all(x['comparable'] for x in trials))
   return dict(state=('SCREENING_ONLY' if complete else 'INCONCLUSIVE') if focused_shell else 'NOT_REQUESTED',valid_trials=sum(x['comparable'] for x in trials),expected_trials=len(shell_arms) if focused_shell else 0,collection_complete=complete,trials=trials,diagnostic_only=True,visual_ready_verified=False,causal_proof=False,visual_pass=False)
@@ -9309,6 +9309,7 @@ def field_black_screen_suite():
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
    if gap:row.update(observer_policy='early_window' if early else 'single_shot_2s_then_6_2s_7_2s',pair_index=gap[1],capture_attempts=[],chrome_policy_requested=dict(eager_transport=False,eager_library=False))
    ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default') or shell_override is not None
+   if shell_focus or ordinary_focus:row['chrome_observation_schedule']='window_poll_50ms_early_sample_150ms_then_300ms_v1'
    pre_document_raw=''
    trial_fixture=fixture
    try:
@@ -9442,7 +9443,9 @@ def field_black_screen_suite():
       if single and len(row['capture_attempts'])>=3:break
       time.sleep(.05 if single else .15);continue
      if shell_focus or ordinary_focus:
-      time.sleep(.3);continue
+      # The eager-both runs first sampled at ~1.24s versus ~0.89s in controls.
+      # Apply the same cadence to all chrome arms; pre-capture pixels are unknown.
+      time.sleep(.05 if first_capture is None else .15 if time.monotonic()-start<2 else .3);continue
      if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2 and (not early or elapsed>=10):
       if moving(recent if early else row['before_seek']):break
       if early and (len(recent)<2 or recent[-1]['t_s']-recent[0]['t_s']<1.5):
