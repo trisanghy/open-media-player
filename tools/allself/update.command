@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.19. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.20. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.19.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.20.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.19')
+    return w.replace('4.57','5.20')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4326,13 +4326,144 @@ def module_supervise_locked519(root,session):
     return w
 edit('telegram_bot.py',telegram519)
 
+# 5.20: retire legacy Telegram supervisors and children before replacing the app.
+# Only exact same-UID, same-root ASO bot invocations are eligible. Never kill
+# Chrome, OMP, generic Python, stream workers, update workers or other accounts.
+def telegram520(w):
+    at=w.index("if __name__=='__main__':")
+    w=w[:at]+r'''
+def legacy_bot_row520(line,root,home,uid):
+    fields=line.strip().split(None,8)
+    if len(fields)!=9:return None
+    try:pid,owner,ppid=map(int,fields[:3])
+    except ValueError:return None
+    if pid<=1 or owner!=uid:return None
+    start=' '.join(fields[3:8]);cmd=fields[8]
+    marker=' run '+str(root)+' '+str(root)+'/session-'
+    left,sep,session=cmd.rpartition(marker)
+    if not sep or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',session):return None
+    bundled=re.escape(str(home/'Applications'))+r'/All Self Web(?:\.backup-[0-9]+)?\.app/Contents/Resources/telegram_bot\.py'
+    cached=re.escape(str(root/'module508'))+r'/[0-9a-f]{64}\.py'
+    match=re.fullmatch(r'(.+?) (?:-u )?('+bundled+'|'+cached+r')',left)
+    if not match or not re.fullmatch(r'python(?:3(?:\.[0-9]+)?)?',pathlib.Path(match[1]).name,re.I):return None
+    return (pid,ppid,start,cmd)
+
+def legacy_bot_scan520(root):
+    result=subprocess.run(['/bin/ps','-ww','-axo','pid=,uid=,ppid=,lstart=,command='],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=8,check=True)
+    rows={}
+    for line in result.stdout.splitlines():
+        row=legacy_bot_row520(line,root,pathlib.Path.home(),os.getuid())
+        if row and row[0]!=os.getpid():rows[row[0]]=row
+    return rows
+
+def legacy_app_absent520():
+    for name in ('AllSelfWeb','AllSelfV2','AllSelfDirect'):
+        rc=subprocess.run(['/usr/bin/pgrep','-x',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode
+        if rc!=1:return False
+    return True
+
+def legacy_bot_cleanup520(root):
+    home=pathlib.Path.home()
+    expected=home/'Library/Application Support/AllSelfWeb420/telegram'
+    if root!=expected or root.is_symlink() or root.resolve()!=expected.resolve():raise ValueError('invalid Telegram root')
+    if not root.is_dir():return 0
+    if root.stat().st_uid!=os.getuid():raise ValueError('invalid Telegram owner')
+    def ensure_idle():
+        if not legacy_app_absent520():raise RuntimeError('All Self is still running')
+    def send(rows,sig):
+        ensure_idle()
+        for pid,row in rows.items():
+            current=legacy_bot_scan520(root).get(pid)
+            # Re-read PID, start time and exact command before signalling.
+            # Parent changes are normal when a supervisor exits.
+            if current and current[2:]==row[2:]:
+                ensure_idle()
+                try:os.kill(pid,sig)
+                except ProcessLookupError:pass
+    def wait(seconds):
+        deadline=time.monotonic()+seconds
+        while True:
+            rows=legacy_bot_scan520(root)
+            if not rows or time.monotonic()>=deadline:return rows
+            time.sleep(.25)
+    ensure_idle()
+    original=legacy_bot_scan520(root)
+    if not original:
+        print('ALLSELF_TELEGRAM_CLEANUP_520 no legacy processes');return 0
+    # Stop supervisors first to prevent relaunching their children.
+    parents={pid:row for pid,row in original.items() if row[1] not in original}
+    send(parents,signal.SIGTERM)
+    remaining=wait(10)
+    if remaining:
+        send(remaining,signal.SIGTERM)
+        remaining=wait(5)
+    if remaining:
+        send(remaining,signal.SIGKILL)
+        remaining=wait(3)
+    if remaining:raise RuntimeError('legacy Telegram processes remain')
+    print('ALLSELF_TELEGRAM_CLEANUP_520 stopped '+str(len(original))+' legacy processes; queue preserved')
+    return len(original)
+
+def prefer_bundled520(root):
+    # A full app upgrade should not keep executing an older cached module.
+    # Keep its selection as rollback; never remove module files or queue data.
+    if not root.is_dir():return
+    store=module_store508(root);selected=module_selection508(store);active=selected['active']
+    if active=='builtin':return
+    try:version=module_version508(module_file508(store,active).read_bytes())
+    except (OSError,ValueError):return
+    if tuple(map(int,version.split('.')))<tuple(map(int,MODULE_VERSION508.split('.'))):
+        write(store/'selection.json',{'active':'builtin','previous':active})
+        print('ALLSELF_TELEGRAM_CLEANUP_520 selected newer bundled module '+MODULE_VERSION508)
+
+def legacy_cleanup_selftest520():
+    from unittest.mock import patch
+    home=pathlib.Path('/Users/test')
+    root=home/'Library/Application Support/AllSelfWeb420/telegram'
+    session=str(root)+'/session-12345678-1234-1234-1234-123456789abc'
+    script=str(home/'Applications/All Self Web.app/Contents/Resources/telegram_bot.py')
+    cached=str(root/'module508'/('a'*64+'.py'))
+    prefix='123 501 1 Fri Dec 11 09:00:00 2026 '
+    def row(cmd):return legacy_bot_row520(prefix+cmd,root,home,501)
+    assert row('/usr/bin/python3 -u '+script+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+cached+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+script.replace('Web.app','Web.backup-123.app')+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+script+' app-update512 '+str(root)+' 42') is None
+    assert row('/usr/bin/python3 '+script+' stream486 '+str(root)+' '+session) is None
+    assert row('/usr/bin/python3 /tmp/telegram_bot.py run '+str(root)+' '+session) is None
+    assert row('/usr/bin/python3 '+script+' run '+str(root)+' '+session+' extra') is None
+    assert row('/usr/bin/python3 '+script+' run /tmp/telegram '+session) is None
+    assert legacy_bot_row520(prefix.replace('501','502',1)+'/usr/bin/python3 '+script+' run '+str(root)+' '+session,root,home,501) is None
+    assert row('/bin/echo '+script+' run '+str(root)+' '+session) is None
+    print('ALLSELF_TELEGRAM_CLEANUP_520_SELFTEST_OK')
+
+'''+w[at:]
+    w=once(w,"    if sys.argv[1:]==['selftest']:selftest()","    if sys.argv[1:]==['selftest']:\n        selftest();legacy_cleanup_selftest520()\n    elif len(sys.argv)==3 and sys.argv[1]=='legacy-cleanup520':\n        try:\n            root=pathlib.Path(sys.argv[2]);legacy_bot_cleanup520(root)\n        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):\n            print('ALLSELF_TELEGRAM_CLEANUP_520 failed; app not replaced',file=sys.stderr);sys.exit(1)\n    elif len(sys.argv)==3 and sys.argv[1]=='prefer-bundled520':\n        prefer_bundled520(pathlib.Path(sys.argv[2]))")
+    w=once(w,"+' · ABI '+str(MODULE_ABI508));return","+' · ABI '+str(MODULE_ABI508)+' · PID '+str(os.getpid())+' · session '+self.session.name[-8:]);return")
+    w=once(w,'MODULE_VERSION508="1.0.8"','MODULE_VERSION508="1.0.10"')
+    return w
+edit('telegram_bot.py',telegram520)
+
+# Run after the new payload has been verified, before replacing the existing
+# application. Abort if any app is running or a legacy process cannot be stopped.
+s=once(s,'if [ -e "$APP" ];then mv "$APP" "$HOME/Applications/All Self Web.backup-$(date +%s).app";fi',r'''if [ -d "$ROOT/telegram" ]; then
+  echo 'All Self · kiểm tra tiến trình Telegram cũ'
+  "$PY" "$STAGE/telegram_bot.py" legacy-cleanup520 "$ROOT/telegram" || { echo 'Chưa dọn được bot cũ; giữ nguyên app và dữ liệu.'; exit 1; }
+fi
+if [ -e "$APP" ];then mv "$APP" "$HOME/Applications/All Self Web.backup-$(date +%s).app";fi''')
+
+s=once(s,'/usr/bin/codesign --verify --strict "$APP"',r'''/usr/bin/codesign --verify --strict "$APP"
+if [ -d "$ROOT/telegram" ]; then
+  "$PY" "$STAGE/telegram_bot.py" prefer-bundled520 "$ROOT/telegram" || echo 'Giữ lựa chọn module Telegram hiện có.'
+fi''')
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.19').replace('allself-457.','allself-519.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_519_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_519_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'519'")
-fd,tmp=tempfile.mkstemp(prefix='.allself519-',dir=out.parent)
+s=s.replace('4.57','5.20').replace('allself-457.','allself-520.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_520_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_520_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'520'")
+fd,tmp=tempfile.mkstemp(prefix='.allself520-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
