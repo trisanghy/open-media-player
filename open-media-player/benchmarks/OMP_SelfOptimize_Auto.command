@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.312: classify field graceful-quit failures without weakening cleanup verification.
+# Unified supervisor V13.313: validate field collection by arm policy rather than stale positional indices.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8877,7 +8877,19 @@ def field_black_screen_suite():
    result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),dispatch_trace=x.get('idle_dispatch_trace',{'state':'NOT_COLLECTED'}),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
   return result
  def field_collection_complete(rows,permission):
-  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:] if x['arm'] in idle_arms) and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[8:] if x['arm'] in shell_arms))
+  if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
+  traced={'native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
+  early={'early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
+  for r in rows:
+   arm=r['arm'];idle=idle_arms.get(arm);shell=arm in shell_arms
+   if not r.get('process_stopped') or not r.get('source_verified') or not r.get('before_seek') or r.get('result') in (None,'INCONCLUSIVE'):return False
+   if r.get('seek_requested') and (r.get('seek_command_status')!='posted_unconfirmed' or not r.get('after_seek')):return False
+   first=r.get('first_sample_s')
+   if first is None:return False
+   if (arm in traced or shell or (idle and idle[1])) and not r.get('trace_samples'):return False
+   if (arm in early or shell) and not first<8:return False
+   if idle and (not r.get('document_same_pid') or r.get('idle_wait_s',0)<idle[0]):return False
+  return True
  def summary(state,reason=None):
   data=dict(policy='field-black-screen-v20-ui-shell-replicated-ab',ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
