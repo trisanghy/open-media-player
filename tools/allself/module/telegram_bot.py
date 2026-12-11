@@ -1278,8 +1278,23 @@ def live_pace_selftest533():
     assert live_wait533(1,1,1)==1
     print('ALLSELF_LIVE_PACE_533_SELFTEST_OK')
 
+def rtmp_buffer_selftest534():
+    destination='rtmps://dc1-1.rtmp.t.me/s/12345678:testkey'
+    for height in (480,720,1080):
+        for fps in (15,30):
+            for encoder in ('libx264','h264_videotoolbox'):
+                args=rtmp_args497('ffmpeg','0',height,fps,destination,False,encoder)
+                def opt(name):return args[args.index(name)+1]
+                assert opt('-bufsize')==opt('-maxrate')==opt('-b:v')==QUALITY486[height]
+                assert opt('-max_interleave_delta')=='250000'
+                assert opt('-g')==str(fps*2) and opt('-bf')=='0' and opt('-flush_packets')=='1'
+                assert opt('-tls_verify')=='1'
+                relay=rtmp_relay_args504(args,destination,12345)
+                assert relay[relay.index('-max_interleave_delta')+1]=='250000'
+    print('ALLSELF_RTMP_BUFFER_534_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -2011,7 +2026,7 @@ def rtmp_args497(ffmpeg,index,height,fps,destination,test=False,encoder='libx264
     if encoder=='libx264':encoding=['-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-threads','2']
     elif encoder=='h264_videotoolbox':encoding=['-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1']
     else:raise ValueError('invalid RTMP encoder')
-    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize','4000k','-g',str(fps*2),'-force_key_frames','expr:gte(t,n_forced*2)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
+    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g',str(fps*2),'-force_key_frames','expr:gte(t,n_forced*2)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-max_interleave_delta','250000','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
 def rtmp_codec_smoke501():
     # Exercise the same muxer, filters, GOP and software encoder used in production.
     ff=binary486('ffmpeg')
@@ -2427,7 +2442,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.20"
+MODULE_VERSION508="1.0.21"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
