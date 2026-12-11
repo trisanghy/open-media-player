@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.309: isolate deferred startup chrome with launch-only A/B arms.
+# Unified supervisor V13.310: replicate startup shell A/B in reverse order and report sampling bounds.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. UI shell observations reuse early default synthetic window samples; sidebar and transport region texture is compared to a stable late reference, not proof of UI readiness or a latency score. Inspect startup clips for delayed chrome. Three traced shell arms request explicit deferred/deferred, eager transport only, or eager library only via launch arguments; compare against the explicit deferred baseline, retain video marker and first-color evidence. These are requested overrides, not verified effective app settings or proof of causality; do not change app startup gates solely on texture. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. UI shell observations reuse early default synthetic window samples; sidebar and transport region texture is compared to a stable late reference, not proof of UI readiness or a latency score. Inspect startup clips for delayed chrome. Two traced shell triplets request explicit deferred/deferred, eager transport only, or eager library only via launch arguments, with the second triplet in reverse order. Compare each against its own deferred baseline; retain marker, first-color, motion and absolute/relative shell observations. First eligible positive samples are left-censored, not exact readiness times. Marker phase change is sampled, not first moving frame. These are requested overrides, not verified effective app settings or proof of causality; do not change app startup gates solely on texture. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -8818,11 +8818,12 @@ def field_black_screen_suite():
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
+ shell_arms.update({name+'_repeat':flags for name,flags in reversed(tuple(shell_arms.items()))})
  field_arms+=tuple(shell_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
-  result=dict(policy='sampled-window-region-texture-v1',state='INCONCLUSIVE',diagnostic_only=True,visual_ready_verified=False,first_video_color_s=first,first_window_sample_s=frames[0]['t_s'] if frames else None,regions={})
+  result=dict(policy='sampled-window-region-texture-v2',state='INCONCLUSIVE',diagnostic_only=True,visual_ready_verified=False,first_video_color_s=first,first_window_sample_s=frames[0]['t_s'] if frames else None,regions={})
   if not row.get('source_verified') or row.get('seek_requested') or first is None or len(frames)<5:return result
   late=[f for f in frames if f['t_s']>=8 and f['fixture_colors']]
   if len(late)<3:return result
@@ -8836,26 +8837,28 @@ def field_black_screen_suite():
    if ref<.012 or max(values)-min(values)>max(.008,ref*.25):continue
    threshold=ref*.7
    eligible=[f for f in frames if (f['capture_width'],f['capture_height'])==size]
-   for a,b in zip(eligible,eligible[1:]):
+   for i,(a,b) in enumerate(zip(eligible,eligible[1:])):
     if 0<b['t_s']-a['t_s']<=1.5 and min(a['ui_edge_density'][name],b['ui_edge_density'][name])>=threshold:
-     region.update(state='NEAR_LATE_REFERENCE_OBSERVED',first_near_reference_s=a['t_s'],relative_to_video_s=round(a['t_s']-first,3),confirmation_s=b['t_s']);break
+     prev=eligible[i-1] if i else None
+     lower=prev['t_s'] if prev is not None and prev['ui_edge_density'][name]<threshold else None
+     region.update(state='NEAR_LATE_REFERENCE_OBSERVED',first_near_reference_s=a['t_s'],relative_to_video_s=round(a['t_s']-first,3),confirmation_s=b['t_s'],previous_below_reference_s=lower,first_eligible_sample_positive=i==0);break
    else:region['state']='NEAR_REFERENCE_NOT_OBSERVED'
   result['state']='SAMPLED' if any(x['state']=='NEAR_LATE_REFERENCE_OBSERVED' for x in result['regions'].values()) else 'INCONCLUSIVE'
   return result
- def ui_shell_ab_result(rows):
+ def ui_shell_ab_result(rows,suffix=''):
   by_arm={x['arm']:x for x in rows}
-  base=by_arm.get('early_trace_shell_deferred',{})
+  base=by_arm.get('early_trace_shell_deferred'+suffix,{})
   def usable(x):
    trace=x.get('renderer_trace_scoped',{})
    shell=x.get('ui_shell_observation',{})
    return bool(x.get('source_verified') and x.get('process_stopped') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('cpu_modes')==[1] and trace.get('active_samples',0)>=3 and not trace.get('intervention') and shell.get('state')=='SAMPLED')
   result=dict(state='INCONCLUSIVE',override_effect_verified=False,diagnostic_only=True,causal_proof=False,visual_pass=False,comparisons={})
   for arm,region in (('early_trace_shell_eager_transport','transport'),('early_trace_shell_eager_library','sidebar')):
-   x=by_arm.get(arm,{})
+   x=by_arm.get(arm+suffix,{})
    a=base.get('ui_shell_observation',{}).get('regions',{}).get(region,{})
    b=x.get('ui_shell_observation',{}).get('regions',{}).get(region,{})
    valid=bool(usable(base) and usable(x) and base.get('fixture_sha256') and base['fixture_sha256']==x.get('fixture_sha256') and a.get('state')==b.get('state')=='NEAR_LATE_REFERENCE_OBSERVED' and abs(a['reference_density']-b['reference_density'])<=max(.008,a['reference_density']*.25))
-   result['comparisons'][region]=dict(state='REQUESTED_OVERRIDE_PAIR_SAMPLED' if valid else 'INCONCLUSIVE',baseline=a,candidate=b,baseline_markers=startup_marker_evidence(base),candidate_markers=startup_marker_evidence(x),relative_delta_s=round(b['relative_to_video_s']-a['relative_to_video_s'],3) if valid else None,first_color_delta_s=round(x['first_fixture_color_observed_s']-base['first_fixture_color_observed_s'],3) if valid else None)
+   result['comparisons'][region]=dict(state='REQUESTED_OVERRIDE_PAIR_SAMPLED' if valid else 'INCONCLUSIVE',baseline=a,candidate=b,baseline_markers=startup_marker_evidence(base),candidate_markers=startup_marker_evidence(x),relative_delta_s=round(b['relative_to_video_s']-a['relative_to_video_s'],3) if valid else None,first_color_delta_s=round(x['first_fixture_color_observed_s']-base['first_fixture_color_observed_s'],3) if valid else None,absolute_observation_delta_s=round(b['first_near_reference_s']-a['first_near_reference_s'],3) if valid else None,first_motion_observation_delta_s=round(x['first_motion_observed_s']-base['first_motion_observed_s'],3) if valid and x.get('first_motion_observed_s') is not None and base.get('first_motion_observed_s') is not None else None)
   if all(x['state']=='REQUESTED_OVERRIDE_PAIR_SAMPLED' for x in result['comparisons'].values()):result['state']='REQUESTED_OVERRIDE_PAIRS_SAMPLED'
   return result
  def idle_dispatch_trace_evidence(row):
@@ -8876,7 +8879,7 @@ def field_black_screen_suite():
  def field_collection_complete(rows,permission):
   return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:] if x['arm'] in idle_arms) and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[8:] if x['arm'] in shell_arms))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v19-ui-shell-ab',ui_shell_ab=ui_shell_ab_result(rows),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v20-ui-shell-replicated-ab',ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
