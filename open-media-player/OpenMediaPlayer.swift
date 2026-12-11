@@ -4221,6 +4221,18 @@ final class PlayerState: ObservableObject {
         let now=ProcessInfo.processInfo.systemUptime
         NSLog("%@","OMP_FIELD_TRACE event=\(name) uptime=\(String(format:"%.3f",now)) gen=\(playbackGeneration.uuidString.prefix(8)) cpu=\(useFrameOutput ? 1:0) vout=\(player.hasVideoOut ? 1:0) \(detail)")
     }
+    // A queued main-thread turn is a scheduling diagnostic, not presentation.
+    fileprivate func fieldTraceChromeActivation(_ name:String){
+        guard Self.fieldTraceEnabled else{return}
+        fieldTraceEvent(name)
+        let queued=ProcessInfo.processInfo.systemUptime
+        let generation=playbackGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.playbackGeneration == generation else{return}
+            let delay=(ProcessInfo.processInfo.systemUptime-queued)*1000
+            self.fieldTraceEvent(name+"_next_turn","queue_ms=\(String(format:"%.3f",delay))")
+        }
+    }
     private var nativeSettledGeneration:UUID?
     private var nativeSettleQueuedGeneration:UUID?
     private func sampleFieldTrace(actual:Double,running:Bool){
@@ -4238,7 +4250,10 @@ final class PlayerState: ObservableObject {
         let library=defaults.bool(forKey:"media.startup.legacyEagerLibraryRegions")
         let layers=sub?.layer?.sublayers?.count ?? nativeDrawable?.layer?.sublayers?.count ?? -1
         let hidden=(sub?.isHiddenOrHasHiddenAncestor ?? nativeDrawable?.isHiddenOrHasHiddenAncestor) == true ? 1:0
-        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry+" nat_layers=\(layers) nat_hid=\(hidden) eager_transport=\(eager ? 1:0) eager_library=\(library ? 1:0)"
+        let layer=sub?.layer
+        // An OpenGL layer may present successfully without a contents object.
+        let layerState=" nat_layer_hidden=\(layer.map{$0.isHidden ? 1:0} ?? -1) nat_layer_opacity=\(layer?.opacity ?? -1) nat_layer_super=\(layer?.superlayer != nil ? 1:0) nat_layer_contents=\(layer?.contents != nil ? 1:0) nat_scale=\(nativeDrawable?.window?.backingScaleFactor ?? 0)"
+        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry+layerState+" nat_layers=\(layers) nat_hid=\(hidden) eager_transport=\(eager ? 1:0) eager_library=\(library ? 1:0)"
         NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy) "+frameOutput.callbackStats().replacingOccurrences(of:",",with:" "))
     }
     private var debugEvents:[String]=[]
@@ -14104,7 +14119,7 @@ struct PlayerView: View {
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupTransportReady=true}
         state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
-        state.fieldTraceEvent("chrome_transport")
+        state.fieldTraceChromeActivation("chrome_transport")
     }
     private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
     private var startupLibraryRegionsActive:Bool {
@@ -14116,7 +14131,7 @@ struct PlayerView: View {
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupLibraryRegionsReady=true}
         state.recordStartupElapsed("startup_library_regions_activate_elapsed_ms")
-        state.fieldTraceEvent("chrome_library")
+        state.fieldTraceChromeActivation("chrome_library")
     }
     private static let legacyEagerStartupModalHosts=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerModalHosts")
     static func shouldMountStartupModalHosts(ready:Bool,requested:Bool,legacy:Bool,ci:Bool)->Bool {
