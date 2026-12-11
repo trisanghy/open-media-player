@@ -4213,12 +4213,16 @@ final class PlayerState: ObservableObject {
     private static let fieldTraceEnabled=ProcessInfo.processInfo.arguments.contains("--omp-field-trace")
     private var fieldTraceLast:TimeInterval = -.infinity
     private var fieldTraceCount=0
+    private var nativeSettledGeneration:UUID?
+    private var nativeSettleQueuedGeneration:UUID?
     private func sampleFieldTrace(actual:Double,running:Bool){
         guard Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true,fieldTraceCount<120 else{return}
         let now=ProcessInfo.processInfo.systemUptime
         guard now-fieldTraceLast>=0.5 else{return}
         fieldTraceLast=now;fieldTraceCount+=1
-        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)
+        let sub=nativeDrawable?.subviews.first
+        let geometry=" nat_sub=\(nativeDrawable?.subviews.count ?? -1) nat_w=\(Int(sub?.bounds.width ?? -1)) nat_h=\(Int(sub?.bounds.height ?? -1)) nat_win=\(sub?.window != nil ? 1:0) win_vis=\(nativeDrawable?.window?.occlusionState.contains(.visible) == true ? 1:0)"
+        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry
         NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy) "+frameOutput.callbackStats().replacingOccurrences(of:",",with:" "))
     }
     private var debugEvents:[String]=[]
@@ -6155,7 +6159,7 @@ final class PlayerState: ObservableObject {
         // but no gap with callbacks. Limit the workaround to the first eligible
         // local video; subsequent media retain the normal native path.
         let fieldArgs=ProcessInfo.processInfo.arguments
-        let fieldNative=Self.fieldTraceEnabled && fieldArgs.contains("--omp-field-startup-native")
+        let fieldNative=Self.fieldTraceEnabled && (fieldArgs.contains("--omp-field-startup-native") || fieldArgs.contains("--omp-field-startup-native-settled"))
         let fieldCPU=Self.fieldTraceEnabled && fieldArgs.contains("--omp-field-startup-cpu")
         let legacyNative=UserDefaults.standard.bool(forKey:"media.startup.legacyStartupNativeOutput")
         if startupSoftwareDecoder && !fieldNative && (fieldCPU || !legacyNative){
@@ -6296,6 +6300,22 @@ final class PlayerState: ObservableObject {
             // item start normally, then suspend the picture once audio exists.
             guard (!localVideoDemand && nativeDrawable != nil) ||
                   (useFrameOutput && (videoPendingSince.map{Date().timeIntervalSince($0)>1} ?? false)) else{return}
+        }
+        if !useFrameOutput && !casting && localVideoDemand && !videoHostAway && Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-startup-native-settled"), nativeSettledGeneration != playbackGeneration {
+            let generation=playbackGeneration
+            guard nativeSettleQueuedGeneration != generation,let drawable=nativeDrawable,drawable.window?.isVisible == true else{return}
+            nativeSettleQueuedGeneration=generation
+            DispatchQueue.main.async { [weak self, weak drawable] in
+                guard let self,self.nativeSettleQueuedGeneration == generation else{return}
+                self.nativeSettleQueuedGeneration=nil
+                guard self.playbackGeneration == generation,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,let drawable,self.nativeDrawable === drawable,let window=drawable.window,window.isVisible else{return}
+                window.contentView?.layoutSubtreeIfNeeded()
+                self.nativeSettledGeneration=generation
+                self.player.drawable=nil
+                self.player.drawable=drawable
+                self.startVideoIfReady()
+            }
+            return
         }
         if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()

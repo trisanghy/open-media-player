@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.310: replicate startup shell A/B in reverse order and report sampling bounds.
+# Unified supervisor V13.311: replicate startup shell A/B in reverse order and report sampling bounds.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8814,7 +8814,7 @@ def field_black_screen_suite():
   valid=bool(observed(untraced) and observed(traced) and untraced.get('fixture_sha256') and untraced.get('fixture_sha256')==traced.get('fixture_sha256') and traced.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('active_samples',0)>=3 and trace.get('first_active_clock_s',99)<=1 and trace.get('cpu_modes')==[1] and trace.get('frame_delta',0)>0 and not trace.get('intervention') and traced.get('startup_refresh_evidence',{}).get('statuses')==['ineligible_external'] and not traced.get('startup_refresh_evidence',{}).get('scoped_message'))
   missing={x.get('arm'):sum(not f.get('fixture_colors') for f in x.get('before_seek',[])) for x in (untraced,traced) if x}
   return dict(state=('MARKERS_CONTINUOUS_IN_SAMPLES' if not any(missing.values()) else 'MARKER_MISSING') if valid else 'INCONCLUSIVE',missing_samples=missing,trace=trace,visual_pass=False)
- field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+ field_arms=('native_delayed_control','native_settled_delayed','normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
@@ -9161,7 +9161,7 @@ def field_black_screen_suite():
   run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=magenta:s=360x640:r=24:d=40','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-vf',"drawbox=x=180:y=0:w=180:h=640:color=lime:t=fill,drawbox=x=0:y=0:w=180:h=640:color=lime:t=fill:enable='gte(mod(t,2),1)',drawbox=x=180:y=0:w=180:h=640:color=magenta:t=fill:enable='gte(mod(t,2),1)'",'-t','40','-c:v','libx264','-pix_fmt','yuv420p','-threads','2','-preset','ultrafast','-c:a','aac','-b:a','96k',fixture],check=True,capture_output=True,timeout=60)
   fixture_hash=hashlib.sha256(fixture.read_bytes()).hexdigest()
   for index,arm in enumerate(field_arms):
-   traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+   traced=arm in ('native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    idle=idle_arms.get(arm)
    shell_override=shell_arms.get(arm)
@@ -9197,6 +9197,8 @@ def field_black_screen_suite():
     if traced:cmd=['/usr/bin/open','-n','-a',app,'--stderr',stderr_trace,fixture,'--args','--omp-field-trace']
     if arm in ('early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off'):cmd.append('--omp-field-disable-startup-refresh')
     if arm in ('early_trace_refresh_on','early_trace_refresh_off'):cmd.append('--omp-field-startup-native')
+    if arm in ('native_delayed_control','native_settled_delayed'):
+     cmd.extend(['--omp-field-disable-startup-refresh','--omp-field-startup-native-settled' if arm=='native_settled_delayed' else '--omp-field-startup-native'])
     if arm=='early_trace_cpu_refresh_off':cmd.append('--omp-field-startup-cpu')
     # Foundation argument-domain override for this launch only; never write user defaults.
     # The comparison remains inconclusive unless scoped traces confirm policy=6.
@@ -9254,7 +9256,7 @@ def field_black_screen_suite():
      if idle and pre_document_raw:scoped_now=scoped_now[len(pre_document_raw):] if scoped_now.startswith(pre_document_raw) else ''
      # Idle trace has no media-generation identity; use the early window only.
      signal_reason=detect(unique_samples(scoped_now)) if traced and not idle else None
-     if capture_started is None and ((early and pid and win) or signal_reason or elapsed>=8):
+     if capture_started is None and (elapsed>=6.2 if arm in ('native_delayed_control','native_settled_delayed') else ((early and pid and win) or signal_reason or elapsed>=8)):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
       row['capture_requested_s']=round(elapsed,3)
