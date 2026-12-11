@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.328: wait for local media duration before rejecting runtime candidates.
+# Unified supervisor V13.329: recognize aggregate background CPU contention during baseline recovery.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7767,26 +7767,48 @@ log '===== BASELINE OMP CLOSED ====='
 watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline.txt" 2>&1
 { grep 'CPU usage:' "$DIR/baseline.txt"; tail -15 "$DIR/baseline.txt"; } >> "$REPORT"
 # Avoid scoring during concurrent heavy work; bounded wait, never stop another app.
-background_hot(){
-  awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9.]+[[:space:]]/ && $2+0>=100{hot=1} END{exit !hot}' "$1"
+background_load_status(){
+  # Evaluate each top snapshot separately: never sum repeated PIDs across samples.
+  # Two near-saturated processes can interfere even if neither reaches 100%.
+  awk '
+    /^[[:space:]]*PID[[:space:]]+%CPU[[:space:]]/ {
+      first=second=0; active=1; next
+    }
+    active && /^[[:space:]]*[0-9]+[[:space:]]+[0-9]+([.][0-9]+)?[[:space:]]/ {
+      seen=1; cpu=$2+0
+      if(cpu>=100) single=1
+      if(cpu>first){second=first;first=cpu}
+      else if(cpu>second){second=cpu}
+      if(first+second>=150) pair=1
+    }
+    END{
+      if(single) print "HOT_SINGLE"
+      else if(pair) print "HOT_PAIR"
+      else if(seen) print "QUIET"
+      else print "UNKNOWN"
+    }' "$1"
 }
-if background_hot "$DIR/baseline.txt"; then
-  log 'ENV_WARNING: background process used >=100% CPU; waiting for quieter baseline; no app killed.'
+baseline_load=$(background_load_status "$DIR/baseline.txt") || baseline_load=UNKNOWN
+log "ENV_BASELINE_LOAD status=$baseline_load single_cpu_pct=100 top_two_cpu_pct=150"
+if [ "$baseline_load" = HOT_SINGLE ] || [ "$baseline_load" = HOT_PAIR ]; then
+  log "ENV_WARNING: background CPU contention ($baseline_load); waiting for quieter baseline; no app killed."
   for attempt in $(seq 1 12); do
     check_superseded
     echo 'OMP_PROGRESS 35 Đang chờ tải CPU nền giảm'
     sleep 5
     check_superseded
     watchable bounded 10 /usr/bin/top -l 3 -s 1 -n 12 -o cpu -stats pid,cpu,mem,command > "$DIR/baseline-recheck.txt" 2>&1
-    if ! background_hot "$DIR/baseline-recheck.txt"; then
+    baseline_load=$(background_load_status "$DIR/baseline-recheck.txt") || baseline_load=UNKNOWN
+    log "ENV_BASELINE_RECHECK attempt=$attempt status=$baseline_load"
+    if [ "$baseline_load" = QUIET ]; then
       log "ENV_BASELINE_RECOVERED attempt=$attempt"
       break
     fi
   done
   { grep 'CPU usage:' "$DIR/baseline-recheck.txt"; tail -15 "$DIR/baseline-recheck.txt"; } >> "$REPORT"
-  if background_hot "$DIR/baseline-recheck.txt"; then
-    log 'ENV_WARNING: sustained background CPU >=100% after bounded wait; scores remain measured, environment confounded.'
-  fi
+fi
+if [ "$baseline_load" != QUIET ]; then
+  log "ENV_WARNING: baseline not confirmed quiet ($baseline_load); scores remain measured, environment confounded."
 fi
 check_superseded
 open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
