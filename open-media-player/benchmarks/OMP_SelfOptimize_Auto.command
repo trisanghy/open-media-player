@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.329: recognize aggregate background CPU contention during baseline recovery.
+# Unified supervisor V13.330: latch memory emergencies before build and during UI/runtime measurements.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7114,11 +7114,72 @@ check_superseded(){
   FINISHED=1
   exit 44
 }
+# Runtime memory safety interlock; no WindowServer restart or unrelated kills.
+MEMORY_GUARD_LAST=-5
+MEMORY_GUARD_LOW=0
+MEMORY_GUARD_UNKNOWN=0
+MEMORY_GUARD_LATCH="$STATE_DIR/memory-safety-stop"
+MEMORY_GUARD_TOTAL=$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null) || MEMORY_GUARD_TOTAL=""
+memory_safety_stop(){
+  local reason="$1" child="${2:-}" target="${PID:-}" original current i
+  FINISHED=1; INTERRUPTED=1
+  log "MEMORY_SAFETY_STOP reason=$reason; partial round INVALID; no automatic retry"
+  if [ ! -e "$MEMORY_GUARD_LATCH" ]; then
+    printf '%s\n' "$reason" > "$MEMORY_GUARD_LATCH.tmp.$$" && mv -f "$MEMORY_GUARD_LATCH.tmp.$$" "$MEMORY_GUARD_LATCH" || log 'MEMORY_SAFETY_STOP latch write failed'
+  fi
+  if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || true; fi
+  if [ -n "$ACTIVE_PROFILE_PID" ]; then kill -TERM "$ACTIVE_PROFILE_PID" 2>/dev/null || true; fi
+  if [ -n "$target" ] && kill -0 "$target" 2>/dev/null; then
+    original=$(owned_benchmark_identity "$target") || original=""
+    if [ -n "$original" ]; then
+      kill -TERM "$target" 2>/dev/null || true
+      for i in 1 2 3 4 5 6; do
+        kill -0 "$target" 2>/dev/null || break
+        sleep .5
+      done
+      if kill -0 "$target" 2>/dev/null; then
+        current=$(owned_benchmark_identity "$target") || current=""
+        if [ "$current" = "$original" ]; then kill -KILL "$target" 2>/dev/null || true
+        else log 'MEMORY_SAFETY_STOP: PID identity changed; no escalation'; fi
+      fi
+    else log 'MEMORY_SAFETY_STOP: benchmark identity unverified; no signal'; fi
+  fi
+  touch "$DIR/finished"
+  echo 'OMP_PROGRESS 0 Đã dừng an toàn vì thiếu RAM; cần xử lý bộ nhớ trước khi chạy lại'
+  exit 130
+}
+memory_safety_check(){
+  local child="${1:-}" free rss
+  if [ -e "$MEMORY_GUARD_LATCH" ]; then memory_safety_stop manual_reset_required "$child"; fi
+  if [ "$((SECONDS-MEMORY_GUARD_LAST))" -lt 5 ]; then return 0; fi
+  MEMORY_GUARD_LAST=$SECONDS
+  free=$(bounded 3 /usr/bin/memory_pressure -Q 2>/dev/null | awk '/System-wide memory free percentage:/ {gsub(/%/,"",$NF); print $NF; exit}')
+  case "$free" in
+    ''|*[!0-9]*)
+      MEMORY_GUARD_UNKNOWN=$((MEMORY_GUARD_UNKNOWN+1))
+      MEMORY_GUARD_LOW=0
+      if [ "$MEMORY_GUARD_UNKNOWN" -ge 2 ]; then memory_safety_stop memory_pressure_unavailable "$child"; fi;;
+    *)
+      MEMORY_GUARD_UNKNOWN=0
+      if [ "$free" -le 8 ]; then memory_safety_stop "memory_free_pct=$free" "$child"; fi
+      if [ "$free" -lt 15 ]; then
+        MEMORY_GUARD_LOW=$((MEMORY_GUARD_LOW+1))
+        if [ "$MEMORY_GUARD_LOW" -ge 2 ]; then memory_safety_stop "sustained_memory_free_pct=$free" "$child"; fi
+      else MEMORY_GUARD_LOW=0; fi;;
+  esac
+  if [ -n "${PID:-}" ] && [[ "$MEMORY_GUARD_TOTAL" =~ ^[0-9]+$ ]] && [ "$MEMORY_GUARD_TOTAL" -gt 0 ]; then
+    rss=$(/bin/ps -p "$PID" -o rss= 2>/dev/null | awk '{print $1;exit}')
+    if [[ "$rss" =~ ^[0-9]+$ ]] && [ "$rss" -ge "$((MEMORY_GUARD_TOTAL/4096))" ]; then
+      if owned_benchmark_identity "$PID" >/dev/null; then memory_safety_stop "benchmark_rss_kib=$rss limit_kib=$((MEMORY_GUARD_TOTAL/4096))" "$child"; fi
+    fi
+  fi
+}
 # Long, non-mutating diagnostic subprocesses may be abandoned; installation
 # and signing are deliberately never run through this helper.
 watchable(){
   local child rc
   check_superseded
+  memory_safety_check
   # Exec the timeout wrapper in the owned child, so TERM targets the
   # actual probe (rather than an intermediate shell that might orphan it).
   if [ "$1" = bounded ]; then
@@ -7129,6 +7190,7 @@ watchable(){
   fi
   child=$!
   while kill -0 "$child" 2>/dev/null; do
+    memory_safety_check "$child"
     if [ "$ITERATION_MODE" = 1 ] && [ -s "$DIR/superseded" ]; then
       kill -TERM "$child" 2>/dev/null || true
       wait "$child" 2>/dev/null || true
@@ -7147,11 +7209,13 @@ request(){
   [ "$action" != ui_benchmark ] || max_polls=300
   [ "$action" != ui_full_benchmark ] || max_polls=4500
   check_superseded
+  memory_safety_check
   [ "$IPC_FAILED" = 0 ] || return 1
   rm -f "$DIR/response.json"
   printf '%s\n' "$action" > "$DIR/request.tmp"; mv "$DIR/request.tmp" "$DIR/request"
   while [ "$j" -lt "$max_polls" ]; do
     check_superseded
+    memory_safety_check
     if [ -s "$DIR/response.json" ] && [ "$(json command)" = "$action" ]; then return 0; fi
     if [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null; then
       log "IPC_PROCESS_EXITED action=$action"; IPC_FAILED=1; return 1
@@ -7338,6 +7402,10 @@ trap 'rc=$?; trap - EXIT; stop_revision_watch; if [ "$ITERATION_MODE" = 1 ] && [
 log '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
 log "Target commit: $REV"
 log "Test runner commit: $OMP_RUNNER_SHA"
+# Check twice before any build/installation.
+memory_safety_check
+sleep 5
+memory_safety_check
 # User selection (2026-12-07): UI-only by default; previous CPU/media
 # measurements remain history. Explicit opt-in is required for system tests.
 OMP_CPU_REGRESSION="${OMP_CPU_REGRESSION:-0}"
@@ -7533,6 +7601,7 @@ else
   while :; do
   install_attempt=$((install_attempt+1))
   check_superseded
+  memory_safety_check
   printf 'Build: 10%%\r'
   OMP_GUI_UPDATE=1 OMP_FAST_BUILD=1 OMP_BUILD_ARCH="$(uname -m)" /bin/bash "$LAUNCHER" install "$REV" "$APP" 2>&1 | tee "$DIR/install.txt" | awk '
     BEGIN{p=10}
@@ -7744,21 +7813,9 @@ memory_guard_snapshot(){
   { /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/vm_stat; } >> "$REPORT" 2>&1
 }
 memory_guard_wait(){
-  local elapsed=0 free
+  memory_safety_check
   sleep 5
-  while :; do
-    check_superseded
-    free=$(/usr/bin/memory_pressure -Q 2>/dev/null | awk '/System-wide memory free percentage:/ {gsub(/%/,"",$NF); print $NF; exit}')
-    case "$free" in ''|*[!0-9]*) log 'MEMORY_GUARD: unavailable; continue with diagnostics'; return 0;; esac
-    [ "$free" -lt 15 ] || return 0
-    if [ "$elapsed" -ge 60 ]; then
-      log "ENV_WARNING: memory free heuristic remains below 15% after 60s; interpret results cautiously"
-      /bin/ps -axo pid,rss,%cpu,comm -m | head -20 >> "$REPORT"
-      return 0
-    fi
-    sleep 5
-    elapsed=$((elapsed + 5))
-  done
+  memory_safety_check
 }
 memory_guard_snapshot PRE_SETTLE
 memory_guard_wait
@@ -7811,10 +7868,12 @@ if [ "$baseline_load" != QUIET ]; then
   log "ENV_WARNING: baseline not confirmed quiet ($baseline_load); scores remain measured, environment confounded."
 fi
 check_superseded
+memory_safety_check
 open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
 for j in $(seq 1 30); do PID="$(pgrep -x OpenMediaPlayer | head -1)"; [ -n "$PID" ] && break; sleep .5; done
 [ -n "$PID" ] || { log 'OMP did not launch'; finish; exit 1; }
 log "OMP PID=$PID"
+memory_safety_check
 if ! request status; then log 'BENCHMARK_IPC_STARTUP_FAILED'; finish; exit 1; fi
 STARTED=1
 log '===== INITIAL BENCHMARK STATUS ====='
