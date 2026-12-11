@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.18. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.19. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.18.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.19.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.18')
+    return w.replace('4.57','5.19')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4268,13 +4268,71 @@ def swift518(w):
     return w
 edit('main.swift',swift518)
 
+# 5.19: bounded Telegram delivery, thumbnail-only photo uploads and bot ownership.
+def attachments519(w):
+    w=once(w," const busy=()=>q('[role=dialog]",r''' // Only previews in the exact composer, not images in the conversation.
+ const localArea=e.closest('form')||e.closest('[data-type="unified-composer"]');
+ const thumbs=()=>localArea?q('img',localArea).filter(x=>!e.contains(x)&&x.complete&&x.naturalWidth>0&&x.naturalHeight>0&&/^(blob:|data:image\/)/i.test(x.currentSrc||x.src||'')):[];
+ const imageOnly=names.length>0&&names.every(n=>/\.(png|jpe?g|webp|gif)$/i.test(n));
+ const busy=()=>q('[role=dialog]''')
+    w=once(w,"||names.some(tile))return 'EXISTING_ATTACHMENT';","||names.some(tile)||thumbs().length)return 'EXISTING_ATTACHMENT';")
+    w=once(w,"if(busy()||uploading||!names.every(tile)||b.length!==1","if(busy()||uploading||!(names.every(tile)||(imageOnly&&thumbs().length===names.length))||b.length!==1")
+    w=once(w,"    deadline=time.monotonic()+300","    wait_seconds=90 if all(f['mime'].startswith('image/') for f in files) else 300\n    deadline=time.monotonic()+wait_seconds")
+    w=once(w,"sau 300 giây; chưa bấm Gửi.","sau '+str(wait_seconds)+' giây; chưa bấm Gửi.")
+    return w
+edit('attachments.py',attachments519)
+
+def swift519(w):
+    w=once(w,'func runBrowser(_ action:String,text:String,manual:Bool,completion:', 'func runBrowser(_ action:String,text:String,manual:Bool,timeoutOverride:Int?=nil,completion:')
+    w=once(w,'let timeout=action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 600 : ((action=="manual-send" || action=="manual-rotate" || action=="manual-new" || action=="chat-reset-470") ? 240:40)','let timeout=timeoutOverride ?? (action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 600 : ((action=="manual-send" || action=="manual-rotate" || action=="manual-new" || action=="chat-reset-470") ? 240:40))')
+    w=once(w,'runBrowser(telegramAction517,text:telegramPayload517,manual:true){rc,result in','runBrowser(telegramAction517,text:telegramPayload517,manual:true,timeoutOverride:ingress517 ? (telegramAction517=="manual-send-files" ? 180:90):nil){rc,result in')
+    w=once(w,'let snapshot:[String:Any]=["telegram_run_abi":1,','let snapshot:[String:Any]=["telegram_bounded_delivery519":1,"telegram_run_abi":1,')
+    w=once(w,'guard !asoUpdatePending512,worker==nil,browserHelper==nil,auxiliary==nil,!telegramBusy,!manualBusy else{return}','guard !asoUpdatePending512,worker==nil,browserHelper==nil,auxiliary==nil else{return}\n            if live && (telegramBusy || manualBusy) {return} // The browser helper rechecks current composer state.')
+    return w
+edit('main.swift',swift519)
+
+def telegram519(w):
+    # Distinct names prevent two different photos with the same caption from
+    # looking like a replay of one unconfirmed receipt.
+    w=once(w,"name='photo.jpg' if photo else","name=('photo-'+folder.name+'.jpg') if photo else")
+    w=once(w,"if tuple(map(int,version.split('.')))<=tuple(map(int,MODULE_VERSION508.split('.'))):raise ValueError('non-increasing module version')","if tuple(map(int,version.split('.')))<=tuple(map(int,MODULE_VERSION508.split('.'))):return False,MODULE_VERSION508")
+    # The supervisor owns a per-installation lock across child reloads.
+    w=once(w,"def module_supervise508(root,session):\n    store=module_store508(root);builtin=pathlib.Path(__file__).resolve()",r'''def module_supervise508(root,session):
+    import fcntl
+    lock=root/'bot-supervisor519.lock'
+    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'a') as lease:
+        try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            write(session/'state.json',{'status':'Telegram: một bot All Self khác đang hoạt động.','epoch':time.time()})
+            return 1
+        return module_supervise_locked519(root,session)
+
+def module_supervise_locked519(root,session):
+    store=module_store508(root);builtin=pathlib.Path(__file__).resolve()''')
+    # A temporary network/startup error is not evidence that a verified module
+    # is corrupt. Keep selection and report the stopped process instead.
+    w=once(w,"        if path!=builtin and not recovered and time.monotonic()-start<20:\n            recovered=True\n            write(store/'selection.json',{'active':'builtin','previous':None})\n            continue","        if path!=builtin and not recovered and time.monotonic()-start<20:\n            recovered=True\n            time.sleep(2)\n            continue")
+    w=once(w,"        # Drop stale queued commands on startup rather than executing old remote input.\n        me=self.call('getMe');name=me.get('username','')\n        backlog=self.call('getUpdates',{'offset':-1,'timeout':0,'allowed_updates':['message','callback_query']}) or []\n        offset=max([x['update_id']+1 for x in backlog],default=0)","        me=self.call('getMe');name=me.get('username','');self.bot_username519=name\n        offset=0")
+    w=once(w,"                    offset=max(offset,u['update_id']+1)\n                    self.handle(u)","                    m=u.get('message',{});stamp=m.get('date',0);body=m.get('text','')\n                    stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300\n                    if stale and isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '):\n                        offset=max(offset,u['update_id']+1);continue\n                    try:self.handle(u)\n                    except SystemExit:\n                        self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})\n                        raise\n                    offset=max(offset,u['update_id']+1)")
+    w=once(w,"        text=text.strip()\n        if not text",r'''        text=text.strip()
+        match=re.fullmatch(r'/([A-Za-z][A-Za-z0-9_]*)(?:@([A-Za-z0-9_]+))?(\s[\s\S]*)?',text)
+        if match and not (m.get('photo') or m.get('document')):
+            cmd,target,args=match.groups()
+            if target and target.lower()!=getattr(self,'bot_username519','').lower():return
+            text='/'+cmd.lower()+(args or '')
+        if not text''')
+    w=once(w,"MODULE_VERSION508=\"1.0.6\"","MODULE_VERSION508=\"1.0.8\"")
+    return w
+edit('telegram_bot.py',telegram519)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.18').replace('allself-457.','allself-518.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_518_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_518_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'518'")
-fd,tmp=tempfile.mkstemp(prefix='.allself518-',dir=out.parent)
+s=s.replace('4.57','5.19').replace('allself-457.','allself-519.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_519_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_519_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'519'")
+fd,tmp=tempfile.mkstemp(prefix='.allself519-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
