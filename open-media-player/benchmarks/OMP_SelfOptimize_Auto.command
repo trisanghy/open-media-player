@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.323: retain real-media evidence before optional chrome screening.
+# Unified supervisor V13.324: diagnose replacement PID in field quit without targeting it.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9013,16 +9013,43 @@ def field_black_screen_suite():
   ps,path,win=observer_snapshot()
   if len(ps)>1 or (ps and path!=str(app)):raise RuntimeError('unexpected_app_identity')
   return ps[0] if ps else None,win
+ def replacement_evidence(pid,current,request_at):
+  # A different PID is a blocker, never a target for another quit request.
+  # Read only bounded identity/launch-age diagnostics; no argv or media paths.
+  info=dict(policy='field-replacement-evidence-v1',original_os_state='unavailable',replacement_age_probe='not_requested',replacement_launch_relation='unavailable',replacement_recheck='unavailable')
+  if pid is not None:
+   try:os.kill(pid,0);info['original_os_state']='present'
+   except ProcessLookupError:info['original_os_state']='absent'
+   except OSError:pass
+  if request_at is not None:
+   try:
+    before=time.monotonic()-request_at[1]
+    q=run([helper,'launchage',current,app],capture_output=True,text=True,timeout=2)
+    after=time.monotonic()-request_at[1]
+    age=float(q.stdout.strip()) if q.returncode==0 else -1
+    info['replacement_age_probe']='measured' if math.isfinite(age) and age>=0 else 'unavailable'
+    if info['replacement_age_probe']=='measured' and abs((time.time()-request_at[0])-after)<=.1:
+     info['replacement_age_s']=round(age,3)
+     info['replacement_launch_relation']='before_request' if age>after+.1 else 'after_request' if age<before-.1 else 'near_request_or_probe_overlap'
+   except (OSError,ValueError,s.SubprocessError):info['replacement_age_probe']='unavailable'
+  try:
+   again,_=snapshot()
+   info['replacement_recheck']='same_pid' if again==current else 'empty' if again is None else 'different_pid'
+  except (OSError,ValueError,RuntimeError,s.SubprocessError):pass
+  if info['replacement_recheck']!='same_pid':
+   info.pop('replacement_age_s',None);info['replacement_launch_relation']='unavailable'
+  return info
  def graceful(pid,diagnostic=None):
-  begin=time.monotonic();stage='before_request'
+  begin=time.monotonic();stage='before_request';request_at=None
   proof=dict(policy='field-graceful-quit-v1',result='UNVERIFIED',request_status='not_sent',empty_samples=0)
   try:
    current,_=snapshot()
    if current is not None and current!=pid:
-    proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current);return False
+    proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current,replacement_evidence=replacement_evidence(pid,current,request_at));return False
    if current is not None:
     # A rejected request can race with normal termination; verify the result.
     try:
+     request_at=(time.time(),time.monotonic())
      q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
      proof['request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
     except s.TimeoutExpired:proof['request_status']='helper_timeout'
@@ -9035,7 +9062,7 @@ def field_black_screen_suite():
      if proof['empty_samples']>=2:
       proof['result']='VERIFIED_CLOSED';return True
     elif current!=pid:
-     proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current);return False
+     proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current,replacement_evidence=replacement_evidence(pid,current,request_at));return False
     else:proof['empty_samples']=0
     time.sleep(.25)
    proof['result']='EXIT_TIMEOUT';return False
