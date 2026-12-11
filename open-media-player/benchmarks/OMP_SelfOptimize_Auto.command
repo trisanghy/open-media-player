@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.308: observe delayed sidebar and transport startup shell.
+# Unified supervisor V13.309: isolate deferred startup chrome with launch-only A/B arms.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -2539,7 +2539,7 @@ write_handoff(){
 ===== OMP SELF-OPTIMIZE HANDOFF =====
 AUDIT_SCOPE=video_coldstart
 AUDIT_SUBSCOPE=field_black_screen
-Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. UI shell observations reuse early default synthetic window samples; sidebar and transport region texture is compared to a stable late reference, not proof of UI readiness or a latency score. Inspect startup clips for delayed chrome. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
+Only analyze ordinary launch, black-screen, trace and seek recovery. Do not run or score the old matrix/UI/PiP; preserve its checkpoints. FIELD_TRIAL and FIELD_SUMMARY are diagnostic, not a visual PASS or proof of cause. No pre-capture visual evidence. Only verified fixture colors support a positive observation; absence alone is not proof of black pixels. Delayed first-document arms open the app without a file, wait after verified window appearance, then open a uniquely named synthetic fixture in the same PID. Compare time from document dispatch, not app launch. Pre-document restore/trace evidence is reported separately; untraced pre-document media state is unknown. Idle dispatch-window telemetry is not media-scoped: restored media can emit samples after dispatch. Do not attribute its decoder, renderer, refresh or seek diagnostics to the requested fixture without source identity. Inspect evidence before changing app policy. UI shell observations reuse early default synthetic window samples; sidebar and transport region texture is compared to a stable late reference, not proof of UI readiness or a latency score. Inspect startup clips for delayed chrome. Three traced shell arms request explicit deferred/deferred, eager transport only, or eager library only via launch arguments; compare against the explicit deferred baseline, retain video marker and first-color evidence. These are requested overrides, not verified effective app settings or proof of causality; do not change app startup gates solely on texture. Clips stay local; report only aggregate metadata. FIELD_REAL_TRIAL is opt-out local real-media trace only, no screenshots, source identity or visual PASS; treat prior risk as historical, not proof of this bug. Keep OMP_EXECUTION_V1 and exact ACK protocol. If no justified change, report blocker without empty commit.
 ===== END OMP SELF-OPTIMIZE HANDOFF =====
 OMP_FIELD_HANDOFF
     return 0
@@ -8817,6 +8817,8 @@ def field_black_screen_suite():
  field_arms=('normal_no_trace','trace_trigger_or_delayed','early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
  idle_arms={'idle_3s_no_trace':(3,False,120),'idle_3s_trace':(3,True,90),'idle_10s_no_trace':(10,False,120),'idle_10s_trace':(10,True,90)}
  field_arms+=tuple(idle_arms)
+ shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
+ field_arms+=tuple(shell_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
@@ -8840,6 +8842,22 @@ def field_black_screen_suite():
    else:region['state']='NEAR_REFERENCE_NOT_OBSERVED'
   result['state']='SAMPLED' if any(x['state']=='NEAR_LATE_REFERENCE_OBSERVED' for x in result['regions'].values()) else 'INCONCLUSIVE'
   return result
+ def ui_shell_ab_result(rows):
+  by_arm={x['arm']:x for x in rows}
+  base=by_arm.get('early_trace_shell_deferred',{})
+  def usable(x):
+   trace=x.get('renderer_trace_scoped',{})
+   shell=x.get('ui_shell_observation',{})
+   return bool(x.get('source_verified') and x.get('process_stopped') and x.get('moving_before_seek') and not x.get('seek_requested') and x.get('first_sample_s') is not None and x['first_sample_s']<2 and x.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('cpu_modes')==[1] and trace.get('active_samples',0)>=3 and not trace.get('intervention') and shell.get('state')=='SAMPLED')
+  result=dict(state='INCONCLUSIVE',override_effect_verified=False,diagnostic_only=True,causal_proof=False,visual_pass=False,comparisons={})
+  for arm,region in (('early_trace_shell_eager_transport','transport'),('early_trace_shell_eager_library','sidebar')):
+   x=by_arm.get(arm,{})
+   a=base.get('ui_shell_observation',{}).get('regions',{}).get(region,{})
+   b=x.get('ui_shell_observation',{}).get('regions',{}).get(region,{})
+   valid=bool(usable(base) and usable(x) and base.get('fixture_sha256') and base['fixture_sha256']==x.get('fixture_sha256') and a.get('state')==b.get('state')=='NEAR_LATE_REFERENCE_OBSERVED' and abs(a['reference_density']-b['reference_density'])<=max(.008,a['reference_density']*.25))
+   result['comparisons'][region]=dict(state='REQUESTED_OVERRIDE_PAIR_SAMPLED' if valid else 'INCONCLUSIVE',baseline=a,candidate=b,baseline_markers=startup_marker_evidence(base),candidate_markers=startup_marker_evidence(x),relative_delta_s=round(b['relative_to_video_s']-a['relative_to_video_s'],3) if valid else None,first_color_delta_s=round(x['first_fixture_color_observed_s']-base['first_fixture_color_observed_s'],3) if valid else None)
+  if all(x['state']=='REQUESTED_OVERRIDE_PAIR_SAMPLED' for x in result['comparisons'].values()):result['state']='REQUESTED_OVERRIDE_PAIRS_SAMPLED'
+  return result
  def idle_dispatch_trace_evidence(row):
   # A time boundary is not a media-generation boundary: restored media can
   # still emit samples after open returns. Never attribute them to the fixture.
@@ -8856,9 +8874,9 @@ def field_black_screen_suite():
    result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),dispatch_trace=x.get('idle_dispatch_trace',{'state':'NOT_COLLECTED'}),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
   return result
  def field_collection_complete(rows,permission):
-  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:]))
+  return bool(permission and tuple(r.get('arm') for r in rows)==field_arms and all(r.get('process_stopped') and r.get('before_seek') and r.get('result')!='INCONCLUSIVE' and (not r.get('seek_requested') or (r.get('seek_command_status')=='posted_unconfirmed' and r.get('after_seek'))) for r in rows) and rows[1].get('trace_samples') and rows[2].get('first_sample_s') is not None and rows[2]['first_sample_s']<8 and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[3:8]) and all(x.get('document_same_pid') and x.get('idle_wait_s',0)>=idle_arms[x['arm']][0] and x.get('first_sample_s') is not None and (not idle_arms[x['arm']][1] or x.get('trace_samples')) for x in rows[8:] if x['arm'] in idle_arms) and all(x.get('trace_samples') and x.get('first_sample_s') is not None and x['first_sample_s']<8 for x in rows[8:] if x['arm'] in shell_arms))
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v18-ui-shell-observer',ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-black-screen-v19-ui-shell-ab',ui_shell_ab=ui_shell_ab_result(rows),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9143,7 +9161,9 @@ def field_black_screen_suite():
    traced=arm in ('trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    idle=idle_arms.get(arm)
+   shell_override=shell_arms.get(arm)
    if idle:traced=idle[1];early=True
+   if shell_override is not None:traced=True;early=True
    check()
    # Never launch into an externally reopened session or mix the A/B arms.
    if not graceful(None):return summary('BLOCKED','unexpected_omp_before_field_arm')
@@ -9154,7 +9174,7 @@ def field_black_screen_suite():
    startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
-   ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default')
+   ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default') or shell_override is not None
    pre_document_raw=''
    trial_fixture=fixture
    try:
@@ -9178,6 +9198,11 @@ def field_black_screen_suite():
     # Foundation argument-domain override for this launch only; never write user defaults.
     # The comparison remains inconclusive unless scoped traces confirm policy=6.
     if arm=='early_trace_hardware_refresh_off':cmd.extend(['-media.startup.legacyStartupHardwareDecode','YES'])
+    if shell_override is not None:
+     # Foundation argument domain only; no defaults write or playback override.
+     eager_transport,eager_library=shell_override
+     cmd.extend(['-media.startup.legacyEagerTransport','YES' if eager_transport else 'NO','-media.startup.legacyEagerLibraryRegions','YES' if eager_library else 'NO'])
+     row['shell_override_requested']=dict(eager_transport=eager_transport,eager_library=eager_library,effective_verified=False)
     if idle:
      # Ordinary launch, with normal restoration settings. Do not capture
      # the pre-document window or send benchmark IPC. Verify same PID.
