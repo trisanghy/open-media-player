@@ -17,6 +17,12 @@ private final class OMPSpectrumFrequencyBasis{
     let values:[Double]
     init(_ values:[Double]){self.values=values}
 }
+// Only previously converted samples of the current PCM block are reusable.
+private func ompMonoMissingRange(_ requested:Range<Int>, cached:Range<Int>)->Range<Int>{
+    if cached.lowerBound<=requested.lowerBound && cached.upperBound>=requested.upperBound{return requested.upperBound..<requested.upperBound}
+    if cached.contains(requested.lowerBound){return cached.upperBound..<requested.upperBound}
+    return requested
+}
 actor OMPSpectrumReader{
     private static let basisCache:NSCache<NSNumber,OMPSpectrumFrequencyBasis>={
         let cache=NSCache<NSNumber,OMPSpectrumFrequencyBasis>()
@@ -79,7 +85,7 @@ actor OMPSpectrumReader{
     private var channelScratch=Array(repeating:0.0,count:2048)
     // Reuse the exact Double downmix across overlapping Hann windows.
     private var cachedMono=Array(repeating:0.0,count:Int(OMPSpectrumReader.readAheadFrames))
-    private var cachedMonoValid=false
+    private var cachedMonoRange:Range<Int>=0..<0
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
     // Preserve the tail of the current PCM block and append sequentially
@@ -118,7 +124,7 @@ actor OMPSpectrumReader{
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
-            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoValid=false
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoRange=0..<0
             if let file{
                 cachedFileLength=file.length
                 pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:Self.readAheadFrames)
@@ -142,7 +148,7 @@ actor OMPSpectrumReader{
                 position>=priorEnd && position+needed<=priorEnd+capacity &&
                 file.framePosition==priorEnd
             let reusedTail=refillOverlappingPCM(file,buffer:buffer,position:position,needed:needed,priorEnd:priorEnd)
-            cachedStart = -1;cachedMonoValid=false
+            cachedStart = -1;cachedMonoRange=0..<0
             if reusedTail{
                 cachedStart=position
             }else{
@@ -169,30 +175,32 @@ actor OMPSpectrumReader{
         let length=min(n,Int(buffer.frameLength)-offset),channels=max(1,Int(buffer.format.channelCount))
         guard length>0,offset>=0 else{return zero}
         // AVAudioFile's standard processing format is planar Float32.
-        // Adjacent windows overlap; convert/downmix each decoded block once.
+        // At 100 ms analysis cadence many decoded samples are never analyzed.
+        // Convert only the requested window (at most 2048 samples), reusing
+        // the forward overlap of the previous window at faster cadences.
         // Keep Double conversion before addition and exact binary scaling.
         if buffer.stride==1 && (channels==1 || channels==2){
-            if !cachedMonoValid{
-                let decoded=Int(buffer.frameLength)
+            let requested=offset..<(offset+length)
+            let missing=ompMonoMissingRange(requested,cached:cachedMonoRange)
+            if !missing.isEmpty{
                 cachedMono.withUnsafeMutableBufferPointer{mono in
                     guard let base=mono.baseAddress else{return}
-                    vDSP_vspdp(pcm[0],1,base,1,vDSP_Length(decoded))
+                    let start=missing.lowerBound
+                    let count=vDSP_Length(missing.count)
+                    let output=base.advanced(by:start)
+                    vDSP_vspdp(pcm[0].advanced(by:start),1,output,1,count)
                     if channels==2{
                         channelScratch.withUnsafeMutableBufferPointer{scratch in
                             guard let right=scratch.baseAddress else{return}
                             var half=0.5
-                            for start in stride(from:0,to:decoded,by:scratch.count){
-                                let count=vDSP_Length(min(scratch.count,decoded-start))
-                                let output=base.advanced(by:start)
-                                vDSP_vspdp(pcm[1].advanced(by:start),1,right,1,count)
-                                vDSP_vaddD(output,1,right,1,output,1,count)
-                                vDSP_vsmulD(output,1,&half,output,1,count)
-                            }
+                            vDSP_vspdp(pcm[1].advanced(by:start),1,right,1,count)
+                            vDSP_vaddD(output,1,right,1,output,1,count)
+                            vDSP_vsmulD(output,1,&half,output,1,count)
                         }
                     }
                 }
-                cachedMonoValid=true
             }
+            cachedMonoRange=requested
             // The Hann weights still start at zero for every analysis window.
             cachedMono.withUnsafeBufferPointer{mono in
                 samples.withUnsafeMutableBufferPointer{signal in
