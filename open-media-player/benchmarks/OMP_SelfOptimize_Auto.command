@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.311: replicate startup shell A/B in reverse order and report sampling bounds.
+# Unified supervisor V13.312: classify field graceful-quit failures without weakening cleanup verification.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8887,24 +8887,39 @@ def field_black_screen_suite():
   ps,path,win=observer_snapshot()
   if len(ps)>1 or (ps and path!=str(app)):raise RuntimeError('unexpected_app_identity')
   return ps[0] if ps else None,win
- def graceful(pid):
-  current,_=snapshot()
-  if current is not None and current!=pid:return False
-  if current is not None:
-   # A rejected request can race with normal termination; verify the result.
-   try:run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
-   except (OSError,s.SubprocessError):pass
-  until=time.monotonic()+12
-  empty=0
-  while time.monotonic()<until:
+ def graceful(pid,diagnostic=None):
+  begin=time.monotonic();stage='before_request'
+  proof=dict(policy='field-graceful-quit-v1',result='UNVERIFIED',request_status='not_sent',empty_samples=0)
+  try:
    current,_=snapshot()
-   if current is None:
-    empty+=1
-    if empty>=2:return True
-   elif current!=pid:return False
-   else:empty=0
-   time.sleep(.25)
-  return False
+   if current is not None and current!=pid:
+    proof['result']='PID_CHANGED';return False
+   if current is not None:
+    # A rejected request can race with normal termination; verify the result.
+    try:
+     q=run([helper,'quitchecked',pid,app],capture_output=True,timeout=5)
+     proof['request_status']={0:'accepted',3:'rejected',4:'identity_unavailable'}.get(q.returncode,'helper_failed')
+    except s.TimeoutExpired:proof['request_status']='helper_timeout'
+    except (OSError,s.SubprocessError):proof['request_status']='helper_failed'
+   stage='exit_wait';until=time.monotonic()+12
+   while time.monotonic()<until:
+    current,_=snapshot()
+    if current is None:
+     proof['empty_samples']+=1
+     if proof['empty_samples']>=2:
+      proof['result']='VERIFIED_CLOSED';return True
+    elif current!=pid:
+     proof['result']='PID_CHANGED';return False
+    else:proof['empty_samples']=0
+    time.sleep(.25)
+   proof['result']='EXIT_TIMEOUT';return False
+  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
+   proof['result']='SNAPSHOT_UNVERIFIED';proof['error_type']=type(exc).__name__;return False
+  finally:
+   proof['stage']=stage;proof['elapsed_s']=round(time.monotonic()-begin,3)
+   if diagnostic is not None:diagnostic.update(proof)
+   if pid is not None or proof['result']!='VERIFIED_CLOSED':
+    print('FIELD_QUIT '+json.dumps(proof,separators=(',',':')),flush=True)
  def real_probe_order(candidates,seed,budget=16):
   import random
   ordered=sorted(candidates)
@@ -9136,7 +9151,7 @@ def field_black_screen_suite():
    except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
     row['result']='TRACE_INCONCLUSIVE';row['reason']=type(exc).__name__
    finally:
-    try:row['process_stopped']=graceful(pid)
+    try:row['process_stopped']=graceful(pid,row.setdefault('quit_diagnostic',{}))
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    row['process_load']=process_load_summary(load_values,load_attempts)
    row['requested_source_window']=real_source_window(media,ss,raw,row)
@@ -9371,7 +9386,7 @@ def field_black_screen_suite():
      try:logger.wait(timeout=3)
      except s.TimeoutExpired:logger.kill();logger.wait()
     if stream:stream.close()
-    try:row['process_stopped']=graceful(pid)
+    try:row['process_stopped']=graceful(pid,row.setdefault('quit_diagnostic',{}))
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
