@@ -5607,6 +5607,54 @@ def selftest():
     return once(w,'MODULE_VERSION508="1.0.20"','MODULE_VERSION508="1.0.21"')
 edit('telegram_bot.py',telegram534)
 
+# Telegram 1.0.22: optional 60 FPS RTMP only; keep WebRTC/defaults unchanged.
+def telegram535(w):
+    w=once(w,"r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open)?'","r'/rtmp(off|status|480|720|1080|fps15|fps30|fps60|test|hw|sw|diag|view|open)?'")
+    w=once(w,"elif cmd in ('fps15','fps30'):self.rtmp_fps497=int(cmd[3:])","elif cmd in ('fps15','fps30','fps60'):self.rtmp_fps497=int(cmd[3:])")
+    w=once(w,"def rtmp_args497(ffmpeg,index,height,fps,destination,test=False,encoder='libx264'):\n    if height not in QUALITY486 or fps not in (15,30)","def rtmp_args497(ffmpeg,index,height,fps,destination,test=False,encoder='libx264'):\n    if height not in QUALITY486 or fps not in (15,30,60)")
+    w=once(w,"[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')]","[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30'),('60 FPS','rtmpfps60')]")
+    w=once(w,'/rtmpfps30 ','/rtmpfps30 · /rtmpfps60 ')
+    w=once(w,"    for height in (480,720,1080):\n        for fps in (15,30):","    for height in (480,720,1080):\n        for fps in (15,30,60):")
+    w=once(w,"    rtmp_loopback503(ff)\n    rtmp_tls_smoke504(ff)",r'''    rtmp_codec60_smoke535(ff)
+    rtmp_loopback503(ff)
+    rtmp_tls_smoke504(ff)
+def rtmp_codec60_smoke535(ff):
+    # Real synthetic 480p60 encode/decode; no screen capture or external stream.
+    with tempfile.TemporaryDirectory(prefix='allself-rtmp60-') as td:
+        out=str(pathlib.Path(td)/'sample60.flv')
+        args=rtmp_args497(ff,'0',480,60,out,True)
+        for flag in ('-rw_timeout','-tls_verify'):
+            i=args.index(flag);del args[i:i+2]
+        args[-1:]=['-t','3','-y',out]
+        subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=40,check=True)
+        decoded=subprocess.run([ff,'-hide_banner','-nostdin','-loglevel','error','-xerror','-i',out,'-map','0:v:0','-f','framemd5','-'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20,check=True)
+        frames=[line for line in decoded.stdout.decode().splitlines() if line and not line.startswith('#')]
+        assert len(frames)>=170 and len({line.split(',')[-1].strip() for line in frames})>30
+        print('ALLSELF_RTMP60_FLV_DECODE_PASS frames='+str(len(frames)),flush=True)''')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534()',r'''def rtmp_fps_selftest535():
+    from unittest.mock import patch
+    assert rtmp_command497('/rtmpfps60')=='fps60'
+    assert stream_command486('/stfps60') is None
+    assert 'rtmpfps60' in MENU_ACTIONS502
+    assert any(button.get('callback_data')=='as502:rtmpfps60' for row in menu_keyboard502('rtmpmenu')['inline_keyboard'] for button in row)
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        with patch(__name__+'.rtmp_destination497',return_value='rtmps://example.invalid/s/test'),patch.object(subprocess,'Popen') as spawn,patch.object(b,'rtmp_stop497',return_value=True):
+            b.handle({'update_id':42,'message':{'chat':{'id':8,'type':'private'},'from':{'id':8},'text':'/rtmpfps60'}})
+            assert b.rtmp_fps497==60 and b.stream_fps==15
+            assert spawn.call_args.args[0][-1]=='60'
+        args=rtmp_args497('ffmpeg','0',720,60,'sample.flv')
+        assert args[args.index('-framerate')+1]=='60'
+        assert args[args.index('-g')+1]=='120'
+    print('ALLSELF_RTMP60_535_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535()''')
+    return once(w,'MODULE_VERSION508="1.0.21"','MODULE_VERSION508="1.0.22"')
+edit('telegram_bot.py',telegram535)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
