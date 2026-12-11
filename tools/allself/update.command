@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.28. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.29. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.28.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.29.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.28')
+    return w.replace('4.57','5.29')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5257,13 +5257,84 @@ def lock_selftest528():
     print('ALLSELF_CHAT_LOCK_528_SELFTEST_OK')
 lock_selftest528()
 
+# 5.29: a stale inline callback replayed after updating can return HTTP 400
+# forever, preventing newer Telegram commands from being processed.
+def telegram529(w):
+    w=once(w,'class BotError(Exception): pass',r'''class BotError(Exception): pass
+class BotHTTP529(BotError):
+    def __init__(self,method,code,reason=''):
+        self.method=method;self.code=code
+        super().__init__('Telegram HTTP '+str(code)+' · '+method+(' · '+reason if reason else ''))
+def http_reason529(error):
+    # Never expose raw Telegram responses, URLs, or credentials.
+    try:
+        obj=json.loads(error.read(8192));d=str(obj.get('description','')).lower()
+    except (OSError,ValueError,AttributeError):return ''
+    if 'query is too old' in d or 'query id is invalid' in d:return 'callback expired'
+    if 'chat not found' in d:return 'chat not found'
+    if 'message is too long' in d:return 'message too long'
+    if 'webhook' in d:return 'webhook conflict'
+    if 'message text is empty' in d:return 'empty message'
+    return ''
+''')
+    w=once(w,"        except urllib.error.HTTPError as e:raise BotError('Telegram HTTP '+str(e.code)) from None",r'''        except urllib.error.HTTPError as e:
+            raise BotHTTP529(method,e.code,http_reason529(e)) from None''')
+    # Locate the Bot poll loop, not the separate streaming run method.
+    at=w.index("        me=self.call('getMe');name=me.get('username','');self.bot_username519=name")
+    run=w.rindex('    def run(self):',0,at)
+    w=w[:run]+r'''    def dispatch529(self,u):
+        try:self.handle(u)
+        except BotHTTP529 as e:
+            # An expired callback must not execute its action. A permanently
+            # rejected reply must not replay a possibly completed side effect.
+            if e.code!=400 or e.method not in ('answerCallbackQuery','sendMessage'):raise
+            try:write(self.root/'last-http400-529.json',{'method':e.method,'status':str(e),'update_id':u.get('update_id'),'epoch':time.time()})
+            except OSError:pass
+'''+w[run:]
+    w=once(w,'                    try:self.handle(u)\n                    except SystemExit:', '                    try:self.dispatch529(u)\n                    except SystemExit:')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526()',r'''def reconnect_selftest529():
+    from unittest.mock import patch
+    import io
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session);b.owner=8
+        err=urllib.error.HTTPError('https://example.invalid',400,'bad',{},io.BytesIO(b'{"description":"Bad Request: query is too old and response timeout expired or query ID is invalid"}'))
+        with patch.object(OPENER,'open',side_effect=err):
+            try:b.api('answerCallbackQuery',{})
+            except BotHTTP529 as e:assert e.code==400 and e.method=='answerCallbackQuery' and 'callback expired' in str(e)
+            else:raise AssertionError('missing typed HTTP error')
+        old={'update_id':1,'callback_query':{'id':'expired','from':{'id':8},'message':{'chat':{'id':8,'type':'private'}},'data':'as502:photo'}}
+        fresh={'update_id':2,'message':{'chat':{'id':8,'type':'private'},'from':{'id':8},'text':'/run'}}
+        def fake(method,params=None):
+            if method=='answerCallbackQuery':raise BotHTTP529(method,400,'callback expired')
+        b.call=fake
+        with patch.object(b,'capture_screen') as capture,patch.object(b,'snapshot',return_value={'telegram_run_abi':1,'free':True,'busy':False}):
+            b.dispatch529(old);capture.assert_not_called()
+            assert read(root/'last-http400-529.json',{})['update_id']==1
+            b.dispatch529(fresh);assert read(session/'request.json',{})['command']=='run'
+        with patch.object(b,'handle',side_effect=BotHTTP529('getUpdates',503)):
+            try:b.dispatch529(fresh)
+            except BotHTTP529 as e:assert e.code==503
+            else:raise AssertionError('transient error swallowed')
+        with patch.object(b,'handle',side_effect=BotHTTP529('sendMessage',400,'chat not found')):
+            b.dispatch529(fresh)
+            assert read(root/'last-http400-529.json',{})['method']=='sendMessage'
+            assert read(session/'request.json',{})['command']=='run'
+    print('ALLSELF_TELEGRAM_RECONNECT_529_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529()''')
+    return once(w,'MODULE_VERSION508="1.0.15"','MODULE_VERSION508="1.0.16"')
+edit('telegram_bot.py',telegram529)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.28').replace('allself-457.','allself-528.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_528_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_528_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'528'")
-fd,tmp=tempfile.mkstemp(prefix='.allself528-',dir=out.parent)
+s=s.replace('4.57','5.29').replace('allself-457.','allself-529.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_529_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_529_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'529'")
+fd,tmp=tempfile.mkstemp(prefix='.allself529-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
