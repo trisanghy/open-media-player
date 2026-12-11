@@ -5451,6 +5451,105 @@ def selftest():
     return once(w,'MODULE_VERSION508="1.0.17"','MODULE_VERSION508="1.0.18"')
 edit('telegram_bot.py',telegram531)
 
+# Telegram 1.0.19: /update quiesces only Telegram-owned work, never the benchmark.
+def telegram532(w):
+    w=once(w,"        if self.pending or self.stop_request498 is not None or (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()) or any(p is not None and p.poll() is None for p in (self.stream_proc,self.rtmp_proc497)):",r'''        if cmd=='update':
+            if self.snapshot().get('updating_aso'):
+                self.send('All Self đang cập nhật toàn bộ; chưa cập nhật riêng module.');return
+            if getattr(self,'module_update532',None) is not None:
+                self.send('Đã nhận /update; đang tự dọn tác vụ, không cần gửi lại.');return
+            self.module_update532=time.monotonic()
+            self.module_stopping532=set()
+            self.live_restart531=None
+            self.live_cancel498.set()
+            self.send('Đã nhận /update. Tự dừng Live/RTMP/WebRTC, chờ tin đang gửi hoặc quay đang hoàn tất; giữ hàng đợi, không dừng benchmark.')
+            return
+        if getattr(self,'module_update532',None) is not None:
+            self.send('Đang chuẩn bị cập nhật module; chưa thực hiện lệnh này.');return
+        if self.pending or self.stop_request498 is not None or (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()) or any(p is not None and p.poll() is None for p in (self.stream_proc,self.rtmp_proc497)):''')
+    # Keep the shared installer/rollback path, but give the deferred update
+    # its own entry after all blockers are clear and the poll offset is acknowledged.
+    w=once(w,"        try:\n            store=module_store508(self.root)\n            if cmd=='update':","        self.apply_module532(cmd)\n    def apply_module532(self,cmd):\n        try:\n            store=module_store508(self.root)\n            if cmd=='update':")
+    w=once(w,'    def settings523(self):',r'''    def module_quiesce532(self):
+        if getattr(self,'module_update532',None) is None:return
+        self.live_restart531=None
+        self.live_cancel498.set()
+        for attr,cleanup in (('rtmp_proc497',self.rtmp_stop497),('stream_proc',self.stream_stop486)):
+            proc=getattr(self,attr)
+            if proc is None:continue
+            if proc.poll() is not None:
+                cleanup()
+            elif proc not in self.module_stopping532:
+                try:proc.terminate()
+                except ProcessLookupError:pass
+                self.module_stopping532.add(proc)
+        # Never SIGKILL a relay parent that may still be cleaning its FFmpeg child.
+        if time.monotonic()-self.module_update532>90 and any(p is not None and p.poll() is None for p in (self.rtmp_proc497,self.stream_proc)):
+            self.module_update532=None
+            self.send('Chưa xác nhận luồng video đã dừng; giữ nguyên module, tránh bỏ sót tiến trình phát.')
+    def module_update_tick532(self,offset):
+        if getattr(self,'module_update532',None) is None:return
+        if self.snapshot().get('updating_aso'):
+            self.module_update532=None;return
+        if self.pending or self.stop_request498 is not None or (self.session/'request.json').exists() or (self.session/'settings-pending523.json').exists():return
+        if (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()):return
+        if any(p is not None for p in (self.rtmp_proc497,self.stream_proc)):return
+        # Confirm every already processed Telegram update before switching child.
+        # Updates returned by this call are NOT acknowledged beyond offset.
+        self.call('getUpdates',{'offset':offset,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
+        self.module_update532=None
+        self.apply_module532('update')
+    def settings523(self):''')
+    # Continue adopting already claimed items but never dispatch another while
+    # updating; durable text, photos, albums, and documents stay queued.
+    w=once(w,"        if request.exists():return\n        for p,d in rows:\n            if d.get('state')!='queued':continue","        if request.exists() or getattr(self,'module_update532',None) is not None:return\n        for p,d in rows:\n            if d.get('state')!='queued':continue")
+    w=once(w,"        if uid!=self.owner:return\n",r'''        if uid!=self.owner:return
+        if getattr(self,'module_update532',None) is not None and not (m.get('photo') or m.get('document') or m.get('video')):
+            command=text.split(' ',1)[0]
+            if command.startswith('/') and command not in ('/update','/version','/status','/h','/help','/menu','/chat','/log','/send','/batch','/sendbatch','/livestatus','/rtmpstatus','/ststatus'):
+                self.send('Đang tự cập nhật module; chưa thực hiện lệnh này.');return
+''')
+    w=once(w,"    def tick(self):\n        self.live_restart_tick531()","    def tick(self):\n        self.module_quiesce532()\n        self.live_restart_tick531()")
+    w=once(w,"                self.tick();self.state('Bot @'+name+","                self.tick();self.module_update_tick532(offset);self.state('Bot @'+name+")
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531()',r'''def auto_module_selftest532():
+    from unittest.mock import patch,Mock
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'worker':True,'free':False,'busy':True})
+        p=Mock();p.poll.return_value=None;b.rtmp_proc497=p
+        q=Mock();q.poll.return_value=None;b.stream_proc=q
+        b.live_thread498=Mock();b.live_thread498.is_alive.return_value=True
+        b.live_restart531='1'
+        b.pending=('10',time.monotonic())
+        with patch.dict(os.environ,{'ALLSELF_MODULE_CHILD508':'1'}),patch.object(b,'apply_module532') as apply:
+            b.module_command508('update')
+            assert b.live_cancel498.is_set() and b.live_restart531 is None
+            b.module_quiesce532();b.module_quiesce532()
+            p.terminate.assert_called_once();q.terminate.assert_called_once()
+            b.module_update_tick532(20);apply.assert_not_called()
+            p.poll.return_value=0;q.poll.return_value=0
+            b.module_quiesce532()
+            assert b.rtmp_proc497 is None and b.stream_proc is None
+            b.live_thread498.is_alive.return_value=False
+            b.pending=None
+            b.enqueue517({'update_id':21},'queued')
+            assert b.ingress_rows517()[0][1]['state']=='queued'
+            assert not (session/'request.json').exists()
+            b.module_update_tick532(22)
+            apply.assert_called_once_with('update')
+            assert any(m=='getUpdates' and d['offset']==22 for m,d in sent)
+            assert b.module_update532 is None
+            b.pump517();assert read(session/'request.json',{})['id']=='21'
+            assert not (session/'stop-request498.json').exists()
+    print('ALLSELF_MODULE_AUTO_UPDATE_532_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532()''')
+    return once(w,'MODULE_VERSION508="1.0.18"','MODULE_VERSION508="1.0.19"')
+edit('telegram_bot.py',telegram532)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
