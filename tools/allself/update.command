@@ -5071,7 +5071,7 @@ def swift526(w):
     w=once(w,'let canEdit = !quitting && worker==nil && auxiliary==nil && (browserHelper==nil || activeBrowserAction=="manual-check")','let canEdit = !quitting && !asoUpdatePending512')
     w=once(w,'    func addFiles(_ urls:[URL]){\n        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}','    func addFiles(_ urls:[URL]){\n        guard chatTransportAvailable526 else{return}')
     w=once(w,'attachmentPicker.isEnabled = !attachedFiles.isEmpty && browserHelper==nil && worker==nil && auxiliary==nil','attachmentPicker.isEnabled = !attachedFiles.isEmpty && chatTransportAvailable526')
-    w=once(w,'    @objc func sendManual(){\n        let text=chatInput.string,files=attachedFiles','    @objc func sendManual(){\n        guard chatTransportAvailable526 else{chatStatus.stringValue="Đang có tác vụ Chrome; giữ nguyên nháp.";return}\n        let text=chatInput.string,files=attachedFiles')
+    w=once(w,'    @objc func sendManual(){\n        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}\n        let text=chatInput.string,files=attachedFiles','    @objc func sendManual(){\n        guard chatTransportAvailable526 else{chatStatus.stringValue="Đang có tác vụ Chrome; giữ nguyên nháp.";return}\n        let text=chatInput.string,files=attachedFiles')
     # The user's explicit priority request changes the upgrade default once.
     # A deliberate opt-out after 5.26 remains available for strict benchmarks.
     w=once(w,'var liveTelegram522:Bool{UserDefaults.standard.bool(forKey:"liveTelegram522")}','var liveTelegram522:Bool{UserDefaults.standard.object(forKey:"liveTelegram526") as? Bool ?? true}')
