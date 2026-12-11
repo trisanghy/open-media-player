@@ -52,10 +52,10 @@ actor OMPSpectrumReader{
     // The old recurrence remains available for A/B or compatibility testing.
     private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
     private var frequencyBasis:[Double]=[]
-    // The display always receives 64 values. Analyze 16 logarithmic bands
-    // by default; keep 32 real bands available for A/B or fidelity fallback.
+    // Restore 32 logarithmic analysis bands by default; retain 16 for
+    // controlled A/B testing. The older explicit 32-band override wins.
     // This launch-time choice also fixes the dimensions of the basis caches.
-    private static let analysisBandCount = UserDefaults.standard.bool(forKey:"media.spectrumLegacy32Bands") ? 32 : 16
+    private static let analysisBandCount = UserDefaults.standard.bool(forKey:"media.spectrumLegacy32Bands") ? 32 : (UserDefaults.standard.bool(forKey:"media.spectrumReduced16Bands") ? 16 : 32)
     // Same row-major cosine/sine basis; batch the dot products into
     // one Accelerate operation. Keep the previous path for A/B testing.
     private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
@@ -254,7 +254,7 @@ actor OMPSpectrumReader{
             }
             coefficientRate=rate
         }
-        // Analyze 16 (or legacy 32) logarithmically spaced bands, then reconstruct the 64
+        // Analyze 32 (or opt-in 16) logarithmically spaced bands, then reconstruct the 64
         // display positions by linear interpolation in log-frequency space.
         // Keep both frequency endpoints, the PCM window and analysis cadence.
         if legacyGoertzel{

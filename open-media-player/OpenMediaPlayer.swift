@@ -13638,7 +13638,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             OMPSettingsNativePhases.mark("panelMakeKey",stage)
             stage=OMPSettingsNativePhases.clock()
             NSAnimationContext.runAnimationGroup{context in
-                context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18
+                // Shorten the decorative fade by 30%; native layout and key-window ordering stay unchanged.
+                context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.126
                 panel.animator().alphaValue=1
             }
             OMPSettingsNativePhases.mark("panelFadeRequest",stage)
@@ -13669,7 +13670,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion{
                 NSAnimationContext.runAnimationGroup({context in
-                    context.duration=0.18
+                    context.duration=0.126
                     panel.animator().alphaValue=0
                 },completionHandler:finish)
             }else{finish()}
@@ -19780,7 +19781,8 @@ struct PlayerView: View {
                         }
                     }.frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
                         .clipped()
-                        .animation(motionReduced ? nil:.easeInOut(duration:0.22),value:libraryVisible)
+                        // Keep opacity transition and cadence, but limit its animation window to 70%.
+                        .animation(motionReduced ? nil:.easeInOut(duration:0.154),value:libraryVisible)
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicMode{
                     Group{
