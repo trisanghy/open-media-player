@@ -661,7 +661,10 @@ class Bot:
             announced=getattr(self,'control_announced539',False)
             self.control_close539()
             if reopen:self.control_open539()
-            elif not closing:self.send('Control Center đã đóng hoặc mất HTTPS. Gửi /control để mở phiên mới.' if announced else 'Không mở được HTTPS Control Center. Menu Telegram vẫn dùng được.')
+            elif not closing:
+                reason=d.get('reason','')
+                detail='\n'+reason[:360] if isinstance(reason,str) and reason else ''
+                self.send(('Control Center đã đóng hoặc mất HTTPS. Gửi /control để mở phiên mới.' if announced else 'Không mở được HTTPS Control Center. Menu Telegram vẫn dùng được.')+detail)
             return
         if getattr(self,'control_closing546',False):return
         self.center_rtc_tick544()
@@ -1797,6 +1800,8 @@ def control_tunnel_selftest546():
         b.control_close539();b.control_open539();assert b.control_reopen546
         p.poll.return_value=0
         with patch.object(b,'control_open539') as reopen:b.control_tick539();reopen.assert_called_once()
+    with patch(__name__+'.binary486',side_effect=RuntimeError),patch(__name__+'.shutil.which',return_value='/test/cloudflared'),patch(__name__+'.os.path.isfile',side_effect=lambda p:p=='/test/cloudflared'),patch(__name__+'.os.access',return_value=True):
+        assert control_cloudflared549()=='/test/cloudflared'
     print('ALLSELF_CONTROL_TUNNEL_546_SELFTEST_OK')
 
 def control_https_selftest547():
@@ -3083,7 +3088,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.35"
+MODULE_VERSION508="1.0.36"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
@@ -3452,13 +3457,24 @@ def control_frame548(root,folder,seq):
             return {'seq':key,'bytes':len(data),'jpeg':base64.b64encode(data).decode('ascii')}
     except OSError:return {'detail':'Mac chưa có ảnh mới'}
 
+def control_cloudflared549():
+    # Prefer the verified bundled runtime; allow an already installed local
+    # Cloudflared as a fallback without downloading code or weakening TLS.
+    try:return binary486('cloudflared')
+    except RuntimeError:
+        for candidate in ('/opt/homebrew/bin/cloudflared','/usr/local/bin/cloudflared',shutil.which('cloudflared')):
+            if candidate and os.path.isfile(candidate) and os.access(candidate,os.X_OK):return candidate
+        raise RuntimeError('Cloudflared unavailable')
+
 def control_worker539(folder,owner):
     from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
     parent=os.getppid();root=folder.parent
     token=read(root/'config.json',{}).get('token','')
-    if not TOKEN.fullmatch(token):return
+    if not TOKEN.fullmatch(token):
+        write(folder/'state.json',{'phase':'error','reason':'Cấu hình Telegram không hợp lệ.'});return
     saved=read(root/'owner.json',{})
-    if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():return
+    if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():
+        write(folder/'state.json',{'phase':'error','reason':'Không xác minh được tài khoản đã ghép đôi.'});return
     stop=threading.Event();deadline=time.monotonic()+1800
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *args:stop.set())
     nonce=secrets.token_hex(24);health=secrets.token_hex(16);tunnel=None;command_lock=threading.Lock()
@@ -3551,14 +3567,22 @@ def control_worker539(folder,owner):
     try:
         port=server.server_address[1]
         preferred=tunnel_plan492(tunnel_cooldown491(root),ngrok_binary492())
+        diagnostics={};unavailable=set()
         # Bounded retries within the original 30-minute session.
         for index,(provider,protocol) in enumerate(preferred*3):
             if not alive():break
-            if provider=='cloudflare' and tunnel_cooldown491(root):continue
+            if provider in unavailable:continue
+            if provider=='cloudflare' and tunnel_cooldown491(root):
+                diagnostics[provider]='Cloudflare đang nghỉ do giới hạn yêu cầu (429).';continue
+            base=None
             logpath=folder/('tunnel-'+str(index)+'.log')
             try:
                 if provider=='localhost.run':args=lhr_ssh492(folder,port)
-                elif provider=='cloudflare':args=tunnel_args490(binary486('cloudflared'),port,protocol)
+                elif provider=='cloudflare':
+                    try:cloud=control_cloudflared549()
+                    except RuntimeError:
+                        diagnostics[provider]='Không tìm thấy Cloudflared đã cài đặt.';unavailable.add(provider);continue
+                    args=tunnel_args490(cloud,port,protocol)
                 else:args=[ngrok_binary492(),'http','http://127.0.0.1:'+str(port),'--log=stdout','--log-format=json','--inspect=false']
                 with open(logpath,'wb') as log:
                     tunnel=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,env={k:v for k,v in os.environ.items() if not k.startswith(('TUNNEL_','CLOUDFLARED_'))})
@@ -3585,14 +3609,21 @@ def control_worker539(folder,owner):
                             write(folder/'state.json',{'phase':'reconnecting'})
                             break
                         stop.wait(1)
-            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+                contents=tunnel_log490(logpath)
+                if provider=='cloudflare':diagnostics[provider]=tunnel_diagnosis490(contents,tunnel.poll())
+                elif provider=='localhost.run':diagnostics[provider]='localhost.run: '+lhr_diagnosis493(contents,base,'chưa xác minh HTTPS',tunnel.poll())
+                else:diagnostics[provider]='ngrok: chưa xác minh HTTPS.'
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                diagnostics[provider]=provider+': không khởi tạo được tunnel hoặc xác minh máy chủ.'
             finally:
                 if tunnel is not None:
                     with contextlib.suppress(ProcessLookupError):tunnel.terminate()
                     try:tunnel.wait(timeout=3)
                     except subprocess.TimeoutExpired:tunnel.kill();tunnel.wait()
                     tunnel=None
-        if alive():write(folder/'state.json',{'phase':'error'})
+        if alive():
+            if tunnel_cooldown491(root) and 'cloudflare' not in diagnostics:diagnostics['cloudflare']='Cloudflare đang nghỉ do giới hạn yêu cầu (429).'
+            write(folder/'state.json',{'phase':'error','reason':' | '.join(diagnostics.values())[:360] or 'Không tìm thấy đường HTTPS khả dụng.'})
     finally:
         server.shutdown();server.server_close()
         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
