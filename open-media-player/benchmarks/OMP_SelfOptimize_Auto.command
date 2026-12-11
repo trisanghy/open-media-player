@@ -1,25 +1,23 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.325: retain real-media traces when only observer pairs are incomplete.
+# Unified supervisor V13.326: owner-selected UI and runtime system performance audit.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
 # OMP_ACK_RETENTION=5
 OMP_RUNNER_VERSION=$(/usr/bin/sed -n '1,12s/^# Unified supervisor \(V[0-9.]*\):.*/\1/p' "$0")
 export OMP_RUNNER_VERSION
-# OMP_LISTEN_JOB=20261209-video-pip-resume
+# OMP_LISTEN_JOB=20261211-ui-runtime
 # OMP_LISTEN_ACTION=idle
-export OMP_TEST_SCOPE=video
-# Owner 2026-12-10: resume UI and video/music/photo cold starts; retain PiP stress suite as opt-in evidence.
-export OMP_PIP_NEXT_ONLY=0
-export OMP_RESUME_MULTIMEDIA=1
-export OMP_COMBINED_UI=1
-# Temporary focused scope; set to 0 to resume the previous multimedia plan.
-export OMP_FIELD_BLACK_SCREEN_ONLY="${OMP_FIELD_BLACK_SCREEN_ONLY:-1}"
-if [ "$OMP_FIELD_BLACK_SCREEN_ONLY" = 1 ]; then
-  export OMP_RESUME_MULTIMEDIA=0 OMP_COMBINED_UI=0 OMP_PIP_NEXT_ONLY=0
-fi
+# Owner 2026-12-11: focus on UI and performance while the app is running.
+# Retain previous video/PiP evidence and checkpoints; no cold-start matrix in this phase.
+export OMP_TEST_SCOPE=ui
+export OMP_PIP_NEXT_ONLY=0 OMP_RESUME_MULTIMEDIA=0 OMP_COMBINED_UI=0
+export OMP_FIELD_BLACK_SCREEN_ONLY=0
+# Explicitly select fresh runtime CPU/RSS and all 118 UI profiles, including via legacy launchers.
+export OMP_CPU_REGRESSION=1 OMP_UI_RETEST_ALL=1
+export OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-0}"
 export OMP_PIP_REAL_LIBRARY=1
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
 # Owner requested real local videos in addition to the synthetic controls.
@@ -713,7 +711,9 @@ run_remote_iteration(){
     mkdir -p "$retained" || return 1
     { echo '===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='
       echo "Target commit: $sha"
-      if [ "${OMP_TEST_SCOPE:-video}" = video ]; then echo AUDIT_SCOPE=video_coldstart; fi
+      if [ "${OMP_TEST_SCOPE:-video}" = video ]; then echo AUDIT_SCOPE=video_coldstart
+      elif [ "${OMP_CPU_REGRESSION:-0}" = 1 ]; then echo AUDIT_SCOPE=ui_and_system
+      else echo AUDIT_SCOPE=ui_only; fi
       echo "RUNNER_EXIT_ERROR rc=$rc"
       echo '===== RUNNER CONSOLE EXCERPT ====='
       tail -100 "$console"
@@ -2477,7 +2477,8 @@ try:
     video_scope='video_coldstart' in scopes or video_signal
     if not video_scope:
         if not scopes.intersection({'ui_only','ui_and_system'}):raise ValueError('scope_missing')
-        out.update(action='ANALYZE_UI',focus='baseline_and_failed_or_missing_profiles')
+        scope=next(iter(scopes))
+        out.update(scope=scope,action='ANALYZE_UI',focus='baseline_ui_profiles_and_runtime_system' if scope=='ui_and_system' else 'baseline_and_failed_or_missing_profiles')
     else:
         if scopes.intersection({'ui_only','ui_and_system'}):raise ValueError('scope_conflict')
         out['scope']='video_coldstart'
@@ -2573,6 +2574,7 @@ OMP_VIDEO_HANDOFF
   fi
   cat <<'OMP_HANDOFF_V17'
 ===== OMP SELF-OPTIMIZE HANDOFF =====
+Sang yêu cầu 11/12/2026: chuyển trọng tâm sang UI và hiệu năng khi ứng dụng đang chạy. Ưu tiên chỉ dẫn này hơn lịch trình/mặc định cũ bên dưới: UI và system audit cùng vòng trên cùng app SHA, đo mới baseline + 118 bài UI, 20 phase CPU/RSS (16 media, 4 idle) và 3 recovery; phân tích UI chậm/khựng, CPU, RSS, top MEM, threads, idle wakeups và trạng thái phát. Không coi cache là PASS mới. Tạm dừng cold-start matrix, field black-screen và PiP stress riêng; giữ checkpoint và mã test cũ. Không chuyển scope chỉ vì kết quả PASS, không sửa chat/Telegram nếu log không chứng minh lỗi liên quan; không thay đổi ngưỡng hay chất lượng. Chỉ sửa app khi có bằng chứng, tăng app version nếu đổi app, runner version nếu đổi runner. GPU/power/footprint chuyên sâu chỉ opt-in và khi quyền sẵn có; báo rõ giới hạn.
 LỘ TRÌNH TỰ TỐI ƯU (Sang chốt 09/12/2026): Video → độ mượt giao diện → thao tác người dùng → kiến trúc → kiểm thử hồi quy toàn diện; tự chuyển theo kết quả hợp lệ, tự quay lại nếu hồi quy. Không chuyển chỉ vì hết vòng hoặc runner exit 0. Cập nhật theo yêu cầu Sang 10/12/2026: runner đo video/cold start nhạc/ảnh và UI nối tiếp trong một vòng trên cùng binary; AUDIT_SCOPE=video_coldstart và AUDIT_UI_SCOPE=ui_only đánh dấu hai nhóm bằng chứng riêng. Không coi PASS lịch sử là phép đo mới; nếu UI không chạy hoặc identity_verified=0 phải báo chưa xác minh. Không đổi scope mặc định bằng commit chỉ vì VIDEO_PHASE_GATE.ready; gate video không chứng nhận nhạc, ảnh hoặc UI. Giữ nguyên checkpoint PiP, không chạy riêng stress 100 chuyển khung khi không được yêu cầu. Giai đoạn UI dùng baseline + roster 118 hiện có, phân nhóm độ mượt rồi thao tác theo bằng chứng; main actor wake interval không phải FPS compositor; không coi gesture mô phỏng là thao tác phần cứng thật. Khi baseline và 118 bài mới cùng SHA đạt, đánh giá kiến trúc A/B có căn cứ và chạy hồi quy video/UI/system theo rủi ro; không tự hạ ngưỡng, không cắt tính năng. Gate chỉ là điều kiện chuyển trọng tâm, không phải chứng nhận toàn ma trận hiện tại. Handoff này không tự cấp quyền sửa repo/nhánh khác.
 Yêu cầu của Sang: phân tích log UI, sửa code nếu có bằng chứng rõ ràng, tăng phiên bản sau mỗi vòng sửa app, commit và kiểm tra SHA mới. Nếu INVALID do người dùng thì chỉ sửa runner/chạy lại, không tăng version app hay build lại khi đã xác minh mã app không đổi. Repo trisanghy/open-media-player; chỉ sửa experiment/open-media-player-self-optimize; không sửa lab/main, không force-push. Phiên bản đầu 0.10.2.1, sau đó 0.10.2.2, 0.10.2.3... cập nhật open-media-player/version.sh cùng mỗi lượt sửa. Không tự phát hành Stable. QUY TẮC BẤT BIẾN (Sang xác nhận 07/12/2026): Sang giao toàn quyền chủ động sửa runner/controller, quy trình theo dõi và cập nhật HEAD của riêng nhánh self-optimize, kịch bản benchmark, cách thu thập/đánh giá thông số, phân tích môi trường và xác định ưu tiên tối ưu; được tự commit và cập nhật HEAD bằng fast-forward, không cần hỏi lại. Có thể cải thiện phương pháp đo dựa trên bằng chứng, phải giải thích thay đổi và giữ tính so sánh hoặc ghi rõ khi không thể so sánh; được toàn quyền chọn, tăng hoặc giảm thông số mục tiêu và ngưỡng PASS (CPU, handler, main gap, P95/max, tỷ lệ khựng và các chỉ số khác) theo thiết bị, môi trường, độ phức tạp thao tác và bằng chứng thực tế, không cần hỏi lại. Khi thay đổi mục tiêu phải ghi ngưỡng cũ/mới, lý do, phạm vi áp dụng, SHA hoặc phiên bản chính sách; cập nhật đồng bộ tiêu chí trong runner và app nếu cần; không che giấu lỗi hoặc sửa số đo để đạt PASS. Không coi việc đổi ngưỡng là cải thiện hiệu năng thực tế; đánh giá lại ledger theo ngưỡng mới từ số đo hợp lệ đã lưu, chỉ đo lại bài thiếu dữ liệu hoặc không còn tương thích, giữ lịch sử kết quả cũ; cuộn hết xuống và hết lên cả danh sách/lưới nhạc, video, ảnh; sau tất cả phép đo, dừng phát media, mặc định không phát nhạc trong khi chờ commit mới. Kịch bản chạy test được nhúng trong open-media-player/benchmarks/OMP_SelfOptimize_Auto.command; chủ động cập nhật file này và hàm benchmark trong app khi có căn cứ kỹ thuật hoặc yêu cầu của Sang; giữ nguyên phạm vi nhánh, chữ ký, chất lượng media, ledger hợp lệ và quy tắc tăng version khi mã app thay đổi. Launcher tải bộ thực thi thống nhất mới theo từng SHA; không cần gửi lại file command.
 Đọc UI BENCHMARK: đo chính xác handler điều hướng, khoảng thức dậy main actor (không phải FPS thực), P95/max và từng bước. Mục tiêu hiện hành tại thời điểm ghi quy tắc: handler P95 <=8.33ms; main gap P95 <=16.67ms; max <=50ms; tỷ lệ gap >33.33ms <=1%. Đây là mốc tham chiếu có thể điều chỉnh theo quyền Sang đã cấp, không phải ngưỡng cố định bất biến; khi đổi phải ghi và sử dụng mục tiêu thực thi mới nhất. Không coi INVALID/SKIP là PASS. Kiểm tra PLAYBACK_STOPPED_ACK, FINISH_SILENT_ACK và FINISH_HIDDEN_ACK sau khi dừng phát; không gửi IPC sau khi finish đã đóng service. Đọc môi trường trước/sau Full UI, native clock sau tua video và gestureTickP95Ms/MaxMs riêng; không so sánh tỷ lệ PASS thô khi số bài test thay đổi. Không giảm hiệu ứng hay chất lượng media để đạt số đẹp. Đọc thêm FULL UI BENCHMARK: kiểm tra từng thao tác, trạng thái thực, p95/max/tỷ lệ khựng; native_scroll_event là sự kiện cuộn tới NSScrollView, normalized_gesture là dữ liệu mô phỏng qua cùng hàm xử lý gesture thật, production_action là gọi hàm nút. Không coi các số đo này là FPS compositor hay kiểm thử trackpad vật lý. PASS_CACHED chỉ là lịch sử, không chứng minh hiện trạng hay không hồi quy. Audit V2.4 (Sang 08/12/2026): luôn đo baseline mới; mặc định cộng dồn PASS lịch sử, chỉ đo bài chưa đạt, giữ danh mục 118; tái sử dụng log đo đầy đủ cùng app SHA và SHA256 nếu chỉ launcher thay đổi; chỉ xác nhận mục tiêu hiện tại nếu baseline đạt và đủ 118 bài PASS mới, đúng danh mục, không cache, không INVALID/SKIP. OMP_UI_RETEST_ALL=0 dùng tối ưu cộng dồn, không xác nhận đạt toàn bộ. Ưu tiên giảm invalidation SwiftUI, tác vụ đồng bộ main thread, cache layout/thumbnail, giảm render dư; bảo toàn tính năng. Không tuyên bố đã build hoặc đã tối ưu nếu chưa kiểm chứng.
