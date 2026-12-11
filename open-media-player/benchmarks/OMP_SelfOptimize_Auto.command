@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.326: owner-selected UI and runtime system performance audit.
+# Unified supervisor V13.327: require sufficient media duration for runtime audit and retain failure evidence.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7817,25 +7817,44 @@ wait_ready(){
   done
   return 1
 }
+# A continuous runtime sequence needs more than a short UI/PiP fixture.
+# Use app-reported remaining duration, not a filename or assumed repeat mode.
+runtime_source_long_enough(){
+  local mode="$1" minimum="$2" duration elapsed
+  case "$mode" in music|video) ;; *) return 0;; esac
+  duration=$(json duration) || return 1
+  elapsed=$(json elapsed) || return 1
+  awk -v d="$duration" -v e="$elapsed" -v m="$minimum" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";exit !(d~r && e~r && d-e>=m)}'
+}
 select_media(){
-  local mode="$1" attempt result
+  local mode="$1" attempt result limit=4 candidates
+  case "$mode" in music|video) limit=16;; esac
   SELECT_REASON="NO_PLAYABLE_SOURCE"
-  for attempt in 1 2 3 4; do
+  for attempt in $(seq 1 "$limit"); do
     log "SELECT $mode attempt=$attempt"
     if ! request "$mode"; then SELECT_REASON="IPC_FAILURE"; return 1; fi
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     result=$(json result)
     if [ "$result" = no_media ]; then
       SELECT_REASON="NO_EXISTING_VISIBLE_MEDIA"
+      [ "$attempt" -lt 4 ] || return 1
       sleep 5; continue
     fi
     if [ "$result" != ok ]; then SELECT_REASON="SELECTION_REJECTED_${result:-unknown}"; return 1; fi
-    if wait_ready "$mode"; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; return 0; fi
-    if [ "$IPC_FAILED" = 1 ]; then SELECT_REASON="IPC_FAILURE"; return 1; fi
-    SELECT_REASON="PLAYBACK_NOT_READY"
-    if [ -s "$DIR/response.json" ]; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; fi
-    log "Source $mode attempt $attempt not ready; trying another"
+    if wait_ready "$mode"; then
+      cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+      if runtime_source_long_enough "$mode" 90; then return 0; fi
+      SELECT_REASON="NO_SUFFICIENT_REMAINING_DURATION"
+      log "SYSTEM_SOURCE_REJECT mode=$mode attempt=$attempt duration_s=$(json duration) elapsed_s=$(json elapsed) required_remaining_s=90"
+    else
+      if [ "$IPC_FAILED" = 1 ]; then SELECT_REASON="IPC_FAILURE"; return 1; fi
+      SELECT_REASON="PLAYBACK_NOT_READY"
+      if [ -s "$DIR/response.json" ]; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; fi
+    fi
+    candidates=$(json candidateCount) || candidates=""
+    log "Source $mode attempt $attempt rejected ($SELECT_REASON); trying another if available"
     request stop || { SELECT_REASON="IPC_FAILURE"; return 1; }
+    if [[ "$candidates" =~ ^[0-9]+$ ]] && [ "$candidates" -gt 0 ] && [ "$attempt" -ge "$candidates" ]; then break; fi
   done
   return 1
 }
@@ -8231,6 +8250,11 @@ audit_row(){
 audit_missing(){
   audit_row "$1" "$2" "$(audit_goal "$1")" - - - 0 - - - "$3"
 }
+# Report only state/clock/technical fields, never media paths or URLs.
+audit_state_snapshot(){
+  local name="$1" reason="$2"
+  log "SYSTEM_STATE_DIAGNOSTIC phase=$name reason=$reason ipc_failed=$IPC_FAILED kind=$(json kind) selected=$(json selected) matched=$(json matched) playing=$(json playing) duration_s=$(json duration) elapsed_s=$(json elapsed) hidden=$(json hidden) minimized=$(json minimized) visible=$(json visible) native_output=$(json nativeVideoOutput) video_output=$(json videoOutput) audio_only=$(json audioOnlyBackground) video_track=$(json videoTrack) recovery=$(json recoveryCount)"
+}
 audit_phase(){
   local name="$1" mode="$2" play="$3" view="$4" chunks="$5"
   local P="$DIR/system-$name" goal start_rss end_rss first_clock last_clock delta=- before_recovery after_recovery
@@ -8239,7 +8263,14 @@ audit_phase(){
   mkdir -p "$P"
   if [ "$IPC_FAILED" != 0 ]; then audit_missing "$name" SKIP IPC_UNAVAILABLE; return 1; fi
   sleep 3
-  if ! audit_ready "$mode" "$play" "$view"; then audit_missing "$name" INVALID STATE_NOT_READY; return 1; fi
+  if ! audit_ready "$mode" "$play" "$view"; then
+    audit_state_snapshot "$name" STATE_NOT_READY
+    audit_missing "$name" INVALID STATE_NOT_READY; return 1
+  fi
+  if [ "$play" = true ] && ! runtime_source_long_enough "$mode" "$((chunks*11+2))"; then
+    audit_state_snapshot "$name" INSUFFICIENT_REMAINING_DURATION
+    audit_missing "$name" INVALID INSUFFICIENT_REMAINING_DURATION; return 1
+  fi
   cp "$DIR/response.json" "$P/before.json"
   first_clock=$(json elapsed); before_recovery=$(json recoveryCount); first_uptime=$(json spectrumSampleUptime)
   start_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
@@ -8258,7 +8289,10 @@ audit_phase(){
     grep -E "^[[:space:]]*$PID[[:space:]]|^PID|CPU usage:|PhysMem:" "$chunk" >> "$REPORT"
     if [ "$(wc -l < "$P/cpu-$j.txt" | tr -d '[:space:]')" != 10 ]; then valid=0; reason=SAMPLE_COUNT; break; fi
     check_superseded
-    if ! request status || ! audit_state_ok "$mode" "$play" "$view"; then valid=0; reason=STATE_CHANGED; break; fi
+    if ! request status || ! audit_state_ok "$mode" "$play" "$view"; then
+      valid=0; reason=STATE_CHANGED
+      audit_state_snapshot "$name" "$reason"; break
+    fi
     cp "$DIR/response.json" "$P/status-$j.json"
   done
   end_rss=$(/bin/ps -p "$PID" -o rss= | awk '{print $1}')
@@ -8297,14 +8331,19 @@ audit_phase(){
     END{printf "SYSTEM_TOP_METRICS mem_peak_kib=%s thread_peak=%s idlew_avg=%s idlew_peak=%s (top samples incl warmup)\n",nm?sprintf("%.0f",peak):"-",nt?th:"-",nw?sprintf("%.2f",w/nw):"-",nw?wp:"-"}' "$P"/top-*.txt >> "$REPORT" 2>&1
   # Diagnostic probes after scoring. Do not use these samples to alter the result.
   check_superseded
-  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
-    if [ "$status" != PASS ]; then
+  # Capture an unscored CPU hotspot sample for valid misses even without full
+  # GPU/energy/vmmap diagnostics; verify state again before attributing it.
+  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "$status" != PASS ] &&
+     { [ "${OMP_RUNTIME_CPU_PROFILE:-1}" = 1 ] || [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; }; then
       watchable bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
-      if [ -s "$P/sample.txt" ]; then
+      if [ -s "$P/sample.txt" ] && request status && audit_state_ok "$mode" "$play" "$view" &&
+         [ "$(json recoveryCount)" = "$after_recovery" ]; then
+        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1"
         grep -E '^Physical footprint|^Physical footprint \(peak\)' "$P/sample.txt" >> "$REPORT"
         awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{l=$0;sub(/^[[:space:]+!|:]*/,"",l);n=l+0;sub(/^[0-9]+[[:space:]]+/,"",l);sub(/ \+ [0-9].*/,"",l);if(n>m[l])m[l]=n}END{for(k in m)print m[k],k}' "$P/sample.txt" | sort -nr | grep -Ei 'OpenMediaPlayer|SwiftUI|AttributeGraph|VideoToolbox|libVLC|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' | head -35 >> "$REPORT"
-      else log "SYSTEM_PROFILE unavailable phase=$name"; fi
-    fi
+      else log "SYSTEM_PROFILE unavailable_or_state_changed phase=$name"; fi
+  fi
+  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
     watchable bounded 12 /usr/bin/vmmap -summary "$PID" > "$P/vmmap.txt" 2>&1 || true
     if [ -s "$P/vmmap.txt" ]; then
       grep -Ei '^Physical footprint|^CoreAnimation|^IOSurface|^Malloc|^Image IO|^TOTAL' "$P/vmmap.txt" | head -12 >> "$REPORT"
@@ -8342,6 +8381,7 @@ audit_transition(){
 if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   echo 'OMP_PROGRESS 86 Đang kiểm tra hệ thống và khả năng phát đa phương tiện'
   log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
+  log 'SYSTEM_SOURCE_POLICY=v1 local_music_video_remaining_min_s=90 max_candidates=16 phase_remaining_min_s=chunks*11+2 iptv_duration_exempt=1'
   for mode in music video iptv; do
     if ! select_media "$mode"; then
       log "SYSTEM_SOURCE $mode $SELECT_REASON"
