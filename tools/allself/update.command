@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.21. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.22. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.21.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.22.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.21')
+    return w.replace('4.57','5.22')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4628,13 +4628,142 @@ def attachments521(w):
     return w
 edit('attachments.py',attachments521)
 
+
+# 5.22: keep a full batch open until next member / explicit close.
+# On rollover seal the previous chunk and persist the next as a separate
+# FIFO entry. Reuse existing receipt, ownership and no-replay checks.
+def telegram522(w):
+    w=once(w,"if len(d.get('files',[]))>=10 or now-d.get('last521',0)>=quiet or now-d.get('created',0)>=hard:","if (d.get('mode521')!='batch' and len(d.get('files',[]))>=10) or now-d.get('last521',0)>=quiet or now-d.get('created',0)>=hard:")
+    w=once(w,'Đang gom ảnh và tài liệu: tối đa 10 tệp, 20 MB/tệp, tổng 100 MiB. Gửi /sendbatch để chốt; tự chốt sau 60 giây không có tệp mới.','Đang gom ảnh/tệp; tự chia tối đa 10 tệp hoặc 100 MiB mỗi lượt, 20 MB/tệp. Gửi /sendbatch để chốt phần cuối; tự chốt sau 60 giây không có tệp mới.')
+    w=once(w,"        p,d=current\n        combined='\\n'.join(x for x in (d.get('text',''),text) if x)",r'''        p,d=current
+        # Reserve one maximum Cloud API file before accepting another.
+        # A full manual batch stays open so the next media is not treated
+        # as an unrelated single attachment. Album rollover also handles
+        # groups of large documents without discarding the excess.
+        files=d.get('files',[])
+        try:
+            total=sum(pathlib.Path(x).stat().st_size for x in files)
+        except OSError:
+            self.send('Không đọc được tệp nhóm cũ; giữ bản lưu, chưa nhận tệp mới.');return True
+        if files and (len(files)>=10 or total+20*1024*1024>100*1024*1024):
+            if sum(x.get('state') in ('collecting','queued','claimed') for _,x in rows)>=32:
+                self.send('Hàng đợi đủ 32 yêu cầu; chưa nhận tệp tiếp theo.');return True
+            mode=d.get('mode521','album');group=d.get('group521','')
+            new=self.new_collection521(rid,rows,mode,group,text='Các tệp tiếp theo trong cùng nhóm.')
+            if not new:
+                self.send('Chưa tạo được phần tiếp theo; giữ nhóm cũ.');return True
+            self.seal_collection521(p,d)
+            p,d=new
+        combined='\n'.join(x for x in (d.get('text',''),text) if x)''')
+    w=once(w,"        if len(d['files'])>=10:self.seal_collection521(p,d)","        if len(d['files'])>=10 and d.get('mode521')!='batch':self.seal_collection521(p,d)")
+    # Extend the existing integration test with a 35-file batch spanning
+    # a restart, including exact multiples of 10 and duplicate updates.
+    w=once(w,"    print('ALLSELF_TELEGRAM_ALBUM_521_SELFTEST_OK')",r'''    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'telegram_album_abi521':1,'telegram_bounded_delivery519':1,'worker':True})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        b.handle(msg(100,'/batch phân tích'))
+        for n in range(101,136):
+            if n==121:
+                b=Bot(root,session,lambda m,p=None:None);b.owner=8
+            with patch.object(b,'download517',side_effect=fake):
+                b.handle(msg(n,photo=[{'file_id':str(n)}]))
+                b.handle(msg(n,photo=[{'file_id':str(n)}]))
+        b.handle(msg(136,'/sendbatch phần cuối'))
+        rows=b.ingress_rows517()
+        assert [len(d['files']) for _,d in rows]==[10,10,10,5]
+        assert [d['id'] for _,d in rows]==['100','111','121','131']
+        assert all(d['state'] in ('queued','claimed') for _,d in rows)
+        assert sum(len(d['members521']) for _,d in rows)==35
+        assert rows[0][1]['text']=='phân tích' and rows[-1][1]['text'].endswith('phần cuối')
+        # A full final chunk remains open until /sendbatch.
+        with patch.object(b,'download517',side_effect=fake):
+            b.handle(msg(200,'/batch'))
+            for n in range(201,211):b.handle(msg(n,document={'file_id':str(n)}))
+            assert b.ingress_rows517()[-1][1]['state']=='collecting'
+            b.handle(msg(211,'/sendbatch'))
+            assert b.ingress_rows517()[-1][1]['state']=='queued'
+    print('ALLSELF_TELEGRAM_BATCH_522_SELFTEST_OK')
+    print('ALLSELF_TELEGRAM_ALBUM_521_SELFTEST_OK')''')
+    w=once(w,'MODULE_VERSION508="1.0.11"','MODULE_VERSION508="1.0.12"')
+    return w
+edit('telegram_bot.py',telegram522)
+
+def swift522(w):
+    w=once(w,'import AppKit\n','import AppKit\nimport ServiceManagement\n')
+    w=once(w,'    func applicationDidFinishLaunching(_ n:Notification) {',r'''    var launchItem522:NSMenuItem?,hiddenItem522:NSMenuItem?,liveSendItem522:NSMenuItem?
+    var hiddenLaunch522:Bool{UserDefaults.standard.bool(forKey:"hiddenLaunch522")}
+    var liveTelegram522:Bool{UserDefaults.standard.bool(forKey:"liveTelegram522")}
+    func syncStartupMenu522(){
+        hiddenItem522?.state=hiddenLaunch522 ? .on:.off
+        liveSendItem522?.state=liveTelegram522 ? .on:.off
+        if #available(macOS 13.0,*) {
+            let value=SMAppService.mainApp.status
+            launchItem522?.state=value == .enabled || value == .requiresApproval ? .on:.off
+            launchItem522?.toolTip=value == .requiresApproval ? "Cần cho phép trong Cài đặt hệ thống · Mục đăng nhập":nil
+        }else{launchItem522?.isEnabled=false}
+    }
+    @objc func toggleLogin522(){
+        if #available(macOS 13.0,*) {
+            do{
+                let service=SMAppService.mainApp
+                if service.status == .enabled || service.status == .requiresApproval {try service.unregister()}
+                else {try service.register()}
+                if service.status == .requiresApproval {SMAppService.openSystemSettingsLoginItems()}
+            }catch{
+                let alert=NSAlert();alert.messageText="Không đổi được mục đăng nhập";alert.informativeText=error.localizedDescription;alert.runModal()
+            }
+            syncStartupMenu522()
+        }
+    }
+    @objc func toggleHidden522(){
+        UserDefaults.standard.set(!hiddenLaunch522,forKey:"hiddenLaunch522");syncStartupMenu522()
+    }
+    @objc func toggleLiveSend522(){
+        UserDefaults.standard.set(!liveTelegram522,forKey:"liveTelegram522");syncStartupMenu522()
+        append("ALLSELF_TELEGRAM_LIVE_522 "+(liveTelegram522 ? "Cho phép gửi Telegram khi đang đo; có thể ảnh hưởng benchmark.":"Chờ benchmark kết thúc trước khi gửi.")+"\n")
+    }
+    @objc func showWindow522(){NSApp.unhide(nil);window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true);syncStartupMenu522()}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        if !flag {showWindow522()};return true
+    }
+    func applicationDidBecomeActive(_ notification:Notification){syncStartupMenu522()}
+    func applicationDidFinishLaunching(_ n:Notification) {''')
+    w=once(w,'NSApp.mainMenu=menu\n        try? FileManager.default.createDirectory',r'''let settings=NSMenuItem();menu.addItem(settings);let sm=NSMenu(title:"Cài đặt");settings.submenu=sm
+        launchItem522=sm.addItem(withTitle:"Mở cùng hệ thống",action:#selector(toggleLogin522),keyEquivalent:"");launchItem522?.target=self
+        hiddenItem522=sm.addItem(withTitle:"Ẩn cửa sổ khi mở",action:#selector(toggleHidden522),keyEquivalent:"");hiddenItem522?.target=self
+        liveSendItem522=sm.addItem(withTitle:"Gửi Telegram khi benchmark",action:#selector(toggleLiveSend522),keyEquivalent:"");liveSendItem522?.target=self
+        sm.addItem(NSMenuItem.separator());sm.addItem(withTitle:"Hiện cửa sổ",action:#selector(showWindow522),keyEquivalent:"").target=self
+        NSApp.mainMenu=menu;syncStartupMenu522()
+        try? FileManager.default.createDirectory''')
+    w=once(w,';window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true);writeSplitFrame()',';if !hiddenLaunch522 {window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)};writeSplitFrame()')
+    w=once(w,'        if !UserDefaults.standard.bool(forKey:"permissions420Shown")','        if !hiddenLaunch522 && !UserDefaults.standard.bool(forKey:"permissions420Shown")')
+    w=once(w,'func runBrowser(_ action:String,text:String,manual:Bool,timeoutOverride:Int?=nil,completion:','func runBrowser(_ action:String,text:String,manual:Bool,timeoutOverride:Int?=nil,telegramDuringBenchmark522:Bool=false,completion:')
+    w=once(w,'let liveLog=startingLogSend485 && autoLoop480 && worker != nil && (action=="manual-send" || action=="manual-send-files")','let liveLog=(startingLogSend485 || (telegramDuringBenchmark522 && liveTelegram522)) && autoLoop480 && worker != nil && (action=="manual-send" || action=="manual-send-files")')
+    w=once(w,'let snapshot:[String:Any]=["telegram_album_abi521":1,','let snapshot:[String:Any]=["telegram_live_send522":liveTelegram522,"telegram_album_abi521":1,')
+    w=once(w,'        if ingress517 {\n            // Preserve the active benchmark and its automatic ACK state.',r'''        let duringBenchmark522=ingress517 && liveTelegram522 && autoLoop480 && worker != nil
+        if ingress517 {
+            // Preserve the active benchmark and its automatic ACK state.''')
+    w=once(w,'guard !asoUpdatePending512,worker==nil,browserHelper==nil,auxiliary==nil else{return}\n            if live && (telegramBusy || manualBusy) {return}',r'''guard !asoUpdatePending512,(worker==nil || duringBenchmark522),browserHelper==nil,auxiliary==nil else{return}
+            if duringBenchmark522 {
+                guard !stopRequested,!telegramRestart484,!watchdogRestart509,!manualRunning,!manualBusy,!telegramBusy,pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+            }
+            if live && (telegramBusy || manualBusy) {return}''')
+    w=once(w,'        telegramLiveAt=0\n        runBrowser(telegramAction517,',r'''        telegramLiveAt=0
+        if duringBenchmark522 {append("ALLSELF_TELEGRAM_LIVE_522 Gửi trong benchmark theo tùy chọn; runner không dừng.\n")}
+        runBrowser(telegramAction517,''')
+    w=once(w,'(telegramFileCount521>1 ? 420:(telegramAction517=="manual-send-files" ? 180:90)):nil){rc,result in','(telegramFileCount521>1 ? 420:(telegramAction517=="manual-send-files" ? 180:90)):nil,telegramDuringBenchmark522:duringBenchmark522){rc,result in')
+    return w
+edit('main.swift',swift522)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.21').replace('allself-457.','allself-521.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_521_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_521_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'521'")
-fd,tmp=tempfile.mkstemp(prefix='.allself521-',dir=out.parent)
+s=s.replace('4.57','5.22').replace('allself-457.','allself-522.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_522_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_522_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'522'")
+fd,tmp=tempfile.mkstemp(prefix='.allself522-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
