@@ -8242,7 +8242,12 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
     }
     static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.detach()}
 }
+private func nativeFitSizingGeometry(mode:String,native:Bool,pip:Bool,legacy:Bool,width:Int,height:Int)->(Int,Int){
+    let stableFit=native && mode=="fit" && (pip || !legacy)
+    return stableFit ? (0,0):(width,height)
+}
 final class OMPVideoHost: NSView {
+    private static let legacyNativeFitGeometry=UserDefaults.standard.bool(forKey:"media.video.legacyNativeFitGeometry")
     let native = VLCVideoView(frame:.zero)
     var sizingMode="fit"
     var nativeOutput=true
@@ -8371,12 +8376,14 @@ final class OMPVideoHost: NSView {
         // Do not invoke VLCMedia.description or allocate a formatted key
         // during repeated AppKit/SwiftUI layout. A new media/player and every
         // explicit invalidation still force sizing, as do geometry/vout changes.
-        // Native fit does not use the viewport aspect/crop dimensions.
-        // A PiP animation must not write libVLC aspect, crop and scale on
-        // each intermediate frame: that can distort rotated video and stall vout.
-        // Still apply when the player/media/vout changes or sizing is invalidated.
-        let stablePiPFit=nativeOutput && sizingMode=="fit" && superview is OMPPiPRoot
-        let key=SizingKey(mode:sizingMode,width:stablePiPFit ? 0:Int(bounds.width),height:stablePiPFit ? 0:Int(bounds.height),
+        // Native fit always sends the same aspect/crop/scale values, not
+        // viewport dimensions. Avoid repeating those libVLC writes as main
+        // window chrome mounts/resizes, just as for PiP. Keep explicit
+        // invalidations and player/media/vout/mode changes authoritative.
+        // A legacy override enables controlled A/B without another build.
+        let (sizingWidth,sizingHeight)=nativeFitSizingGeometry(mode:sizingMode,native:nativeOutput,
+            pip:superview is OMPPiPRoot,legacy:Self.legacyNativeFitGeometry,width:Int(bounds.width),height:Int(bounds.height))
+        let key=SizingKey(mode:sizingMode,width:sizingWidth,height:sizingHeight,
             native:nativeOutput,hasVideoOut:player.hasVideoOut,media:player.media.map{ObjectIdentifier($0)})
         guard key != lastSizing else{return};lastSizing=key
         if nativeOutput && player.hasVideoOut && ProcessInfo.processInfo.arguments.contains("--omp-field-trace") && fieldSizingTraceCount<40{
