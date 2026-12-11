@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.22. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.23. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.22.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.23.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.22')
+    return w.replace('4.57','5.23')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4757,13 +4757,174 @@ def swift522(w):
     return w
 edit('main.swift',swift522)
 
+
+# 5.23: owner-only, idempotent remote settings, independent of media FIFO.
+def telegram523(w):
+    w=once(w,"    def menu502(self,group='main'):",r'''    def settings523(self):
+        d=self.snapshot()
+        if d.get('telegram_settings_abi523')!=1:
+            self.send('Cần All Self 5.23 bằng /updateaso để điều khiển cài đặt.');return
+        def label(key):
+            value=d.get(key)
+            return 'Bật' if value is True else ('Tắt' if value is False else 'Chưa xác nhận')
+        status='Cài đặt All Self trên Mac\nMở cùng hệ thống: '+str(d.get('login_status523','chưa xác nhận'))+'\nẨn cửa sổ khi mở: '+label('hidden_launch523')+'\nGửi khi benchmark: '+label('telegram_live_send522')+'\nTự chia /batch: '+label('auto_split523')
+        self.call('sendMessage',{'chat_id':self.owner,'text':status,'reply_markup':menu_keyboard502('settingsmenu')})
+    def settings_command523(self,text):
+        if self.owner is None:return
+        if text=='/settings':self.settings523();return
+        action=SETTINGS_ACTIONS523.get(text)
+        if action is None:return
+        d=self.snapshot()
+        if d.get('telegram_settings_abi523')!=1:
+            self.send('Cần cập nhật All Self 5.23 bằng /updateaso.');return
+        if d.get('updating_aso'):
+            self.send('All Self đang cập nhật; chưa đổi cài đặt.');return
+        self.settings_tick523()
+        pending=self.session/'settings-pending523.json'
+        request=self.session/'settings-request523.json'
+        if pending.exists() or request.exists():
+            self.send('Đang chờ Mac xác nhận một cài đặt khác; chưa đổi cài đặt mới.');return
+        rid=uuid.uuid4().hex
+        payload={'id':rid,'key':action[0],'enabled':action[1],'epoch':time.time()}
+        write(pending,payload)
+        try:write(request,payload)
+        except OSError:
+            pending.unlink(missing_ok=True);raise
+        self.send('Đã chuyển yêu cầu cài đặt đến Mac; đang chờ xác nhận.')
+    def settings_tick523(self):
+        if self.owner is None:return
+        pending=self.session/'settings-pending523.json'
+        request=self.session/'settings-request523.json'
+        result=self.session/'settings-result523.json'
+        d=read(pending,{})
+        if not isinstance(d,dict) or not isinstance(d.get('id'),str):return
+        reply=read(result,{})
+        if isinstance(reply,dict) and reply.get('id')==d['id']:
+            self.send(str(reply.get('message','Mac chưa xác nhận trạng thái.'))[:500])
+            pending.unlink(missing_ok=True);result.unlink(missing_ok=True)
+        elif time.time()-d.get('epoch',0)>45:
+            if read(request,{}).get('id')==d['id']:request.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            self.send('Chưa nhận xác nhận cài đặt từ Mac. Dùng /settings để kiểm tra trạng thái thực tế.')
+    def menu502(self,group='main'):
+        if group=='settingsmenu':self.settings523();return''')
+    w=once(w,"        if text=='/menu':self.menu502();return","        if text=='/menu':self.menu502();return\n        if text=='/settings' or text in SETTINGS_ACTIONS523:self.settings_command523(text);return")
+    w=once(w,"        self.app_update_result512()\n        if self.pending:","        self.app_update_result512()\n        self.settings_tick523()\n        if self.pending:")
+    w=once(w,"[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')]],","[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')],[('Cài đặt ASO','settingsmenu')]],")
+    w=once(w,"MENU_ACTIONS502=frozenset(action for rows in MENU_ROWS502.values()",r'''SETTINGS_ACTIONS523={
+    '/loginon':('login',True),'/loginoff':('login',False),
+    '/hiddenon':('hidden',True),'/hiddenoff':('hidden',False),
+    '/benchsendon':('benchsend',True),'/benchsendoff':('benchsend',False),
+    '/spliton':('split',True),'/splitoff':('split',False)
+}
+MENU_TITLES502['settingsmenu']='Cài đặt All Self'
+MENU_ROWS502['settingsmenu']=[
+    [('Tự mở: bật','loginon'),('Tắt','loginoff')],
+    [('Mở ẩn: bật','hiddenon'),('Tắt','hiddenoff')],
+    [('Gửi khi đo: bật','benchsendon'),('Tắt','benchsendoff')],
+    [('Tự chia batch: bật','spliton'),('Tắt','splitoff')],
+    [('Xem trạng thái','settings')]
+]
+MENU_ACTIONS502=frozenset(action for rows in MENU_ROWS502.values()''')
+    w=once(w,"        if files and (len(files)>=10 or total+20*1024*1024>100*1024*1024):","        if files and (len(files)>=10 or total+20*1024*1024>100*1024*1024):\n            if d.get('mode521')=='batch' and self.snapshot().get('auto_split523') is False:\n                self.send('Tự chia batch đang tắt; nhóm đã đầy. Dùng /sendbatch rồi /batch và gửi lại tệp này.');return True")
+    w=once(w,"                '/batch – gom ảnh và tệp khác nhóm; /sendbatch – chốt nhóm\\n'","                '/batch – gom ảnh và tệp khác nhóm; /sendbatch – chốt nhóm\\n'\n                '/settings – bật/tắt mở cùng hệ thống, mở ẩn, gửi khi đo và tự chia batch\\n'")
+    w=once(w,'MODULE_VERSION508="1.0.12"','MODULE_VERSION508="1.0.13"')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521()',r'''def settings_selftest523():
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        def msg(uid,text,kind='private'):return {'update_id':1,'message':{'chat':{'type':kind,'id':uid},'from':{'id':uid},'text':text}}
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_settings_abi523':1,'telegram_ingress_abi':1,'worker':True,'busy':True})
+        req=session/'settings-request523.json';pending=session/'settings-pending523.json';result=session/'settings-result523.json'
+        write(session/'request.json',{'id':'77','text':'ảnh đang chờ'})
+        b.handle(msg(7,'/loginon'));b.handle(msg(8,'/loginon','group'));assert not req.exists()
+        b.handle(msg(8,'/benchsendon'));d=read(req,{})
+        assert d['key']=='benchsend' and d['enabled'] is True and read(session/'request.json')['id']=='77'
+        b.handle(msg(8,'/hiddenoff'));assert read(req,{})==d
+        req.unlink();write(result,{'id':'wrong','message':'wrong'});b.settings_tick523();assert pending.exists()
+        write(result,{'id':d['id'],'message':'Mac xác nhận bật'});b.settings_tick523()
+        assert not pending.exists() and not result.exists()
+        assert any(p and p.get('text')=='Mac xác nhận bật' for _,p in sent)
+        b.handle(msg(8,'/splitoff'));assert read(req,{})['enabled'] is False
+        old=read(pending,{});old['epoch']=time.time()-46;write(pending,old);b.settings_tick523()
+        assert not req.exists() and not pending.exists()
+        assert 'loginon' in MENU_ACTIONS502 and 'settings' in MENU_ACTIONS502
+        write(session/'snapshot.json',{'epoch':time.time()})
+        b.handle(msg(8,'/loginoff'));assert not req.exists()
+    print('ALLSELF_TELEGRAM_SETTINGS_523_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523()''')
+    return w
+edit('telegram_bot.py',telegram523)
+
+def swift523(w):
+    w=once(w,'var launchItem522:NSMenuItem?,hiddenItem522:NSMenuItem?,liveSendItem522:NSMenuItem?','var launchItem522:NSMenuItem?,hiddenItem522:NSMenuItem?,liveSendItem522:NSMenuItem?,splitItem523:NSMenuItem?')
+    w=once(w,'    func syncStartupMenu522(){',r'''    var autoSplit523:Bool{UserDefaults.standard.object(forKey:"autoSplit523")==nil || UserDefaults.standard.bool(forKey:"autoSplit523")}
+    func loginStatus523()->String{
+        if #available(macOS 13.0,*) {
+            switch SMAppService.mainApp.status {
+            case .enabled:return "Bật"
+            case .requiresApproval:return "Cần phê duyệt trong Cài đặt hệ thống"
+            case .notRegistered:return "Tắt"
+            case .notFound:return "Không tìm thấy mục đăng nhập"
+            @unknown default:return "Chưa xác nhận"
+            }
+        }
+        return "Cần macOS 13 trở lên"
+    }
+    @objc func toggleSplit523(){UserDefaults.standard.set(!autoSplit523,forKey:"autoSplit523");syncStartupMenu522()}
+    func remoteSettingsTick523(_ session:URL){
+        let file=session.appendingPathComponent("settings-request523.json")
+        let req=telegramRead(file)
+        guard let id=req["id"] as? String,id.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil,
+              let key=req["key"] as? String,let enabled=req["enabled"] as? Bool,
+              let epoch=req["epoch"] as? Double else{return}
+        do{try FileManager.default.removeItem(at:file)}catch{return}
+        func reply(_ message:String){try? telegramWrite(["id":id,"message":message],to:session.appendingPathComponent("settings-result523.json"))}
+        guard abs(Date().timeIntervalSince1970-epoch)<30,!asoUpdatePending512,!quitting else{reply("Yêu cầu cài đặt hết hạn hoặc ASO đang cập nhật; chưa thay đổi.");return}
+        switch key {
+        case "login":
+            if #available(macOS 13.0,*) {
+                do{
+                    let service=SMAppService.mainApp
+                    let current=service.status
+                    if enabled {
+                        if current != .enabled && current != .requiresApproval {try service.register()}
+                    }else if current == .enabled || current == .requiresApproval {try service.unregister()}
+                    syncStartupMenu522()
+                    reply("Mở cùng hệ thống · "+loginStatus523())
+                }catch{reply("Không đổi được mục đăng nhập: "+error.localizedDescription)}
+            }else{reply("Mở cùng hệ thống cần macOS 13 trở lên.")}
+        case "hidden":
+            UserDefaults.standard.set(enabled,forKey:"hiddenLaunch522");syncStartupMenu522()
+            reply("Ẩn cửa sổ khi mở · "+(hiddenLaunch522 ? "Bật":"Tắt")+" (áp dụng lần mở tiếp theo).")
+        case "benchsend":
+            UserDefaults.standard.set(enabled,forKey:"liveTelegram522");syncStartupMenu522()
+            append("ALLSELF_TELEGRAM_SETTINGS_523 "+(liveTelegram522 ? "Cho phép gửi khi benchmark.":"Chờ benchmark trước khi gửi.")+"\n")
+            reply("Gửi Telegram khi benchmark · "+(liveTelegram522 ? "Bật; có thể ảnh hưởng số liệu đo.":"Tắt; giữ hàng chờ."))
+        case "split":
+            UserDefaults.standard.set(enabled,forKey:"autoSplit523");syncStartupMenu522()
+            reply("Tự chia /batch · "+(autoSplit523 ? "Bật":"Tắt"))
+        default:reply("Cài đặt không hợp lệ; chưa thay đổi.")
+        }
+    }
+    func syncStartupMenu522(){
+        splitItem523?.state=autoSplit523 ? .on:.off''')
+    w=once(w,'sm.addItem(NSMenuItem.separator());sm.addItem(withTitle:"Hiện cửa sổ"','splitItem523=sm.addItem(withTitle:"Tự chia batch Telegram",action:#selector(toggleSplit523),keyEquivalent:"");splitItem523?.target=self\n        sm.addItem(NSMenuItem.separator());sm.addItem(withTitle:"Hiện cửa sổ"')
+    w=once(w,'tickASOUpdate512();if quitting{return}','tickASOUpdate512();if quitting{return}\n        remoteSettingsTick523(session)')
+    w=once(w,'let snapshot:[String:Any]=["telegram_live_send522":liveTelegram522,','let snapshot:[String:Any]=["telegram_settings_abi523":1,"login_status523":loginStatus523(),"hidden_launch523":hiddenLaunch522,"auto_split523":autoSplit523,"telegram_live_send522":liveTelegram522,')
+    return w
+edit('main.swift',swift523)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.22').replace('allself-457.','allself-522.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_522_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_522_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'522'")
-fd,tmp=tempfile.mkstemp(prefix='.allself522-',dir=out.parent)
+s=s.replace('4.57','5.23').replace('allself-457.','allself-523.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_523_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_523_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'523'")
+fd,tmp=tempfile.mkstemp(prefix='.allself523-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
