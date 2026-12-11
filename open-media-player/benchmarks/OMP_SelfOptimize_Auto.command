@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.317: de-alias late marker samples and verify ordinary startup.
+# Unified supervisor V13.318: include replicated startup chrome screening in matched renderer runs.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8821,7 +8821,9 @@ def field_black_screen_suite():
  matched_focus=gap_only and os.environ.get('OMP_FIELD_MATCHED_RENDERER','1')=='1'
  default_focus=matched_focus and os.environ.get('OMP_FIELD_DEFAULT_STARTUP_CHECK','1')=='1'
  default_arms=('early_capture_no_trace','early_trace_default')
- focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','0' if matched_focus else '1')=='1'
+ # Default startup shows a sampled ~2s sidebar delay; collect the existing
+ # replicated CPU-only chrome factorial while preserving explicit opt-out.
+ focused_shell=gap_only and os.environ.get('OMP_FIELD_UI_SHELL_SCREENING','1')=='1'
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
  if focused_shell:shell_arms['early_trace_shell_eager_both']=(True,True)
  shell_arms.update({name+'_repeat':flags for name,flags in reversed(tuple(shell_arms.items()))})
