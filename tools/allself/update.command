@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.25. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.26. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.25.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.26.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.25')
+    return w.replace('4.57','5.26')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5056,13 +5056,153 @@ def swift525(w):
     return w
 edit('main.swift',swift525)
 
+
+# 5.26: chat owns the next Chrome operation, not the measurement worker,
+# stale mirror flags, or an unconfirmed older receipt.
+def swift526(w):
+    w=once(w,'    func refreshControls(){',r'''    // Actual helper ownership is the transport lock. Mirror busy flags
+    // describe the last DOM observation and must not lock a new send.
+    var chatTransportAvailable526:Bool{
+        !quitting && !asoUpdatePending512 && browserHelper==nil && auxiliary==nil &&
+        (worker==nil || autoLoop480)
+    }
+    func refreshControls(){''')
+    w=once(w,'        let draftFree=free','        let draftFree=chatTransportAvailable526')
+    w=once(w,'let canEdit = !quitting && worker==nil && auxiliary==nil && (browserHelper==nil || activeBrowserAction=="manual-check")','let canEdit = !quitting && !asoUpdatePending512')
+    w=once(w,'    func addFiles(_ urls:[URL]){\n        guard !quitting,worker==nil,browserHelper==nil,auxiliary==nil else{return}','    func addFiles(_ urls:[URL]){\n        guard chatTransportAvailable526 else{return}')
+    w=once(w,'attachmentPicker.isEnabled = !attachedFiles.isEmpty && browserHelper==nil && worker==nil && auxiliary==nil','attachmentPicker.isEnabled = !attachedFiles.isEmpty && chatTransportAvailable526')
+    w=once(w,'    @objc func sendManual(){\n        let text=chatInput.string,files=attachedFiles','    @objc func sendManual(){\n        guard chatTransportAvailable526 else{chatStatus.stringValue="Đang có tác vụ Chrome; giữ nguyên nháp.";return}\n        let text=chatInput.string,files=attachedFiles')
+    # The user's explicit priority request changes the upgrade default once.
+    # A deliberate opt-out after 5.26 remains available for strict benchmarks.
+    w=once(w,'var liveTelegram522:Bool{UserDefaults.standard.bool(forKey:"liveTelegram522")}','var liveTelegram522:Bool{UserDefaults.standard.object(forKey:"liveTelegram526") as? Bool ?? true}')
+    w=once(w,'UserDefaults.standard.set(!liveTelegram522,forKey:"liveTelegram522")','UserDefaults.standard.set(!liveTelegram522,forKey:"liveTelegram526")')
+    w=once(w,'UserDefaults.standard.set(enabled,forKey:"liveTelegram522")','UserDefaults.standard.set(enabled,forKey:"liveTelegram526")')
+    w=once(w,'let liveLog=(startingLogSend485 || (telegramDuringBenchmark522 && liveTelegram522)) && autoLoop480 && worker != nil && (action=="manual-send" || action=="manual-send-files")','let liveLog=manual && autoLoop480 && worker != nil && ["manual-send","manual-send-files","manual-check"].contains(action)')
+    w=once(w,r'''            guard !asoUpdatePending512,(worker==nil || duringBenchmark522),browserHelper==nil,auxiliary==nil else{return}
+            if duringBenchmark522 {
+                guard !stopRequested,!telegramRestart484,!watchdogRestart509,!manualRunning,!manualBusy,!telegramBusy,pendingDraft458==nil,attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+            }
+            if live && (telegramBusy || manualBusy) {return}''',r'''            // A running owned measurement is not a Chrome write. Preserve
+            // local drafts and the prior receipt; the backend checks the live
+            // composer and still takes its exclusive send lock.
+            guard chatTransportAvailable526,(worker==nil || duringBenchmark522) else{return}''')
+    w=once(w,'let snapshot:[String:Any]=["telegram_settings_abi523":1,','let snapshot:[String:Any]=["chat_transport_abi526":1,"chat_transport_idle526":chatTransportAvailable526 && (worker==nil || liveTelegram522),"telegram_settings_abi523":1,')
+    # /stop stops the optimization, not an unrelated chat delivery already
+    # handed to Chrome. A manual Stop button can still cancel browser tasks.
+    w=once(w,'                if active {stop()}\n                telegramRestart484=false;autoLoop480=false;autoNextScheduled480=false',r'''                if active{
+                    watchdogRestart509=false;watchdogCheck509=false
+                    telegramRestart484=false;autoLoop480=false;autoNextScheduled480=false
+                    stopRequested=worker != nil
+                    signalStop(worker)
+                    refreshControls()
+                }
+                telegramRestart484=false;autoLoop480=false;autoNextScheduled480=false''')
+    # Do not let automatic receipt checks or watchdog restarts steal the
+    # browser from a pending user request.
+    w=once(w,'if !self.watchdogRestart509 && self.manualMode && state=="chat" && self.testMirrorMode.isEmpty','if !self.telegramPriority517() && !self.watchdogRestart509 && self.manualMode && state=="chat" && self.testMirrorMode.isEmpty')
+    w=once(w,'guard autoLoop480,!stopRequested,chatWatchdog509.expired(now) else{return}','guard autoLoop480,!stopRequested,browserHelper==nil,!telegramPriority517(),chatWatchdog509.expired(now) else{return}')
+    w=once(w,'            guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning else{return}','            guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning,!telegramPriority517() else{return}')
+    w=once(w,'        guard now<asoUpdateDeadline512 else{fail("All Self: runner chưa dừng an toàn; hủy cập nhật.");return}','        if telegramPriority517(){fail("All Self: hủy cập nhật đang chờ để ưu tiên tin nhắn mới.");return}\n        guard now<asoUpdateDeadline512 else{fail("All Self: runner chưa dừng an toàn; hủy cập nhật.");return}')
+    return w
+edit('main.swift',swift526)
+
+def telegram526(w):
+    # An unfinished collection is not a deliverable and must not starve
+    # independent text; sealed entries remain FIFO, with the active claim
+    # always serialized and never replayed.
+    w=once(w,"'count':sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)","'count':sum(d.get('state') in ('queued','claimed') for _,d in rows)")
+    w=once(w,"            if d.get('state')=='collecting':return\n            if d.get('state')!='queued':continue","            if d.get('state')!='queued':continue")
+    w=once(w,"        self.send('Đã lưu '+('ảnh/tệp và chú thích' if files else 'tin nhắn')+' vào hàng đợi ưu tiên; không cần gửi lại.')",r'''        if self.pending and self.pending[0]==rid:
+            self.send('Đã chuyển '+('tệp và chú thích' if files else 'tin nhắn')+' tới Mac; đang chờ xác minh gửi.')
+        else:
+            self.send('Đã lưu '+('ảnh/tệp và chú thích' if files else 'tin nhắn')+' vào hàng đợi ưu tiên; không cần gửi lại.')''')
+    # A consumed request with a lost completion can otherwise monopolize
+    # the entire inbox until the old 220/470/650 second budget expires.
+    # Require fresh distinct idle snapshots for six seconds; do not resend.
+    w=once(w,'    def tick(self):',r'''    def lost_claim526(self,rid,waiting):
+        snap=self.snapshot()
+        epoch=snap.get('epoch')
+        if (waiting or snap.get('chat_transport_abi526')!=1 or
+            snap.get('chat_transport_idle526') is not True or
+            type(epoch) not in (int,float) or abs(time.time()-epoch)>5 or
+            (self.session/'request.json').exists() or
+            read(self.session/'result.json',{}).get('id')==rid):
+            self.idle_claim526=None
+            return False
+        now=time.monotonic()
+        prior=getattr(self,'idle_claim526',None)
+        if prior is None or prior[0]!=rid or epoch<prior[2] or now-prior[3]>5:
+            self.idle_claim526=(rid,now,epoch,now)
+            return False
+        if epoch==prior[2]:
+            return False
+        self.idle_claim526=(rid,prior[1],epoch,now)
+        return now-prior[1]>=6
+
+    def tick(self):''')
+    w=once(w,"                if not waiting and time.monotonic()-started>budget:",r'''                lost=self.lost_claim526(req,waiting) if queued else False
+                if not waiting and (lost or time.monotonic()-started>budget):''')
+    # Revise the actual album integration selftest: independent text may
+    # complete before a group that has not finished collecting.
+    w=once(w,r'''            b.handle(msg(4,'tin tiếp'))
+            assert not (session/'request.json').exists()
+            p,d=b.ingress_rows517()[0];assert len(d['files'])==2 and d['text']=='ảnh đầu'
+            d['last521']=time.time()-6;write(p/'entry.json',d)
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8;c.pump517()
+            req=read(session/'request.json');assert req['id']=='1' and len(req['files'])==2
+            (session/'request.json').unlink();write(session/'result.json',{'id':'1','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            assert all(not pathlib.Path(x).exists() for x in req['files']) and read(session/'request.json')['id']=='4'
+            (session/'request.json').unlink();write(session/'result.json',{'id':'4','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()''',r'''            b.handle(msg(4,'tin tiếp'))
+            assert read(session/'request.json')['id']=='4'
+            p,d=b.ingress_rows517()[0];assert len(d['files'])==2 and d['text']=='ảnh đầu'
+            d['last521']=time.time()-6;write(p/'entry.json',d)
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8;c.pump517()
+            assert read(session/'request.json')['id']=='4'
+            (session/'request.json').unlink();write(session/'result.json',{'id':'4','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            req=read(session/'request.json');assert req['id']=='1' and len(req['files'])==2
+            (session/'request.json').unlink();write(session/'result.json',{'id':'1','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            assert all(not pathlib.Path(x).exists() for x in req['files']) and not (session/'request.json').exists()''')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524()',r'''def chat_priority_selftest526():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        def snap(t,idle=True):
+            return {'epoch':t,'chat_transport_abi526':1,'chat_transport_idle526':idle}
+        with patch.object(b,'snapshot',return_value=snap(100)) as state,patch.object(time,'time',return_value=100) as wall,patch.object(time,'monotonic',return_value=10) as mono:
+            assert not b.lost_claim526('1',False)
+            for t in (101,104,106):
+                wall.return_value=t;mono.return_value=t-90;state.return_value=snap(t)
+                assert b.lost_claim526('1',False)==(t==106)
+            assert not b.lost_claim526('1',True)
+            assert not b.lost_claim526('2',False)
+            state.return_value=snap(106,False)
+            assert not b.lost_claim526('2',False)
+            state.return_value=snap(106)
+            write(session/'request.json',{'id':'2'})
+            assert not b.lost_claim526('2',False)
+            (session/'request.json').unlink()
+            write(session/'result.json',{'id':'2','message':'verified'})
+            assert not b.lost_claim526('2',False)
+            (session/'result.json').unlink()
+            state.return_value=snap(90)
+            assert not b.lost_claim526('2',False)
+    print('ALLSELF_CHAT_PRIORITY_526_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526()''')
+    w=once(w,'MODULE_VERSION508="1.0.14"','MODULE_VERSION508="1.0.15"')
+    return w
+edit('telegram_bot.py',telegram526)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.25').replace('allself-457.','allself-525.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_525_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_525_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'525'")
-fd,tmp=tempfile.mkstemp(prefix='.allself525-',dir=out.parent)
+s=s.replace('4.57','5.26').replace('allself-457.','allself-526.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_526_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_526_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'526'")
+fd,tmp=tempfile.mkstemp(prefix='.allself526-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
