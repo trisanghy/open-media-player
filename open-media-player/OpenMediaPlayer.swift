@@ -14046,7 +14046,15 @@ struct PlayerView: View {
         withTransaction(tx){startupHeaderReady=true}
     }
     private static let startupVariantTiming=OMPStartupVariant.timing
-    private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
+    // Replicated field A/B: eager transport was observed ~1.4s sooner
+    // without a sampled video marker gap. Keep library work deferred and
+    // preserve explicit NO/YES launch overrides and legacy benchmark variants.
+    private static let legacyEagerStartupTransport:Bool = {
+        let defaults=UserDefaults.standard
+        let key="media.startup.legacyEagerTransport"
+        if defaults.object(forKey:key) != nil{return defaults.bool(forKey:key)}
+        return !ProcessInfo.processInfo.arguments.contains("--omp-benchmark-dir")
+    }()
     private var startupTransportActive:Bool{
         startupTransportReady || Self.legacyEagerStartupTransport || OMPLaunchFlags.ci ||
         OMPLaunchFlags.layoutReport != nil
