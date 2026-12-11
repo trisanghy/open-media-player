@@ -23,6 +23,7 @@
 7. **Confound `.215` được xác nhận**: field arms launch bằng `open ... --args --omp-field-trace`, **không** có `--omp-benchmark-dir`; do đó `legacyEagerStartupTransport` mặc định `true` ở `.215` cho toàn bộ field arms (trừ `shell_arms`). Không so sánh ngang `.213/.214` vs `.215` được nếu không khóa `-media.startup.legacyEagerTransport NO`.
 8. **Vòng `ac82115` (runner V13.312) đã hoàn tất sau khi tôi viết phần đầu báo cáo — và nó là bằng chứng mạnh nhất**: 20/20 `FIELD_TRIAL`, **20/20 `FIELD_QUIT.result=VERIFIED_CLOSED`**, `completion_state=PENDING`, `renderer_ab=COMPARABLE_SINGLE_PAIR`, `cpu_modes=[0]`. App `.215` (eager transport mặc định) **vẫn tái hiện gap**: native `0.909s → 1.410–3.447s → 3.956s`, 5 mẫu; CPU `0.861s`, 0 gap. Đây là lần tái hiện thứ 4 và là lần đầu có quit verification đầy đủ. Xem §7.
 9. **`PENDING` của vòng `ac82115` xác nhận P0 A2 bằng thực nghiệm**: vòng chạy đủ 20 arm, mọi quit verified, nhưng vẫn `PENDING` vì `field_collection_complete` dùng chỉ số cứng — `rows[2]=normal_no_trace` có `first_sample_s=8.199 > 8`, và `rows[3:8]` đòi `trace_samples` cho `early_capture_no_trace` (arm không bật trace).
+10. **Runner `V13.313` (`67c6dd2`, `08:33 +07`) đã vá đúng A2** bằng "named arm policy"; **A1 (regex `_`) vẫn chưa vá**. Xem addendum §14.
 
 ---
 
@@ -283,7 +284,8 @@ Bằng chứng thực tế ở §3 xác nhận lỗi. Đây là điều kiện t
 
 **Đã chạy**
 
-- `git fetch` + `git show`/`git diff` cho `8a34199`, `8aa4787`, `ac82115`, `OpenMediaPlayer.swift`, `OMP_SelfOptimize_Auto.command`, `omp_black_screen_ab.py`.
+- `git fetch` + `git show`/`git diff` cho `8a34199`, `8aa4787`, `ac82115`, `67c6dd2`, `OpenMediaPlayer.swift`, `OMP_SelfOptimize_Auto.command`, `omp_black_screen_ab.py`.
+- Kiểm tra tĩnh `V13.313` (`67c6dd2`): xác nhận gate chuyển sang named-arm policy, và xác nhận regex A1 **vẫn chưa** được sửa.
 - Parse `report-sanitized.txt` của `.214` (20 trial), `.215` gốc (1 trial / BLOCKED), và vòng `.215` chạy lại trên `ac82115` (20 trial / PENDING nhưng 20/20 quit verified).
 - Đối chiếu `trace_samples`, `FIELD_TRIAL`, `FIELD_QUIT`, `FIELD_REAL_TRIAL`, `FIELD_SUMMARY` của cả 3 report.
 - Kiểm tra ASO lock/process, app version, outbox mới nhất.
@@ -311,7 +313,7 @@ Bằng chứng thực tế ở §3 xác nhận lỗi. Đây là điều kiện t
 
 ## 12. Việc còn lại (đề xuất thứ tự)
 
-1. **ChatGPT**: áp A1 + A2 + A3, bump app `0.10.2.216`, thêm `native_gap_ab` summary, khóa eager transport cho renderer arms.
+1. **ChatGPT**: A2 đã xong ở `V13.313`; còn **A1** (regex) + **A3** (event trace/guard), bump app `0.10.2.216`, thêm `native_gap_ab` summary, khóa eager transport cho renderer arms.
 2. **ChatGPT/ASO**: chạy Thí nghiệm #1 (`native_early_control` vs `native_single_shot_2s`, ABBA N=3) trên native software, `refresh_disabled`, `seek=0`, `recovery=0`, `cpu_modes=[0]`.
 3. **OpenCode** (khi có report mới): xác minh `FIELD_QUIT.result`, `first_shot_actual_s`, `nat_layer_cnt/nat_hid`, và gửi bảng từng launch.
 4. Chỉ sau khi H2 được xác nhận mới thử `--omp-field-skip-default-native-sizing` (Phương án B mục 6.2 của AG).
@@ -329,7 +331,32 @@ Bằng chứng thực tế ở §3 xác nhận lỗi. Đây là điều kiện t
 
 ---
 
-## 14. Trạng thái
+## 14. Addendum 08:37 — runner `V13.313` (`67c6dd2`) vá đúng P0 A2, nhưng A1 vẫn còn
+
+Trong lúc tôi viết báo cáo, nhánh dev tiến thêm một commit:
+
+- `67c6dd2` — *"OMP runner V13.313: fix field collection gate by named arm policy"* (`08:33:29 +07:00`), chỉ sửa `OMP_SelfOptimize_Auto.command`.
+
+**Đã kiểm tra tĩnh (read-only) tại `67c6dd2`:**
+
+- `field_collection_complete` **đã bỏ chỉ số cứng** `rows[1]/rows[2]/rows[3:8]`, thay bằng tập arm có tên:
+  - `traced = {native_delayed_control, native_settled_delayed, trace_trigger_or_delayed, early_trace_*, ...}`
+  - `early = {early_capture_no_trace, early_trace_*}`
+  - kiểm tra `source_verified`, `process_stopped`, `before_seek`, `result != INCONCLUSIVE`, `seek_requested`/`after_seek`, `idle_wait_s`, `document_same_pid` theo từng arm.
+- **Đây vá đúng lỗi đã quan sát ở vòng `ac82115`**: `rows[2]=normal_no_trace` (`first_sample_s=8.199 > 8`) và `rows[3:8]` đòi trace cho `early_capture_no_trace`. Với V13.313, hai điều kiện sai này không còn.
+- **A1 (regex `_`) vẫn chưa vá** tại `67c6dd2`: `tools/screen-evidence/omp_black_screen_ab.py:14` vẫn là `r'([a-z]+)=...'`, nên `trace_samples` vẫn bị đổi thành `sub/w/h/win/vis`. Nếu chưa vá A1, mọi bảng `nat_*` vẫn không đáng tin.
+
+**Rủi ro còn lại của V13.313 (góc nhìn runtime):**
+
+1. Gate mới vẫn chấp nhận `native_delayed_control` dù arm này trong vòng `ac82115` trả `COLORS_AFTER_SEEK_REQUEST`, `first_fixture_color=null`, chỉ có 2 mẫu trước seek — tức **không quan sát được gap** nhưng vẫn có thể làm gate `True`. Gate "đủ arm" không đồng nghĩa "đủ bằng chứng cho cửa sổ `1.3–4.4s`".
+2. Gate mới **không** yêu cầu trường `native_gap_ab`/`single_shot_2s`; vẫn có thể `completion_state` đạt trong khi thí nghiệm phân định H2/H3 chưa tồn tại.
+3. V13.313 không khóa eager transport; nếu app `.215`/`.216` vẫn mặc định eager ngoài `--omp-benchmark-dir`, so sánh ngang vẫn cần cờ tường minh.
+
+**Đề nghị:** coi V13.313 là bản vá P0 A2 (tốt), nhưng **chưa đủ** để chạy kết luận. Cần thêm A1 + `native_gap_ab`/`single_shot_2s` + khóa eager transport trước khi coi một vòng là "complete measurement".
+
+---
+
+## 15. Trạng thái
 
 **PARTIAL**
 
