@@ -544,6 +544,56 @@ class Bot:
             if read(request,{}).get('id')==d['id']:request.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
             self.send('Chưa nhận xác nhận cài đặt từ Mac. Dùng /settings để kiểm tra trạng thái thực tế.')
+    def control_open539(self):
+        p=getattr(self,'control_proc539',None)
+        if p is not None and p.poll() is None:
+            d=read(self.control_dir539/'state.json',{})
+            if d.get('phase')=='ready':self.control_link539(d['url'])
+            else:self.send('Control Center đang mở kết nối HTTPS.')
+            return
+        self.control_close539()
+        folder=pathlib.Path(tempfile.mkdtemp(prefix='control-',dir=self.root))
+        try:
+            self.control_proc539=subprocess.Popen([sys.executable,__file__,'control539',str(folder),str(self.owner)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            self.control_dir539=folder;self.control_announced539=False
+            self.send('Đang mở Control Center riêng, phiên tối đa 30 phút.')
+        except OSError:shutil.rmtree(folder,ignore_errors=True);self.send('Không mở được Control Center.')
+    def control_link539(self,url):
+        base=url.rsplit('/',2)[0]
+        if not tunnel_base492(base) or not re.fullmatch(r'[a-f0-9]{48}',url.rsplit('/',2)[1]):return
+        self.call('sendMessage',{'chat_id':self.owner,'text':'ALL SELF PRO · Control Center\nPhiên riêng tối đa 30 phút. Chỉ tài khoản đã ghép đôi được phép điều khiển.','reply_markup':{'inline_keyboard':[[{'text':'Mở Control Center','web_app':{'url':url}}],[{'text':'Đóng phiên','callback_data':'as502:controloff'}]]}})
+    def control_close539(self):
+        p=getattr(self,'control_proc539',None)
+        if p is not None and p.poll() is None:
+            with contextlib.suppress(ProcessLookupError):p.terminate()
+            return False
+        folder=getattr(self,'control_dir539',None)
+        if folder:shutil.rmtree(folder,ignore_errors=True)
+        self.control_proc539=None;self.control_dir539=None
+        return True
+    def control_tick539(self):
+        p=getattr(self,'control_proc539',None)
+        if p is None:return
+        folder=self.control_dir539;d=read(folder/'state.json',{})
+        if p.poll() is not None:
+            if not getattr(self,'control_announced539',False):self.send('Không mở được HTTPS Control Center. Menu Telegram vẫn dùng được.')
+            self.control_close539();return
+        if d.get('phase')=='ready' and not self.control_announced539:
+            self.control_link539(d['url']);self.control_announced539=True
+        snap=self.snapshot()
+        running=lambda proc:proc is not None and proc.poll() is None
+        rtmp=running(self.rtmp_proc497)
+        clock=read(self.rtmp_dir497/'rtmp-clock536.json',{}) if rtmp and self.rtmp_dir497 else {}
+        end=clock.get('deadline');remaining=max(0,int(end-time.monotonic())) if isinstance(end,(int,float)) else None
+        view={'fresh':bool(snap),'progress':str(snap.get('progress',''))[:20],'status':str(snap.get('status',''))[:250],'chat':str(snap.get('chat_status','Chưa đồng bộ'))[:200],'rtmp':('Đang phát / chuẩn bị' if rtmp else 'Tắt')+' · '+str(self.rtmp_height497)+'p'+str(self.rtmp_fps497)+(' · còn %02d:%02d'%(remaining//60,remaining%60) if remaining is not None else ''),'photo':self.live_info498+' · '+str(self.live_interval498)+'s/ảnh','webrtc':('Đang chạy' if running(self.stream_proc) else 'Tắt')+' · '+str(self.stream_height)+'p'+str(self.stream_fps),'version':'ASO '+module_app_version508()+' · Telegram '+MODULE_VERSION508,'settings':'Gửi khi benchmark: '+('Bật' if snap.get('telegram_live_send522') is True else 'Tắt' if snap.get('telegram_live_send522') is False else 'Chưa xác nhận'),'selected':['rtmp'+str(self.rtmp_height497),'rtmpfps'+str(self.rtmp_fps497),'rtmp'+getattr(self,'rtmp_encoder536','sw'),'live'+str(self.live_interval498)]}
+        write(folder/'view.json',view)
+        request=folder/'command.json';cmd=read(request,{})
+        if not request.exists():return
+        request.unlink(missing_ok=True)
+        action=cmd.get('command')
+        if not isinstance(action,str) or action not in CONTROL_COMMANDS539 or time.time()-cmd.get('epoch',0)>30:return
+        if getattr(self,'module_update532',None) is not None or snap.get('updating_aso'):return
+        self.handle({'update_id':cmd['id'],'message':{'chat':{'id':self.owner,'type':'private'},'from':{'id':self.owner},'text':'/'+action}})
     def menu_text536(self,group):
         d=self.snapshot()
         running=lambda p:p is not None and p.poll() is None
@@ -885,6 +935,9 @@ class Bot:
             if isinstance(media,dict) and not self.enqueue_group521(u,text,media,photo):self.enqueue517(u,text,media,photo)
             return
         if text=='/menu':self.menu502();return
+        if text=='/control':self.control_open539();return
+        if text=='/controloff':
+            self.control_close539();self.send('Đã yêu cầu đóng Control Center.');return
         if text in ('/quiet','/unquiet'):
             self.quiet536=text=='/quiet'
             self.send('Đã tắt thông báo tiến độ.' if self.quiet536 else 'Đã bật thông báo tiến độ.');return
@@ -999,6 +1052,7 @@ class Bot:
         return now-prior[1]>=6
 
     def tick(self):
+        self.control_tick539()
         self.module_quiesce532()
         self.live_restart_tick531()
         self.stream_tick486()
@@ -1455,8 +1509,26 @@ def chat_action_selftest538():
     assert calls==[(8,'upload_video')]
     print('ALLSELF_CHAT_ACTION_538_SELFTEST_OK')
 
+def control_selftest539():
+    from urllib.parse import urlencode
+    token='123456:'+'x'*30;now=100000
+    def signed(uid,stamp):
+        d={'auth_date':str(stamp),'user':json.dumps({'id':uid}),'query_id':'test'}
+        key=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+        d['hash']=hmac.new(key,'\n'.join(k+'='+v for k,v in sorted(d.items())).encode(),hashlib.sha256).hexdigest()
+        return urlencode(d)
+    assert control_auth539(signed(8,now),token,8,now)
+    assert not control_auth539(signed(7,now),token,8,now)
+    assert not control_auth539(signed(8,now-1900),token,8,now)
+    assert not control_auth539(signed(8,now)+'&auth_date=100000',token,8,now)
+    assert not control_auth539(signed(8,now).replace('test','evil'),token,8,now)
+    assert 'run' in CONTROL_COMMANDS539 and 'updateaso' not in CONTROL_COMMANDS539
+    assert 'control' in MENU_ACTIONS502 and 'controloff' in MENU_ACTIONS502
+    assert 'Telegram.WebApp' in CONTROL_PAGE539 and 'X-Telegram-Init-Data' in CONTROL_PAGE539
+    print('ALLSELF_CONTROL_539_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535();dashboard_selftest536();chat_action_selftest538()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535();dashboard_selftest536();chat_action_selftest538();control_selftest539()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -2586,7 +2658,7 @@ async def stream_loop498(folder,height,fps):
 
 MENU_TITLES502={'main':'All Self · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram'}
 MENU_ROWS502={
-    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Benchmark','runner'),('Chat / nhật ký','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')],[('Cài đặt ASO','settingsmenu')]],
+    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Benchmark','runner'),('Chat / nhật ký','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')],[('Cài đặt ASO','settingsmenu')],[('✨ Control Center','control'),('Đóng Center','controloff')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
     'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30'),('60 FPS','rtmpfps60')],[('CPU','rtmpsw'),('GPU','rtmphw'),('Auto','rtmpauto')],[('1 phút','rtmp1'),('5 phút','rtmp5'),('10 phút','rtmp10'),('30 phút','rtmp30')],[('60 phút','rtmp60'),('120 phút','rtmp120'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
@@ -2625,7 +2697,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.25"
+MODULE_VERSION508="1.0.27"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
@@ -2944,6 +3016,116 @@ def legacy_cleanup_selftest520():
     assert row('/bin/echo '+script+' run '+str(root)+' '+session) is None
     print('ALLSELF_TELEGRAM_CLEANUP_520_SELFTEST_OK')
 
+CONTROL_PAGE539="<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><script src=\"https://telegram.org/js/telegram-web-app.js\"></script><title>ASO Control Center</title><style>\n*{box-sizing:border-box}body{margin:0;background:#11161e;color:#f0f4fa;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:18px 16px 100px}header{display:flex;justify-content:space-between;align-items:center;margin:8px 0 20px}h1{font-size:23px;margin:0}small,.muted{color:#a1adbd}#online{font-size:12px;color:#64e3ad}section{display:none}section.on{display:block}.card{background:#202936;border:1px solid #303c4c;border-radius:20px;padding:17px;margin-bottom:14px}.big{font-size:37px;color:#64e3ad;font-weight:750;margin:8px 0}.track{height:7px;border-radius:8px;background:#3a4655;overflow:hidden}.track div{height:100%;background:#64e3ad;width:0;transition:width .35s}p{line-height:1.5;overflow-wrap:anywhere}button{font:inherit;color:#edf4ff;background:#283445;border:1px solid #3d4b5e;border-radius:13px;padding:13px 8px;min-height:48px;cursor:pointer}button:active{transform:scale(.97)}button:disabled{opacity:.45}button.primary{background:#176e54;border-color:#369b79}button.danger{color:#ff9999}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.wide{width:100%;margin-top:10px}nav{position:fixed;bottom:0;left:0;right:0;display:flex;padding:10px 8px calc(10px + env(safe-area-inset-bottom));gap:4px;background:#161e29;border-top:1px solid #344153}nav button{flex:1;min-width:0;font-size:11px;background:transparent;border:0;padding:6px 1px}nav button.sel{color:#64e3ad}nav span{display:block;font-size:20px;margin-bottom:4px}#notice{position:fixed;bottom:80px;left:12px;right:12px;background:#334256;padding:12px;border-radius:12px;display:none;z-index:3}h2{font-size:17px;margin:0 0 12px}button.chosen{border-color:#64e3ad;color:#64e3ad}.foot{font-size:12px;color:#9aabbd}\n</style></head><body><header><div><h1>ALL SELF PRO</h1><small>Remote Control Center</small></div><span id=\"online\">Đang kết nối</span></header>\n<section id=\"home\" class=\"on\"><div class=\"card\"><small>BENCHMARK</small><div class=\"big\" id=\"percent\">—</div><div class=\"track\"><div id=\"bar\"></div></div><p id=\"status\">Đang kết nối Mac...</p><small id=\"chat\"></small></div><div class=\"grid\"><button class=\"primary\" data-c=\"run\">▶ Chạy ASO</button><button class=\"danger\" data-c=\"stop\">■ Dừng ASO</button><button data-tab=\"live\">📺 RTMP / Live</button><button data-c=\"s\">📸 Chụp màn hình</button><button data-tab=\"chatpage\">💬 ChatGPT</button><button data-c=\"rs\">↻ Restart</button></div></section>\n<section id=\"live\"><div class=\"card\"><h2>📺 RTMP LIVE</h2><p id=\"rtmp\">—</p><div class=\"grid\"><button class=\"primary\" data-c=\"rtmpopen\">▶ Bật / xem</button><button class=\"danger\" data-c=\"rtmpoff\">■ Tắt</button></div><p class=\"muted\">Thời lượng</p><div class=\"grid three\"><button data-c=\"rtmp1\">1 phút</button><button data-c=\"rtmp5\">5 phút</button><button data-c=\"rtmp10\">10 phút</button><button data-c=\"rtmp30\">30 phút</button><button data-c=\"rtmp60\">60 phút</button><button data-c=\"rtmp120\">120 phút</button></div><p class=\"muted\">Chất lượng</p><div class=\"grid three\"><button data-c=\"rtmp480\">480p</button><button data-c=\"rtmp720\">720p</button><button data-c=\"rtmp1080\">1080p</button><button data-c=\"rtmpfps15\">15 FPS</button><button data-c=\"rtmpfps30\">30 FPS</button><button data-c=\"rtmpfps60\">60 FPS</button><button data-c=\"rtmpsw\">CPU</button><button data-c=\"rtmphw\">GPU</button><button data-c=\"rtmpauto\">Auto</button></div></div><div class=\"card\"><h2>Live ảnh</h2><p id=\"photo\">—</p><div class=\"grid three\"><button data-c=\"live1\">1 giây</button><button data-c=\"live2\">2 giây</button><button data-c=\"live5\">5 giây</button></div><button class=\"wide\" data-c=\"liveoff\">Dừng Live ảnh</button></div><div class=\"card\"><h2>WebRTC</h2><p id=\"webrtc\">—</p><div class=\"grid\"><button data-c=\"st\">Mở WebRTC</button><button data-c=\"stoff\">Dừng</button></div></div></section>\n<section id=\"chatpage\"><div class=\"card\"><h2>ChatGPT và nhật ký</h2><p id=\"chat2\">—</p><div class=\"grid\"><button data-c=\"chat\">Xem ChatGPT</button><button data-c=\"log\">Xem nhật ký</button><button data-c=\"sendlog\">Gửi log</button><button data-c=\"status\">Trạng thái</button></div><p class=\"foot\">Nội dung chi tiết được gửi về cuộc chat Telegram.</p></div><div class=\"card\"><h2>Quay màn hình</h2><div class=\"grid three\"><button data-c=\"r5\">5s</button><button data-c=\"r15\">15s</button><button data-c=\"r30\">30s</button></div></div></section>\n<section id=\"update\"><div class=\"card\"><h2>Phiên bản</h2><p id=\"version\">—</p><button class=\"primary wide\" data-c=\"update\">Cập nhật riêng module</button><button class=\"wide\" data-c=\"version\">Kiểm tra phiên bản</button><button class=\"wide\" data-c=\"rollback\">Quay lại bản trước</button><p class=\"foot\">Cập nhật hoặc rollback sẽ đóng phiên Control Center. Mở lại bằng /control.</p></div></section>\n<section id=\"settings\"><div class=\"card\"><h2>Cài đặt ASO</h2><p id=\"settingsText\">—</p><div class=\"grid\"><button data-c=\"loginon\">Tự mở: bật</button><button data-c=\"loginoff\">Tự mở: tắt</button><button data-c=\"hiddenon\">Mở ẩn: bật</button><button data-c=\"hiddenoff\">Mở ẩn: tắt</button><button data-c=\"benchsendon\">Gửi khi đo: bật</button><button data-c=\"benchsendoff\">Gửi khi đo: tắt</button><button data-c=\"quiet\">Im tiến độ</button><button data-c=\"unquiet\">Bật tiến độ</button></div><button class=\"wide danger\" data-c=\"controloff\">Đóng phiên Control Center</button></div></section>\n<nav><button class=\"sel\" data-tab=\"home\"><span>⌂</span>Trang chủ</button><button data-tab=\"live\"><span>◉</span>Live</button><button data-tab=\"chatpage\"><span>▤</span>Chat</button><button data-tab=\"update\"><span>⇩</span>Update</button><button data-tab=\"settings\"><span>⚙</span>Cài đặt</button></nav><div id=\"notice\"></div>\n<script>\nconst tg=window.Telegram&&window.Telegram.WebApp;tg?.ready();tg?.expand();const init=tg?.initData||'';const $=id=>document.getElementById(id);let busy=false,toastTimer;\nfunction toast(t){$('notice').textContent=t;$('notice').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('notice').style.display='none',3500)}\nfunction tab(id){document.querySelectorAll('section').forEach(e=>e.classList.toggle('on',e.id===id));document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('sel',e.dataset.tab===id))}\nasync function request(route,body){const r=await fetch('./'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify(body||{}),cache:'no-store'});if(!r.ok)throw Error(r.status===403?'Mở lại bằng Telegram /control':r.status===409?'Đang có lệnh chờ xử lý':'Kết nối gián đoạn');return r.json()}\nasync function poll(){if(!init){$('online').textContent='Chỉ mở từ Telegram';return}try{const d=await request('state');$('online').textContent=d.fresh?'● Online':'● Chưa đồng bộ';$('percent').textContent=d.progress||'—';$('bar').style.width=Math.max(0,Math.min(100,parseFloat(d.progress)||0))+'%';$('status').textContent=d.status||'Chưa có dữ liệu';$('chat').textContent=$('chat2').textContent=d.chat||'—';$('rtmp').textContent=d.rtmp;$('photo').textContent=d.photo;$('webrtc').textContent=d.webrtc;$('version').textContent=d.version;$('settingsText').textContent=d.settings;document.querySelectorAll('[data-c]').forEach(e=>e.classList.toggle('chosen',(d.selected||[]).includes(e.dataset.c)))}catch(e){$('online').textContent=e.message}finally{setTimeout(poll,3000)}}\ndocument.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tab){tab(b.dataset.tab);return}const c=b.dataset.c;if(!c||busy||!init)return;if(['stop','rs','rollback','update','controloff'].includes(c)&&!confirm('Xác nhận thao tác '+b.textContent+'?'))return;busy=true;b.disabled=true;try{await request('command',{command:c});tg?.HapticFeedback?.impactOccurred('light');toast('Đã nhận lệnh, xem xác nhận trong chat Telegram.')}catch(e){toast(e.message)}finally{busy=false;b.disabled=false}});poll();\n</script></body></html>"
+
+# Private, expiring Telegram Mini App. No filesystem access from HTTP.
+CONTROL_COMMANDS539=frozenset('run stop rs status s r5 r15 r30 rtmpopen rtmpoff rtmp1 rtmp5 rtmp10 rtmp30 rtmp60 rtmp120 rtmp480 rtmp720 rtmp1080 rtmpfps15 rtmpfps30 rtmpfps60 rtmpsw rtmphw rtmpauto live1 live2 live5 liveoff st stoff chat log sendlog update version rollback loginon loginoff hiddenon hiddenoff benchsendon benchsendoff quiet unquiet controloff'.split())
+def control_auth539(raw,token,owner,now=None):
+    from urllib.parse import parse_qsl
+    try:
+        if not isinstance(raw,str) or len(raw)>8192:return False
+        pairs=parse_qsl(raw,keep_blank_values=True,strict_parsing=True,max_num_fields=32)
+        d=dict(pairs)
+        if len(d)!=len(pairs):return False
+        signature=d.pop('hash')
+        if not re.fullmatch(r'[0-9a-f]{64}',signature):return False
+        data='\n'.join(k+'='+v for k,v in sorted(d.items()))
+        key=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+        if not hmac.compare_digest(signature,hmac.new(key,data.encode(),hashlib.sha256).hexdigest()):return False
+        stamp=int(d['auth_date']);age=(time.time() if now is None else now)-stamp
+        user=json.loads(d['user'])
+        return -30<=age<=1800 and isinstance(user,dict) and type(user.get('id')) is int and user['id']==owner
+    except (KeyError,ValueError,TypeError):return False
+
+def control_worker539(folder,owner):
+    from http.server import HTTPServer,BaseHTTPRequestHandler
+    parent=os.getppid();root=folder.parent
+    token=read(root/'config.json',{}).get('token','')
+    if not TOKEN.fullmatch(token):return
+    saved=read(root/'owner.json',{})
+    if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():return
+    stop=threading.Event();deadline=time.monotonic()+1800
+    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *args:stop.set())
+    nonce=secrets.token_hex(24);health=secrets.token_hex(16);tunnel=None
+    def alive():
+        return not stop.is_set() and os.getppid()==parent and time.monotonic()<deadline
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup();self.connection.settimeout(3)
+        def log_message(self,*args):pass
+        def reply(self,status,data,mime='application/json'):
+            body=data.encode('utf-8') if isinstance(data,str) else json.dumps(data,ensure_ascii=False).encode()
+            self.send_response(status);self.send_header('Content-Type',mime+'; charset=utf-8')
+            self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+            self.send_header('Content-Length',str(len(body)));self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            if not alive():return self.reply(410,{})
+            if self.path=='/health':return self.reply(200,health,'text/plain')
+            if self.path=='/'+nonce+'/':return self.reply(200,CONTROL_PAGE539,'text/html')
+            self.reply(404,{})
+        def do_POST(self):
+            if not alive():return self.reply(410,{})
+            if self.path not in ('/'+nonce+'/state','/'+nonce+'/command'):return self.reply(404,{})
+            if not control_auth539(self.headers.get('X-Telegram-Init-Data',''),token,owner):return self.reply(403,{})
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=1024:return self.reply(400,{})
+                data=json.loads(self.rfile.read(n))
+                if not isinstance(data,dict):return self.reply(400,{})
+            except (ValueError,OSError):return self.reply(400,{})
+            if self.path.endswith('/state'):
+                d=read(folder/'view.json',{})
+                return self.reply(200,d if isinstance(d,dict) else {})
+            cmd=data.get('command')
+            if not isinstance(cmd,str) or cmd not in CONTROL_COMMANDS539:return self.reply(400,{})
+            request=folder/'command.json'
+            if request.exists():return self.reply(409,{})
+            # Single HTTP server serializes writers. Bot consumes before dispatch;
+            # a failed command is not automatically retried.
+            write(request,{'command':cmd,'epoch':time.time(),'id':str(time.time_ns())})
+            self.reply(202,{'accepted':True})
+    server=HTTPServer(('127.0.0.1',0),Handler);server.timeout=.25
+    thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.25},daemon=True);thread.start()
+    try:
+        port=server.server_address[1]
+        preferred=tunnel_plan492(tunnel_cooldown491(root),ngrok_binary492())
+        for index,(provider,protocol) in enumerate(preferred):
+            if not alive():break
+            if provider=='cloudflare' and tunnel_cooldown491(root):continue
+            logpath=folder/('tunnel-'+str(index)+'.log')
+            try:
+                if provider=='localhost.run':args=lhr_ssh492(folder,port)
+                elif provider=='cloudflare':args=tunnel_args490(binary486('cloudflared'),port,protocol)
+                else:args=[ngrok_binary492(),'http','http://127.0.0.1:'+str(port),'--log=stdout','--log-format=json','--inspect=false']
+                with open(logpath,'wb') as log:
+                    tunnel=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,env={k:v for k,v in os.environ.items() if not k.startswith(('TUNNEL_','CLOUDFLARED_'))})
+                    until=time.monotonic()+50
+                    while alive() and tunnel.poll() is None and time.monotonic()<until:
+                        contents=tunnel_log490(logpath)
+                        if tunnel_rate_limited491(contents):
+                            if provider=='cloudflare':tunnel_record_cooldown491(root,contents)
+                            break
+                        base=tunnel_discover492(provider,contents)
+                        if base and tunnel_probe490(base,health):
+                            write(folder/'state.json',{'phase':'ready','url':base+'/'+nonce+'/','provider':provider})
+                            while alive() and tunnel.poll() is None:stop.wait(.5)
+                            return
+                        stop.wait(1)
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            finally:
+                if tunnel is not None:
+                    with contextlib.suppress(ProcessLookupError):tunnel.terminate()
+                    try:tunnel.wait(timeout=3)
+                    except subprocess.TimeoutExpired:tunnel.kill();tunnel.wait()
+                    tunnel=None
+        if alive():write(folder/'state.json',{'phase':'error'})
+    finally:
+        server.shutdown();server.server_close()
+        if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
+
 if __name__=='__main__':
     if sys.argv[1:]==['selftest']:
         selftest();legacy_cleanup_selftest520()
@@ -2960,6 +3142,7 @@ if __name__=='__main__':
     elif len(sys.argv)==2 and sys.argv[1]=='rtmp-codec-smoke501':rtmp_codec_smoke501()
     elif len(sys.argv)==5 and sys.argv[1]=='rtmp497':rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
     elif len(sys.argv)==5 and sys.argv[1]=='stream486':stream_main486(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
+    elif len(sys.argv)==4 and sys.argv[1]=='control539':control_worker539(pathlib.Path(sys.argv[2]),int(sys.argv[3]))
     elif len(sys.argv)==4 and sys.argv[1]=='run':
         root=pathlib.Path(sys.argv[2]);session=pathlib.Path(sys.argv[3]);
         if os.environ.get('ALLSELF_MODULE_CHILD508')!='1':sys.exit(module_supervise508(root,session))
