@@ -5550,6 +5550,38 @@ def selftest():
     return once(w,'MODULE_VERSION508="1.0.18"','MODULE_VERSION508="1.0.19"')
 edit('telegram_bot.py',telegram532)
 
+# Telegram 1.0.20: pace frame starts, not a full sleep after capture/upload.
+def telegram533(w):
+    w=once(w,'def live_upload498(token,owner,message_id,data,caption,markup=None):',r'''def live_wait533(interval,started,now):
+    # A slow upload has already consumed the interval. No extra full sleep.
+    # One capture/upload at a time; no catch-up burst or queued stale frames.
+    return max(.05,float(interval)-max(0.,now-started))
+def live_upload498(token,owner,message_id,data,caption,markup=None):''')
+    if w.count('cancel.wait(self.live_interval498)')!=2:raise SystemExit('Live pace anchors')
+    w=w.replace('cancel.wait(self.live_interval498)','cancel.wait(live_wait533(interval,started,time.monotonic()))')
+    w=once(w,'                        if cancel.is_set():break\n                        digest=hashlib.sha256(data).digest()',r'''                        if cancel.is_set():break
+                        captured=time.monotonic()
+                        digest=hashlib.sha256(data).digest()''')
+    w=once(w,"                        caption='All Self · Live View 🔴 LIVE\\n'+time.strftime('%H:%M:%S')+' · '+str(interval)+' giây/ảnh'",r'''                        caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · mục tiêu '+str(interval)+' giây/ảnh' ''')
+    w=once(w,"+' · cập nhật '+str(self.live_stats502.get('latency',0))+'s (lượt trước)'",r'''+(' · thực tế '+str(self.live_stats502['gap'])+'s/ảnh' if self.live_stats502.get('gap') is not None else '')+('\nChụp/nén '+str(self.live_stats502['capture'])+'s · tải '+str(self.live_stats502['upload'])+'s (lượt trước)' if 'capture' in self.live_stats502 else '')''')
+    w=once(w,"                            self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(time.monotonic()-started,2)}",r'''                            finished=time.monotonic()
+                            prior=self.live_stats502.get('finished')
+                            self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(finished-started,2),'capture':round(captured-started,2),'upload':round(finished-captured,2),'finished':finished,'gap':round(finished-prior,2) if prior is not None else None}''')
+    w=once(w,"+' giây/ảnh · '+str(self.live_size502)", "+' giây/ảnh mục tiêu · '+str(self.live_size502)")
+    w=once(w,"+str(stats.get('latency',0))+'s' if active else '')",r'''+str(stats.get('latency',0))+'s'+(' · thực tế '+str(stats['gap'])+'s/ảnh' if stats.get('gap') is not None else '') if active else '')''')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532()',r'''def live_pace_selftest533():
+    assert abs(live_wait533(1,0,.3)-.7)<1e-9
+    assert live_wait533(1,0,4.73)==.05
+    assert live_wait533(2,0,3)==.05
+    assert live_wait533(5,0,2)==3
+    assert live_wait533(1,1,1)==1
+    print('ALLSELF_LIVE_PACE_533_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533()''')
+    return once(w,'MODULE_VERSION508="1.0.19"','MODULE_VERSION508="1.0.20"')
+edit('telegram_bot.py',telegram533)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
