@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.24. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.25. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.24.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.25.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.24')
+    return w.replace('4.57','5.25')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5015,13 +5015,54 @@ def selftest():
     return w
 edit('telegram_bot.py',telegram524)
 
+
+# 5.25: native visible controls in the main window. Reuse existing menu
+# selectors and the shared sync path, including remote Telegram changes.
+def swift525(w):
+    w=once(w,'    var launchItem522:NSMenuItem?,hiddenItem522:NSMenuItem?,liveSendItem522:NSMenuItem?,splitItem523:NSMenuItem?',r'''    var launchItem522:NSMenuItem?,hiddenItem522:NSMenuItem?,liveSendItem522:NSMenuItem?,splitItem523:NSMenuItem?
+    var launchButton525:NSButton?,hiddenButton525:NSButton?,liveSendButton525:NSButton?,splitButton525:NSButton?
+    func settingsRow525()->NSStackView{
+        let label=NSTextField(labelWithString:"Cài đặt:");label.font=NSFont.systemFont(ofSize:12,weight:.semibold)
+        func check(_ title:String,_ action:Selector,_ hint:String)->NSButton{
+            let b=NSButton(checkboxWithTitle:title,target:self,action:action)
+            b.font=NSFont.systemFont(ofSize:12);b.toolTip=hint
+            b.setContentHuggingPriority(.required,for:.horizontal)
+            b.setContentCompressionResistancePriority(.required,for:.horizontal)
+            return b
+        }
+        let login=check("Mở cùng hệ thống",#selector(toggleLogin522),"Tự mở All Self khi đăng nhập macOS")
+        login.allowsMixedState=true;launchButton525=login
+        let hidden=check("Ẩn khi mở",#selector(toggleHidden522),"Ẩn cửa sổ ở lần khởi động tiếp theo; bấm Dock để hiện lại")
+        hiddenButton525=hidden
+        let live=check("Gửi khi benchmark",#selector(toggleLiveSend522),"Cho phép Telegram gửi khi đang benchmark; có thể ảnh hưởng số liệu đo")
+        liveSendButton525=live
+        let split=check("Tự chia batch",#selector(toggleSplit523),"Tự chia nhóm ảnh/tệp lớn thành nhiều lượt gửi")
+        splitButton525=split
+        let row=NSStackView(views:[label,login,hidden,live,split]);row.orientation = .horizontal;row.alignment = .centerY;row.spacing=8
+        row.setContentHuggingPriority(.required,for:.vertical)
+        return row
+    }''')
+    w=once(w,'    func syncStartupMenu522(){\n        splitItem523?.state=autoSplit523 ? .on:.off',r'''    func syncStartupMenu522(){
+        splitButton525?.state=autoSplit523 ? .on:.off
+        hiddenButton525?.state=hiddenLaunch522 ? .on:.off
+        liveSendButton525?.state=liveTelegram522 ? .on:.off
+        splitItem523?.state=autoSplit523 ? .on:.off''')
+    w=once(w,r'''            launchItem522?.toolTip=value == .requiresApproval ? "Cần cho phép trong Cài đặt hệ thống · Mục đăng nhập":nil
+        }else{launchItem522?.isEnabled=false}''',r'''            launchItem522?.toolTip=value == .requiresApproval ? "Cần cho phép trong Cài đặt hệ thống · Mục đăng nhập":nil
+            launchButton525?.state=value == .requiresApproval ? .mixed : (value == .enabled ? .on:.off)
+            launchButton525?.toolTip=value == .requiresApproval ? "Đang chờ phê duyệt trong Cài đặt hệ thống · Mục đăng nhập" : "Tự mở All Self khi đăng nhập macOS"
+        }else{launchItem522?.isEnabled=false;launchButton525?.isEnabled=false;launchButton525?.state = .off}''')
+    w=once(w,'recovery.spacing=8;main.addArrangedSubview(recovery)','recovery.spacing=8;main.addArrangedSubview(recovery)\n        main.addArrangedSubview(settingsRow525())')
+    return w
+edit('main.swift',swift525)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.24').replace('allself-457.','allself-524.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_524_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_524_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'524'")
-fd,tmp=tempfile.mkstemp(prefix='.allself524-',dir=out.parent)
+s=s.replace('4.57','5.25').replace('allself-457.','allself-525.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_525_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_525_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'525'")
+fd,tmp=tempfile.mkstemp(prefix='.allself525-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
