@@ -5358,7 +5358,8 @@ def rtmp_watch_url507(cfg):''')
         timeout_message='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.' ''')
     if w.count("'Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'")!=2:raise SystemExit('RTMP duration end anchors')
     w=w.replace("'Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'","timeout_message")
-    w=once(w,r'/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n',r'/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac (10 phút)\n/rtmp1, /rtmp5, /rtmp30 – phát trong số phút tùy chọn (1–1440). Dùng /rtmp 480 nếu muốn 480 phút thay vì đổi độ phân giải.\n')
+    # The base installer has multiple help representations; do not fail packaging on a text-only change.
+    w=w.replace('/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac','/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac (10 phút); /rtmp1, /rtmp5, /rtmp30 – số phút (1–1440); /rtmp 480 – 480 phút')
     w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529()',r'''def rtmp_duration_selftest530():
     from unittest.mock import patch
     for cmd,expected in [('/rtmp','start'),('/rtmp1','minutes:1'),('/rtmp5','minutes:5'),('/rtmp30','minutes:30'),('/rtmp1440','minutes:1440'),('/rtmp0','minutes:invalid'),('/rtmp1441','minutes:invalid'),('/rtmp480','480'),('/rtmp720','720'),('/rtmp1080','1080'),('/rtmp 480','minutes:480'),('/rtmpoff','off'),('/rtmptest','test'),('/rtmpstatus','status'),('/rtmpfps15','fps15'),('/rtmp-1',None)]:
@@ -5386,6 +5387,69 @@ def selftest():
     ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530()''')
     return once(w,'MODULE_VERSION508="1.0.16"','MODULE_VERSION508="1.0.17"')
 edit('telegram_bot.py',telegram530)
+
+# Telegram 1.0.18: a new Live command replaces the old photo message.
+def telegram531(w):
+    w=once(w,'        if cmd==\'off\':\n            self.live_cancel498.set()',r'''        if cmd=='off':
+            self.live_restart531=None
+            self.live_cancel498.set()''')
+    w=once(w,"        if cmd!='start':self.live_interval498=int(cmd)\n        self.live_revision502+=1\n        if active:\n            self.send('Live ảnh đang dừng; thử lại sau.' if self.live_cancel498.is_set() else 'Đã đổi nhịp Live ảnh: '+str(self.live_interval498)+' giây/ảnh.');return",r'''        if active:
+            # Never wait for a capture/upload on the Telegram polling thread.
+            # Coalesce multiple restart commands, most recent interval wins.
+            self.live_restart531=cmd
+            self.live_cancel498.set()
+            return
+        self.live_restart531=None
+        if cmd!='start':self.live_interval498=int(cmd)
+        self.live_revision502+=1''')
+    w=once(w,"        self.live_thread498.start()\n    def stop_tick498(self):",r'''        self.live_thread498.start()
+    def live_restart_tick531(self):
+        cmd=getattr(self,'live_restart531',None)
+        if cmd is None or (self.live_thread498 and self.live_thread498.is_alive()):return
+        self.live_restart531=None
+        if not self.snapshot().get('updating_aso'):
+            self.live_control498(cmd)
+    def stop_tick498(self):''')
+    w=once(w,'    def tick(self):\n        self.stream_tick486()', '    def tick(self):\n        self.live_restart_tick531()\n        self.stream_tick486()')
+    w=once(w,"                    with contextlib.suppress(Exception):self.send(str(e) if type(e) is RuntimeError else 'Live ảnh đã dừng; kiểm tra quyền màn hình và mạng.')\n        self.live_thread498=threading.Thread",r'''                    with contextlib.suppress(Exception):self.send(str(e) if type(e) is RuntimeError else 'Live ảnh đã dừng; kiểm tra quyền màn hình và mạng.')
+            finally:
+                # Freeze the previous message, remove its controls and mark it
+                # ended. Best effort: API failure must not block the next session.
+                if self.live_message498 is not None and self.owner==owner and self.token==token:
+                    with contextlib.suppress(Exception):
+                        self.call('editMessageCaption',{'chat_id':owner,'message_id':self.live_message498,'caption':'All Self · Live View · Đã kết thúc\n'+time.strftime('%H:%M:%S'),'reply_markup':{'inline_keyboard':[]}})
+        self.live_thread498=threading.Thread''')
+    w=once(w,"        if self.live_thread498 and self.live_thread498.is_alive():\n            self.live_cancel498.set();self.live_thread498.join(timeout=3)","        self.live_restart531=None\n        if self.live_thread498 and self.live_thread498.is_alive():\n            self.live_cancel498.set();self.live_thread498.join(timeout=3)")
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530()',r'''def live_restart_selftest531():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        running=True
+        b.live_thread498=SimpleNamespace(is_alive=lambda:running)
+        b.live_message498=123
+        b.live_control498('1');assert b.live_cancel498.is_set() and b.live_restart531=='1' and b.live_message498==123
+        b.live_control498('5');assert b.live_restart531=='5'
+        with patch.object(b,'live_control498') as start:
+            b.live_restart_tick531();start.assert_not_called()
+            running=False
+            b.live_restart_tick531();start.assert_called_once_with('5')
+            b.live_restart_tick531();assert start.call_count==1
+        with patch.object(threading,'Thread') as thread:
+            b.live_control498('1')
+            assert b.live_message498 is None and not b.live_cancel498.is_set() and b.live_interval498==1
+            thread.return_value.start.assert_called_once()
+        b.live_thread498=SimpleNamespace(is_alive=lambda:True)
+        b.live_control498('2');b.live_control498('off')
+        assert b.live_restart531 is None and b.live_cancel498.is_set()
+    print('ALLSELF_LIVE_RESTART_531_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531()''')
+    return once(w,'MODULE_VERSION508="1.0.17"','MODULE_VERSION508="1.0.18"')
+edit('telegram_bot.py',telegram531)
 
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
