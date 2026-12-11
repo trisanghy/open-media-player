@@ -5674,6 +5674,12 @@ def telegram536(w):
     return once(w,'MODULE_VERSION508="1.0.22"','MODULE_VERSION508="1.0.23"')
 edit('telegram_bot.py',telegram536)
 
+# Telegram 1.0.24: align legacy callback regression with same-message navigation.
+def telegram537(w):
+    w=once(w,"        b.handle(cb(8,'as502:photo'));assert [x[0] for x in cb_events]==['answerCallbackQuery','sendMessage']","        b.handle(cb(8,'as502:photo'));assert [x[0] for x in cb_events]==['answerCallbackQuery','editMessageText']\n        assert cb_events[-1][1]['message_id']==10 and cb_events[-1][1]['chat_id']==8\n        assert 'Live ảnh Telegram' in cb_events[-1][1]['text']\n        assert any(button.get('callback_data')=='as502:main' for row in cb_events[-1][1]['reply_markup']['inline_keyboard'] for button in row)\n        cb_events.clear()\n        b.handle(cb(8,'as502:main'));assert [x[0] for x in cb_events]==['answerCallbackQuery','editMessageText']\n        assert cb_events[-1][1]['message_id']==10")
+    return once(w,'MODULE_VERSION508="1.0.23"','MODULE_VERSION508="1.0.24"')
+edit('telegram_bot.py',telegram537)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
