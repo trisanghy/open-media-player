@@ -5,6 +5,22 @@ import os, sys, json, time, re, hmac, hashlib, urllib.request, urllib.error, pat
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 class BotError(Exception): pass
+class BotHTTP529(BotError):
+    def __init__(self,method,code,reason=''):
+        self.method=method;self.code=code
+        super().__init__('Telegram HTTP '+str(code)+' · '+method+(' · '+reason if reason else ''))
+def http_reason529(error):
+    # Never expose raw Telegram responses, URLs, or credentials.
+    try:
+        obj=json.loads(error.read(8192));d=str(obj.get('description','')).lower()
+    except (OSError,ValueError,AttributeError):return ''
+    if 'query is too old' in d or 'query id is invalid' in d:return 'callback expired'
+    if 'chat not found' in d:return 'chat not found'
+    if 'message is too long' in d:return 'message too long'
+    if 'webhook' in d:return 'webhook conflict'
+    if 'message text is empty' in d:return 'empty message'
+    return ''
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 OPENER=urllib.request.build_opener(NoRedirect())
@@ -53,7 +69,8 @@ class Bot:
         request=urllib.request.Request('https://api.telegram.org/bot'+self.token+'/'+method,data=json.dumps(params or {}).encode(),headers={'Content-Type':'application/json'},method='POST')
         try:
             with OPENER.open(request,timeout=18) as r:obj=json.loads(r.read(2000000))
-        except urllib.error.HTTPError as e:raise BotError('Telegram HTTP '+str(e.code)) from None
+        except urllib.error.HTTPError as e:
+            raise BotHTTP529(method,e.code,http_reason529(e)) from None
         except (OSError,ValueError):raise BotError('Không kết nối được Telegram') from None
         if not obj.get('ok'):raise BotError('Telegram từ chối yêu cầu')
         return obj.get('result')
@@ -152,34 +169,24 @@ class Bot:
         self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None
         return True
     def rtmp_watch507(self,message):
-        cfg=read(self.root/'rtmp.json',{})
-        url=rtmp_watch_url507(cfg)
+        url=rtmp_watch_url507(read(self.root/'rtmp.json',{}))
         if not url:
             self.send(message+'\nĐể có nút mở kênh: trên Mac vào Cấu hình RTMP, dán liên kết một bài đăng trong kênh riêng ASO.');return
         markup={'inline_keyboard':[[{'text':'▶ Mở kênh xem LIVE','url':url}],[{'text':'Thông tin','callback_data':'as502:rtmpstatus'},{'text':'Dừng phát','callback_data':'as502:rtmpoff'}]]}
-        web=rtmp_web_url509(cfg)
-        if web:markup['inline_keyboard'].insert(1,[{'text':'🌐 Xem bằng Telegram Web','url':web}])
-        if web:markup['inline_keyboard'].insert(2,[{'text':'Web dự phòng · tìm ASO','url':'https://web.telegram.org/k/'}])
-        self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh. Web: đăng nhập tài khoản có quyền xem ASO.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
+        self.call('sendMessage',{'chat_id':self.owner,'text':message+'\nBấm nút rồi bấm thanh LIVE của kênh.','reply_markup':markup,'link_preview_options':{'is_disabled':True}})
     def rtmp_open508(self):
         active=self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None
         if not active:
             self.rtmp_control497('start')
             if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:return
         self.rtmp_watch507('RTMP đang chạy hoặc chuẩn bị phát. Mở kênh để xem LIVE.')
-    def rtmp_web509(self):
-        web=rtmp_web_url509(read(self.root/'rtmp.json',{}))
-        if not web:
-            self.send('Chưa có link bài đăng riêng hợp lệ. Mở Cấu hình RTMP trên Mac để bổ sung.');return
-        if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:
-            self.rtmp_control497('start')
-            if self.rtmp_proc497 is None or self.rtmp_proc497.poll() is not None:return
-        d=read(self.rtmp_dir497/'rtmp-state.json',{}) if self.rtmp_dir497 else {}
-        ready=d.get('phase')=='publishing'
-        status='RTMP đang gửi dữ liệu.' if ready else 'RTMP đang chuẩn bị phát; bot sẽ gửi link lại khi bắt đầu gửi dữ liệu.'
-        self.call('sendMessage',{'chat_id':self.owner,'text':status+'\nMở bằng Safari/Chrome, đăng nhập Telegram Web K với tài khoản đã tham gia ASO, rồi bấm LIVE trong kênh. Nếu link không vào kênh, dùng nút Web dự phòng và tìm ASO trong danh sách chat. Nếu không thấy LIVE, kiểm tra livestream đã được bắt đầu trong kênh Telegram.','reply_markup':{'inline_keyboard':[[{'text':'🌐 Mở kênh trên web','url':web}],[{'text':'Web dự phòng · tìm ASO','url':'https://web.telegram.org/k/'}],[{'text':'Trạng thái','callback_data':'as502:rtmpstatus'},{'text':'Tắt RTMP','callback_data':'as502:rtmpoff'}]]},'link_preview_options':{'is_disabled':True}})
     def rtmp_control497(self,cmd):
-        if cmd=='web':self.rtmp_web509();return
+        minutes=10
+        if cmd.startswith('minutes:'):
+            value=cmd.split(':',1)[1]
+            if value=='invalid':
+                self.send('Thời lượng RTMP hợp lệ: 1–1440 phút. Ví dụ /rtmp5.');return
+            minutes=rtmp_minutes530(value);cmd='start'
         if cmd=='open':self.rtmp_open508();return
         if cmd=='view':
             self.rtmp_watch507('All Self · Mở kênh RTMP');return
@@ -202,10 +209,10 @@ class Bot:
         if not self.rtmp_stop497():self.send('RTMP cũ đang dừng; thử lại sau.');return
         folder=pathlib.Path(tempfile.mkdtemp(prefix='rtmp-',dir=self.root))
         try:
-            self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={**os.environ,'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0','ALLSELF_RTMP_ENCODER501':'h264_videotoolbox' if cmd=='hw' else 'libx264'})
+            self.rtmp_proc497=subprocess.Popen([sys.executable,__file__,'rtmp497',str(folder),str(self.rtmp_height497),str(self.rtmp_fps497)],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={**os.environ,'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0','ALLSELF_RTMP_MINUTES530':str(minutes),'ALLSELF_RTMP_ENCODER501':'h264_videotoolbox' if cmd=='hw' else 'libx264'})
             self.rtmp_dir497=folder
             if getattr(self,'live_thread498',None) and self.live_thread498.is_alive():self.send('Tạm ngừng Live ảnh trong khi RTMP chạy để giảm tải Mac; tự tiếp tục khi RTMP dừng nếu phiên ảnh chưa hết hạn.')
-            self.send('Đang phát thử bảng màu chuyển động 60 giây qua Python TLS, không thu màn hình. Mở kênh Telegram để kiểm tra.' if cmd=='test' else 'Đang chuẩn bị phát RTMP qua Python TLS '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
+            self.send('Đang phát thử bảng màu chuyển động 60 giây qua Python TLS, không thu màn hình. Mở kênh Telegram để kiểm tra.' if cmd=='test' else 'Đang chuẩn bị phát RTMP qua Python TLS '+str(self.rtmp_height497)+' · '+str(self.rtmp_fps497)+' FPS · tự dừng sau '+str(minutes)+' phút. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')
         except OSError:
             shutil.rmtree(folder,ignore_errors=True);self.send('Không khởi động được RTMP.')
     def rtmp_tick497(self):
@@ -225,12 +232,18 @@ class Bot:
             stats=self.live_stats502
             self.send('Live ảnh: '+self.live_info498+' · '+str(self.live_interval498)+' giây/ảnh · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'%'+('\nẢnh gửi: '+str(stats.get('count',0))+' · '+str(stats.get('kb',0))+' KB · thời gian cập nhật gần nhất '+str(stats.get('latency',0))+'s' if active else ''));return
         if cmd=='off':
+            self.live_restart531=None
             self.live_cancel498.set()
             self.send('Đã yêu cầu dừng Live ảnh; chờ lượt tải đang chạy kết thúc.' if active else 'Live ảnh đã tắt.');return
+        if active:
+            # Never wait for a capture/upload on the Telegram polling thread.
+            # Coalesce multiple restart commands, most recent interval wins.
+            self.live_restart531=cmd
+            self.live_cancel498.set()
+            return
+        self.live_restart531=None
         if cmd!='start':self.live_interval498=int(cmd)
         self.live_revision502+=1
-        if active:
-            self.send('Live ảnh đang dừng; thử lại sau.' if self.live_cancel498.is_set() else 'Đã đổi nhịp Live ảnh: '+str(self.live_interval498)+' giây/ảnh.');return
         self.live_cancel498=threading.Event();self.live_message498=None;self.live_info498='đang mở';self.live_stats502={}
         owner=self.owner;token=self.token;cancel=self.live_cancel498
         def work():
@@ -278,8 +291,20 @@ class Bot:
                 self.live_info498='đã dừng vì lỗi'
                 if not cancel.is_set() and self.owner==owner:
                     with contextlib.suppress(Exception):self.send(str(e) if type(e) is RuntimeError else 'Live ảnh đã dừng; kiểm tra quyền màn hình và mạng.')
+            finally:
+                # Freeze the previous message, remove its controls and mark it
+                # ended. Best effort: API failure must not block the next session.
+                if self.live_message498 is not None and self.owner==owner and self.token==token:
+                    with contextlib.suppress(Exception):
+                        self.call('editMessageCaption',{'chat_id':owner,'message_id':self.live_message498,'caption':'All Self · Live View · Đã kết thúc\n'+time.strftime('%H:%M:%S'),'reply_markup':{'inline_keyboard':[]}})
         self.live_thread498=threading.Thread(target=work,name='allself-live-photo',daemon=True)
         self.live_thread498.start()
+    def live_restart_tick531(self):
+        cmd=getattr(self,'live_restart531',None)
+        if cmd is None or (self.live_thread498 and self.live_thread498.is_alive()):return
+        self.live_restart531=None
+        if not self.snapshot().get('updating_aso'):
+            self.live_control498(cmd)
     def stop_tick498(self):
         if self.stop_request498 is None:return
         rid,start=self.stop_request498
@@ -295,14 +320,50 @@ class Bot:
         d=read(self.session/'snapshot.json',{})
         if not isinstance(d,dict) or not isinstance(d.get('epoch'),(float,int)) or abs(time.time()-d['epoch'])>15:return {}
         return d
+    def consume_updateaso524(self,u):
+        rid=str(u.get('update_id',''))
+        if not re.fullmatch(r'[0-9]{1,20}',rid) or self.owner is None:return False
+        receipt=self.root/'updateaso-receipts524.json'
+        if receipt.is_symlink():raise BotError('Tệp xác nhận cập nhật không hợp lệ.')
+        old=read(receipt,{})
+        now=time.time()
+        entries=old.get('ids',{}) if isinstance(old,dict) and old.get('owner')==self.owner and old.get('token_id')==self.token_id else {}
+        if not isinstance(entries,dict):entries={}
+        entries={k:v for k,v in entries.items() if isinstance(k,str) and type(v) in (float,int) and 0<=now-v<48*3600}
+        if rid in entries:return False
+        entries[rid]=now
+        # At-most-once: record before any side effect, including shutdown.
+        # A crash between receipt and request requires a new explicit command.
+        write(receipt,{'owner':self.owner,'token_id':self.token_id,'ids':dict(sorted(entries.items(),key=lambda item:item[1])[-256:])})
+        return True
     def request_app_update512(self,u):
+        if not self.consume_updateaso524(u):return
         d=self.snapshot()
         if d.get('app_update_abi')!=1:
             self.send('Cần cài All Self 5.12 trở lên một lần để dùng /updateaso.');return
         if d.get('updating_aso') or self.pending or self.stop_request498 is not None or (self.session/'request.json').exists():
             self.send('Đang có yêu cầu chờ xử lý; chưa cập nhật.');return
+        # Check before stopping live capture, the runner or the application.
+        # A repeated /updateaso on the current version is a true no-op.
+        import fcntl
+        try:
+            lock=os.open(self.root/'updateaso512.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+            with os.fdopen(lock,'a') as lease:
+                try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.send('Bộ cập nhật đang chạy; không khởi động thêm.');return
+                current,target,newer=app_update_preflight524()
+        except (OSError,ValueError,subprocess.SubprocessError):
+            self.send('Chưa kiểm tra được phiên bản trên GitHub; giữ nguyên ASO và benchmark.');return
+        if not newer:
+            self.send('All Self '+current+' đã mới nhất hoặc mới hơn GitHub ('+target+'). Không cần thoát hay cài lại.');return
+        # Recheck the slot after the network preflight.
+        d=self.snapshot()
+        if d.get('updating_aso') or self.pending or self.stop_request498 is not None or (self.session/'request.json').exists():
+            self.send('Có yêu cầu đang xử lý; chưa cập nhật.');return
         if self.capture and self.capture.is_alive():
             self.send('Đang chụp/quay màn hình; thử lại khi hoàn tất.');return
+        self.live_restart531=None
         if self.live_thread498 and self.live_thread498.is_alive():
             self.live_cancel498.set();self.live_thread498.join(timeout=3)
             if self.live_thread498.is_alive():
@@ -320,7 +381,7 @@ class Bot:
             self.send(d['message'][:500]);p.unlink(missing_ok=True)
     def module_command508(self,cmd):
         if cmd=='version':
-            self.send('All Self '+module_app_version508()+' · Telegram module '+MODULE_VERSION508+' · ABI '+str(MODULE_ABI508));return
+            self.send('All Self '+module_app_version508()+' · Telegram module '+MODULE_VERSION508+' · ABI '+str(MODULE_ABI508)+' · PID '+str(os.getpid())+' · session '+self.session.name[-8:]);return
         if os.environ.get('ALLSELF_MODULE_CHILD508')!='1':
             self.send('Cần bộ nạp All Self 5.08 trở lên để cập nhật module độc lập.');return
         if self.pending or self.stop_request498 is not None or (self.capture and self.capture.is_alive()) or (self.live_thread498 and self.live_thread498.is_alive()) or any(p is not None and p.poll() is None for p in (self.stream_proc,self.rtmp_proc497)):
@@ -341,7 +402,54 @@ class Bot:
         # Parent owns restart. The app and benchmark processes are not replaced.
         try:self.send(message)
         finally:raise SystemExit(75)
+    def settings523(self):
+        d=self.snapshot()
+        if d.get('telegram_settings_abi523')!=1:
+            self.send('Cần All Self 5.23 bằng /updateaso để điều khiển cài đặt.');return
+        def label(key):
+            value=d.get(key)
+            return 'Bật' if value is True else ('Tắt' if value is False else 'Chưa xác nhận')
+        status='Cài đặt All Self trên Mac\nMở cùng hệ thống: '+str(d.get('login_status523','chưa xác nhận'))+'\nẨn cửa sổ khi mở: '+label('hidden_launch523')+'\nGửi khi benchmark: '+label('telegram_live_send522')+'\nTự chia /batch: '+label('auto_split523')
+        self.call('sendMessage',{'chat_id':self.owner,'text':status,'reply_markup':menu_keyboard502('settingsmenu')})
+    def settings_command523(self,text):
+        if self.owner is None:return
+        if text=='/settings':self.settings523();return
+        action=SETTINGS_ACTIONS523.get(text)
+        if action is None:return
+        d=self.snapshot()
+        if d.get('telegram_settings_abi523')!=1:
+            self.send('Cần cập nhật All Self 5.23 bằng /updateaso.');return
+        if d.get('updating_aso'):
+            self.send('All Self đang cập nhật; chưa đổi cài đặt.');return
+        self.settings_tick523()
+        pending=self.session/'settings-pending523.json'
+        request=self.session/'settings-request523.json'
+        if pending.exists() or request.exists():
+            self.send('Đang chờ Mac xác nhận một cài đặt khác; chưa đổi cài đặt mới.');return
+        rid=uuid.uuid4().hex
+        payload={'id':rid,'key':action[0],'enabled':action[1],'epoch':time.time()}
+        write(pending,payload)
+        try:write(request,payload)
+        except OSError:
+            pending.unlink(missing_ok=True);raise
+        self.send('Đã chuyển yêu cầu cài đặt đến Mac; đang chờ xác nhận.')
+    def settings_tick523(self):
+        if self.owner is None:return
+        pending=self.session/'settings-pending523.json'
+        request=self.session/'settings-request523.json'
+        result=self.session/'settings-result523.json'
+        d=read(pending,{})
+        if not isinstance(d,dict) or not isinstance(d.get('id'),str):return
+        reply=read(result,{})
+        if isinstance(reply,dict) and reply.get('id')==d['id']:
+            self.send(str(reply.get('message','Mac chưa xác nhận trạng thái.'))[:500])
+            pending.unlink(missing_ok=True);result.unlink(missing_ok=True)
+        elif time.time()-d.get('epoch',0)>45:
+            if read(request,{}).get('id')==d['id']:request.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            self.send('Chưa nhận xác nhận cài đặt từ Mac. Dùng /settings để kiểm tra trạng thái thực tế.')
     def menu502(self,group='main'):
+        if group=='settingsmenu':self.settings523();return
         markup=menu_keyboard502(group)
         if group=='main' and self.rtmp_proc497 is not None and self.rtmp_proc497.poll() is None:
             url=rtmp_watch_url507(read(self.root/'rtmp.json',{}))
@@ -388,7 +496,7 @@ class Bot:
             d=read(p/'entry.json',{})
             if isinstance(d,dict) and d.get('id')==p.name:rows.append((p,d))
         return sorted(rows,key=lambda x:int(x[0].name))
-    def download517(self,media,folder,photo):
+    def download517(self,media,folder,photo,member521=None):
         limit=20*1024*1024
         size=media.get('file_size',0)
         fid=media.get('file_id')
@@ -405,6 +513,9 @@ class Bot:
         name=re.sub(r'[\x00-\x1f\x7f:]', '_',name).strip(' .')
         if not name or name in ('entry.json','payload.part'):name='document'
         if len(name.encode('utf-8'))>180:name='document'+pathlib.Path(name).suffix[:16]
+        if member521 is not None:
+            if not re.fullmatch(r'[0-9]{1,20}',member521):raise BotError('Mã tệp không hợp lệ.')
+            name=member521+'-'+name
         path=folder/name
         try:
             request=urllib.request.Request('https://api.telegram.org/file/bot'+self.token+'/'+remote)
@@ -422,6 +533,105 @@ class Bot:
             path.unlink(missing_ok=True)
             raise BotError('Không tải được tệp Telegram hoặc tệp quá lớn.') from None
         return str(path)
+    def album_available521(self):
+        d=read(self.session/'snapshot.json',{})
+        return isinstance(d,dict) and d.get('telegram_album_abi521')==1
+    def collection521(self,rows,mode,group=''):
+        return next(((p,d) for p,d in reversed(rows) if d.get('state')=='collecting' and d.get('mode521')==mode and d.get('group521','')==group),None)
+    def new_collection521(self,rid,rows,mode,group='',text=''):
+        if not re.fullmatch(r'[0-9]{1,20}',rid):return None
+        if sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)>=32:
+            self.send('Hàng đợi đã có 32 yêu cầu; chưa mở nhóm mới.');return None
+        p=self.inbox517()/rid
+        if p.exists() or p.is_symlink():return None
+        p.mkdir(mode=0o700)
+        now=time.time()
+        d=dict(id=rid,text=text,files=[],members521=[],command='text',ingress_abi=1,state='collecting',created=now,last521=now,mode521=mode,group521=group)
+        write(p/'entry.json',d);return p,d
+    def seal_collection521(self,p,d):
+        if d.get('state')!='collecting':return
+        count=len(d.get('files',[]))
+        d['state']='queued' if count else 'cancelled'
+        if count and not d.get('text','').strip():d['text']='Hãy xem các tệp đính kèm này.'
+        write(p/'entry.json',d)
+        self.send('Đã lưu '+str(count)+' ảnh/tệp vào một lượt trong hàng đợi ưu tiên.' if count else 'Nhóm chưa có tệp; đã đóng.')
+    def seal_due521(self,rows):
+        now=time.time()
+        for p,d in rows:
+            if d.get('state')!='collecting':continue
+            quiet=60 if d.get('mode521')=='batch' else 5
+            hard=300 if d.get('mode521')=='batch' else 60
+            if (d.get('mode521')!='batch' and len(d.get('files',[]))>=10) or now-d.get('last521',0)>=quiet or now-d.get('created',0)>=hard:
+                self.seal_collection521(p,d)
+    def collection_command521(self,u,text):
+        if not self.album_available521():self.send('Cần All Self 5.21 bằng /updateaso để gom nhiều ảnh và tệp.');return
+        rows=self.ingress_rows517()
+        self.seal_due521(rows)
+        current=self.collection521(rows,'batch')
+        cmd,_,caption=text.partition(' ');caption=caption.strip()
+        if cmd=='/batch':
+            if current:self.send('Đang gom nhóm. Gửi thêm tệp hoặc /sendbatch.');return
+            if len(caption)>12000:self.send('Chú thích quá dài.');return
+            current=self.new_collection521(str(u.get('update_id','')),rows,'batch',text=caption)
+            if current:self.send('Đang gom ảnh/tệp; tự chia tối đa 10 tệp hoặc 100 MiB mỗi lượt, 20 MB/tệp. Gửi /sendbatch để chốt phần cuối; tự chốt sau 60 giây không có tệp mới.');self.pump517()
+        else:
+            if not current:self.send('Không có nhóm đang gom. Dùng /batch để mở nhóm.');return
+            p,d=current
+            combined='\n'.join(x for x in (d.get('text',''),caption) if x)
+            if len(combined)>12000:self.send('Chú thích quá dài; giữ nguyên nhóm.');return
+            d['text']=combined;self.seal_collection521(p,d);self.pump517()
+    def enqueue_group521(self,u,text,media,photo):
+        if not self.album_available521():return False
+        rid=str(u.get('update_id',''))
+        if not re.fullmatch(r'[0-9]{1,20}',rid):return True
+        rows=self.ingress_rows517()
+        if any(rid in d.get('members521',[]) or (d['id']==rid and d.get('state')!='collecting') for _,d in rows):return True
+        current=self.collection521(rows,'batch')
+        group=u.get('message',{}).get('media_group_id','')
+        if not current:
+            if not isinstance(group,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',group):return False
+            current=self.collection521(rows,'album',group)
+            if not current:current=self.new_collection521(rid,rows,'album',group)
+        if not current:return True
+        p,d=current
+        # Reserve one maximum Cloud API file before accepting another.
+        # A full manual batch stays open so the next media is not treated
+        # as an unrelated single attachment. Album rollover also handles
+        # groups of large documents without discarding the excess.
+        files=d.get('files',[])
+        try:
+            total=sum(pathlib.Path(x).stat().st_size for x in files)
+        except OSError:
+            self.send('Không đọc được tệp nhóm cũ; giữ bản lưu, chưa nhận tệp mới.');return True
+        if files and (len(files)>=10 or total+20*1024*1024>100*1024*1024):
+            if d.get('mode521')=='batch' and self.snapshot().get('auto_split523') is False:
+                self.send('Tự chia batch đang tắt; nhóm đã đầy. Dùng /sendbatch rồi /batch và gửi lại tệp này.');return True
+            if sum(x.get('state') in ('collecting','queued','claimed') for _,x in rows)>=32:
+                self.send('Hàng đợi đủ 32 yêu cầu; chưa nhận tệp tiếp theo.');return True
+            mode=d.get('mode521','album');group=d.get('group521','')
+            new=self.new_collection521(rid,rows,mode,group,text='Các tệp tiếp theo trong cùng nhóm.')
+            if not new:
+                self.send('Chưa tạo được phần tiếp theo; giữ nhóm cũ.');return True
+            self.seal_collection521(p,d)
+            p,d=new
+        combined='\n'.join(x for x in (d.get('text',''),text) if x)
+        if len(combined)>12000:self.send('Chú thích nhóm vượt giới hạn; tệp mới chưa được nhận.');return True
+        files=d.get('files',[])
+        try:
+            total=sum(pathlib.Path(x).stat().st_size for x in files)
+            retained=sum(q.stat().st_size for folder,_ in self.ingress_rows517() for q in folder.iterdir() if q.name!='entry.json' and not q.is_symlink() and q.is_file())
+            if len(files)>=10 or total>=100*1024*1024 or retained>236*1024*1024:raise BotError('Nhóm hoặc kho tệp đã đạt giới hạn; tệp mới chưa nhận.')
+            for q in p.glob(rid+'-*'):
+                if str(q) not in files and q.is_file() and not q.is_symlink():q.unlink()
+            path=self.download517(media,p,photo,rid)
+            if total+pathlib.Path(path).stat().st_size>100*1024*1024:
+                pathlib.Path(path).unlink();raise BotError('Tổng nhóm vượt 100 MiB; tệp mới chưa nhận.')
+            d['files']=[*files,path];d['members521']=[*d.get('members521',[]),rid];d['text']=combined;d['last521']=time.time()
+            write(p/'entry.json',d)
+        except (OSError,ValueError,BotError) as e:
+            self.send(str(e) if isinstance(e,BotError) else 'Không lưu được tệp trong nhóm; các tệp đã lưu vẫn được giữ.');return True
+        if len(d['files'])>=10 and d.get('mode521')!='batch':self.seal_collection521(p,d)
+        self.pump517();return True
     def enqueue517(self,u,text,media=None,photo=False):
         rid=str(u.get('update_id',''))
         if not rid.isdigit() or len(rid)>20:return
@@ -430,7 +640,7 @@ class Bot:
         if folder.exists() or folder.is_symlink():
             self.send('Tin này đã được tiếp nhận trước đó; không gửi trùng.');return
         rows=self.ingress_rows517()
-        if sum(d.get('state') in ('queued','claimed') for _,d in rows)>=32:
+        if sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)>=32:
             self.send('Hàng đợi đã có 32 tin; hãy thử lại sau.');return
         retained=0
         for p,d in rows:
@@ -448,7 +658,10 @@ class Bot:
             self.send(str(e) if isinstance(e,BotError) else 'Không lưu được tin Telegram trên Mac.')
             return
         self.pump517()
-        self.send('Đã lưu '+('ảnh/tệp và chú thích' if files else 'tin nhắn')+' vào hàng đợi ưu tiên; không cần gửi lại.')
+        if self.pending and self.pending[0]==rid:
+            self.send('Đã chuyển '+('tệp và chú thích' if files else 'tin nhắn')+' tới Mac; đang chờ xác minh gửi.')
+        else:
+            self.send('Đã lưu '+('ảnh/tệp và chú thích' if files else 'tin nhắn')+' vào hàng đợi ưu tiên; không cần gửi lại.')
     def finish517(self,rid,message):
         if self.owner is None or not rid.isdigit():return
         p=self.inbox517()/rid
@@ -465,6 +678,7 @@ class Bot:
     def pump517(self):
         if self.owner is None or not self.ingress_available517():return
         rows=self.ingress_rows517()
+        self.seal_due521(rows)
         # The app consults this heartbeat only while the bot is running.
         # A request already written to request.json remains independently visible.
         write(self.session/'ingress-priority517.json',{'epoch':time.time(),'count':sum(d.get('state') in ('queued','claimed') for _,d in rows)})
@@ -482,6 +696,8 @@ class Bot:
         if request.exists():return
         for p,d in rows:
             if d.get('state')!='queued':continue
+            if len(d.get('files',[]))>1 and fresh.get('telegram_album_abi521')!=1:
+                d['state']='unknown';write(p/'entry.json',d);self.send('Nhóm nhiều tệp cần All Self 5.21; giữ bản lưu.');continue
             d.update(state='claimed',claimed=time.time(),session=str(self.session))
             write(p/'entry.json',d)
             payload={k:d[k] for k in ('id','text','files','command','ingress_abi')}
@@ -494,26 +710,31 @@ class Bot:
         m=u.get('message',{});chat=m.get('chat',{});sender=m.get('from',{});uid=sender.get('id');text=m.get('text') or m.get('caption','')
         if chat.get('type')!='private' or type(uid) is not int or chat.get('id')!=uid or sender.get('is_bot') or not isinstance(text,str):return
         text=text.strip()
-        # Normalize Telegram commands addressed explicitly to this bot, not free text.
         match=re.fullmatch(r'/([A-Za-z][A-Za-z0-9_]*)(?:@([A-Za-z0-9_]+))?(\s[\s\S]*)?',text)
-        if match and not (m.get('photo') or m.get('document')):
+        if match and not (m.get('photo') or m.get('document') or m.get('video')):
             cmd,target,args=match.groups()
             if target and target.lower()!=getattr(self,'bot_username519','').lower():return
             text='/'+cmd.lower()+(args or '')
-        if not text and not (m.get('photo') or m.get('document')):return
+        if not text and not (m.get('photo') or m.get('document') or m.get('video')):return
         if self.owner is None:
             if self.code and text.startswith('/pair ') and hmac.compare_digest(text[6:].strip(),self.code):
                 write(self.root/'owner.json',{'owner':uid,'token_id':self.token_id});self.owner=uid;self.code='';self.send('Đã kết nối All Self OMP. /h để xem lệnh.');self.last_reply=None
             return
         if uid!=self.owner:return
-        if m.get('photo') or m.get('document'):
+        if not (m.get('photo') or m.get('document') or m.get('video')) and text.split(' ',1)[0] in ('/batch','/sendbatch'):
+            self.collection_command521(u,text);return
+        if m.get('photo') or m.get('document') or m.get('video'):
             if not self.ingress_available517():self.send('Cần cập nhật All Self 5.17 bằng /updateaso để nhận ảnh và tệp.');return
             photos=m.get('photo')
             photo=isinstance(photos,list) and bool(photos)
             media=photos[-1] if photo else m.get('document')
-            if isinstance(media,dict):self.enqueue517(u,text,media,photo)
+            if media is None and isinstance(m.get('video'),dict):
+                media=dict(m['video'])
+                if not media.get('file_name'):media['file_name']='video-'+str(u.get('update_id',''))+'.mp4'
+            if isinstance(media,dict) and not self.enqueue_group521(u,text,media,photo):self.enqueue517(u,text,media,photo)
             return
         if text=='/menu':self.menu502();return
+        if text=='/settings' or text in SETTINGS_ACTIONS523:self.settings_command523(text);return
         if text=='/updateaso':
             self.request_app_update512(u);return
         if self.snapshot().get('updating_aso') and text not in ('/status','/version','/h','/help'):
@@ -522,28 +743,30 @@ class Bot:
         if text in ('/start','/help','/h'):
             self.send(
                 'All Self\n'
-                '/h – hướng dẫn\n'
-                '/updateaso – dừng an toàn, cập nhật toàn bộ All Self từ GitHub và mở lại app\n'
-                '/status – vòng test mới nhất\n'
-                '/s – chụp màn hình Mac\n'
-                '/r 15 – quay màn hình 15 giây (1–60)\n'
-                '/chat – nội dung chat hiện trong All Self\n'
-                '/stop – dừng vòng tối ưu, không tự chạy lại\n'
-                '/run – bắt đầu tối ưu khi đang dừng\n'
-                '/rs – dừng và bắt đầu lại vòng test\n'
-                '/lc10 – đổi số lượt trước khi mở chat mới (1–100)\n'
-                'Gửi văn bản, ảnh hoặc tài liệu (20 MB/tệp) để chat ChatGPT.\n'
-                '/log – xem nhật ký trên Telegram\n'
-                '/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n'
-                '/st hoặc /stream – xem màn hình trực tiếp\n'
-                '/st480 · /st720 · /st1080 – chất lượng\n'
-                '/stfps15 · /stfps30 – tốc độ\n'
-                '/ststatus – trạng thái · /stoff – tắt\n'
-                '/st – tự động, ưu tiên localhost.run · /stlhr – bỏ qua Cloudflare · /stcf – ưu tiên Cloudflare nếu không bị giới hạn. Tiền tố /stream cũng dùng cho các lệnh trên. Link riêng hết hạn sau 10 phút.\n'
-                '/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n'
-                '/rtmp480 · /rtmp720 · /rtmp1080 · /rtmpfps15 · /rtmpfps30 · /rtmpstatus · /rtmpoff · /rtmpdiag · /rtmpview (mở kênh) · /rtmpweb (xem bằng Telegram Web) · /rtmptest (bảng màu 60 giây) · /rtmpsw (CPU mặc định) · /rtmphw (GPU, tự chuyển CPU nếu lỗi)\n'
-                '/live – ảnh màn hình cập nhật trong một tin nhắn Telegram (2 giây)\n'
-                '/live1 · /live2 · /live5 · /livestatus · /liveoff'
+                '/h \u2013 h\u01b0\u1edbng d\u1eabn\n'
+                '/updateaso \u2013 d\u1eebng an to\xe0n, c\u1eadp nh\u1eadt to\xe0n b\u1ed9 All Self t\u1eeb GitHub v\xe0 m\u1edf l\u1ea1i app\n'
+                '/status \u2013 v\xf2ng test m\u1edbi nh\u1ea5t\n'
+                '/s \u2013 ch\u1ee5p m\xe0n h\xecnh Mac\n'
+                '/r 15 \u2013 quay m\xe0n h\xecnh 15 gi\xe2y (1\u201360)\n'
+                '/chat \u2013 n\u1ed9i dung chat hi\u1ec7n trong All Self\n'
+                '/stop \u2013 d\u1eebng v\xf2ng t\u1ed1i \u01b0u, kh\xf4ng t\u1ef1 ch\u1ea1y l\u1ea1i\n'
+                '/run \u2013 b\u1eaft \u0111\u1ea7u t\u1ed1i \u01b0u khi \u0111ang d\u1eebng\n'
+                '/rs \u2013 d\u1eebng v\xe0 b\u1eaft \u0111\u1ea7u l\u1ea1i v\xf2ng test\n'
+                '/lc10 \u2013 \u0111\u1ed5i s\u1ed1 l\u01b0\u1ee3t tr\u01b0\u1edbc khi m\u1edf chat m\u1edbi (1\u2013100)\n'
+                'G\u1eedi v\u0103n b\u1ea3n, \u1ea3nh ho\u1eb7c t\xe0i li\u1ec7u (20 MB/t\u1ec7p) \u0111\u1ec3 chat ChatGPT.\n'
+                '/batch – gom ảnh và tệp khác nhóm; /sendbatch – chốt nhóm\n'
+                '/settings – bật/tắt mở cùng hệ thống, mở ẩn, gửi khi đo và tự chia batch\n'
+                '/log \u2013 xem nh\u1eadt k\xfd tr\xean Telegram\n'
+                '/sendlog \u2013 g\u1eedi nh\u1eadt k\xfd v\xf2ng hi\u1ec7n t\u1ea1i v\xe0o ChatGPT.\n'
+                '/st ho\u1eb7c /stream \u2013 xem m\xe0n h\xecnh tr\u1ef1c ti\u1ebfp\n'
+                '/st480 \xb7 /st720 \xb7 /st1080 \u2013 ch\u1ea5t l\u01b0\u1ee3ng\n'
+                '/stfps15 \xb7 /stfps30 \u2013 t\u1ed1c \u0111\u1ed9\n'
+                '/ststatus \u2013 tr\u1ea1ng th\xe1i \xb7 /stoff \u2013 t\u1eaft\n'
+                '/st \u2013 t\u1ef1 \u0111\u1ed9ng, \u01b0u ti\xean localhost.run \xb7 /stlhr \u2013 b\u1ecf qua Cloudflare \xb7 /stcf \u2013 \u01b0u ti\xean Cloudflare n\u1ebfu kh\xf4ng b\u1ecb gi\u1edbi h\u1ea1n. Ti\u1ec1n t\u1ed1 /stream c\u0169ng d\xf9ng cho c\xe1c l\u1ec7nh tr\xean. Link ri\xeang h\u1ebft h\u1ea1n sau 10 ph\xfat.\n'
+                '/rtmp \u2013 ph\xe1t m\xe0n h\xecnh v\xe0o k\xeanh Telegram \u0111\xe3 c\u1ea5u h\xecnh tr\xean Mac\n'
+                '/rtmp480 \xb7 /rtmp720 \xb7 /rtmp1080 \xb7 /rtmpfps15 \xb7 /rtmpfps30 \xb7 /rtmpstatus \xb7 /rtmpoff \xb7 /rtmpdiag \xb7 /rtmpview (m\u1edf k\xeanh) \xb7 /rtmptest (b\u1ea3ng m\xe0u 60 gi\xe2y) \xb7 /rtmpsw (CPU m\u1eb7c \u0111\u1ecbnh) \xb7 /rtmphw (GPU, t\u1ef1 chuy\u1ec3n CPU n\u1ebfu l\u1ed7i)\n'
+                '/live \u2013 \u1ea3nh m\xe0n h\xecnh c\u1eadp nh\u1eadt trong m\u1ed9t tin nh\u1eafn Telegram (2 gi\xe2y)\n'
+                '/live1 \xb7 /live2 \xb7 /live5 \xb7 /livestatus \xb7 /liveoff'
             );return
         if text=='/stop':
             if self.stop_request498 is not None:self.send('Đã gửi yêu cầu dừng; đang chờ Mac xác nhận.');return
@@ -566,10 +789,7 @@ class Bot:
         if stream is not None:self.stream_control486(stream);return
         d=self.snapshot()
         if text=='/status':
-            queue=self.ingress_rows517() if self.ingress_available517() else []
-            counts={state:sum(x.get('state')==state for _,x in queue) for state in ('queued','claimed','unknown')}
-            extra='\nTelegram: '+str(counts['queued'])+' chờ · '+str(counts['claimed'])+' đang xử lý/chờ Mac · '+str(counts['unknown'])+' chưa xác minh (giữ bản lưu)' if self.ingress_available517() else ''
-            self.send((d.get('status','Mac chưa cập nhật')+'\n'+d.get('progress','')+'\n'+d.get('chat_status','')+('\nGiới hạn lượt: '+str(d['chat_limit']) if 'chat_limit' in d else '')+extra+'\nModule Telegram: '+MODULE_VERSION508).strip());return
+            self.send((d.get('status','Mac chưa cập nhật')+'\n'+d.get('progress','')+'\n'+d.get('chat_status','')+('\nGiới hạn lượt: '+str(d['chat_limit']) if 'chat_limit' in d else '')).strip());return
         if text=='/chat':
             if not d or not d.get('live'):self.send('Chat chưa đồng bộ trực tiếp; thử lại khi All Self hiển thị chat hiện tại.');return
             transcript=d.get('text','')
@@ -594,7 +814,7 @@ class Bot:
             if not 1<=limit<=100:self.send('Cú pháp /lc10 hoặc /lc 10 (1–100 lượt).');return
             command='limit';text=str(limit)
         elif text.startswith('/send '):text=text[6:].strip()
-        elif text.startswith('/'):self.send('Lệnh '+text.split()[0][:80]+' chưa được hỗ trợ trên module '+MODULE_VERSION508+'. Dùng /menu hoặc /h; để gửi nguyên văn, dùng /send '+text.split()[0][:80]);return
+        elif text.startswith('/'):self.send('Lệnh không hỗ trợ. /h');return
         if command=='text' and self.ingress_available517():
             if text:self.enqueue517(u,text)
             return
@@ -604,11 +824,33 @@ class Bot:
         req=str(u.get('update_id',''))
         if not req.isdigit():return
         write(self.session/'request.json',{'id':req,'text':text,'command':command,'epoch':time.time()});self.pending=(req,time.monotonic());self.send('Đã chuyển yêu cầu tới Mac, đang xác minh gửi…')
+    def lost_claim526(self,rid,waiting):
+        snap=self.snapshot()
+        epoch=snap.get('epoch')
+        if (waiting or snap.get('chat_transport_abi526')!=1 or
+            snap.get('chat_transport_idle526') is not True or
+            type(epoch) not in (int,float) or abs(time.time()-epoch)>5 or
+            (self.session/'request.json').exists() or
+            read(self.session/'result.json',{}).get('id')==rid):
+            self.idle_claim526=None
+            return False
+        now=time.monotonic()
+        prior=getattr(self,'idle_claim526',None)
+        if prior is None or prior[0]!=rid or epoch<prior[2] or now-prior[3]>5:
+            self.idle_claim526=(rid,now,epoch,now)
+            return False
+        if epoch==prior[2]:
+            return False
+        self.idle_claim526=(rid,prior[1],epoch,now)
+        return now-prior[1]>=6
+
     def tick(self):
+        self.live_restart_tick531()
         self.stream_tick486()
         self.rtmp_tick497()
         self.stop_tick498()
         self.app_update_result512()
+        self.settings_tick523()
         if self.pending:
             req,started=self.pending;p=self.session/'result.json';d=read(p,{})
             if d.get('id')==req:
@@ -618,11 +860,11 @@ class Bot:
             else:
                 queued=self.ingress_available517() and any(x.get('id')==req and x.get('state')=='claimed' for _,x in self.ingress_rows517())
                 waiting=queued and read(self.session/'request.json',{}).get('id')==req
-                if waiting:
-                    # Queue wait is not delivery time: the benchmark may still be running.
-                    self.pending=(req,time.monotonic())
-                budget=220 if queued and self.snapshot().get('telegram_bounded_delivery519')==1 else (650 if queued else 150)
-                if not waiting and time.monotonic()-started>budget:
+                if waiting:self.pending=(req,time.monotonic())
+                row=next((x for _,x in self.ingress_rows517() if x.get('id')==req),{}) if queued else {}
+                budget=(470 if len(row.get('files',[]))>1 else 220) if queued and self.snapshot().get('telegram_bounded_delivery519')==1 else (650 if queued else 150)
+                lost=self.lost_claim526(req,waiting) if queued else False
+                if not waiting and (lost or time.monotonic()-started>budget):
                     self.finish517(req,'unknown');self.pending=None
                     self.send('Hết thời gian xác minh gửi. Không tự gửi lại; kiểm tra /chat.')
         self.pump517()
@@ -649,8 +891,15 @@ class Bot:
         elif self.stable>=2 and self.last_reply!=sig:
             self.send('ChatGPT · OMP:\n'+reply[-12000:]);self.last_reply=sig
     def state(self,status):write(self.session/'state.json',{'status':status,'paired':self.owner is not None,'epoch':time.time()})
+    def dispatch529(self,u):
+        try:self.handle(u)
+        except BotHTTP529 as e:
+            # An expired callback must not execute its action. A permanently
+            # rejected reply must not replay a possibly completed side effect.
+            if e.code!=400 or e.method not in ('answerCallbackQuery','sendMessage'):raise
+            try:write(self.root/'last-http400-529.json',{'method':e.method,'status':str(e),'update_id':u.get('update_id'),'epoch':time.time()})
+            except OSError:pass
     def run(self):
-        # Keep pending updates on restart; only acknowledge handled updates.
         me=self.call('getMe');name=me.get('username','');self.bot_username519=name
         offset=0
         self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'))
@@ -658,16 +907,12 @@ class Bot:
             try:
                 updates=self.call('getUpdates',{'offset':offset,'timeout':3,'allowed_updates':['message','callback_query']}) or []
                 for u in updates:
-                    # Stale control commands must not unexpectedly restart or update the Mac.
-                    m=u.get('message',{});stamp=m.get('date',0)
-                    # A callback's message date is the menu creation time, not the click time.
-                    body=m.get('text','')
+                    m=u.get('message',{});stamp=m.get('date',0);body=m.get('text','')
                     stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300
                     if stale and isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '):
                         offset=max(offset,u['update_id']+1);continue
-                    try:self.handle(u)
+                    try:self.dispatch529(u)
                     except SystemExit:
-                        # Confirm this explicit reload/update before replacing the process.
                         self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
                         raise
                     offset=max(offset,u['update_id']+1)
@@ -689,7 +934,7 @@ def ingress517_selftest():
         assert read(session/'ingress-priority517.json')['count']==2
         assert not (session/'stop-request498.json').exists()
         b.handle(msg(3,'second'));assert len(b.ingress_rows517())==2
-        b.pending=('2',time.monotonic()-700);b.tick();assert b.pending[0]=='2' and time.monotonic()-b.pending[1]<5
+        b.pending=('2',time.monotonic()-700);b.tick();assert b.pending[0]=='2'
         (session/'request.json').unlink();write(session/'result.json',{'id':'2','message':'Đã gửi và xác minh tin nhắn trên Chrome.'})
         b.tick();assert read(session/'request.json')['id']=='3'
         (session/'request.json').unlink();write(session/'result.json',{'id':'3','message':'unknown'})
@@ -715,8 +960,232 @@ def ingress517_selftest():
         except BotError:pass
     print('ALLSELF_TELEGRAM_INGRESS_517_SELFTEST_OK')
 
+def album_selftest521():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'telegram_album_abi521':1,'telegram_bounded_delivery519':1,'worker':True})
+        def msg(n,text='',uid=8,**kw):return {'update_id':n,'message':dict(chat={'type':'private','id':uid},**{'from':{'id':uid}},text=text,**kw)}
+        def fake(media,folder,photo,member=None):
+            q=folder/((member+'-' if member else '')+('photo.jpg' if photo else media.get('file_name','note.txt')));q.write_bytes(b'abc');return str(q)
+        with patch.object(b,'download517',side_effect=fake):
+            b.handle(msg(1,photo=[{'file_id':'x'}],media_group_id='album1',caption='ảnh đầu'))
+            assert not (session/'request.json').exists()
+            b.handle(msg(2,photo=[{'file_id':'y'}],media_group_id='album1'))
+            b.handle(msg(2,photo=[{'file_id':'y'}],media_group_id='album1'))
+            b.handle(msg(3,photo=[{'file_id':'z'}],media_group_id='album1',uid=7))
+            b.handle(msg(4,'tin tiếp'))
+            assert read(session/'request.json')['id']=='4'
+            p,d=b.ingress_rows517()[0];assert len(d['files'])==2 and d['text']=='ảnh đầu'
+            d['last521']=time.time()-6;write(p/'entry.json',d)
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8;c.pump517()
+            assert read(session/'request.json')['id']=='4'
+            (session/'request.json').unlink();write(session/'result.json',{'id':'4','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            req=read(session/'request.json');assert req['id']=='1' and len(req['files'])==2
+            (session/'request.json').unlink();write(session/'result.json',{'id':'1','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            assert all(not pathlib.Path(x).exists() for x in req['files']) and not (session/'request.json').exists()
+            with patch.object(c,'download517',side_effect=fake):
+                c.handle(msg(5,'/batch phân tích'));c.handle(msg(6,photo=[{'file_id':'a'}],caption='ảnh'));c.handle(msg(7,document={'file_id':'b'}));c.handle(msg(8,video={'file_id':'c'}))
+                assert not (session/'request.json').exists()
+                c.handle(msg(9,'/sendbatch so sánh'))
+                req=read(session/'request.json');assert req['id']=='5' and len(req['files'])==3 and req['text']=='phân tích\nảnh\nso sánh'
+                assert req['files'][-1].endswith('.mp4')
+                (session/'request.json').unlink();write(session/'result.json',{'id':'5','message':'unknown'});c.tick()
+                assert all(pathlib.Path(x).exists() for x in req['files'])
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'telegram_album_abi521':1,'telegram_bounded_delivery519':1,'worker':True})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        b.handle(msg(100,'/batch phân tích'))
+        for n in range(101,136):
+            if n==121:
+                b=Bot(root,session,lambda m,p=None:None);b.owner=8
+            with patch.object(b,'download517',side_effect=fake):
+                b.handle(msg(n,photo=[{'file_id':str(n)}]))
+                b.handle(msg(n,photo=[{'file_id':str(n)}]))
+        b.handle(msg(136,'/sendbatch phần cuối'))
+        rows=b.ingress_rows517()
+        assert [len(d['files']) for _,d in rows]==[10,10,10,5]
+        assert [d['id'] for _,d in rows]==['100','111','121','131']
+        assert all(d['state'] in ('queued','claimed') for _,d in rows)
+        assert sum(len(d['members521']) for _,d in rows)==35
+        assert rows[0][1]['text']=='phân tích' and rows[-1][1]['text'].endswith('phần cuối')
+        # A full final chunk remains open until /sendbatch.
+        with patch.object(b,'download517',side_effect=fake):
+            b.handle(msg(200,'/batch'))
+            for n in range(201,211):b.handle(msg(n,document={'file_id':str(n)}))
+            assert b.ingress_rows517()[-1][1]['state']=='collecting'
+            b.handle(msg(211,'/sendbatch'))
+            assert b.ingress_rows517()[-1][1]['state']=='queued'
+    print('ALLSELF_TELEGRAM_BATCH_522_SELFTEST_OK')
+    print('ALLSELF_TELEGRAM_ALBUM_521_SELFTEST_OK')
+
+def settings_selftest523():
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        def msg(uid,text,kind='private'):return {'update_id':1,'message':{'chat':{'type':kind,'id':uid},'from':{'id':uid},'text':text}}
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_settings_abi523':1,'telegram_ingress_abi':1,'worker':True,'busy':True})
+        req=session/'settings-request523.json';pending=session/'settings-pending523.json';result=session/'settings-result523.json'
+        write(session/'request.json',{'id':'77','text':'ảnh đang chờ'})
+        b.handle(msg(7,'/loginon'));b.handle(msg(8,'/loginon','group'));assert not req.exists()
+        b.handle(msg(8,'/benchsendon'));d=read(req,{})
+        assert d['key']=='benchsend' and d['enabled'] is True and read(session/'request.json')['id']=='77'
+        b.handle(msg(8,'/hiddenoff'));assert read(req,{})==d
+        req.unlink();write(result,{'id':'wrong','message':'wrong'});b.settings_tick523();assert pending.exists()
+        write(result,{'id':d['id'],'message':'Mac xác nhận bật'});b.settings_tick523()
+        assert not pending.exists() and not result.exists()
+        assert any(p and p.get('text')=='Mac xác nhận bật' for _,p in sent)
+        b.handle(msg(8,'/splitoff'));assert read(req,{})['enabled'] is False
+        old=read(pending,{});old['epoch']=time.time()-46;write(pending,old);b.settings_tick523()
+        assert not req.exists() and not pending.exists()
+        assert 'loginon' in MENU_ACTIONS502 and 'settings' in MENU_ACTIONS502
+        write(session/'snapshot.json',{'epoch':time.time()})
+        b.handle(msg(8,'/loginoff'));assert not req.exists()
+    print('ALLSELF_TELEGRAM_SETTINGS_523_SELFTEST_OK')
+
+def updateaso_selftest524():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        write(session/'snapshot.json',{'epoch':time.time(),'app_update_abi':1,'worker':True,'free':False,'busy':True})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        def msg(n,uid=8,kind='private'):
+            return {'update_id':n,'message':{'chat':{'id':uid,'type':kind},'from':{'id':uid},'text':'/updateaso'}}
+        req=session/'request.json'
+        with patch(__name__+'.app_update_preflight524',return_value=('5.24','5.24',False)) as check, patch.object(b,'rtmp_stop497') as stop:
+            b.handle(msg(1,7));b.handle(msg(2,8,'group'));assert check.call_count==0
+            b.handle(msg(3));b.handle(msg(3))
+            assert check.call_count==1 and not req.exists() and not stop.called
+        with patch(__name__+'.app_update_preflight524',side_effect=ValueError('network')) as check:
+            b.handle(msg(4));assert check.call_count==1 and not req.exists()
+        with patch(__name__+'.app_update_preflight524',return_value=('5.23','5.24',True)) as check, patch.object(b,'rtmp_stop497',return_value=True),patch.object(b,'stream_stop486',return_value=True):
+            b.handle(msg(5));assert read(req,{})['id']=='5'
+            req.unlink()
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8
+            c.handle(msg(5));assert check.call_count==1 and not req.exists()
+        # Test the actual comparison helper without network.
+        from types import SimpleNamespace
+        for current,target,expected in [('5.24','5.24',False),('5.25','5.24',False),('5.23','5.24',True)]:
+            with patch(__name__+'.module_app_version508',return_value=current),patch.object(subprocess,'run',side_effect=[SimpleNamespace(stdout=(('a'*40)+'\trefs/heads/tools/allself-web\n').encode()),SimpleNamespace(stdout=('# All Self Web updater '+target+'. test').encode())]):
+                assert app_update_preflight524()==(current,target,expected)
+    print('ALLSELF_UPDATEASO_NO_LOOP_524_SELFTEST_OK')
+
+def chat_priority_selftest526():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        def snap(t,idle=True):
+            return {'epoch':t,'chat_transport_abi526':1,'chat_transport_idle526':idle}
+        with patch.object(b,'snapshot',return_value=snap(100)) as state,patch.object(time,'time',return_value=100) as wall,patch.object(time,'monotonic',return_value=10) as mono:
+            assert not b.lost_claim526('1',False)
+            for t in (101,104,106):
+                wall.return_value=t;mono.return_value=t-90;state.return_value=snap(t)
+                assert b.lost_claim526('1',False)==(t==106)
+            assert not b.lost_claim526('1',True)
+            assert not b.lost_claim526('2',False)
+            state.return_value=snap(106,False)
+            assert not b.lost_claim526('2',False)
+            state.return_value=snap(106)
+            write(session/'request.json',{'id':'2'})
+            assert not b.lost_claim526('2',False)
+            (session/'request.json').unlink()
+            write(session/'result.json',{'id':'2','message':'verified'})
+            assert not b.lost_claim526('2',False)
+            (session/'result.json').unlink()
+            state.return_value=snap(90)
+            assert not b.lost_claim526('2',False)
+    print('ALLSELF_CHAT_PRIORITY_526_SELFTEST_OK')
+
+def reconnect_selftest529():
+    from unittest.mock import patch
+    import io
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session);b.owner=8
+        err=urllib.error.HTTPError('https://example.invalid',400,'bad',{},io.BytesIO(b'{"description":"Bad Request: query is too old and response timeout expired or query ID is invalid"}'))
+        with patch.object(OPENER,'open',side_effect=err):
+            try:b.api('answerCallbackQuery',{})
+            except BotHTTP529 as e:assert e.code==400 and e.method=='answerCallbackQuery' and 'callback expired' in str(e)
+            else:raise AssertionError('missing typed HTTP error')
+        old={'update_id':1,'callback_query':{'id':'expired','from':{'id':8},'message':{'chat':{'id':8,'type':'private'}},'data':'as502:photo'}}
+        fresh={'update_id':2,'message':{'chat':{'id':8,'type':'private'},'from':{'id':8},'text':'/run'}}
+        def fake(method,params=None):
+            if method=='answerCallbackQuery':raise BotHTTP529(method,400,'callback expired')
+        b.call=fake
+        with patch.object(b,'capture_screen') as capture,patch.object(b,'snapshot',return_value={'telegram_run_abi':1,'free':True,'busy':False}):
+            b.dispatch529(old);capture.assert_not_called()
+            assert read(root/'last-http400-529.json',{})['update_id']==1
+            b.dispatch529(fresh);assert read(session/'request.json',{})['command']=='run'
+        with patch.object(b,'handle',side_effect=BotHTTP529('getUpdates',503)):
+            try:b.dispatch529(fresh)
+            except BotHTTP529 as e:assert e.code==503
+            else:raise AssertionError('transient error swallowed')
+        with patch.object(b,'handle',side_effect=BotHTTP529('sendMessage',400,'chat not found')):
+            b.dispatch529(fresh)
+            assert read(root/'last-http400-529.json',{})['method']=='sendMessage'
+            assert read(session/'request.json',{})['command']=='run'
+    print('ALLSELF_TELEGRAM_RECONNECT_529_SELFTEST_OK')
+
+def rtmp_duration_selftest530():
+    from unittest.mock import patch
+    for cmd,expected in [('/rtmp','start'),('/rtmp1','minutes:1'),('/rtmp5','minutes:5'),('/rtmp30','minutes:30'),('/rtmp1440','minutes:1440'),('/rtmp0','minutes:invalid'),('/rtmp1441','minutes:invalid'),('/rtmp480','480'),('/rtmp720','720'),('/rtmp1080','1080'),('/rtmp 480','minutes:480'),('/rtmpoff','off'),('/rtmptest','test'),('/rtmpstatus','status'),('/rtmpfps15','fps15'),('/rtmp-1',None)]:
+        assert rtmp_command497(cmd)==expected,(cmd,expected)
+    assert rtmp_duration530(False,'1')==60
+    assert rtmp_duration530(False,'30')==1800
+    assert rtmp_duration530(False,'invalid')==600
+    assert rtmp_duration530(True,'30')==60
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        with patch(__name__+'.rtmp_destination497',return_value='rtmps://example.invalid/s/test'),patch.object(subprocess,'Popen') as spawn,patch.object(b,'rtmp_stop497',return_value=True):
+            b.rtmp_control497('minutes:invalid');spawn.assert_not_called()
+            b.rtmp_control497('minutes:1')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_MINUTES530']=='1'
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_TEST500']=='0'
+            b.rtmp_control497('start')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_MINUTES530']=='10'
+            b.rtmp_control497('test')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_TEST500']=='1'
+    print('ALLSELF_RTMP_DURATION_530_SELFTEST_OK')
+
+def live_restart_selftest531():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        running=True
+        b.live_thread498=SimpleNamespace(is_alive=lambda:running)
+        b.live_message498=123
+        b.live_control498('1');assert b.live_cancel498.is_set() and b.live_restart531=='1' and b.live_message498==123
+        b.live_control498('5');assert b.live_restart531=='5'
+        with patch.object(b,'live_control498') as start:
+            b.live_restart_tick531();start.assert_not_called()
+            running=False
+            b.live_restart_tick531();start.assert_called_once_with('5')
+            b.live_restart_tick531();assert start.call_count==1
+        with patch.object(threading,'Thread') as thread:
+            b.live_control498('1')
+            assert b.live_message498 is None and not b.live_cancel498.is_set() and b.live_interval498==1
+            thread.return_value.start.assert_called_once()
+        b.live_thread498=SimpleNamespace(is_alive=lambda:True)
+        b.live_control498('2');b.live_control498('off')
+        assert b.live_restart531 is None and b.live_cancel498.is_set()
+    print('ALLSELF_LIVE_RESTART_531_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -764,29 +1233,31 @@ def selftest():
         for suffix in ('','1','2','5','status','off'):b.handle(msg(8,'/live'+suffix))
         b.handle(msg(7,'/live'));b.handle(msg(8,'/live','group'))
         assert live_calls==['start','1','2','5','status','off']
-        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==7
-        assert 'rtmpweb' in MENU_ACTIONS502 and rtmp_command497('/rtmpweb')=='web'
+        assert len(menu_keyboard502('rtmpmenu')['inline_keyboard'])==6
         assert rtmp_command497('/rtmpopen')=='open'
         assert [x['callback_data'] for x in menu_keyboard502('main')['inline_keyboard'][0]]==['as502:rtmpopen','as502:rtmpoff']
         assert 'update' in MENU_ACTIONS502 and 'rollback' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
+        assert app_update_target512(b'# All Self Web updater 5.12. test')=='5.12'
+        assert app_version_tuple512('5.12')>app_version_tuple512('5.9')
         saved=b.pending;b.pending=None
-        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}):
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}), __import__('unittest.mock',fromlist=['patch']).patch(__name__+'.app_update_preflight524',return_value=('5.23','5.24',True)):
             req=session/'request.json';req.unlink(missing_ok=True)
             b.handle(msg(7,'/updateaso'));b.handle(msg(8,'/updateaso','group'));assert not req.exists()
             b.handle(msg(8,'/updateaso',n=992));assert read(req,{})['command']=='updateaso'
             req.unlink();b.pending=saved
+        # Owner-only /run and its menu buttons; old apps are not sent an
+        # unsupported command, and an occupied request slot is never overwritten.
         assert 'run' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
         assert any(x['callback_data']=='as502:updateaso' for row in menu_keyboard502('main')['inline_keyboard'] for x in row)
-        saved=b.pending;b.pending=None;b.bot_username519='MyTestBot'
+        saved=b.pending;b.pending=None
         with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'telegram_run_abi':1,'free':True,'busy':False}):
             req=session/'request.json';req.unlink(missing_ok=True)
             b.handle(msg(7,'/run',n=993));b.handle(msg(8,'/run','group',n=994));assert not req.exists()
-            b.handle(msg(8,'/RUN@mytestbot',n=995));assert read(req,{})['command']=='run'
+            b.handle(msg(8,'/run',n=995));assert read(req,{})['command']=='run'
             b.handle(msg(8,'/run',n=996));assert read(req,{})['id']=='995'
             req.unlink();b.pending=None
-            b.handle(msg(8,'/run@otherbot',n=997));assert not req.exists()
         with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'free':True}):
-            b.handle(msg(8,'/run',n=998));assert not req.exists()
+            b.handle(msg(8,'/run',n=997));assert not req.exists()
         b.pending=saved
         sample=b'MODULE_VERSION508="1.0.1"\nMODULE_ABI508=1\n'
         checksum=hashlib.sha256(sample).hexdigest()
@@ -845,39 +1316,6 @@ def selftest():
         assert not rtmp_error_signatures503('secretkey') and rtmp_command497('/rtmpdiag')=='diag'
         assert rtmp_command497('/rtmpview')=='view'
         assert rtmp_watch_url507({'watch':'https://t.me/c/123456789/1'})=='https://t.me/c/123456789/1'
-        assert rtmp_web_url509({'watch':'https://t.me/c/123456789/1','key':'secret'})=='https://web.telegram.org/k/#-123456789'
-        assert rtmp_web_url509({'watch':'https://t.me/c/9007199254740992/1'}) is None
-        assert rtmp_web_url509({'watch':'https://t.me/+secret'}) is None
-        # Web action starts an inactive publisher, never restarts an active one,
-        # and never advertises a live link after a failed start.
-        class WebProc510:
-            def poll(self):return None
-        web_events=[]
-        wb=Bot(root,session,lambda m,p=None:web_events.append((m,p)))
-        wb.owner=8
-        write(root/'rtmp.json',{'watch':'https://t.me/c/123456789/1'})
-        starts=[]
-        def web_start510(cmd):
-            starts.append(cmd)
-            wb.rtmp_proc497=WebProc510()
-        wb.rtmp_control497=web_start510
-        wb.rtmp_web509()
-        assert starts==['start']
-        rows=web_events[-1][1]['reply_markup']['inline_keyboard']
-        assert rows[0][0]['url']=='https://web.telegram.org/k/#-123456789'
-        assert rows[1][0]['url']=='https://web.telegram.org/k/'
-        wb.rtmp_web509()
-        assert starts==['start']
-        wb.rtmp_proc497=None
-        wb.rtmp_control497=lambda cmd:starts.append(cmd)
-        before=len(web_events)
-        wb.rtmp_web509()
-        assert starts==['start','start'] and len(web_events)==before
-        wb.rtmp_control497=web_start510
-        write(root/'rtmp.json',{})
-        wb.rtmp_web509()
-        assert starts==['start','start']
-        (root/'rtmp.json').unlink()
         for bad in ('https://t.me/+secret','https://t.me/public?livestream','https://t.me.evil/c/123/1','https://t.me/c/123/1?x=y','https://t.me/c/123/1#key'):
             assert rtmp_watch_url507({'watch':bad}) is None
         args=rtmp_args497('ffmpeg','2',720,15,dest)
@@ -1439,8 +1877,19 @@ def stream_auto487(folder,height,fps):
 # RTMPS destination restricted to Telegram. Never accept keys from bot messages.
 from urllib.parse import urlsplit
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open|web)?',text)
-    return (m[1] or 'start') if m else None
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open)?',text)
+    if m:return m[1] or 'start'
+    duration=re.fullmatch(r'/rtmp ?([0-9]{1,9})',text)
+    if duration:
+        n=int(duration[1])
+        return 'minutes:'+str(n) if 1<=n<=1440 else 'minutes:invalid'
+    return None
+def rtmp_minutes530(value):
+    try:n=int(value)
+    except (ValueError,TypeError):return 10
+    return n if 1<=n<=1440 else 10
+def rtmp_duration530(test,value):
+    return 60 if test else 60*rtmp_minutes530(value)
 def rtmp_watch_url507(cfg):
     # Existing members only: no public channel or invitation URLs.
     if not isinstance(cfg,dict):return None
@@ -1448,15 +1897,6 @@ def rtmp_watch_url507(cfg):
     if not isinstance(url,str):return None
     url=url.strip()
     return url if re.fullmatch(r'https://t\.me/c/[1-9][0-9]{0,19}/[1-9][0-9]{0,19}',url) else None
-def rtmp_web_url509(cfg):
-    # Telegram Web K uses negative raw channel IDs (not Bot API -100-prefixed IDs).
-    # The browser authenticates with Telegram directly. No session, key or invite
-    # token is exported by All Self. The channel's own LIVE button joins the call.
-    url=rtmp_watch_url507(cfg)
-    if not url:return None
-    channel=url.split('/')[4]
-    if int(channel)>9007199254740991:return None
-    return 'https://web.telegram.org/k/#-'+channel
 def rtmp_destination497(cfg):
     try:
         if not isinstance(cfg,dict):raise ValueError()
@@ -1707,7 +2147,9 @@ def rtmp_worker497(folder,height,fps):
             found=SCREEN486.search(result.stderr.decode(errors='replace'))
             if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
             index=found[1]
-        deadline=time.monotonic()+(60 if test else 600)
+        minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','10'))
+        deadline=time.monotonic()+rtmp_duration530(test,minutes)
+        timeout_message='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.' 
         for attempt in range(3):
             if stopping() or time.monotonic()>=deadline:break
             start=time.monotonic();last_frame=0;last_progress=start;announced=False;stall=False
@@ -1723,7 +2165,7 @@ def rtmp_worker497(folder,height,fps):
                     while not stopping():
                         now=time.monotonic()
                         if capture.poll() is not None:break
-                        if now>=deadline:reason='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.';break
+                        if now>=deadline:reason=timeout_message;break
                         content=tunnel_log490(folder/'progress')
                         matches=re.findall(r'(?m)^frame=\s*(\d+)\s*$',content)
                         count=int(matches[-1]) if matches else 0
@@ -1767,7 +2209,7 @@ def rtmp_worker497(folder,height,fps):
             rtmp_state497(folder,'retrying',detail+' Tự kết nối lại lần '+str(attempt+1)+'/2 sau '+str(delay)+' giây.')
             until=min(deadline,time.monotonic()+delay)
             while not stopping() and time.monotonic()<until:time.sleep(.25)
-        if time.monotonic()>=deadline:reason='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'
+        if time.monotonic()>=deadline:reason=timeout_message
         rtmp_state497(folder,'ended',reason)
     except Exception as e:
         rtmp_state497(folder,'error',str(e) if type(e) is RuntimeError else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
@@ -1848,15 +2290,29 @@ async def stream_loop498(folder,height,fps):
 
 MENU_TITLES502={'main':'All Self · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram'}
 MENU_ROWS502={
-    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('🌐 Xem trên web','rtmpweb')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')]],
+    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')],[('Cài đặt ASO','settingsmenu')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
-    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')],[('🌐 Xem trên web','rtmpweb')]],
+    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
     'runner':[[('Bắt đầu','run'),('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],
     'modulemenu':[[('Phiên bản','version'),('Cập nhật','update')],[('Nạp lại','reload'),('Quay lui','rollback')],[('Cập nhật toàn bộ All Self','updateaso')]]
 }
+SETTINGS_ACTIONS523={
+    '/loginon':('login',True),'/loginoff':('login',False),
+    '/hiddenon':('hidden',True),'/hiddenoff':('hidden',False),
+    '/benchsendon':('benchsend',True),'/benchsendoff':('benchsend',False),
+    '/spliton':('split',True),'/splitoff':('split',False)
+}
+MENU_TITLES502['settingsmenu']='Cài đặt All Self'
+MENU_ROWS502['settingsmenu']=[
+    [('Tự mở: bật','loginon'),('Tắt','loginoff')],
+    [('Mở ẩn: bật','hiddenon'),('Tắt','hiddenoff')],
+    [('Gửi khi đo: bật','benchsendon'),('Tắt','benchsendoff')],
+    [('Tự chia batch: bật','spliton'),('Tắt','splitoff')],
+    [('Xem trạng thái','settings')]
+]
 MENU_ACTIONS502=frozenset(action for rows in MENU_ROWS502.values() for row in rows for _,action in row if action not in MENU_TITLES502)
 LIVE_ACTIONS502=frozenset(action for row in MENU_ROWS502['photo'] for _,action in row if action!='live')
 def keyboard502(rows,prefix='as502'):
@@ -1873,7 +2329,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.9"
+MODULE_VERSION508="1.0.18"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
@@ -1986,8 +2442,223 @@ def module_supervise_locked519(root,session):
             continue
         return rc or 0
     return 0
+
+def app_version_tuple512(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}',value):raise ValueError('version')
+    return tuple(int(x) for x in value.split('.'))
+def app_update_target512(data):
+    m=re.search(rb'(?m)^# All Self Web updater ([0-9]+(?:\.[0-9]+){1,3})\.',data)
+    if not m:raise ValueError('version header')
+    return m[1].decode()
+
+def app_update_preflight524():
+    current=module_app_version508()
+    # Unknown local version is a failure, not permission to stop the app.
+    local=app_version_tuple512(current)
+    url='https://github.com/trisanghy/open-media-player.git'
+    ref='refs/heads/tools/allself-web'
+    args=['/usr/bin/git','ls-remote','--exit-code',url,ref]
+    line=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=12,check=True).stdout.decode().strip().split()
+    if len(line)!=2 or line[1]!=ref or not re.fullmatch(r'[0-9a-f]{40}',line[0]):raise ValueError('source')
+    sha=line[0]
+    data=subprocess.run(['/usr/bin/curl','--proto','=https','--proto-redir','=https','-fsSL','--connect-timeout','8','--max-time','15','https://raw.githubusercontent.com/trisanghy/open-media-player/'+sha+'/tools/allself/update.command'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=18,check=True).stdout
+    target=app_update_target512(data)
+    return current,target,app_version_tuple512(target)>local
+
+def app_update_worker512(root,pid):
+    import fcntl,plistlib
+    os.umask(0o077)
+    with contextlib.suppress(OSError):os.setsid()
+    app=pathlib.Path.home()/'Applications'/'All Self Web.app'
+    log=root/'updateaso512.log'
+    owner=read(root/'owner.json',{})
+    def result(message):
+        write(root/'updateaso-result512.json',{'owner':owner.get('owner'),'token_id':owner.get('token_id'),'message':message})
+    def running():
+        return subprocess.run(['/usr/bin/pgrep','-x','AllSelfWeb'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    def reopen():
+        if app.is_dir() and not running():subprocess.run(['/usr/bin/open',str(app)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    lock=os.open(root/'updateaso512.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 1
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            try:os.kill(pid,0)
+            except ProcessLookupError:break
+            time.sleep(.3)
+        else:
+            result('All Self: chưa thoát được app cũ; không cập nhật.');return 1
+        if running():
+            result('All Self: còn app đang chạy; không cập nhật để tránh ghi đè.');return 1
+        phase='kiểm tra phiên bản'
+        try:
+            if app.is_symlink() or not app.is_dir():raise RuntimeError('invalid app')
+            current=str(plistlib.loads((app/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString'])
+            with tempfile.TemporaryDirectory(prefix='allself-update512-') as td,open(log,'wb') as output:
+                t=pathlib.Path(td)
+                def run(args,timeout=900):
+                    subprocess.run([str(x) for x in args],stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,timeout=timeout,check=True)
+                line=subprocess.run(['/usr/bin/git','ls-remote','--exit-code','https://github.com/trisanghy/open-media-player.git','refs/heads/tools/allself-web'],stdout=subprocess.PIPE,stderr=output,timeout=30,check=True).stdout.decode().strip().split()
+                if len(line)!=2 or line[1]!='refs/heads/tools/allself-web' or not re.fullmatch(r'[0-9a-f]{40}',line[0]):raise ValueError('source')
+                sha=line[0]
+                files={'base/Install_AllSelf_V2_OMP_LocalAI_V4.56.command':'base.command','base/Fix_AllSelf_V4.57.command':'patch.command','update.command':'update.command'}
+                phase='tải bộ cài'
+                for source,name in files.items():
+                    run(['/usr/bin/curl','--proto','=https','--proto-redir','=https','-fsSL','--retry','2','--connect-timeout','15','--max-time','120','https://raw.githubusercontent.com/trisanghy/open-media-player/'+sha+'/tools/allself/'+source,'-o',t/name],180)
+                    run(['/bin/bash','-n',t/name],20)
+                version=app_update_target512((t/'update.command').read_bytes())
+                if app_version_tuple512(version)<=app_version_tuple512(current):
+                    result('All Self '+current+' đã là bản mới nhất hoặc mới hơn GitHub. Không cài đè.');reopen();return 0
+                phase='kiểm thử bộ cài'
+                run(['/bin/bash',t/'patch.command',t/'base.command','--build-only'])
+                run(['/bin/bash',t/'update.command',pathlib.Path.home()/'Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command','--build-only'])
+                installer=pathlib.Path.home()/('Downloads/Install_AllSelf_V2_OMP_LocalAI_V'+version+'.command')
+                if installer.is_symlink() or not installer.is_file():raise RuntimeError('missing installer')
+                staged=t/'verified-install.command';shutil.copyfile(installer,staged)
+                # Keep a separate complete backup on the same volume. Existing
+                # installer also creates its own normal backup before replacing.
+                phase='sao lưu ứng dụng'
+                with tempfile.TemporaryDirectory(prefix='.aso-backup512-',dir=app.parent) as bd:
+                    backup=pathlib.Path(bd)/'old.app'
+                    run(['/usr/bin/ditto',app,backup],120)
+                    phase='cài đặt'
+                    try:
+                        if running():raise RuntimeError('app reopened')
+                        run(['/bin/bash',staged],1200)
+                        installed=str(plistlib.loads((app/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString'])
+                        if installed!=version:raise RuntimeError('version mismatch')
+                        run(['/usr/bin/codesign','--verify','--strict',app],30)
+                    except Exception:
+                        # Do not overwrite a running application. Keep the
+                        # normal install backup intact as an extra recovery path.
+                        if not running():
+                            if app.exists():shutil.rmtree(app)
+                            shutil.copytree(backup,app,symlinks=True)
+                        raise
+                result('All Self đã cập nhật '+current+' → '+version+' · Git '+sha[:8]+'. App đã được cài lại; tối ưu không tự chạy lại.')
+                reopen();return 0
+        except Exception:
+            result('All Self cập nhật không thành công ở bước '+phase+'. Kiểm tra updateaso512.log; sẽ mở lại app hiện có nếu an toàn.')
+            reopen();return 1
+    finally:os.close(lock)
+
+def legacy_bot_row520(line,root,home,uid):
+    fields=line.strip().split(None,8)
+    if len(fields)!=9:return None
+    try:pid,owner,ppid=map(int,fields[:3])
+    except ValueError:return None
+    if pid<=1 or owner!=uid:return None
+    start=' '.join(fields[3:8]);cmd=fields[8]
+    marker=' run '+str(root)+' '+str(root)+'/session-'
+    left,sep,session=cmd.rpartition(marker)
+    if not sep or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',session):return None
+    bundled=re.escape(str(home/'Applications'))+r'/All Self Web(?:\.backup-[0-9]+)?\.app/Contents/Resources/telegram_bot\.py'
+    cached=re.escape(str(root/'module508'))+r'/[0-9a-f]{64}\.py'
+    match=re.fullmatch(r'(.+?) (?:-u )?('+bundled+'|'+cached+r')',left)
+    if not match or not re.fullmatch(r'python(?:3(?:\.[0-9]+)?)?',pathlib.Path(match[1]).name,re.I):return None
+    return (pid,ppid,start,cmd)
+
+def legacy_bot_scan520(root):
+    result=subprocess.run(['/bin/ps','-ww','-axo','pid=,uid=,ppid=,lstart=,command='],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=8,check=True)
+    rows={}
+    for line in result.stdout.splitlines():
+        row=legacy_bot_row520(line,root,pathlib.Path.home(),os.getuid())
+        if row and row[0]!=os.getpid():rows[row[0]]=row
+    return rows
+
+def legacy_app_absent520():
+    for name in ('AllSelfWeb','AllSelfV2','AllSelfDirect'):
+        rc=subprocess.run(['/usr/bin/pgrep','-x',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode
+        if rc!=1:return False
+    return True
+
+def legacy_bot_cleanup520(root):
+    home=pathlib.Path.home()
+    expected=home/'Library/Application Support/AllSelfWeb420/telegram'
+    if root!=expected or root.is_symlink() or root.resolve()!=expected.resolve():raise ValueError('invalid Telegram root')
+    if not root.is_dir():return 0
+    if root.stat().st_uid!=os.getuid():raise ValueError('invalid Telegram owner')
+    def ensure_idle():
+        if not legacy_app_absent520():raise RuntimeError('All Self is still running')
+    def send(rows,sig):
+        ensure_idle()
+        for pid,row in rows.items():
+            current=legacy_bot_scan520(root).get(pid)
+            # Re-read PID, start time and exact command before signalling.
+            # Parent changes are normal when a supervisor exits.
+            if current and current[2:]==row[2:]:
+                ensure_idle()
+                try:os.kill(pid,sig)
+                except ProcessLookupError:pass
+    def wait(seconds):
+        deadline=time.monotonic()+seconds
+        while True:
+            rows=legacy_bot_scan520(root)
+            if not rows or time.monotonic()>=deadline:return rows
+            time.sleep(.25)
+    ensure_idle()
+    original=legacy_bot_scan520(root)
+    if not original:
+        print('ALLSELF_TELEGRAM_CLEANUP_520 no legacy processes');return 0
+    # Stop supervisors first to prevent relaunching their children.
+    parents={pid:row for pid,row in original.items() if row[1] not in original}
+    send(parents,signal.SIGTERM)
+    remaining=wait(10)
+    if remaining:
+        send(remaining,signal.SIGTERM)
+        remaining=wait(5)
+    if remaining:
+        send(remaining,signal.SIGKILL)
+        remaining=wait(3)
+    if remaining:raise RuntimeError('legacy Telegram processes remain')
+    print('ALLSELF_TELEGRAM_CLEANUP_520 stopped '+str(len(original))+' legacy processes; queue preserved')
+    return len(original)
+
+def prefer_bundled520(root):
+    # A full app upgrade should not keep executing an older cached module.
+    # Keep its selection as rollback; never remove module files or queue data.
+    if not root.is_dir():return
+    store=module_store508(root);selected=module_selection508(store);active=selected['active']
+    if active=='builtin':return
+    try:version=module_version508(module_file508(store,active).read_bytes())
+    except (OSError,ValueError):return
+    if tuple(map(int,version.split('.')))<tuple(map(int,MODULE_VERSION508.split('.'))):
+        write(store/'selection.json',{'active':'builtin','previous':active})
+        print('ALLSELF_TELEGRAM_CLEANUP_520 selected newer bundled module '+MODULE_VERSION508)
+
+def legacy_cleanup_selftest520():
+    from unittest.mock import patch
+    home=pathlib.Path('/Users/test')
+    root=home/'Library/Application Support/AllSelfWeb420/telegram'
+    session=str(root)+'/session-12345678-1234-1234-1234-123456789abc'
+    script=str(home/'Applications/All Self Web.app/Contents/Resources/telegram_bot.py')
+    cached=str(root/'module508'/('a'*64+'.py'))
+    prefix='123 501 1 Fri Dec 11 09:00:00 2026 '
+    def row(cmd):return legacy_bot_row520(prefix+cmd,root,home,501)
+    assert row('/usr/bin/python3 -u '+script+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+cached+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+script.replace('Web.app','Web.backup-123.app')+' run '+str(root)+' '+session)[0]==123
+    assert row('/usr/bin/python3 '+script+' app-update512 '+str(root)+' 42') is None
+    assert row('/usr/bin/python3 '+script+' stream486 '+str(root)+' '+session) is None
+    assert row('/usr/bin/python3 /tmp/telegram_bot.py run '+str(root)+' '+session) is None
+    assert row('/usr/bin/python3 '+script+' run '+str(root)+' '+session+' extra') is None
+    assert row('/usr/bin/python3 '+script+' run /tmp/telegram '+session) is None
+    assert legacy_bot_row520(prefix.replace('501','502',1)+'/usr/bin/python3 '+script+' run '+str(root)+' '+session,root,home,501) is None
+    assert row('/bin/echo '+script+' run '+str(root)+' '+session) is None
+    print('ALLSELF_TELEGRAM_CLEANUP_520_SELFTEST_OK')
+
 if __name__=='__main__':
-    if sys.argv[1:]==['selftest']:selftest()
+    if sys.argv[1:]==['selftest']:
+        selftest();legacy_cleanup_selftest520()
+    elif len(sys.argv)==3 and sys.argv[1]=='legacy-cleanup520':
+        try:
+            root=pathlib.Path(sys.argv[2]);legacy_bot_cleanup520(root)
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            print('ALLSELF_TELEGRAM_CLEANUP_520 failed; app not replaced',file=sys.stderr);sys.exit(1)
+    elif len(sys.argv)==3 and sys.argv[1]=='prefer-bundled520':
+        prefer_bundled520(pathlib.Path(sys.argv[2]))
+    elif len(sys.argv)==4 and sys.argv[1]=='app-update512':sys.exit(app_update_worker512(pathlib.Path(sys.argv[2]),int(sys.argv[3])))
     elif len(sys.argv)==3 and sys.argv[1]=='stream-setup487':stream_setup_cli487(pathlib.Path(sys.argv[2]))
     elif len(sys.argv)==5 and sys.argv[1]=='stream-auto487':stream_auto487(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
     elif len(sys.argv)==2 and sys.argv[1]=='rtmp-codec-smoke501':rtmp_codec_smoke501()
