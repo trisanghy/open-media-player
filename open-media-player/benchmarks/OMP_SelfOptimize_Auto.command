@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.330: latch memory emergencies before build and during UI/runtime measurements.
+# Unified supervisor V13.331: emergency low-RAM benchmark hold after reported system UI restart.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -694,6 +694,21 @@ run_remote_iteration(){
   shift
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   [ "$(latest_head)" = "$sha" ] && [ "$sha" = "${OMP_ONECLICK_GENERATION_SHA:-}" ] || return 44
+  # Emergency incident interlock: stop before launching any measurement or build.
+  # The affected 8 GiB host has reported system UI restarts and hangs.
+  # This is a temporary hold, not a claim that a particular app commit leaks.
+  local physical_memory
+  if [ -e "$STATE_DIR/memory-safety-stop" ]; then
+    echo "OMP_MEMORY_SAFETY_HOLD: RAM safety latch active; no benchmark or retry" >&2
+    return 130
+  fi
+  physical_memory=$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null) || physical_memory=""
+  if ! [[ "$physical_memory" =~ ^[0-9]+$ ]] || [ "$physical_memory" -le 8589934592 ]; then
+    if [ "${OMP_MEMORY_INCIDENT_DIAGNOSTIC:-0}" != 1 ] || [ "${OMP_MEMORY_INCIDENT_SINGLE_ROUND:-0}" != 1 ]; then
+      echo "OMP_MEMORY_SAFETY_HOLD: host RAM <= 8 GiB or unknown; automatic benchmark paused pending incident diagnosis" >&2
+      return 130
+    fi
+  fi
   [ -f "${OMP_EMBEDDED_RUNNER:-/nonexistent}" ] &&
     grep -Fxq '# OMP_BENCHMARK_ONLY_PROTOCOL=1' "$OMP_EMBEDDED_RUNNER" || return 1
   handoff=$(mktemp "$ROUTE_DIR/report-handoff.XXXXXX") || return 1
@@ -2017,6 +2032,8 @@ if [ "${1:-}" = "--loop" ] && [ -z "${OMP_ONECLICK_GENERATION_SHA:-}" ] && [ -n 
   esac
 fi
 if [ "${1:-}" = "--loop" ]; then
+  # Never allow a diagnostic override to authorize a continuous loop.
+  unset OMP_MEMORY_INCIDENT_SINGLE_ROUND
   FORCE_FIRST=0; REUSE_FIRST=1
   case "${2:-}" in "") ;; --force-build) FORCE_FIRST=1; REUSE_FIRST=0;; --reuse-first) REUSE_FIRST=1;; *) echo "Unknown loop option"; exit 2;; esac
   # The bootstrap may restart this controller. Keep the verified route and
@@ -2258,6 +2275,7 @@ if [ "${1:-}" = "--loop" ]; then
 fi
 # One-shot benchmark requests also use the same launcher-to-worker handoff.
 if [ "${1:-}" != --resend ]; then
+  export OMP_MEMORY_INCIDENT_SINGLE_ROUND=1
   case "${1:-}" in ""|--installed-only|--force-build) ;; *) exit 2;; esac
   ROUTE_DIR=$(mktemp -d /tmp/OMP-SELFOPT3-route-XXXXXX) || exit 1
   trap 'rm -rf "$ROUTE_DIR"' EXIT
