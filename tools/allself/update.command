@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.29. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.30. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.29.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.30.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.29')
+    return w.replace('4.57','5.30')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5328,13 +5328,72 @@ def selftest():
     return once(w,'MODULE_VERSION508="1.0.15"','MODULE_VERSION508="1.0.16"')
 edit('telegram_bot.py',telegram529)
 
+# 5.30: custom RTMP duration enforced in the publishing worker.
+def telegram530(w):
+    w=once(w,"    return (m[1] or 'start') if m else None\ndef rtmp_watch_url507(cfg):",r'''    if m:return m[1] or 'start'
+    duration=re.fullmatch(r'/rtmp ?([0-9]{1,9})',text)
+    if duration:
+        n=int(duration[1])
+        return 'minutes:'+str(n) if 1<=n<=1440 else 'minutes:invalid'
+    return None
+def rtmp_minutes530(value):
+    try:n=int(value)
+    except (ValueError,TypeError):return 10
+    return n if 1<=n<=1440 else 10
+def rtmp_duration530(test,value):
+    return 60 if test else 60*rtmp_minutes530(value)
+def rtmp_watch_url507(cfg):''')
+    w=once(w,'    def rtmp_control497(self,cmd):\n',r'''    def rtmp_control497(self,cmd):
+        minutes=10
+        if cmd.startswith('minutes:'):
+            value=cmd.split(':',1)[1]
+            if value=='invalid':
+                self.send('Thời lượng RTMP hợp lệ: 1–1440 phút. Ví dụ /rtmp5.');return
+            minutes=rtmp_minutes530(value);cmd='start'
+''')
+    w=once(w,"'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0','ALLSELF_RTMP_ENCODER501':","'ALLSELF_RTMP_TEST500':'1' if cmd=='test' else '0','ALLSELF_RTMP_MINUTES530':str(minutes),'ALLSELF_RTMP_ENCODER501':")
+    w=once(w,"' FPS. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')","' FPS · tự dừng sau '+str(minutes)+' phút. Mở livestream trong kênh Telegram đã cấu hình. Chỉ phát màn hình, không thu micro.')")
+    w=once(w,"        deadline=time.monotonic()+(60 if test else 600)",r'''        minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','10'))
+        deadline=time.monotonic()+rtmp_duration530(test,minutes)
+        timeout_message='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.' ''')
+    if w.count("'Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'")!=2:raise SystemExit('RTMP duration end anchors')
+    w=w.replace("'Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau 10 phút.'","timeout_message")
+    w=once(w,r'/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac\n',r'/rtmp – phát màn hình vào kênh Telegram đã cấu hình trên Mac (10 phút)\n/rtmp1, /rtmp5, /rtmp30 – phát trong số phút tùy chọn (1–1440). Dùng /rtmp 480 nếu muốn 480 phút thay vì đổi độ phân giải.\n')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529()',r'''def rtmp_duration_selftest530():
+    from unittest.mock import patch
+    for cmd,expected in [('/rtmp','start'),('/rtmp1','minutes:1'),('/rtmp5','minutes:5'),('/rtmp30','minutes:30'),('/rtmp1440','minutes:1440'),('/rtmp0','minutes:invalid'),('/rtmp1441','minutes:invalid'),('/rtmp480','480'),('/rtmp720','720'),('/rtmp1080','1080'),('/rtmp 480','minutes:480'),('/rtmpoff','off'),('/rtmptest','test'),('/rtmpstatus','status'),('/rtmpfps15','fps15'),('/rtmp-1',None)]:
+        assert rtmp_command497(cmd)==expected,(cmd,expected)
+    assert rtmp_duration530(False,'1')==60
+    assert rtmp_duration530(False,'30')==1800
+    assert rtmp_duration530(False,'invalid')==600
+    assert rtmp_duration530(True,'30')==60
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        with patch(__name__+'.rtmp_destination497',return_value='rtmps://example.invalid/s/test'),patch.object(subprocess,'Popen') as spawn,patch.object(b,'rtmp_stop497',return_value=True):
+            b.rtmp_control497('minutes:invalid');spawn.assert_not_called()
+            b.rtmp_control497('minutes:1')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_MINUTES530']=='1'
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_TEST500']=='0'
+            b.rtmp_control497('start')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_MINUTES530']=='10'
+            b.rtmp_control497('test')
+            assert spawn.call_args.kwargs['env']['ALLSELF_RTMP_TEST500']=='1'
+    print('ALLSELF_RTMP_DURATION_530_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530()''')
+    return once(w,'MODULE_VERSION508="1.0.16"','MODULE_VERSION508="1.0.17"')
+edit('telegram_bot.py',telegram530)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.29').replace('allself-457.','allself-529.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_529_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_529_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'529'")
-fd,tmp=tempfile.mkstemp(prefix='.allself529-',dir=out.parent)
+s=s.replace('4.57','5.30').replace('allself-457.','allself-530.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_530_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_530_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'530'")
+fd,tmp=tempfile.mkstemp(prefix='.allself530-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
