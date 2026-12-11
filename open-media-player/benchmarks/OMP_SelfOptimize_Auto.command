@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.324: diagnose replacement PID in field quit without targeting it.
+# Unified supervisor V13.325: retain real-media traces when only observer pairs are incomplete.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8986,9 +8986,12 @@ def field_black_screen_suite():
    if r.get('seek_requested') and (r.get('seek_command_status')!='posted_unconfirmed' or not r.get('after_seek')):return False
   return True
  def real_before_shell(rows,permission):
+  # Observer timing/late-marker validity is independent of matched renderer
+  # evidence. Do not discard the real-media diagnostic when only that A/B
+  # is incomplete; field_collection_complete still requires all three pairs.
   if not (matched_focus and focused_shell and permission):return False
   expected=field_arms[:-len(shell_arms)]
-  return (tuple(r.get('arm') for r in rows)==expected and all(r.get('process_stopped') for r in rows) and native_gap_result(rows)['valid_pairs']==3 and matched_renderer_result(rows)['valid_triplets']==3 and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows)))
+  return (tuple(r.get('arm') for r in rows)==expected and all(r.get('process_stopped') for r in rows) and matched_renderer_result(rows)['valid_triplets']==3 and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows)))
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
   if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete']) and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows))
