@@ -2710,7 +2710,31 @@ final class PlayerState: ObservableObject {
     private var hasOpenedLocalVideo=false
     // Diagnostic policy selection, not confirmation of the active VLC codec.
     private var fieldStartupDecoderPolicy=0
+    // The macOS AUHAL volume setter writes VLC's global configuration under
+    // its rwlock when volume-save is enabled. A sampled Full UI timeout
+    // trapped beginPlayback in config_PutInt while an old VLC player was
+    // being destroyed. OMP already persists the actual user volume separately.
+    // Configure both shared and private VLCKit instances before their first
+    // construction, not by mutating libVLC config during playback.
+    private static func playbackVLCOptions(_ configured:[String]?)->[String]{
+        // Preserve VLCKit's macOS defaults on a clean install; an existing
+        // VLCParams array takes precedence for every unrelated option.
+        let defaults=["--play-and-pause","--no-color","--no-video-title-show","--verbose=4","--no-sout-keep","--vout=macosx","--text-renderer=freetype","--extraintf=macosx_dialog_provider","--audio-resampler=soxr"]
+        var options=(configured ?? defaults).filter{option in
+            let name=option.split(separator:"=",maxSplits:1).first
+            return name != "--volume-save" && name != "--no-volume-save"
+        }
+        options.append("--no-volume-save")
+        return options
+    }
+    private static let configureVLCVolumePersistence:Void={
+        let defaults=UserDefaults.standard
+        let existing=defaults.stringArray(forKey:"VLCParams")
+        let options=playbackVLCOptions(existing)
+        if existing != options{defaults.set(options,forKey:"VLCParams")}
+    }()
     private static func makePlaybackPlayer(forceSoftwareDecoder:Bool=false)->VLCMediaPlayer{
+        _ = configureVLCVolumePersistence
         let instance=(forceSoftwareDecoder || OMPLaunchFlags.smokeFile != nil)
             ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
         if OMPLaunchFlags.smokeFile != nil{
