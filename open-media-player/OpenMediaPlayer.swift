@@ -21116,6 +21116,12 @@ struct PlayerView: View {
         defer{OMPSpectrumBenchmarkCounters.stop()}
         let request=directory.appendingPathComponent("request")
         let response=directory.appendingPathComponent("response.json")
+        // Benchmark-only: use directory notifications for atomic request
+        // replacement. Keep the old poll as a control and on setup failure.
+        let legacyIPC=ProcessInfo.processInfo.environment["OMP_BENCHMARK_IPC_LEGACY"] == "1"
+        let wake=legacyIPC ? nil:OMPBenchmarkWake(directory:directory)
+        var wakeIterator=wake?.events.makeAsyncIterator()
+        defer{wake?.stop()}
         var selected:MediaEntry?
         var selectedKind=""
         var nextCandidate:[String:Int]=[:]
@@ -21388,7 +21394,7 @@ struct PlayerView: View {
                     payload["benchmarkSyntheticSourceMatches"]=state.externalOpenRevision != 0 && state.current?.url.resolvingSymlinksInPath().standardizedFileURL == expected
                 }
                 payload["benchmarkStartupPhasesMs"]=state.benchmarkStartupPhases
-                payload["benchmarkIPCPolicy"]="poll-50ms-v2"
+                payload["benchmarkIPCPolicy"]=wake == nil ? "poll-50ms-v2":"directory-event-fallback-1s-v1"
                 if command=="video_pip_exit",let closeMs=pipExitCloseMs,let waitMs=pipExitWaitMs{
                     var phases=pipExitDidClose ? pipController.benchmarkClosePhasesMs:[:]
                     phases["close_total"]=closeMs;phases["verify_wait"]=waitMs
@@ -21404,9 +21410,11 @@ struct PlayerView: View {
                     return
                 }
             }
-            // Benchmark-only cadence: avoid adding up to 500ms of artificial
-            // command dispatch latency. Normal playback never enters this loop.
-            try? await Task.sleep(nanoseconds:50_000_000)
+            // Buffered directory events cover a request arriving between the
+            // read and this await. The 1s safety timer handles lost notifications
+            // or directory removal. No artificial 20Hz polling while idle.
+            if wake != nil{_ = await wakeIterator?.next()}
+            else{try? await Task.sleep(nanoseconds:50_000_000)}
         }
     }
     // Keep inactive native sheet modifiers off the complete player graph.
@@ -21480,6 +21488,30 @@ struct PlayerView: View {
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme))
         }))
     }
+}
+// A directory watcher is required because the runner atomically replaces
+// the request file. A watcher on the request inode would miss replacements.
+// All callbacks only signal a bounded buffer; media/UI work stays on MainActor.
+private final class OMPBenchmarkWake {
+    let events:AsyncStream<Void>
+    private let source:DispatchSourceFileSystemObject
+    private let fallback:DispatchSourceTimer
+    private let continuation:AsyncStream<Void>.Continuation
+    init?(directory:URL){
+        let fd=open(directory.path,O_EVTONLY | O_CLOEXEC)
+        guard fd>=0 else{return nil}
+        let pair=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        events=pair.stream;continuation=pair.continuation
+        let queue=DispatchQueue(label:"org.openprojects.mediaplayer.benchmark.wake",qos:.utility)
+        source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.rename,.delete,.revoke],queue:queue)
+        fallback=DispatchSource.makeTimerSource(queue:queue)
+        source.setEventHandler{_ = pair.continuation.yield(())}
+        source.setCancelHandler{_ = close(fd)}
+        fallback.schedule(deadline:.now()+1,repeating:1,leeway:.milliseconds(100))
+        fallback.setEventHandler{_ = pair.continuation.yield(())}
+        source.resume();fallback.resume()
+    }
+    func stop(){source.cancel();fallback.cancel();continuation.finish()}
 }
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
 // Only a launch argument plus an existing private temporary directory enables it.
