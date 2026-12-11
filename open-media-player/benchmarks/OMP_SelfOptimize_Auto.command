@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.319: reduce startup chrome observation blind window.
+# Unified supervisor V13.320: prioritize ordinary startup and diagnose quit identity changes.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8837,8 +8837,9 @@ def field_black_screen_suite():
    order=(('native','settled','cpu'),('cpu','native','settled'),('settled','cpu','native'))
    field_arms=tuple(name for pair,renderers in enumerate(order,1) for name in ([f'native_early_control_{pair}']+[f'{renderer}_single_shot_2s_{pair}' for renderer in renderers]))
   else:field_arms=tuple(gap_arms)
-  if focused_shell:field_arms+=tuple(shell_arms)
+  # Preserve ordinary-startup evidence if a later diagnostic chrome arm blocks.
   if default_focus:field_arms+=default_arms
+  if focused_shell:field_arms+=tuple(shell_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
@@ -9004,7 +9005,7 @@ def field_black_screen_suite():
   try:
    current,_=snapshot()
    if current is not None and current!=pid:
-    proof['result']='PID_CHANGED';return False
+    proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current);return False
    if current is not None:
     # A rejected request can race with normal termination; verify the result.
     try:
@@ -9020,7 +9021,7 @@ def field_black_screen_suite():
      if proof['empty_samples']>=2:
       proof['result']='VERIFIED_CLOSED';return True
     elif current!=pid:
-     proof['result']='PID_CHANGED';return False
+     proof.update(result='PID_CHANGED',expected_pid=pid,observed_pid=current);return False
     else:proof['empty_samples']=0
     time.sleep(.25)
    proof['result']='EXIT_TIMEOUT';return False
