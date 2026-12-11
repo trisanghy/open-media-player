@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.327: require sufficient media duration for runtime audit and retain failure evidence.
+# Unified supervisor V13.328: wait for local media duration before rejecting runtime candidates.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7806,12 +7806,26 @@ done
 log '===== LIBRARY AFTER STARTUP ====='
 cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
 # A response may be received before the window/decoder has settled.
+runtime_duration_known(){
+  local duration
+  duration=$(json duration) || return 1
+  awk -v d="$duration" 'BEGIN{exit !(d ~ /^[0-9]+([.][0-9]+)?$/ && d+0>0)}'
+}
 wait_ready(){
   local mode="$1" j=0
+  READY_REASON=PLAYBACK_NOT_READY
   while [ "$j" -lt 14 ]; do
     request status || return 1
+    READY_REASON=PLAYBACK_NOT_READY
     if [ "$(json matched)" = true ] && [ "$(json playing)" = true ]; then
-      if [ "$mode" = music ] || [ "$(json videoOutput)" = true ]; then return 0; fi
+      if [ "$mode" = music ] || [ "$(json videoOutput)" = true ]; then
+        case "$mode" in
+          music|video)
+            if runtime_duration_known; then return 0; fi
+            READY_REASON=DURATION_NOT_READY;;
+          *) return 0;;
+        esac
+      fi
     fi
     sleep 1; j=$((j+1))
   done
@@ -7848,7 +7862,7 @@ select_media(){
       log "SYSTEM_SOURCE_REJECT mode=$mode attempt=$attempt duration_s=$(json duration) elapsed_s=$(json elapsed) required_remaining_s=90"
     else
       if [ "$IPC_FAILED" = 1 ]; then SELECT_REASON="IPC_FAILURE"; return 1; fi
-      SELECT_REASON="PLAYBACK_NOT_READY"
+      SELECT_REASON="$READY_REASON"
       if [ -s "$DIR/response.json" ]; then cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; fi
     fi
     candidates=$(json candidateCount) || candidates=""
@@ -8381,7 +8395,7 @@ audit_transition(){
 if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   echo 'OMP_PROGRESS 86 Đang kiểm tra hệ thống và khả năng phát đa phương tiện'
   log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
-  log 'SYSTEM_SOURCE_POLICY=v1 local_music_video_remaining_min_s=90 max_candidates=16 phase_remaining_min_s=chunks*11+2 iptv_duration_exempt=1'
+  log 'SYSTEM_SOURCE_POLICY=v2 local_music_video_remaining_min_s=90 max_candidates=16 duration_ready_max_polls=14 phase_remaining_min_s=chunks*11+2 iptv_duration_exempt=1'
   for mode in music video iptv; do
     if ! select_media "$mode"; then
       log "SYSTEM_SOURCE $mode $SELECT_REASON"
