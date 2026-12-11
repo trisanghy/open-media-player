@@ -5582,6 +5582,31 @@ def selftest():
     return once(w,'MODULE_VERSION508="1.0.19"','MODULE_VERSION508="1.0.20"')
 edit('telegram_bot.py',telegram533)
 
+# Telegram 1.0.21: limit sender-side RTMP buffering without changing bitrate,
+# resolution, frame rate, GOP or TLS. Viewer/server latency is independent.
+def telegram534(w):
+    w=once(w,"'-maxrate',QUALITY486[height],'-bufsize','4000k','-g'", "'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g'")
+    w=once(w,"'-avoid_negative_ts','make_zero','-flush_packets','1','-f','flv'", "'-avoid_negative_ts','make_zero','-max_interleave_delta','250000','-flush_packets','1','-f','flv'")
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533()',r'''def rtmp_buffer_selftest534():
+    destination='rtmps://dc1-1.rtmp.t.me/s/12345678:testkey'
+    for height in (480,720,1080):
+        for fps in (15,30):
+            for encoder in ('libx264','h264_videotoolbox'):
+                args=rtmp_args497('ffmpeg','0',height,fps,destination,False,encoder)
+                def opt(name):return args[args.index(name)+1]
+                assert opt('-bufsize')==opt('-maxrate')==opt('-b:v')==QUALITY486[height]
+                assert opt('-max_interleave_delta')=='250000'
+                assert opt('-g')==str(fps*2) and opt('-bf')=='0' and opt('-flush_packets')=='1'
+                assert opt('-tls_verify')=='1'
+                relay=rtmp_relay_args504(args,destination,12345)
+                assert relay[relay.index('-max_interleave_delta')+1]=='250000'
+    print('ALLSELF_RTMP_BUFFER_534_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534()''')
+    return once(w,'MODULE_VERSION508="1.0.20"','MODULE_VERSION508="1.0.21"')
+edit('telegram_bot.py',telegram534)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
