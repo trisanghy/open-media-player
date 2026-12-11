@@ -11,7 +11,7 @@ def samples(text):
     for line in text.splitlines():
         if 'OMP_FIELD_TRACE sample ' not in line: continue
         try:
-            row={k:float(v) for k,v in re.findall(r'([a-z]+)=(-?[0-9]+(?:\.[0-9]+)?)',line.split('OMP_FIELD_TRACE sample ',1)[1])}
+            row={k:float(v) for k,v in re.findall(r'([a-z][a-z0-9_]*)=(-?[0-9]+(?:\.[0-9]+)?)',line.split('OMP_FIELD_TRACE sample ',1)[1])}
             if all(k in row for k in FIELDS): out.append(row)
         except ValueError: continue
     return out
@@ -43,6 +43,8 @@ def selftest():
     assert detect([row(i*2,3,native=0) for i in range(6)]) is None
     assert detect([row(i*.5,0) for i in range(6)]) is None
     assert samples('junk\nOMP_FIELD_TRACE sample '+' '.join(f'{k}={v}' for k,v in row(1,2).items()))==[row(1,2)]
+    extra=row(1,2,nat_sub=1,nat_w=360,nat_h=640,nat_win=1,win_vis=1)
+    assert samples('OMP_FIELD_TRACE sample '+' '.join(f'{k}={v}' for k,v in extra.items()))==[extra]
     print('OMP_BLACKSCREEN_AB_SELFTEST_OK')
 
 def run(a):

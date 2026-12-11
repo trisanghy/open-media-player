@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.313: validate field collection by arm policy rather than stale positional indices.
+# Unified supervisor V13.314: focused native observer A/B; preserve legacy field suite opt-in.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8820,6 +8820,10 @@ def field_black_screen_suite():
  shell_arms={'early_trace_shell_deferred':(False,False),'early_trace_shell_eager_transport':(True,False),'early_trace_shell_eager_library':(False,True)}
  shell_arms.update({name+'_repeat':flags for name,flags in reversed(tuple(shell_arms.items()))})
  field_arms+=tuple(shell_arms)
+ # Fresh-launch screening, A/B then B/A then A/B; retain the previous suite on request.
+ gap_arms={'native_early_control_1':('early',1),'native_single_shot_2s_1':('single',1),'native_single_shot_2s_2':('single',2),'native_early_control_2':('early',2),'native_early_control_3':('early',3),'native_single_shot_2s_3':('single',3)}
+ gap_only=os.environ.get('OMP_FIELD_NATIVE_GAP_ONLY','1')=='1'
+ if gap_only:field_arms=tuple(gap_arms)
  def ui_shell_observation(row):
   frames=[f for f in row.get('before_seek',[]) if 'ui_edge_density' in f]
   first=row.get('first_fixture_color_observed_s')
@@ -8876,8 +8880,27 @@ def field_black_screen_suite():
    if x.get('arm') not in idle_arms:continue
    result[x['arm']]=dict(state=x.get('result'),wait_target_s=x.get('idle_wait_target_s'),idle_wait_s=x.get('idle_wait_s'),same_pid=x.get('document_same_pid',False),pre_document_media=x.get('pre_document_media','UNOBSERVED'),first_sample_s=x.get('first_sample_s'),first_color_s=x.get('first_fixture_color_observed_s'),first_motion_s=x.get('first_motion_observed_s'),markers=x.get('startup_marker_evidence'),renderer=x.get('renderer_trace_scoped'),dispatch_trace=x.get('idle_dispatch_trace',{'state':'NOT_COLLECTED'}),seek_requested=x.get('seek_requested'),positive_after_seek=x.get('positive_after_seek'),visual_pass=False)
   return result
+ def native_gap_result(rows):
+  # A missing marker is not a black-pixel verdict; capture itself may affect presentation.
+  trials=[]
+  for r in rows:
+   if r.get('arm') not in gap_arms:continue
+   mode,pair=gap_arms[r['arm']];frames=r.get('before_seek',[])
+   shot=min(frames,key=lambda f:abs(f.get('request_s',99)-2),default=None)
+   if shot is not None and abs(shot.get('request_s',99)-2)>.45:shot=None
+   trace=r.get('renderer_trace_scoped',{});refresh=r.get('startup_refresh_evidence',{})
+   ss=r.get('trace_samples',[]);clock_delta=max((x.get('clock',0) for x in ss),default=0)-min((x.get('clock',0) for x in ss),default=0)
+   later=any(f.get('fixture_colors') and f.get('request_s',0)>=5.75 for f in frames)
+   valid=bool(shot and r.get('process_stopped') and r.get('fixture_sha256') and r.get('startup_decoder_policy_scoped')==['software_selected'] and trace.get('cpu_modes')==[0] and trace.get('native_active_samples',0)>=3 and not trace.get('intervention') and not r.get('seek_requested') and refresh.get('observed') is False and not refresh.get('conflict') and clock_delta>1 and r.get('chrome_policy_verified') and (r.get('source_verified') if mode=='early' else later or shot.get('fixture_colors')))
+   trials.append(dict(arm=r['arm'],mode=mode,pair=pair,comparable=valid,marker_at_2s=shot.get('fixture_colors') if shot else None,request_s=shot.get('request_s') if shot else None,completed_s=shot.get('t_s') if shot else None,late_marker_observed=later,clock_delta_s=round(clock_delta,3),fixture_sha256=r.get('fixture_sha256'),source_motion_verified=r.get('source_verified',False),source_marker_observed=any(f.get('fixture_colors') for f in frames),reason=None if valid else 'missing_or_late_sample_or_unverified_policy_source_trace'))
+  pairs=[]
+  for pair in (1,2,3):
+   a=next((x for x in trials if x['pair']==pair and x['mode']=='early'),None);c=next((x for x in trials if x['pair']==pair and x['mode']=='single'),None)
+   if a and c and a['comparable'] and c['comparable'] and a['fixture_sha256']==c['fixture_sha256']:pairs.append(dict(pair=pair,early_marker=a['marker_at_2s'],single_marker=c['marker_at_2s']))
+  return dict(state='SCREENING_ONLY' if len(pairs)==3 else 'INCONCLUSIVE',valid_pairs=len(pairs),early_missing_at_2s=sum(not x['early_marker'] for x in pairs),single_shot_missing_at_2s=sum(not x['single_marker'] for x in pairs),invalid_runs=sum(not x['comparable'] for x in trials),pairs=pairs,trials=trials,causal_proof=False,visual_pass=False,pre_capture_pixels='UNOBSERVED')
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
+  if gap_only:return native_gap_result(rows)['valid_pairs']==3
   traced={'native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   early={'early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default'}
   for r in rows:
@@ -8891,7 +8914,7 @@ def field_black_screen_suite():
    if idle and (not r.get('document_same_pid') or r.get('idle_wait_s',0)<idle[0]):return False
   return True
  def summary(state,reason=None):
-  data=dict(policy='field-black-screen-v20-ui-shell-replicated-ab',ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
+  data=dict(policy='field-native-observer-screening-v1' if gap_only else 'field-black-screen-v20-ui-shell-replicated-ab',native_gap_ab=native_gap_result(rows),ui_shell_ab=ui_shell_ab_result(rows),ui_shell_ab_repeat=ui_shell_ab_result(rows,'_repeat'),ui_shell={x['arm']:x['ui_shell_observation'] for x in rows if 'ui_shell_observation' in x},idle_document=idle_document_result(rows),refresh_ab=refresh_ab_result(rows),decoder_ab=decoder_ab_result(rows),renderer_ab=renderer_ab_result(rows),default_startup=default_startup_result(rows),installed_sha=sha,runner_sha=target,completion_state=state,reason=reason,measured=len(rows),trials=rows,real_trace_plan=real_plan_info,real_trace_trials=real_rows,visual_pass=False,full_matrix_run=False)
   (root/'field-summary.json').write_text(json.dumps(data,indent=2)+'\n')
   print('FIELD_SUMMARY '+json.dumps(data,separators=(',',':')),flush=True)
   return 0 if state=='COLLECTED' else 1
@@ -9190,6 +9213,8 @@ def field_black_screen_suite():
   for index,arm in enumerate(field_arms):
    traced=arm in ('native_delayed_control','native_settled_delayed','trace_trigger_or_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
    early=arm in ('early_capture_no_trace','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off','early_trace_default')
+   gap=gap_arms.get(arm) if gap_only else None
+   if gap:traced=True;early=gap[0]=='early'
    idle=idle_arms.get(arm)
    shell_override=shell_arms.get(arm)
    if idle:traced=idle[1];early=True
@@ -9204,6 +9229,7 @@ def field_black_screen_suite():
    startup_ev=None
    trace=root/(arm+'.log'); stderr_trace=root/(arm+'.stderr.log')
    row=dict(arm=arm,fixture_sha256=fixture_hash,screen_permission=permission,observer_policy='early_window' if early else 'delayed_or_triggered',pre_capture_pixels='UNOBSERVED',before_seek=[],after_seek=[],source_verified=False,seek_requested=False,seek_command_status='not_requested',seek_trace_observed=False,capture_timeouts=0,trigger=None,process_stopped=False)
+   if gap:row.update(observer_policy='early_window' if early else 'single_shot_2s_then_6_2s',pair_index=gap[1],capture_attempts=[],chrome_policy_requested=dict(eager_transport=False,eager_library=False))
    ui_shell_arm=arm in ('early_capture_no_trace','early_trace_default') or shell_override is not None
    pre_document_raw=''
    trial_fixture=fixture
@@ -9226,6 +9252,9 @@ def field_black_screen_suite():
     if arm in ('early_trace_refresh_on','early_trace_refresh_off'):cmd.append('--omp-field-startup-native')
     if arm in ('native_delayed_control','native_settled_delayed'):
      cmd.extend(['--omp-field-disable-startup-refresh','--omp-field-startup-native-settled' if arm=='native_settled_delayed' else '--omp-field-startup-native'])
+    if gap:cmd.extend(['--omp-field-disable-startup-refresh','--omp-field-startup-native','-media.startup.legacyStartupHardwareDecode','NO'])
+    if gap or arm in ('native_delayed_control','native_settled_delayed','early_trace_refresh_on','early_trace_refresh_off','early_trace_hardware_refresh_off','early_trace_cpu_refresh_off'):
+     cmd.extend(['-media.startup.legacyEagerTransport','NO','-media.startup.legacyEagerLibraryRegions','NO'])
     if arm=='early_trace_cpu_refresh_off':cmd.append('--omp-field-startup-cpu')
     # Foundation argument-domain override for this launch only; never write user defaults.
     # The comparison remains inconclusive unless scoped traces confirm policy=6.
@@ -9283,11 +9312,17 @@ def field_black_screen_suite():
      if idle and pre_document_raw:scoped_now=scoped_now[len(pre_document_raw):] if scoped_now.startswith(pre_document_raw) else ''
      # Idle trace has no media-generation identity; use the early window only.
      signal_reason=detect(unique_samples(scoped_now)) if traced and not idle else None
-     if capture_started is None and (elapsed>=6.2 if arm in ('native_delayed_control','native_settled_delayed') else ((early and pid and win) or signal_reason or elapsed>=8)):
+     single=bool(gap and gap[0]=='single')
+     shot_index=len(row.get('capture_attempts',[]))
+     shot_due=single and shot_index<2 and elapsed>=(2.0,6.2)[shot_index]
+     if gap and elapsed>=8:break
+     if capture_started is None and (shot_due if single else ((early and pid and win) if gap else (elapsed>=6.2 if arm in ('native_delayed_control','native_settled_delayed') else ((early and pid and win) or signal_reason or elapsed>=8)))):
       capture_started=time.monotonic()
       row['trigger']='first_observed_window' if early and pid and win else signal_reason or 'scheduled_delayed_verification'
       row['capture_requested_s']=round(elapsed,3)
-     if capture_started is not None and permission and pid and win:
+     if capture_started is not None and permission and pid and win and (not single or shot_due):
+      request_s=round(time.monotonic()-start,3)
+      if gap:row['capture_attempts'].append(request_s)
       frame=root/(arm+'-%03d.png'%frame_no);frame_no+=1
       try:
        q=run(['/usr/sbin/screencapture','-x','-o','-l',win,frame],capture_output=True,timeout=2)
@@ -9301,7 +9336,7 @@ def field_black_screen_suite():
           ratio=min(mag,green)/max(mag,green)
           if abs(ratio-idle[2]/(360-idle[2]))>.065:marker=0
          phase='before_seek' if seek_at is None else 'after_seek'
-         row[phase].append(dict(t_s=round(now-start,3),fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4),capture_width=int(width),capture_height=int(height)))
+         row[phase].append(dict(t_s=round(now-start,3),request_s=request_s,fixture_colors=bool(marker),marker_phase=marker,magenta=round(mag,4),green=round(green,4),polarity=round(polarity,4),centroid_separation=round(separation,4),capture_width=int(width),capture_height=int(height)))
          if ui_shell_arm:row[phase][-1]['ui_edge_density']=dict(sidebar=round(float(vals[6]),5),transport=round(float(vals[7]),5))
          row['source_verified']=moving(row['before_seek']) or moving(row['after_seek'])
          ev.add(frame,verified=True,stamp=now)
@@ -9321,6 +9356,9 @@ def field_black_screen_suite():
      # separate diagnostic arm: do not seek during ordinary startup, and
      # require a fresh motion window rather than any historical color change.
      recent=[x for x in row['before_seek'] if x['t_s']>=elapsed-2.5]
+     if gap:
+      if single and len(row['capture_attempts'])>=2:break
+      time.sleep(.05 if single else .15);continue
      if seek_at is None and first_capture is not None and time.monotonic()-first_capture>=2 and len(row['before_seek'])>=2 and (not early or elapsed>=10):
       if moving(recent if early else row['before_seek']):break
       if early and (len(recent)<2 or recent[-1]['t_s']-recent[0]['t_s']<1.5):
@@ -9349,6 +9387,9 @@ def field_black_screen_suite():
      scoped=scoped[len(pre_document_raw):]
     scoped_samples=unique_samples(scoped)
     row['trace_samples']=scoped_samples[-60:]
+    if gap:
+     row['chrome_policy_verified']=bool(scoped_samples and all(x.get('eager_transport')==0 and x.get('eager_library')==0 for x in scoped_samples))
+     row['native_events']=[l.split('OMP_FIELD_TRACE ',1)[1] for l in scoped.splitlines() if 'OMP_FIELD_TRACE event=' in l][:100]
     row['trace_stream_samples']=len(samples(trace_text(trace)))
     row['trace_stderr_samples']=len(samples(scoped))
     row['startup_refresh_evidence']=startup_refresh_evidence(raw,scoped,bool(scoped_samples)) if traced else {}
@@ -9402,6 +9443,7 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
+  if gap_only:return summary('COLLECTED' if field_collection_complete(rows,permission) else 'PENDING')
   real_rows,real_plan_info=real_trace_trials()
   if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
   return summary('COLLECTED' if field_collection_complete(rows,permission) else 'PENDING')

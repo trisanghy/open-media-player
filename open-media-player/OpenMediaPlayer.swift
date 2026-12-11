@@ -4213,16 +4213,32 @@ final class PlayerState: ObservableObject {
     private static let fieldTraceEnabled=ProcessInfo.processInfo.arguments.contains("--omp-field-trace")
     private var fieldTraceLast:TimeInterval = -.infinity
     private var fieldTraceCount=0
+    private var fieldTraceEventCount=0
+    private var fieldLastVout=false
+    fileprivate func fieldTraceEvent(_ name:String,_ detail:String=""){
+        guard Self.fieldTraceEnabled,fieldTraceEventCount<80 else{return}
+        fieldTraceEventCount+=1
+        let now=ProcessInfo.processInfo.systemUptime
+        NSLog("%@","OMP_FIELD_TRACE event=\(name) uptime=\(String(format:"%.3f",now)) gen=\(playbackGeneration.uuidString.prefix(8)) cpu=\(useFrameOutput ? 1:0) vout=\(player.hasVideoOut ? 1:0) \(detail)")
+    }
     private var nativeSettledGeneration:UUID?
     private var nativeSettleQueuedGeneration:UUID?
     private func sampleFieldTrace(actual:Double,running:Bool){
         guard Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true,fieldTraceCount<120 else{return}
         let now=ProcessInfo.processInfo.systemUptime
+        let vout=player.hasVideoOut
+        if vout != fieldLastVout{fieldLastVout=vout;fieldTraceEvent("vout_edge","to=\(vout ? 1:0) clock=\(String(format:"%.3f",actual))")}
         guard now-fieldTraceLast>=0.5 else{return}
         fieldTraceLast=now;fieldTraceCount+=1
         let sub=nativeDrawable?.subviews.first
         let geometry=" nat_sub=\(nativeDrawable?.subviews.count ?? -1) nat_w=\(Int(sub?.bounds.width ?? -1)) nat_h=\(Int(sub?.bounds.height ?? -1)) nat_win=\(sub?.window != nil ? 1:0) win_vis=\(nativeDrawable?.window?.occlusionState.contains(.visible) == true ? 1:0)"
-        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry
+        let defaults=UserDefaults.standard
+        let transportKey="media.startup.legacyEagerTransport"
+        let eager=defaults.object(forKey:transportKey) != nil ? defaults.bool(forKey:transportKey) : !ProcessInfo.processInfo.arguments.contains("--omp-benchmark-dir")
+        let library=defaults.bool(forKey:"media.startup.legacyEagerLibraryRegions")
+        let layers=sub?.layer?.sublayers?.count ?? nativeDrawable?.layer?.sublayers?.count ?? -1
+        let hidden=(sub?.isHiddenOrHasHiddenAncestor ?? nativeDrawable?.isHiddenOrHasHiddenAncestor) == true ? 1:0
+        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry+" nat_layers=\(layers) nat_hid=\(hidden) eager_transport=\(eager ? 1:0) eager_library=\(library ? 1:0)"
         NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy) "+frameOutput.callbackStats().replacingOccurrences(of:",",with:" "))
     }
     private var debugEvents:[String]=[]
@@ -6303,16 +6319,20 @@ final class PlayerState: ObservableObject {
         }
         if !useFrameOutput && !casting && localVideoDemand && !videoHostAway && Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-startup-native-settled"), nativeSettledGeneration != playbackGeneration {
             let generation=playbackGeneration
+            let engine=player
             guard nativeSettleQueuedGeneration != generation,let drawable=nativeDrawable,drawable.window?.isVisible == true else{return}
             nativeSettleQueuedGeneration=generation
             DispatchQueue.main.async { [weak self, weak drawable] in
                 guard let self,self.nativeSettleQueuedGeneration == generation else{return}
-                self.nativeSettleQueuedGeneration=nil
-                guard self.playbackGeneration == generation,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,let drawable,self.nativeDrawable === drawable,let window=drawable.window,window.isVisible else{return}
+                defer{if self.nativeSettleQueuedGeneration == generation{self.nativeSettleQueuedGeneration=nil}}
+                guard self.playbackGeneration == generation,self.player === engine,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,self.localVideoDemand,!self.videoHostAway,let drawable,self.nativeDrawable === drawable,let window=drawable.window,window.isVisible else{return}
                 window.contentView?.layoutSubtreeIfNeeded()
+                guard self.playbackGeneration == generation,self.player === engine,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,self.localVideoDemand,!self.videoHostAway,self.nativeDrawable === drawable,drawable.window === window,window.isVisible else{return}
                 self.nativeSettledGeneration=generation
                 self.player.drawable=nil
                 self.player.drawable=drawable
+                self.fieldTraceEvent("settled_rebind")
+                self.nativeSettleQueuedGeneration=nil
                 self.startVideoIfReady()
             }
             return
@@ -8330,6 +8350,7 @@ final class OMPVideoHost: NSView {
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing=nil;viewportKey=nil;resetViewportGeometry();needsLayout=true;syncVideoSurface(forceRedraw:true)}
+    private var fieldSizingTraceCount=0
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         // Do not invoke VLCMedia.description or allocate a formatted key
@@ -8343,6 +8364,10 @@ final class OMPVideoHost: NSView {
         let key=SizingKey(mode:sizingMode,width:stablePiPFit ? 0:Int(bounds.width),height:stablePiPFit ? 0:Int(bounds.height),
             native:nativeOutput,hasVideoOut:player.hasVideoOut,media:player.media.map{ObjectIdentifier($0)})
         guard key != lastSizing else{return};lastSizing=key
+        if nativeOutput && player.hasVideoOut && ProcessInfo.processInfo.arguments.contains("--omp-field-trace") && fieldSizingTraceCount<40{
+            fieldSizingTraceCount+=1
+            NSLog("%@","OMP_FIELD_TRACE event=apply_sizing_native uptime=\(String(format:"%.3f",ProcessInfo.processInfo.systemUptime)) fit=\(sizingMode == "fit" ? 1:0) w=\(Int(bounds.width)) h=\(Int(bounds.height))")
+        }
         frames.applySizing(sizingMode,player:player,width:Double(bounds.width),height:Double(bounds.height),native:nativeOutput)
     }
     let frames: OMPFrameView
@@ -14079,6 +14104,7 @@ struct PlayerView: View {
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupTransportReady=true}
         state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
+        state.fieldTraceEvent("chrome_transport")
     }
     private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
     private var startupLibraryRegionsActive:Bool {
@@ -14090,6 +14116,7 @@ struct PlayerView: View {
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupLibraryRegionsReady=true}
         state.recordStartupElapsed("startup_library_regions_activate_elapsed_ms")
+        state.fieldTraceEvent("chrome_library")
     }
     private static let legacyEagerStartupModalHosts=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerModalHosts")
     static func shouldMountStartupModalHosts(ready:Bool,requested:Bool,legacy:Bool,ci:Bool)->Bool {
