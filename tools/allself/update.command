@@ -5706,6 +5706,12 @@ def telegram539(w):
     return w
 edit('telegram_bot.py',telegram539)
 
+# Telegram 1.0.27: explicit Telegram SDK detection matches regression contract.
+def telegram540(w):
+    w=once(w,"const tg=window.Telegram?.WebApp;","const tg=window.Telegram&&window.Telegram.WebApp;")
+    return once(w,'MODULE_VERSION508="1.0.26"','MODULE_VERSION508="1.0.27"')
+edit('telegram_bot.py',telegram540)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
