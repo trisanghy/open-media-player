@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.20. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.21. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.20.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.21.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.20')
+    return w.replace('4.57','5.21')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4457,13 +4457,184 @@ if [ -d "$ROOT/telegram" ]; then
   "$PY" "$STAGE/telegram_bot.py" prefer-bundled520 "$ROOT/telegram" || echo 'Giữ lựa chọn module Telegram hiện có.'
 fi''')
 
+
+# 5.21: album / mixed-file collection on existing cloud Telegram ingress.
+def telegram521(w):
+    w=once(w,'    def download517(self,media,folder,photo):','    def download517(self,media,folder,photo,member521=None):')
+    w=once(w,'        path=folder/name\n        try:\n            request=urllib.request.Request(\'https://api.telegram.org/file/bot',r'''        if member521 is not None:
+            if not re.fullmatch(r'[0-9]{1,20}',member521):raise BotError('Mã tệp không hợp lệ.')
+            name=member521+'-'+name
+        path=folder/name
+        try:
+            request=urllib.request.Request('https://api.telegram.org/file/bot''')
+    w=once(w,'    def enqueue517(self,u,text,media=None,photo=False):',r'''    def album_available521(self):
+        d=read(self.session/'snapshot.json',{})
+        return isinstance(d,dict) and d.get('telegram_album_abi521')==1
+    def collection521(self,rows,mode,group=''):
+        return next(((p,d) for p,d in reversed(rows) if d.get('state')=='collecting' and d.get('mode521')==mode and d.get('group521','')==group),None)
+    def new_collection521(self,rid,rows,mode,group='',text=''):
+        if not re.fullmatch(r'[0-9]{1,20}',rid):return None
+        if sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)>=32:
+            self.send('Hàng đợi đã có 32 yêu cầu; chưa mở nhóm mới.');return None
+        p=self.inbox517()/rid
+        if p.exists() or p.is_symlink():return None
+        p.mkdir(mode=0o700)
+        now=time.time()
+        d=dict(id=rid,text=text,files=[],members521=[],command='text',ingress_abi=1,state='collecting',created=now,last521=now,mode521=mode,group521=group)
+        write(p/'entry.json',d);return p,d
+    def seal_collection521(self,p,d):
+        if d.get('state')!='collecting':return
+        count=len(d.get('files',[]))
+        d['state']='queued' if count else 'cancelled'
+        if count and not d.get('text','').strip():d['text']='Hãy xem các tệp đính kèm này.'
+        write(p/'entry.json',d)
+        self.send('Đã lưu '+str(count)+' ảnh/tệp vào một lượt trong hàng đợi ưu tiên.' if count else 'Nhóm chưa có tệp; đã đóng.')
+    def seal_due521(self,rows):
+        now=time.time()
+        for p,d in rows:
+            if d.get('state')!='collecting':continue
+            quiet=60 if d.get('mode521')=='batch' else 5
+            hard=300 if d.get('mode521')=='batch' else 60
+            if len(d.get('files',[]))>=10 or now-d.get('last521',0)>=quiet or now-d.get('created',0)>=hard:
+                self.seal_collection521(p,d)
+    def collection_command521(self,u,text):
+        if not self.album_available521():self.send('Cần All Self 5.21 bằng /updateaso để gom nhiều ảnh và tệp.');return
+        rows=self.ingress_rows517()
+        self.seal_due521(rows)
+        current=self.collection521(rows,'batch')
+        cmd,_,caption=text.partition(' ');caption=caption.strip()
+        if cmd=='/batch':
+            if current:self.send('Đang gom nhóm. Gửi thêm tệp hoặc /sendbatch.');return
+            if len(caption)>12000:self.send('Chú thích quá dài.');return
+            current=self.new_collection521(str(u.get('update_id','')),rows,'batch',text=caption)
+            if current:self.send('Đang gom ảnh và tài liệu: tối đa 10 tệp, 20 MB/tệp, tổng 100 MiB. Gửi /sendbatch để chốt; tự chốt sau 60 giây không có tệp mới.');self.pump517()
+        else:
+            if not current:self.send('Không có nhóm đang gom. Dùng /batch để mở nhóm.');return
+            p,d=current
+            combined='\n'.join(x for x in (d.get('text',''),caption) if x)
+            if len(combined)>12000:self.send('Chú thích quá dài; giữ nguyên nhóm.');return
+            d['text']=combined;self.seal_collection521(p,d);self.pump517()
+    def enqueue_group521(self,u,text,media,photo):
+        if not self.album_available521():return False
+        rid=str(u.get('update_id',''))
+        if not re.fullmatch(r'[0-9]{1,20}',rid):return True
+        rows=self.ingress_rows517()
+        if any(rid in d.get('members521',[]) or (d['id']==rid and d.get('state')!='collecting') for _,d in rows):return True
+        current=self.collection521(rows,'batch')
+        group=u.get('message',{}).get('media_group_id','')
+        if not current:
+            if not isinstance(group,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',group):return False
+            current=self.collection521(rows,'album',group)
+            if not current:current=self.new_collection521(rid,rows,'album',group)
+        if not current:return True
+        p,d=current
+        combined='\n'.join(x for x in (d.get('text',''),text) if x)
+        if len(combined)>12000:self.send('Chú thích nhóm vượt giới hạn; tệp mới chưa được nhận.');return True
+        files=d.get('files',[])
+        try:
+            total=sum(pathlib.Path(x).stat().st_size for x in files)
+            retained=sum(q.stat().st_size for folder,_ in self.ingress_rows517() for q in folder.iterdir() if q.name!='entry.json' and not q.is_symlink() and q.is_file())
+            if len(files)>=10 or total>=100*1024*1024 or retained>236*1024*1024:raise BotError('Nhóm hoặc kho tệp đã đạt giới hạn; tệp mới chưa nhận.')
+            for q in p.glob(rid+'-*'):
+                if str(q) not in files and q.is_file() and not q.is_symlink():q.unlink()
+            path=self.download517(media,p,photo,rid)
+            if total+pathlib.Path(path).stat().st_size>100*1024*1024:
+                pathlib.Path(path).unlink();raise BotError('Tổng nhóm vượt 100 MiB; tệp mới chưa nhận.')
+            d['files']=[*files,path];d['members521']=[*d.get('members521',[]),rid];d['text']=combined;d['last521']=time.time()
+            write(p/'entry.json',d)
+        except (OSError,ValueError,BotError) as e:
+            self.send(str(e) if isinstance(e,BotError) else 'Không lưu được tệp trong nhóm; các tệp đã lưu vẫn được giữ.');return True
+        if len(d['files'])>=10:self.seal_collection521(p,d)
+        self.pump517();return True
+    def enqueue517(self,u,text,media=None,photo=False):''')
+    w=once(w,"        if sum(d.get('state') in ('queued','claimed') for _,d in rows)>=32:","        if sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)>=32:")
+    w=once(w,'        rows=self.ingress_rows517()\n        # The app consults this heartbeat','        rows=self.ingress_rows517()\n        self.seal_due521(rows)\n        # The app consults this heartbeat')
+    w=once(w,"'count':sum(d.get('state') in ('queued','claimed') for _,d in rows)","'count':sum(d.get('state') in ('collecting','queued','claimed') for _,d in rows)")
+    w=once(w,"        for p,d in rows:\n            if d.get('state')!='queued':continue\n            d.update(state='claimed'","        for p,d in rows:\n            if d.get('state')=='collecting':return\n            if d.get('state')!='queued':continue\n            if len(d.get('files',[]))>1 and fresh.get('telegram_album_abi521')!=1:\n                d['state']='unknown';write(p/'entry.json',d);self.send('Nhóm nhiều tệp cần All Self 5.21; giữ bản lưu.');continue\n            d.update(state='claimed'")
+    # Treat a native Telegram video as a document. The ChatGPT composer
+    # still decides which MIME types it accepts; keep failed files on disk.
+    w=once(w,"        if uid!=self.owner:return\n        if m.get('photo') or m.get('document'):",r'''        if uid!=self.owner:return
+        if not (m.get('photo') or m.get('document') or m.get('video')) and text.split(' ',1)[0] in ('/batch','/sendbatch'):
+            self.collection_command521(u,text);return
+        if m.get('photo') or m.get('document') or m.get('video'):''')
+    w=once(w,"        if not text and not (m.get('photo') or m.get('document')):return","        if not text and not (m.get('photo') or m.get('document') or m.get('video')):return")
+    w=once(w,"        if match and not (m.get('photo') or m.get('document')):","        if match and not (m.get('photo') or m.get('document') or m.get('video')):")
+    w=once(w,"            media=photos[-1] if photo else m.get('document')\n            if isinstance(media,dict):self.enqueue517(u,text,media,photo)",r'''            media=photos[-1] if photo else m.get('document')
+            if media is None and isinstance(m.get('video'),dict):
+                media=dict(m['video'])
+                if not media.get('file_name'):media['file_name']='video-'+str(u.get('update_id',''))+'.mp4'
+            if isinstance(media,dict) and not self.enqueue_group521(u,text,media,photo):self.enqueue517(u,text,media,photo)''')
+    w=once(w,"                if not waiting and time.monotonic()-started>(650 if queued else 150):",r'''                if waiting:self.pending=(req,time.monotonic())
+                row=next((x for _,x in self.ingress_rows517() if x.get('id')==req),{}) if queued else {}
+                budget=(470 if len(row.get('files',[]))>1 else 220) if queued and self.snapshot().get('telegram_bounded_delivery519')==1 else (650 if queued else 150)
+                if not waiting and time.monotonic()-started>budget:''')
+    w=once(w,"                '/log ","                '/batch – gom ảnh và tệp khác nhóm; /sendbatch – chốt nhóm\\n'\n                '/log ")
+    w=once(w,'MODULE_VERSION508="1.0.10"','MODULE_VERSION508="1.0.11"')
+    w=once(w,'def selftest():\n    ingress517_selftest()',r'''def album_selftest521():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'telegram_album_abi521':1,'telegram_bounded_delivery519':1,'worker':True})
+        def msg(n,text='',uid=8,**kw):return {'update_id':n,'message':dict(chat={'type':'private','id':uid},**{'from':{'id':uid}},text=text,**kw)}
+        def fake(media,folder,photo,member=None):
+            q=folder/((member+'-' if member else '')+('photo.jpg' if photo else media.get('file_name','note.txt')));q.write_bytes(b'abc');return str(q)
+        with patch.object(b,'download517',side_effect=fake):
+            b.handle(msg(1,photo=[{'file_id':'x'}],media_group_id='album1',caption='ảnh đầu'))
+            assert not (session/'request.json').exists()
+            b.handle(msg(2,photo=[{'file_id':'y'}],media_group_id='album1'))
+            b.handle(msg(2,photo=[{'file_id':'y'}],media_group_id='album1'))
+            b.handle(msg(3,photo=[{'file_id':'z'}],media_group_id='album1',uid=7))
+            b.handle(msg(4,'tin tiếp'))
+            assert not (session/'request.json').exists()
+            p,d=b.ingress_rows517()[0];assert len(d['files'])==2 and d['text']=='ảnh đầu'
+            d['last521']=time.time()-6;write(p/'entry.json',d)
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8;c.pump517()
+            req=read(session/'request.json');assert req['id']=='1' and len(req['files'])==2
+            (session/'request.json').unlink();write(session/'result.json',{'id':'1','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            assert all(not pathlib.Path(x).exists() for x in req['files']) and read(session/'request.json')['id']=='4'
+            (session/'request.json').unlink();write(session/'result.json',{'id':'4','message':'Đã gửi và xác minh tin nhắn trên Chrome.'});c.tick()
+            with patch.object(c,'download517',side_effect=fake):
+                c.handle(msg(5,'/batch phân tích'));c.handle(msg(6,photo=[{'file_id':'a'}],caption='ảnh'));c.handle(msg(7,document={'file_id':'b'}));c.handle(msg(8,video={'file_id':'c'}))
+                assert not (session/'request.json').exists()
+                c.handle(msg(9,'/sendbatch so sánh'))
+                req=read(session/'request.json');assert req['id']=='5' and len(req['files'])==3 and req['text']=='phân tích\nảnh\nso sánh'
+                assert req['files'][-1].endswith('.mp4')
+                (session/'request.json').unlink();write(session/'result.json',{'id':'5','message':'unknown'});c.tick()
+                assert all(pathlib.Path(x).exists() for x in req['files'])
+    print('ALLSELF_TELEGRAM_ALBUM_521_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521()''')
+    return w
+edit('telegram_bot.py',telegram521)
+
+def swift521(w):
+    w=once(w,'let snapshot:[String:Any]=["telegram_bounded_delivery519":1,','let snapshot:[String:Any]=["telegram_album_abi521":1,"telegram_bounded_delivery519":1,')
+    w=once(w,'var telegramAction517="manual-send",telegramPayload517=text','var telegramAction517="manual-send",telegramPayload517=text,telegramFileCount521=0')
+    w=once(w,'files.count<=1 else','files.count<=10,Set(files).count==files.count else')
+    w=once(w,'            for path in files {\n                let u=URL(fileURLWithPath:path).standardizedFileURL','            var total521=0\n            for path in files {\n                let u=URL(fileURLWithPath:path).standardizedFileURL')
+    w=once(w,'reply("Tệp Telegram chưa xác minh hoặc vượt 20 MB; chưa gửi.");return\n                }\n            }\n            if !files.isEmpty {','reply("Tệp Telegram chưa xác minh hoặc vượt 20 MB; chưa gửi.");return\n                }\n                total521 += size\n                guard total521<=100*1024*1024 else{reply("Tổng nhóm vượt 100 MiB; chưa gửi.");return}\n            }\n            telegramFileCount521=files.count\n            if !files.isEmpty {')
+    w=once(w,'(telegramAction517=="manual-send-files" ? 180:90):nil','(telegramFileCount521>1 ? 420:(telegramAction517=="manual-send-files" ? 180:90)):nil')
+    return w
+edit('main.swift',swift521)
+
+def attachments521(w):
+    w=once(w,r'const imageOnly=names.length>0&&names.every(n=>/\.(png|jpe?g|webp|gif)$/i.test(n));',r'''const images=names.filter(n=>/\.(png|jpe?g|webp|gif)$/i.test(n));
+ const documents=names.filter(n=>!images.includes(n));
+ const previewsReady=()=>names.every(tile)||(images.length>0&&documents.every(tile)&&thumbs().length===images.length);''')
+    w=once(w,'!(names.every(tile)||(imageOnly&&thumbs().length===names.length))','!previewsReady()')
+    return w
+edit('attachments.py',attachments521)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.20').replace('allself-457.','allself-520.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_520_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_520_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'520'")
-fd,tmp=tempfile.mkstemp(prefix='.allself520-',dir=out.parent)
+s=s.replace('4.57','5.21').replace('allself-457.','allself-521.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_521_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_521_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'521'")
+fd,tmp=tempfile.mkstemp(prefix='.allself521-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
