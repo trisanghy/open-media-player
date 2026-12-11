@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.17. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.18. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.17.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.18.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.17')
+    return w.replace('4.57','5.18')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4225,13 +4225,56 @@ def swift517(w):
     return w
 edit('main.swift',swift517)
 
+# 5.18: explicit start (not restart) and one-tap ASO update from main menu.
+def telegram518(w):
+    w=once(w,"        elif text=='/rs':command='restart'","        elif text=='/run':\n            if d.get('telegram_run_abi')!=1:self.send('C\u1ea7n c\u1eadp nh\u1eadt All Self 5.18 b\u1eb1ng /updateaso.');return\n            if self.stop_request498 is not None:self.send('\u0110ang d\u1eebng runner; th\u1eed /run sau khi d\u1eebng xong.');return\n            command='run'\n        elif text=='/rs':command='restart'")
+    w=once(w,"                "+ascii("/rs \u2013 d\u1eebng v\u00e0 b\u1eaft \u0111\u1ea7u l\u1ea1i v\u00f2ng test\n"),"                "+ascii("/run \u2013 b\u1eaft \u0111\u1ea7u t\u1ed1i \u01b0u khi \u0111ang d\u1eebng\n")+"\n                "+ascii("/rs \u2013 d\u1eebng v\u00e0 b\u1eaft \u0111\u1ea7u l\u1ea1i v\u00f2ng test\n"))
+    w=once(w,"[('Module Telegram','modulemenu'),('Hướng dẫn','h')]],","[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')]],")
+    w=once(w,"'runner':[[('Trạng thái','status')],","'runner':[[('Bắt đầu','run'),('Trạng thái','status')],")
+    w=once(w,'MODULE_VERSION508="1.0.5"','MODULE_VERSION508="1.0.6"')
+    w=once(w,"        sample=b'MODULE_VERSION508=",r'''        # Owner-only /run and its menu buttons; old apps are not sent an
+        # unsupported command, and an occupied request slot is never overwritten.
+        assert 'run' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
+        assert any(x['callback_data']=='as502:updateaso' for row in menu_keyboard502('main')['inline_keyboard'] for x in row)
+        saved=b.pending;b.pending=None
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'telegram_run_abi':1,'free':True,'busy':False}):
+            req=session/'request.json';req.unlink(missing_ok=True)
+            b.handle(msg(7,'/run',n=993));b.handle(msg(8,'/run','group',n=994));assert not req.exists()
+            b.handle(msg(8,'/run',n=995));assert read(req,{})['command']=='run'
+            b.handle(msg(8,'/run',n=996));assert read(req,{})['id']=='995'
+            req.unlink();b.pending=None
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'free':True}):
+            b.handle(msg(8,'/run',n=997));assert not req.exists()
+        b.pending=saved
+        sample=b'MODULE_VERSION508=''')
+    return w
+edit('telegram_bot.py',telegram518)
+
+def swift518(w):
+    w=once(w,'let snapshot:[String:Any]=["telegram_ingress_abi":1,','let snapshot:[String:Any]=["telegram_run_abi":1,"telegram_ingress_abi":1,')
+    w=once(w,'        if command=="restart" {',r'''        if command=="run" {
+            if autoLoop480 || autoNextScheduled480 || worker != nil || telegramRestart484 || watchdogRestart509 {
+                reply("All Self đang chạy hoặc chờ vòng tiếp theo; không khởi động thêm runner.");return
+            }
+            guard !quitting,!asoUpdatePending512,free,pendingDraft458==nil,
+                  attachedFiles.isEmpty,chatInput.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{
+                reply("Chưa thể bắt đầu: đang xử lý tác vụ hoặc có nháp; kiểm tra /status.");return
+            }
+            start()
+            reply(worker != nil && autoLoop480 ? "Đã bắt đầu vòng tối ưu All Self." : "Chưa khởi động được; kiểm tra /status.")
+            return
+        }
+        if command=="restart" {''')
+    return w
+edit('main.swift',swift518)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.17').replace('allself-457.','allself-517.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_517_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_517_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'517'")
-fd,tmp=tempfile.mkstemp(prefix='.allself517-',dir=out.parent)
+s=s.replace('4.57','5.18').replace('allself-457.','allself-518.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_518_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_518_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'518'")
+fd,tmp=tempfile.mkstemp(prefix='.allself518-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
