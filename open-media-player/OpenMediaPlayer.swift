@@ -9615,8 +9615,8 @@ private final class OMPScrollThumbOverlay:NSView{
         let a=clip.constrainBoundsRect(low).origin,b=clip.constrainBoundsRect(high).origin
         return vertical ? (min(a.y,b.y),max(a.y,b.y)):(min(a.x,b.x),max(a.x,b.x))
     }
-    private func position(_ clip:NSClipView,vertical:Bool)->CGFloat{
-        let (lo,hi)=limits(clip,vertical:vertical)
+    private func position(_ clip:NSClipView,vertical:Bool,resolvedLimits:(CGFloat,CGFloat)?=nil)->CGFloat{
+        let (lo,hi)=resolvedLimits ?? limits(clip,vertical:vertical)
         guard hi-lo>0.5 else{return 0}
         let pos=vertical ? clip.bounds.minY:clip.bounds.minX
         let normalized=max(0,min(1,(pos-lo)/(hi-lo)))
@@ -9629,7 +9629,10 @@ private final class OMPScrollThumbOverlay:NSView{
         let length=vertical ? track.height:track.width
         guard travel>0.5,viewport>0,length>0 else{return .zero}
         let size=min(length,max(14,length*viewport/(viewport+travel)))
-        let offset=(length-size)*position(clip,vertical:vertical)
+        // Thumb sizing already resolved both constrained bounds. Reuse that
+        // pair rather than invoking AppKit constraint resolution twice more
+        // on every clip/document geometry notification during scrolling.
+        let offset=(length-size)*position(clip,vertical:vertical,resolvedLimits:(lo,hi))
         return vertical ? NSRect(x:track.minX,y:track.minY+offset,width:track.width,height:size):
             NSRect(x:track.minX+offset,y:track.minY,width:size,height:track.height)
     }
