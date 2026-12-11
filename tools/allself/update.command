@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.23. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.24. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.23.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.24.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.23')
+    return w.replace('4.57','5.24')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -4918,13 +4918,110 @@ def swift523(w):
     return w
 edit('main.swift',swift523)
 
+
+# 5.24: preflight the exact remote updater before any shutdown; persist
+# consumed update IDs across sessions so a redelivered command cannot loop.
+def telegram524(w):
+    at=w.index("def app_update_worker512(root,pid):")
+    w=w[:at]+r'''
+def app_update_preflight524():
+    current=module_app_version508()
+    # Unknown local version is a failure, not permission to stop the app.
+    local=app_version_tuple512(current)
+    url='https://github.com/trisanghy/open-media-player.git'
+    ref='refs/heads/tools/allself-web'
+    args=['/usr/bin/git','ls-remote','--exit-code',url,ref]
+    line=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=12,check=True).stdout.decode().strip().split()
+    if len(line)!=2 or line[1]!=ref or not re.fullmatch(r'[0-9a-f]{40}',line[0]):raise ValueError('source')
+    sha=line[0]
+    data=subprocess.run(['/usr/bin/curl','--proto','=https','--proto-redir','=https','-fsSL','--connect-timeout','8','--max-time','15','https://raw.githubusercontent.com/trisanghy/open-media-player/'+sha+'/tools/allself/update.command'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=18,check=True).stdout
+    target=app_update_target512(data)
+    return current,target,app_version_tuple512(target)>local
+
+'''+w[at:]
+    w=once(w,"    def request_app_update512(self,u):\n        d=self.snapshot()",r'''    def consume_updateaso524(self,u):
+        rid=str(u.get('update_id',''))
+        if not re.fullmatch(r'[0-9]{1,20}',rid) or self.owner is None:return False
+        receipt=self.root/'updateaso-receipts524.json'
+        if receipt.is_symlink():raise BotError('Tệp xác nhận cập nhật không hợp lệ.')
+        old=read(receipt,{})
+        now=time.time()
+        entries=old.get('ids',{}) if isinstance(old,dict) and old.get('owner')==self.owner and old.get('token_id')==self.token_id else {}
+        if not isinstance(entries,dict):entries={}
+        entries={k:v for k,v in entries.items() if isinstance(k,str) and type(v) in (float,int) and 0<=now-v<48*3600}
+        if rid in entries:return False
+        entries[rid]=now
+        # At-most-once: record before any side effect, including shutdown.
+        # A crash between receipt and request requires a new explicit command.
+        write(receipt,{'owner':self.owner,'token_id':self.token_id,'ids':dict(sorted(entries.items(),key=lambda item:item[1])[-256:])})
+        return True
+    def request_app_update512(self,u):
+        if not self.consume_updateaso524(u):return
+        d=self.snapshot()''')
+    w=once(w,"        if self.capture and self.capture.is_alive():\n            self.send('Đang chụp/quay màn hình; thử lại khi hoàn tất.');return\n        if self.live_thread498 and self.live_thread498.is_alive():",r'''        # Check before stopping live capture, the runner or the application.
+        # A repeated /updateaso on the current version is a true no-op.
+        import fcntl
+        try:
+            lock=os.open(self.root/'updateaso512.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+            with os.fdopen(lock,'a') as lease:
+                try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.send('Bộ cập nhật đang chạy; không khởi động thêm.');return
+                current,target,newer=app_update_preflight524()
+        except (OSError,ValueError,subprocess.SubprocessError):
+            self.send('Chưa kiểm tra được phiên bản trên GitHub; giữ nguyên ASO và benchmark.');return
+        if not newer:
+            self.send('All Self '+current+' đã mới nhất hoặc mới hơn GitHub ('+target+'). Không cần thoát hay cài lại.');return
+        # Recheck the slot after the network preflight.
+        d=self.snapshot()
+        if d.get('updating_aso') or self.pending or self.stop_request498 is not None or (self.session/'request.json').exists():
+            self.send('Có yêu cầu đang xử lý; chưa cập nhật.');return
+        if self.capture and self.capture.is_alive():
+            self.send('Đang chụp/quay màn hình; thử lại khi hoàn tất.');return
+        if self.live_thread498 and self.live_thread498.is_alive():''')
+    # Existing test must never contact live GitHub.
+    w=once(w,"        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}):",r'''        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'app_update_abi':1}), __import__('unittest.mock',fromlist=['patch']).patch(__name__+'.app_update_preflight524',return_value=('5.23','5.24',True)):''')
+    w=once(w,'def selftest():\n    ingress517_selftest();album_selftest521();settings_selftest523()',r'''def updateaso_selftest524():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        write(session/'snapshot.json',{'epoch':time.time(),'app_update_abi':1,'worker':True,'free':False,'busy':True})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        def msg(n,uid=8,kind='private'):
+            return {'update_id':n,'message':{'chat':{'id':uid,'type':kind},'from':{'id':uid},'text':'/updateaso'}}
+        req=session/'request.json'
+        with patch(__name__+'.app_update_preflight524',return_value=('5.24','5.24',False)) as check, patch.object(b,'rtmp_stop497') as stop:
+            b.handle(msg(1,7));b.handle(msg(2,8,'group'));assert check.call_count==0
+            b.handle(msg(3));b.handle(msg(3))
+            assert check.call_count==1 and not req.exists() and not stop.called
+        with patch(__name__+'.app_update_preflight524',side_effect=ValueError('network')) as check:
+            b.handle(msg(4));assert check.call_count==1 and not req.exists()
+        with patch(__name__+'.app_update_preflight524',return_value=('5.23','5.24',True)) as check, patch.object(b,'rtmp_stop497',return_value=True),patch.object(b,'stream_stop486',return_value=True):
+            b.handle(msg(5));assert read(req,{})['id']=='5'
+            req.unlink()
+            c=Bot(root,session,lambda m,p=None:None);c.owner=8
+            c.handle(msg(5));assert check.call_count==1 and not req.exists()
+        # Test the actual comparison helper without network.
+        from types import SimpleNamespace
+        for current,target,expected in [('5.24','5.24',False),('5.25','5.24',False),('5.23','5.24',True)]:
+            with patch(__name__+'.module_app_version508',return_value=current),patch.object(subprocess,'run',side_effect=[SimpleNamespace(stdout=(('a'*40)+'\trefs/heads/tools/allself-web\n').encode()),SimpleNamespace(stdout=('# All Self Web updater '+target+'. test').encode())]):
+                assert app_update_preflight524()==(current,target,expected)
+    print('ALLSELF_UPDATEASO_NO_LOOP_524_SELFTEST_OK')
+
+def selftest():
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524()''')
+    w=once(w,'MODULE_VERSION508="1.0.13"','MODULE_VERSION508="1.0.14"')
+    return w
+edit('telegram_bot.py',telegram524)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.23').replace('allself-457.','allself-523.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_523_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_523_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'523'")
-fd,tmp=tempfile.mkstemp(prefix='.allself523-',dir=out.parent)
+s=s.replace('4.57','5.24').replace('allself-457.','allself-524.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_524_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_524_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'524'")
+fd,tmp=tempfile.mkstemp(prefix='.allself524-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
