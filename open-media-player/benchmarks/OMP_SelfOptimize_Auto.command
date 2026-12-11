@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.321: include idle document verification in matched field screening.
+# Unified supervisor V13.322: include bounded real-media trace after matched screening.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -9543,10 +9543,14 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
-  if gap_only:return summary('COLLECTED' if field_collection_complete(rows,permission) else 'PENDING')
+  collected=field_collection_complete(rows,permission)
+  # Synthetic screening cannot establish real-media behavior. Reuse the
+  # bounded trace-only path after a complete matched screening.
+  if gap_only and (not matched_focus or not collected):
+   return summary('COLLECTED' if collected else 'PENDING')
   real_rows,real_plan_info=real_trace_trials()
   if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
-  return summary('COLLECTED' if field_collection_complete(rows,permission) else 'PENDING')
+  return summary('COLLECTED' if collected else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
 
