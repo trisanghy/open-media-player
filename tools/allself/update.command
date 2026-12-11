@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.27. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.28. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.27.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.28.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.27')
+    return w.replace('4.57','5.28')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5178,13 +5178,92 @@ def swift527(w):
     return w
 edit('main.swift',swift527)
 
+# 5.28: app-mode supervisor is measurement-only. Holding controller.lock
+# throughout the benchmark caused both native chat and Telegram to fail at
+# acquire_manual_locks473 even though the UI reported transport available.
+# Keep the actual Chrome submission locks and the old mode's exclusion.
+LOCK528=r'''from contextlib import contextmanager
+
+@contextmanager
+def supervisor_locks528(root, app_mode, acquire):
+    # Always serialize benchmark supervisors. App mode only measures and
+    # hands a TXT to the app; it must never own the Chrome controller lock.
+    with open(root/'benchmark-controller528.lock','a') as benchmark:
+        if not acquire(benchmark):
+            yield False
+            return
+        if app_mode:
+            yield True
+        else:
+            # Legacy mode can send to Chrome, so retain both locks.
+            with open(root/'controller.lock','a') as controller:
+                yield acquire(controller)
+
+'''
+def supervisor528(w):
+    w=once(w,"with open(root/'controller.lock','a') as lock:\n    if not controller_lock481(lock):",
+        LOCK528+"with supervisor_locks528(root,app_mode,controller_lock481) as locked:\n    if not locked:")
+    w=once(w,"ALLSELF_STAGE Controller vẫn giữ khóa sau 90 giây.",
+        "ALLSELF_STAGE Khóa benchmark hoặc controller cũ vẫn bận sau 90 giây.")
+    w=once(w,"ALLSELF_STAGE Đã lấy khóa controller; tiếp tục benchmark.",
+        "ALLSELF_STAGE Đã lấy khóa supervisor; app-mode tách khóa chat.")
+    return w
+edit('supervise.py',supervisor528)
+
+def web528(w):
+    # Previously the controller lock implicitly suppressed idle tab cleanup
+    # during measurement. Preserve that suppression with the new lock.
+    # Lock order matches the legacy supervisor: benchmark, then controller.
+    return once(w,"def idle_single_manual():\n",r'''def idle_single_manual():
+    ROOT.mkdir(parents=True,exist_ok=True)
+    with open(ROOT/'benchmark-controller528.lock','a') as benchmark:
+        try:fcntl.flock(benchmark,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return
+        return idle_single_manual528()
+
+def idle_single_manual528():
+''')
+edit('web.py',web528)
+
+# Test the exact emitted helper with real OS locks across subprocesses.
+# This runs before packaging, on both the source installer and macOS CI.
+def lock_selftest528():
+    import fcntl,subprocess
+    from pathlib import Path
+    namespace={}
+    exec(compile(LOCK528,'supervisor-lock528','exec'),namespace)
+    lease=namespace['supervisor_locks528']
+    def acquire(f):
+        try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);return True
+        except BlockingIOError:return False
+    probe_code='import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)'
+    def free(path):
+        return subprocess.run([sys.executable,'-c',probe_code,str(path)],capture_output=True,timeout=5).returncode==0
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);bench=root/'benchmark-controller528.lock';ctl=root/'controller.lock';delivery=root/'chrome-delivery.lock'
+        with lease(root,True,acquire) as ok:
+            assert ok and not free(bench) and free(ctl) and free(delivery)
+            with lease(root,True,acquire) as other:assert not other
+            with lease(root,False,acquire) as legacy:assert not legacy
+            with open(ctl,'a') as c,open(delivery,'a') as s:
+                assert acquire(c) and acquire(s) and not free(ctl) and not free(delivery)
+        assert free(bench) and free(ctl) and free(delivery)
+        with open(ctl,'a') as c:
+            assert acquire(c)
+            with lease(root,True,acquire) as ok:assert ok and not free(bench)
+            with lease(root,False,acquire) as ok:assert not ok
+        with lease(root,False,acquire) as ok:assert ok and not free(bench) and not free(ctl)
+        assert free(bench) and free(ctl)
+    print('ALLSELF_CHAT_LOCK_528_SELFTEST_OK')
+lock_selftest528()
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.27').replace('allself-457.','allself-527.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_527_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_527_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'527'")
-fd,tmp=tempfile.mkstemp(prefix='.allself527-',dir=out.parent)
+s=s.replace('4.57','5.28').replace('allself-457.','allself-528.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_528_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_528_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'528'")
+fd,tmp=tempfile.mkstemp(prefix='.allself528-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
