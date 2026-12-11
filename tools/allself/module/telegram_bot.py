@@ -99,7 +99,7 @@ class Bot:
         self.token_id=hashlib.sha256(self.token.encode()).hexdigest()
         saved=read(root/'owner.json',{})
         self.owner=saved.get('owner') if saved.get('token_id')==self.token_id and type(saved.get('owner')) is int else None
-        self.call=api or self.api;self.actions538=ChatAction538(self.emit_action538) if api is None else None;self.pending=None;self.last_reply=None;self.sample=None;self.stable=0;self.last_notice=None;self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None;self.stream_provider493="auto";self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None;self.rtmp_height497=720;self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None
+        self.control_event_lock541=threading.Lock();self.control_events541=[];self.call=api or self.api;self.actions538=ChatAction538(self.emit_action538) if api is None else None;self.pending=None;self.last_reply=None;self.sample=None;self.stable=0;self.last_notice=None;self.failures=0;self.capture=None;self.stream_proc=None;self.stream_dir=None;self.stream_height=720;self.stream_fps=15;self.stream_last=None;self.stream_provider493="auto";self.rtmp_proc497=None;self.rtmp_dir497=None;self.rtmp_last497=None;self.rtmp_height497=720;self.rtmp_fps497=15;self.live_thread498=None;self.live_cancel498=threading.Event();self.live_interval498=2;self.live_message498=None;self.live_info498="đã tắt";self.live_next498=0;self.stop_request498=None;self.capture_lock498=threading.Lock();self.live_size502=720;self.live_jpeg502=65;self.live_details502=True;self.live_revision502=0;self.live_stats502={};self.menu_confirm502=None
     def api(self,method,params=None):
         request=urllib.request.Request('https://api.telegram.org/bot'+self.token+'/'+method,data=json.dumps(params or {}).encode(),headers={'Content-Type':'application/json'},method='POST')
         try:
@@ -117,14 +117,35 @@ class Bot:
         # Injected API instances are used by offline tests, never real Telegram.
         manager=getattr(self,'actions538',None)
         return manager.scope(self.owner,action) if manager is not None else contextlib.nullcontext()
+    def control_event541(self,kind,text):
+        if self.owner is None or not isinstance(text,str) or not text:return
+        with self.control_event_lock541:
+            self.control_events541.append({'kind':kind,'text':text[-2500:],'epoch':time.time()})
+            self.control_events541=self.control_events541[-16:]
     def send(self,s):
         if self.owner is not None:
+            self.control_event541('reply',s)
             with self.action538('typing'):
                 for chunk in pieces(s):self.call('sendMessage',{'chat_id':self.owner,'text':chunk,'link_preview_options':{'is_disabled':True}})
+    def control_media543(self,kind,data):
+        folder=getattr(self,'control_dir539',None)
+        proc=getattr(self,'control_proc539',None)
+        if not folder or not proc or proc.poll() is not None:return False
+        if kind not in ('live','image','video') or not 0<len(data)<=45*1024*1024:return False
+        try:
+            target=folder/('media-'+kind);fd,tmp=tempfile.mkstemp(prefix='.media-',dir=folder)
+            try:
+                with os.fdopen(fd,'wb') as f:f.write(data)
+                os.replace(tmp,target)
+            finally:
+                with contextlib.suppress(FileNotFoundError):os.unlink(tmp)
+            return True
+        except OSError:return False
     def upload_capture(self,path,seconds):
         size=path.stat().st_size
         if not 0<size<=45*1024*1024:raise BotError('Tệp ghi màn hình trống hoặc vượt 45 MB.')
         method,field,mime=('sendVideo','video','video/quicktime') if seconds else (('sendPhoto','photo','image/png') if size<9*1024*1024 else ('sendDocument','document','image/png'))
+        self.control_media543('video' if seconds else 'image',path.read_bytes())
         boundary='allself-'+uuid.uuid4().hex
         head=('--'+boundary+'\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n'+str(self.owner)+'\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="'+field+'"; filename="'+path.name+'"\r\nContent-Type: '+mime+'\r\n\r\n').encode()
         body=head+path.read_bytes()+('\r\n--'+boundary+'--\r\n').encode()
@@ -134,6 +155,7 @@ class Bot:
                 with OPENER.open(req,timeout=90) as resp:result=json.loads(resp.read(2000000))
         except (OSError,ValueError):raise BotError('Không xác minh được tải tệp lên Telegram.') from None
         if not result.get('ok'):raise BotError('Telegram từ chối tệp ghi màn hình.')
+        self.control_event541('media','Đã gửi '+('video' if seconds else 'ảnh chụp màn hình')+' vào chat Telegram · '+str(round(size/1024))+' KB.')
     def capture_screen(self,seconds):
         if self.capture and self.capture.is_alive():self.send('Đang chụp hoặc quay màn hình; thử lại sau.');return
         def work():
@@ -292,7 +314,7 @@ class Bot:
         if cmd!='start':self.live_interval498=int(cmd)
         self.live_revision502+=1
         self.live_cancel498=threading.Event();self.live_message498=None;self.live_info498='đang mở';self.live_stats502={}
-        owner=self.owner;token=self.token;cancel=self.live_cancel498
+        owner=self.owner;token=self.token;cancel=self.live_cancel498;mini_only=getattr(self,'control_live_only543',False)
         def work():
             deadline=time.monotonic()+600;last_hash=None;last_revision=-1;failures=0;cooldown=0
             try:
@@ -316,14 +338,19 @@ class Bot:
                         finally:self.capture_lock498.release()
                         if cancel.is_set():break
                         captured=time.monotonic()
+                        self.control_media543('live',data)
                         digest=hashlib.sha256(data).digest()
                         if digest==last_hash and revision==last_revision:
                             cancel.wait(live_wait533(interval,started,time.monotonic()));continue
                         caption='All Self · Live View 🔴 LIVE\n'+time.strftime('%H:%M:%S')+' · mục tiêu '+str(interval)+' giây/ảnh' 
                         if details:caption+='\n'+str(size)+'p tương đương · JPEG '+str(jpeg)+'% · '+str(round(len(data)/1024))+' KB · ảnh #'+str(self.live_stats502.get('count',0)+1)+(' · thực tế '+str(self.live_stats502['gap'])+'s/ảnh' if self.live_stats502.get('gap') is not None else '')+('\nChụp/nén '+str(self.live_stats502['capture'])+'s · tải '+str(self.live_stats502['upload'])+'s (lượt trước)' if 'capture' in self.live_stats502 else '') 
                         try:
-                            with self.action538('upload_photo'):
-                                self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details))
+                            if mini_only:
+                                proc=getattr(self,'control_proc539',None)
+                                if proc is None or proc.poll() is not None:break
+                            else:
+                                with self.action538('upload_photo'):
+                                    self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details))
                             finished=time.monotonic()
                             prior=self.live_stats502.get('finished')
                             self.live_stats502={'count':self.live_stats502.get('count',0)+1,'kb':round(len(data)/1024),'latency':round(finished-started,2),'capture':round(captured-started,2),'upload':round(finished-captured,2),'finished':finished,'gap':round(finished-prior,2) if prior is not None else None}
@@ -570,6 +597,8 @@ class Bot:
         folder=getattr(self,'control_dir539',None)
         if folder:shutil.rmtree(folder,ignore_errors=True)
         self.control_proc539=None;self.control_dir539=None
+        if getattr(self,'control_live_only543',False):
+            self.live_restart531=None;self.live_cancel498.set();self.control_live_only543=False
         return True
     def control_tick539(self):
         p=getattr(self,'control_proc539',None)
@@ -586,13 +615,45 @@ class Bot:
         clock=read(self.rtmp_dir497/'rtmp-clock536.json',{}) if rtmp and self.rtmp_dir497 else {}
         end=clock.get('deadline');remaining=max(0,int(end-time.monotonic())) if isinstance(end,(int,float)) else None
         view={'fresh':bool(snap),'progress':str(snap.get('progress',''))[:20],'status':str(snap.get('status',''))[:250],'chat':str(snap.get('chat_status','Chưa đồng bộ'))[:200],'rtmp':('Đang phát / chuẩn bị' if rtmp else 'Tắt')+' · '+str(self.rtmp_height497)+'p'+str(self.rtmp_fps497)+(' · còn %02d:%02d'%(remaining//60,remaining%60) if remaining is not None else ''),'photo':self.live_info498+' · '+str(self.live_interval498)+'s/ảnh','webrtc':('Đang chạy' if running(self.stream_proc) else 'Tắt')+' · '+str(self.stream_height)+'p'+str(self.stream_fps),'version':'ASO '+module_app_version508()+' · Telegram '+MODULE_VERSION508,'settings':'Gửi khi benchmark: '+('Bật' if snap.get('telegram_live_send522') is True else 'Tắt' if snap.get('telegram_live_send522') is False else 'Chưa xác nhận'),'selected':['rtmp'+str(self.rtmp_height497),'rtmpfps'+str(self.rtmp_fps497),'rtmp'+getattr(self,'rtmp_encoder536','sw'),'live'+str(self.live_interval498)]}
+        with self.control_event_lock541:view['events']=list(self.control_events541)
+        cached=snap.get('completed_text','')
+        current=snap.get('text','')
+        if not isinstance(cached,str):cached=''
+        if not isinstance(current,str):current=''
+        view['reply']=latest_reply(current if snap.get('live') and current else cached)[-12000:]
+        if not view['reply']:view['reply']=latest_reply(cached)[-12000:]
+        view['reply_state']=('Đang phản hồi · nội dung có thể chưa hoàn tất' if snap.get('busy') else 'Nội dung đồng bộ từ ChatGPT') if snap else 'Chưa đồng bộ Mac'
+        for kind,key in [('live','live_frame'),('image','capture_image'),('video','capture_video')]:
+            try:view[key]=str((folder/('media-'+kind)).stat().st_mtime_ns)
+            except OSError:pass
+        stream=read(self.stream_dir/'stream-state.json',{}) if self.stream_dir and running(self.stream_proc) else {}
+        url=stream.get('url','')
+        if control_rtc_url543(url):write(folder/'rtc.json',{'url':url})
+        else:(folder/'rtc.json').unlink(missing_ok=True)
         write(folder/'view.json',view)
         request=folder/'command.json';cmd=read(request,{})
         if not request.exists():return
         request.unlink(missing_ok=True)
         action=cmd.get('command')
-        if not isinstance(action,str) or action not in CONTROL_COMMANDS539 or time.time()-cmd.get('epoch',0)>30:return
-        if getattr(self,'module_update532',None) is not None or snap.get('updating_aso'):return
+        if not isinstance(action,str) or (action not in CONTROL_COMMANDS539 and action!='chat_text'):return
+        if time.time()-cmd.get('epoch',0)>30:
+            self.control_event541('reply','Yêu cầu Control Center hết hạn trước khi xử lý; chưa gửi tới ChatGPT.');return
+        if getattr(self,'module_update532',None) is not None or snap.get('updating_aso'):
+            self.control_event541('reply','Chưa thực hiện /'+action+': đang cập nhật.');return
+        if action in ('centerlive1','centerlive2','centerlive5'):
+            self.control_live_only543=True;self.control_event541('command','Live View trong Mini App · '+action[-1]+'s');self.live_control498(action[-1]);return
+        if action=='chat_text':
+            text=cmd.get('text');rid=str(cmd.get('id',''))
+            if not isinstance(text,str) or not text.strip() or len(text)>12000 or not re.fullmatch(r'[0-9]{1,20}',rid):
+                self.control_event541('reply','Tin Mini App không hợp lệ.');return
+            if not self.ingress_available517():
+                self.control_event541('reply','Chưa có hàng đợi ChatGPT trên Mac; tin chưa gửi.');return
+            self.control_event541('user',text)
+            # Plain message, not Telegram command parsing. Reuse durable inbox,
+            # original queue limits, acknowledgement, and send verification.
+            self.enqueue517({'update_id':rid},text)
+            return
+        self.control_event541('command','/'+action+' · đã nhận từ Control Center')
         self.handle({'update_id':cmd['id'],'message':{'chat':{'id':self.owner,'type':'private'},'from':{'id':self.owner},'text':'/'+action}})
     def menu_text536(self,group):
         d=self.snapshot()
@@ -692,7 +753,7 @@ class Bot:
             if not p.name.isdigit() or p.is_symlink() or not p.is_dir():continue
             d=read(p/'entry.json',{})
             if isinstance(d,dict) and d.get('id')==p.name:rows.append((p,d))
-        return sorted(rows,key=lambda x:int(x[0].name))
+        return sorted(rows,key=lambda x:(x[1].get('created',0) if isinstance(x[1].get('created'),(int,float)) else 0,int(x[0].name)))
     def download517(self,media,folder,photo,member521=None):
         limit=20*1024*1024
         size=media.get('file_size',0)
@@ -989,7 +1050,7 @@ class Bot:
             self.send('Live ảnh · '+str(self.live_size502)+'p tương đương · JPEG '+str(self.live_jpeg502)+'% · thông tin '+('bật' if self.live_details502 else 'tắt'))
             return
         live=live_command498(text)
-        if live is not None:self.live_control498(live);return
+        if live is not None:self.control_live_only543=False;self.live_control498(live);return
         rtmp=rtmp_command497(text)
         if rtmp is not None:self.rtmp_control497(rtmp);return
         stream=stream_command486(text)
@@ -1527,8 +1588,71 @@ def control_selftest539():
     assert 'Telegram.WebApp' in CONTROL_PAGE539 and 'X-Telegram-Init-Data' in CONTROL_PAGE539
     print('ALLSELF_CONTROL_539_SELFTEST_OK')
 
+def control_feedback_selftest541():
+    from unittest.mock import Mock
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        b.send('Đã xử lý yêu cầu');assert b.control_events541[-1]['text']=='Đã xử lý yêu cầu'
+        for i in range(20):b.control_event541('reply',str(i))
+        assert len(b.control_events541)==16
+        folder=root/'control-test';folder.mkdir();b.control_dir539=folder
+        b.control_proc539=Mock();b.control_proc539.poll.return_value=None;b.control_announced539=True
+        write(session/'snapshot.json',{'epoch':time.time(),'live':True,'busy':False,'text':'Bạn đã nói:\nprivate prompt\nChatGPT đã nói:\nhello','progress':'50%'})
+        write(folder/'command.json',{'command':'version','epoch':time.time(),'id':'42'})
+        b.control_tick539()
+        assert not (folder/'command.json').exists()
+        b.control_tick539()
+        view=read(folder/'view.json',{})
+        assert view['reply']=='hello' and 'private prompt' not in view['reply']
+        assert any(e['kind']=='command' and '/version' in e['text'] for e in view['events'])
+        assert any('Telegram module' in e['text'] for e in view['events'])
+        assert 'eventList' in CONTROL_PAGE539 and 'latestReply' in CONTROL_PAGE539
+    print('ALLSELF_CONTROL_FEEDBACK_541_SELFTEST_OK')
+
+def control_chat_selftest542():
+    from unittest.mock import Mock
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        folder=root/'control-test';folder.mkdir();b.control_dir539=folder
+        b.control_proc539=Mock();b.control_proc539.poll.return_value=None;b.control_announced539=True
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'worker':True,'busy':True,'free':False})
+        rid='1796980000000000000'
+        write(folder/'command.json',{'command':'chat_text','text':'/stop is plain chat text','epoch':time.time(),'id':rid})
+        b.control_tick539()
+        assert read(session/'request.json',{})['text']=='/stop is plain chat text'
+        assert not (session/'stop-request498.json').exists()
+        assert any(e['kind']=='user' for e in b.control_events541)
+        b.enqueue517({'update_id':42},'later Telegram message')
+        assert [x[1]['id'] for x in b.ingress_rows517()]==[rid,'42']
+        assert 'chatForm' in CONTROL_PAGE539 and 'renderRich' in CONTROL_PAGE539
+        assert 'innerHTML' not in CONTROL_PAGE539
+    print('ALLSELF_CONTROL_CHAT_542_SELFTEST_OK')
+
+def control_media_selftest543():
+    from unittest.mock import Mock
+    assert control_rtc_url543('https://abc.lhr.life/watch/'+'a'*64)==('https://abc.lhr.life','a'*64)
+    assert control_rtc_url543('https://abc.lhr.life.evil/watch/'+'a'*64) is None
+    assert control_rtc_url543('http://127.0.0.1/watch/'+'a'*64) is None
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        folder=root/'control-test';folder.mkdir();b.control_dir539=folder
+        b.control_proc539=Mock();b.control_proc539.poll.return_value=None;b.control_announced539=True
+        assert b.control_media543('live',b'jpeg')
+        assert (folder/'media-live').read_bytes()==b'jpeg'
+        assert not b.control_media543('../escape',b'bad')
+        b.control_tick539()
+        assert read(folder/'view.json',{})['live_frame']
+        assert 'rtcConnect' in CONTROL_PAGE539 and 'captureVideo' in CONTROL_PAGE539
+    print('ALLSELF_CONTROL_MEDIA_543_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535();dashboard_selftest536();chat_action_selftest538();control_selftest539()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535();dashboard_selftest536();chat_action_selftest538();control_selftest539();control_feedback_selftest541();control_chat_selftest542();control_media_selftest543()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -2697,7 +2821,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.27"
+MODULE_VERSION508="1.0.30"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
@@ -3016,10 +3140,10 @@ def legacy_cleanup_selftest520():
     assert row('/bin/echo '+script+' run '+str(root)+' '+session) is None
     print('ALLSELF_TELEGRAM_CLEANUP_520_SELFTEST_OK')
 
-CONTROL_PAGE539="<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><script src=\"https://telegram.org/js/telegram-web-app.js\"></script><title>ASO Control Center</title><style>\n*{box-sizing:border-box}body{margin:0;background:#11161e;color:#f0f4fa;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:18px 16px 100px}header{display:flex;justify-content:space-between;align-items:center;margin:8px 0 20px}h1{font-size:23px;margin:0}small,.muted{color:#a1adbd}#online{font-size:12px;color:#64e3ad}section{display:none}section.on{display:block}.card{background:#202936;border:1px solid #303c4c;border-radius:20px;padding:17px;margin-bottom:14px}.big{font-size:37px;color:#64e3ad;font-weight:750;margin:8px 0}.track{height:7px;border-radius:8px;background:#3a4655;overflow:hidden}.track div{height:100%;background:#64e3ad;width:0;transition:width .35s}p{line-height:1.5;overflow-wrap:anywhere}button{font:inherit;color:#edf4ff;background:#283445;border:1px solid #3d4b5e;border-radius:13px;padding:13px 8px;min-height:48px;cursor:pointer}button:active{transform:scale(.97)}button:disabled{opacity:.45}button.primary{background:#176e54;border-color:#369b79}button.danger{color:#ff9999}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.wide{width:100%;margin-top:10px}nav{position:fixed;bottom:0;left:0;right:0;display:flex;padding:10px 8px calc(10px + env(safe-area-inset-bottom));gap:4px;background:#161e29;border-top:1px solid #344153}nav button{flex:1;min-width:0;font-size:11px;background:transparent;border:0;padding:6px 1px}nav button.sel{color:#64e3ad}nav span{display:block;font-size:20px;margin-bottom:4px}#notice{position:fixed;bottom:80px;left:12px;right:12px;background:#334256;padding:12px;border-radius:12px;display:none;z-index:3}h2{font-size:17px;margin:0 0 12px}button.chosen{border-color:#64e3ad;color:#64e3ad}.foot{font-size:12px;color:#9aabbd}\n</style></head><body><header><div><h1>ALL SELF PRO</h1><small>Remote Control Center</small></div><span id=\"online\">Đang kết nối</span></header>\n<section id=\"home\" class=\"on\"><div class=\"card\"><small>BENCHMARK</small><div class=\"big\" id=\"percent\">—</div><div class=\"track\"><div id=\"bar\"></div></div><p id=\"status\">Đang kết nối Mac...</p><small id=\"chat\"></small></div><div class=\"grid\"><button class=\"primary\" data-c=\"run\">▶ Chạy ASO</button><button class=\"danger\" data-c=\"stop\">■ Dừng ASO</button><button data-tab=\"live\">📺 RTMP / Live</button><button data-c=\"s\">📸 Chụp màn hình</button><button data-tab=\"chatpage\">💬 ChatGPT</button><button data-c=\"rs\">↻ Restart</button></div></section>\n<section id=\"live\"><div class=\"card\"><h2>📺 RTMP LIVE</h2><p id=\"rtmp\">—</p><div class=\"grid\"><button class=\"primary\" data-c=\"rtmpopen\">▶ Bật / xem</button><button class=\"danger\" data-c=\"rtmpoff\">■ Tắt</button></div><p class=\"muted\">Thời lượng</p><div class=\"grid three\"><button data-c=\"rtmp1\">1 phút</button><button data-c=\"rtmp5\">5 phút</button><button data-c=\"rtmp10\">10 phút</button><button data-c=\"rtmp30\">30 phút</button><button data-c=\"rtmp60\">60 phút</button><button data-c=\"rtmp120\">120 phút</button></div><p class=\"muted\">Chất lượng</p><div class=\"grid three\"><button data-c=\"rtmp480\">480p</button><button data-c=\"rtmp720\">720p</button><button data-c=\"rtmp1080\">1080p</button><button data-c=\"rtmpfps15\">15 FPS</button><button data-c=\"rtmpfps30\">30 FPS</button><button data-c=\"rtmpfps60\">60 FPS</button><button data-c=\"rtmpsw\">CPU</button><button data-c=\"rtmphw\">GPU</button><button data-c=\"rtmpauto\">Auto</button></div></div><div class=\"card\"><h2>Live ảnh</h2><p id=\"photo\">—</p><div class=\"grid three\"><button data-c=\"live1\">1 giây</button><button data-c=\"live2\">2 giây</button><button data-c=\"live5\">5 giây</button></div><button class=\"wide\" data-c=\"liveoff\">Dừng Live ảnh</button></div><div class=\"card\"><h2>WebRTC</h2><p id=\"webrtc\">—</p><div class=\"grid\"><button data-c=\"st\">Mở WebRTC</button><button data-c=\"stoff\">Dừng</button></div></div></section>\n<section id=\"chatpage\"><div class=\"card\"><h2>ChatGPT và nhật ký</h2><p id=\"chat2\">—</p><div class=\"grid\"><button data-c=\"chat\">Xem ChatGPT</button><button data-c=\"log\">Xem nhật ký</button><button data-c=\"sendlog\">Gửi log</button><button data-c=\"status\">Trạng thái</button></div><p class=\"foot\">Nội dung chi tiết được gửi về cuộc chat Telegram.</p></div><div class=\"card\"><h2>Quay màn hình</h2><div class=\"grid three\"><button data-c=\"r5\">5s</button><button data-c=\"r15\">15s</button><button data-c=\"r30\">30s</button></div></div></section>\n<section id=\"update\"><div class=\"card\"><h2>Phiên bản</h2><p id=\"version\">—</p><button class=\"primary wide\" data-c=\"update\">Cập nhật riêng module</button><button class=\"wide\" data-c=\"version\">Kiểm tra phiên bản</button><button class=\"wide\" data-c=\"rollback\">Quay lại bản trước</button><p class=\"foot\">Cập nhật hoặc rollback sẽ đóng phiên Control Center. Mở lại bằng /control.</p></div></section>\n<section id=\"settings\"><div class=\"card\"><h2>Cài đặt ASO</h2><p id=\"settingsText\">—</p><div class=\"grid\"><button data-c=\"loginon\">Tự mở: bật</button><button data-c=\"loginoff\">Tự mở: tắt</button><button data-c=\"hiddenon\">Mở ẩn: bật</button><button data-c=\"hiddenoff\">Mở ẩn: tắt</button><button data-c=\"benchsendon\">Gửi khi đo: bật</button><button data-c=\"benchsendoff\">Gửi khi đo: tắt</button><button data-c=\"quiet\">Im tiến độ</button><button data-c=\"unquiet\">Bật tiến độ</button></div><button class=\"wide danger\" data-c=\"controloff\">Đóng phiên Control Center</button></div></section>\n<nav><button class=\"sel\" data-tab=\"home\"><span>⌂</span>Trang chủ</button><button data-tab=\"live\"><span>◉</span>Live</button><button data-tab=\"chatpage\"><span>▤</span>Chat</button><button data-tab=\"update\"><span>⇩</span>Update</button><button data-tab=\"settings\"><span>⚙</span>Cài đặt</button></nav><div id=\"notice\"></div>\n<script>\nconst tg=window.Telegram&&window.Telegram.WebApp;tg?.ready();tg?.expand();const init=tg?.initData||'';const $=id=>document.getElementById(id);let busy=false,toastTimer;\nfunction toast(t){$('notice').textContent=t;$('notice').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('notice').style.display='none',3500)}\nfunction tab(id){document.querySelectorAll('section').forEach(e=>e.classList.toggle('on',e.id===id));document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('sel',e.dataset.tab===id))}\nasync function request(route,body){const r=await fetch('./'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify(body||{}),cache:'no-store'});if(!r.ok)throw Error(r.status===403?'Mở lại bằng Telegram /control':r.status===409?'Đang có lệnh chờ xử lý':'Kết nối gián đoạn');return r.json()}\nasync function poll(){if(!init){$('online').textContent='Chỉ mở từ Telegram';return}try{const d=await request('state');$('online').textContent=d.fresh?'● Online':'● Chưa đồng bộ';$('percent').textContent=d.progress||'—';$('bar').style.width=Math.max(0,Math.min(100,parseFloat(d.progress)||0))+'%';$('status').textContent=d.status||'Chưa có dữ liệu';$('chat').textContent=$('chat2').textContent=d.chat||'—';$('rtmp').textContent=d.rtmp;$('photo').textContent=d.photo;$('webrtc').textContent=d.webrtc;$('version').textContent=d.version;$('settingsText').textContent=d.settings;document.querySelectorAll('[data-c]').forEach(e=>e.classList.toggle('chosen',(d.selected||[]).includes(e.dataset.c)))}catch(e){$('online').textContent=e.message}finally{setTimeout(poll,3000)}}\ndocument.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tab){tab(b.dataset.tab);return}const c=b.dataset.c;if(!c||busy||!init)return;if(['stop','rs','rollback','update','controloff'].includes(c)&&!confirm('Xác nhận thao tác '+b.textContent+'?'))return;busy=true;b.disabled=true;try{await request('command',{command:c});tg?.HapticFeedback?.impactOccurred('light');toast('Đã nhận lệnh, xem xác nhận trong chat Telegram.')}catch(e){toast(e.message)}finally{busy=false;b.disabled=false}});poll();\n</script></body></html>"
+CONTROL_PAGE539="<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><script src=\"https://telegram.org/js/telegram-web-app.js\"></script><title>ASO Control Center</title><style>\n*{box-sizing:border-box}body{margin:0;background:#11161e;color:#f0f4fa;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:18px 16px 100px}header{display:flex;justify-content:space-between;align-items:center;margin:8px 0 20px}h1{font-size:23px;margin:0}small,.muted{color:#a1adbd}#online{font-size:12px;color:#64e3ad}section{display:none}section.on{display:block}.card{background:#202936;border:1px solid #303c4c;border-radius:20px;padding:17px;margin-bottom:14px}.big{font-size:37px;color:#64e3ad;font-weight:750;margin:8px 0}.track{height:7px;border-radius:8px;background:#3a4655;overflow:hidden}.track div{height:100%;background:#64e3ad;width:0;transition:width .35s}p{line-height:1.5;overflow-wrap:anywhere}button{font:inherit;color:#edf4ff;background:#283445;border:1px solid #3d4b5e;border-radius:13px;padding:13px 8px;min-height:48px;cursor:pointer}button:active{transform:scale(.97)}button:disabled{opacity:.45}button.primary{background:#176e54;border-color:#369b79}button.danger{color:#ff9999}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.wide{width:100%;margin-top:10px}nav{position:fixed;bottom:0;left:0;right:0;display:flex;padding:10px 8px calc(10px + env(safe-area-inset-bottom));gap:4px;background:#161e29;border-top:1px solid #344153}nav button{flex:1;min-width:0;font-size:11px;background:transparent;border:0;padding:6px 1px}nav button.sel{color:#64e3ad}nav span{display:block;font-size:20px;margin-bottom:4px}#notice{position:fixed;bottom:80px;left:12px;right:12px;background:#334256;padding:12px;border-radius:12px;display:none;z-index:3}h2{font-size:17px;margin:0 0 12px}button.chosen{border-color:#64e3ad;color:#64e3ad}.foot{font-size:12px;color:#9aabbd}.feedback{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:14px}.event{padding:11px 0;border-top:1px solid #344153}.event time{display:block;color:#9aabbd;font-size:11px;margin-bottom:5px}.event strong{color:#64e3ad;font-size:12px}.event p{margin:5px 0}.feedback-card{margin-top:14px}#latestReply{max-height:55vh;overflow:auto}.event-list{max-height:45vh;overflow:auto}.composer{display:flex;gap:8px;align-items:end;margin-top:12px}textarea{flex:1;min-width:0;min-height:65px;max-height:160px;resize:vertical;background:#141c27;color:#f0f4fa;border:1px solid #3d4b5e;border-radius:12px;padding:12px;font:inherit}.rich{white-space:normal;overflow-wrap:anywhere}.rich p{white-space:pre-wrap;margin:8px 0}.rich pre{white-space:pre;overflow:auto;background:#11161e;border-radius:10px;padding:12px;font-size:12px}.rich code{font-family:monospace;background:#141c27;padding:2px 4px}.rich h3,.rich h4{margin:14px 0 6px}.rich table{border-collapse:collapse;width:100%;font-size:12px}.rich td,.rich th{border:1px solid #3d4b5e;padding:6px;text-align:left}.rich a{color:#80b8ff}.user-event{color:#80b8ff}\n</style></head><body><header><div><h1>ALL SELF PRO</h1><small>Remote Control Center</small></div><span id=\"online\">Đang kết nối</span></header>\n<section id=\"home\" class=\"on\"><div class=\"card\"><small>BENCHMARK</small><div class=\"big\" id=\"percent\">—</div><div class=\"track\"><div id=\"bar\"></div></div><p id=\"status\">Đang kết nối Mac...</p><small id=\"chat\"></small></div><div class=\"grid\"><button class=\"primary\" data-c=\"run\">▶ Chạy ASO</button><button class=\"danger\" data-c=\"stop\">■ Dừng ASO</button><button data-tab=\"live\">📺 RTMP / Live</button><button data-c=\"s\">📸 Chụp màn hình</button><button data-tab=\"chatpage\">💬 ChatGPT</button><button data-c=\"rs\">↻ Restart</button></div></section>\n<section id=\"live\"><div class=\"card\"><h2>📺 RTMP LIVE</h2><p id=\"rtmp\">—</p><div class=\"grid\"><button class=\"primary\" data-c=\"rtmpopen\">▶ Bật RTMP</button><button class=\"danger\" data-c=\"rtmpoff\">■ Tắt</button></div><p class=\"muted\">Thời lượng</p><div class=\"grid three\"><button data-c=\"rtmp1\">1 phút</button><button data-c=\"rtmp5\">5 phút</button><button data-c=\"rtmp10\">10 phút</button><button data-c=\"rtmp30\">30 phút</button><button data-c=\"rtmp60\">60 phút</button><button data-c=\"rtmp120\">120 phút</button></div><p class=\"muted\">Chất lượng</p><div class=\"grid three\"><button data-c=\"rtmp480\">480p</button><button data-c=\"rtmp720\">720p</button><button data-c=\"rtmp1080\">1080p</button><button data-c=\"rtmpfps15\">15 FPS</button><button data-c=\"rtmpfps30\">30 FPS</button><button data-c=\"rtmpfps60\">60 FPS</button><button data-c=\"rtmpsw\">CPU</button><button data-c=\"rtmphw\">GPU</button><button data-c=\"rtmpauto\">Auto</button></div></div><div class=\"card\"><h2>Live View · trực tiếp</h2><img id=\"liveFrame\" alt=\"Màn hình Mac\" style=\"width:100%;display:none;border-radius:12px;background:#000\"/><small id=\"frameStatus\">Chưa có hình</small><p id=\"photo\">—</p><div class=\"grid three\"><button data-c=\"centerlive1\">1 giây</button><button data-c=\"centerlive2\">2 giây</button><button data-c=\"centerlive5\">5 giây</button></div><button class=\"wide\" data-c=\"liveoff\">Dừng Live ảnh</button></div><div class=\"card\"><h2>WebRTC · video trực tiếp</h2><video id=\"rtcVideo\" playsinline autoplay muted controls style=\"width:100%;background:#000;border-radius:12px\"></video><p id=\"webrtc\">—</p><button class=\"primary wide\" id=\"rtcConnect\" type=\"button\">Kết nối video trong app</button><small id=\"rtcStatus\"></small><div class=\"grid\"><button data-c=\"st\">Mở WebRTC</button><button data-c=\"stoff\">Dừng</button></div></div></section>\n<section id=\"chatpage\"><div class=\"card\"><h2>ChatGPT và nhật ký</h2><p id=\"chat2\">—</p><div class=\"grid\"><button data-c=\"chat\">Xem ChatGPT</button><button data-c=\"log\">Xem nhật ký</button><button data-c=\"sendlog\">Gửi log</button><button data-c=\"status\">Trạng thái</button></div><p class=\"foot\">Phản hồi mới nhất được đồng bộ ngay bên dưới; bản đầy đủ vẫn có trong Telegram.</p></div><div class=\"card\"><h2>Phản hồi ChatGPT</h2><small id=\"replyState\">Chưa có dữ liệu</small><div class=\"feedback rich\" id=\"latestReply\">Chưa có phản hồi.</div><form id=\"chatForm\"><div class=\"composer\"><textarea id=\"chatInput\" maxlength=\"12000\" placeholder=\"Nhắn ChatGPT trên Mac...\" aria-label=\"Tin nhắn ChatGPT\" required></textarea><button class=\"primary\" id=\"chatSend\" type=\"submit\">Gửi ↑</button></div><small id=\"chatReceipt\" class=\"foot\">Dùng chung hàng đợi ưu tiên với Telegram.</small></form></div><div class=\"card\"><h2>Ảnh và video màn hình</h2><button class=\"wide\" data-c=\"s\">Chụp ảnh</button><img id=\"captureImage\" alt=\"Ảnh chụp Mac\" style=\"display:none;width:100%;border-radius:12px;margin-top:12px\"/><video id=\"captureVideo\" controls playsinline style=\"display:none;width:100%;margin-top:12px\"></video><small id=\"captureStatus\"></small><div class=\"grid three\"><button data-c=\"r5\">5s</button><button data-c=\"r15\">15s</button><button data-c=\"r30\">30s</button></div></div></section>\n<section id=\"update\"><div class=\"card\"><h2>Phiên bản</h2><p id=\"version\">—</p><button class=\"primary wide\" data-c=\"update\">Cập nhật riêng module</button><button class=\"wide\" data-c=\"version\">Kiểm tra phiên bản</button><button class=\"wide\" data-c=\"rollback\">Quay lại bản trước</button><p class=\"foot\">Cập nhật hoặc rollback sẽ đóng phiên Control Center. Mở lại bằng /control.</p></div></section>\n<section id=\"settings\"><div class=\"card\"><h2>Cài đặt ASO</h2><p id=\"settingsText\">—</p><div class=\"grid\"><button data-c=\"loginon\">Tự mở: bật</button><button data-c=\"loginoff\">Tự mở: tắt</button><button data-c=\"hiddenon\">Mở ẩn: bật</button><button data-c=\"hiddenoff\">Mở ẩn: tắt</button><button data-c=\"benchsendon\">Gửi khi đo: bật</button><button data-c=\"benchsendoff\">Gửi khi đo: tắt</button><button data-c=\"quiet\">Im tiến độ</button><button data-c=\"unquiet\">Bật tiến độ</button></div><button class=\"wide danger\" data-c=\"controloff\">Đóng phiên Control Center</button></div></section>\n<div class=\"card feedback-card\"><h2>🔔 Phản hồi ASO</h2><small id=\"lastCommand\">Chưa gửi lệnh trong phiên này.</small><div id=\"eventList\" class=\"event-list\"><p class=\"muted\">Chưa có phản hồi.</p></div></div><nav><button class=\"sel\" data-tab=\"home\"><span>⌂</span>Trang chủ</button><button data-tab=\"live\"><span>◉</span>Live</button><button data-tab=\"chatpage\"><span>▤</span>Chat</button><button data-tab=\"update\"><span>⇩</span>Update</button><button data-tab=\"settings\"><span>⚙</span>Cài đặt</button></nav><div id=\"notice\"></div>\n<script>\nconst tg=window.Telegram&&window.Telegram.WebApp;tg?.ready();tg?.expand();const init=tg?.initData||'';const $=id=>document.getElementById(id);let busy=false,toastTimer;\nfunction toast(t){$('notice').textContent=t;$('notice').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('notice').style.display='none',3500)}\nfunction tab(id){document.querySelectorAll('section').forEach(e=>e.classList.toggle('on',e.id===id));document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('sel',e.dataset.tab===id))}\nasync function request(route,body){const r=await fetch('./'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify(body||{}),cache:'no-store'});if(!r.ok)throw Error(r.status===403?'Mở lại bằng Telegram /control':r.status===409?'Đang có lệnh chờ xử lý':'Kết nối gián đoạn');return r.json()}\nlet feedKey='',replyKey='';\nfunction inlineRich(node,text){\n  const pattern=/(\\*\\*[^*\\n]+\\*\\*|\\x60[^\\x60\\n]+\\x60|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)]+\\))/g;\n  let pos=0;for(const match of text.matchAll(pattern)){node.append(document.createTextNode(text.slice(pos,match.index)));const t=match[0];let el;if(t.startsWith('**')){el=document.createElement('strong');el.textContent=t.slice(2,-2)}else if(t.startsWith('\\x60')){el=document.createElement('code');el.textContent=t.slice(1,-1)}else{const i=t.lastIndexOf('](');el=document.createElement('a');el.textContent=t.slice(1,i);el.href=t.slice(i+2,-1);el.target='_blank';el.rel='noopener noreferrer';el.addEventListener('click',e=>{if(tg?.openLink){e.preventDefault();tg.openLink(el.href)}})}node.append(el);pos=match.index+t.length}node.append(document.createTextNode(text.slice(pos)));\n}\nfunction renderRich(node,text){node.replaceChildren();const lines=text.split('\\n');let i=0;const fence='\\x60\\x60\\x60';const cells=s=>s.trim().replace(/^\\||\\|$/g,'').split('|').map(x=>x.trim());while(i<lines.length){const line=lines[i++];if(line.startsWith(fence)){const pre=document.createElement('pre');let code=[];while(i<lines.length&&!lines[i].startsWith(fence))code.push(lines[i++]);if(i<lines.length)i++;pre.textContent=code.join('\\n');node.append(pre);continue}if(line.includes('|')&&i<lines.length&&/^\\s*\\|?\\s*:?-{3,}/.test(lines[i])&&lines[i].includes('|')){const table=document.createElement('table');const add=(row,tag)=>{const tr=document.createElement('tr');for(const v of cells(row)){const cell=document.createElement(tag);inlineRich(cell,v);tr.append(cell)}table.append(tr)};add(line,'th');i++;while(i<lines.length&&lines[i].includes('|')&&lines[i].trim())add(lines[i++],'td');node.append(table);continue}if(!line.trim())continue;let p;const heading=line.match(/^#{1,6}\\s+(.*)$/);if(heading){p=document.createElement('h3');inlineRich(p,heading[1])}else{p=document.createElement('p');inlineRich(p,line.replace(/^\\s*[-*]\\s+/,'• '))}node.append(p)}}\nfunction renderFeedback(d){const reply=d.reply||'Chưa có phản hồi.';if(reply!==replyKey){replyKey=reply;renderRich($('latestReply'),reply)}$('replyState').textContent=d.reply_state||'Chưa có dữ liệu';const rows=d.events||[];const key=JSON.stringify(rows);if(key===feedKey)return;feedKey=key;const box=$('eventList');box.replaceChildren();if(!rows.length){const p=document.createElement('p');p.className='muted';p.textContent='Chưa có phản hồi.';box.append(p)}for(const row of rows.slice().reverse()){const item=document.createElement('div');item.className='event';const time=document.createElement('time');time.textContent=new Date(row.epoch*1000).toLocaleTimeString();const title=document.createElement('strong');title.textContent=row.kind==='user'?'BẠN':row.kind==='command'?'LỆNH':row.kind==='media'?'TỆP / ẢNH / VIDEO':'PHẢN HỒI';const p=document.createElement('p');p.className='feedback';p.textContent=row.text;item.append(time,title,p);box.append(item)}}\nasync function poll(){if(!init){$('online').textContent='Chỉ mở từ Telegram';return}try{const d=await request('state');$('online').textContent=d.fresh?'● Online':'● Chưa đồng bộ';$('percent').textContent=d.progress||'—';$('bar').style.width=Math.max(0,Math.min(100,parseFloat(d.progress)||0))+'%';$('status').textContent=d.status||'Chưa có dữ liệu';$('chat').textContent=$('chat2').textContent=d.chat||'—';$('rtmp').textContent=d.rtmp;$('photo').textContent=d.photo;$('webrtc').textContent=d.webrtc;$('version').textContent=d.version;$('settingsText').textContent=d.settings;renderFeedback(d);capture543(d);document.querySelectorAll('[data-c]').forEach(e=>e.classList.toggle('chosen',(d.selected||[]).includes(e.dataset.c)))}catch(e){$('online').textContent=e.message}finally{setTimeout(poll,3000)}}\nlet mediaKeys={},mediaURLs={},pc543=null;\nasync function media543(name,element,key){if(!key||mediaKeys[name]===key)return;const r=await fetch('./media',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify({kind:name}),cache:'no-store'});if(!r.ok)throw Error('Chưa có dữ liệu ảnh/video');const blob=await r.blob();const url=URL.createObjectURL(blob);const el=$(element);if(mediaURLs[name])URL.revokeObjectURL(mediaURLs[name]);mediaURLs[name]=url;mediaKeys[name]=key;el.src=url;el.style.display='block'}\nasync function liveFrame543(){try{if(init&&document.getElementById('live').classList.contains('on')){const d=await request('state');if(d.live_frame){await media543('live','liveFrame',d.live_frame);$('frameStatus').textContent='Ảnh cập nhật trực tiếp từ Mac'}}}catch(e){$('frameStatus').textContent=e.message}finally{setTimeout(liveFrame543,1000)}}\nasync function capture543(d){try{if(!document.getElementById('chatpage').classList.contains('on'))return;if(d.capture_image)await media543('image','captureImage',d.capture_image);if(d.capture_video)await media543('video','captureVideo',d.capture_video);if(d.capture_image||d.capture_video)$('captureStatus').textContent='Ảnh/video mới nhất của phiên'}catch(e){$('captureStatus').textContent=e.message}}\n$('rtcConnect').addEventListener('click',async()=>{const b=$('rtcConnect');b.disabled=true;try{if(pc543)pc543.close();pc543=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});const pc=pc543;pc.addTransceiver('video',{direction:'recvonly'});pc.ontrack=e=>{$('rtcVideo').srcObject=e.streams[0]||new MediaStream([e.track]);$('rtcVideo').play().catch(()=>{})};pc.onconnectionstatechange=()=>{$('rtcStatus').textContent='WebRTC: '+pc.connectionState};await pc.setLocalDescription(await pc.createOffer());await new Promise((resolve,reject)=>{if(pc.iceGatheringState==='complete'){resolve();return}const t=setTimeout(()=>reject(Error('ICE timeout')),15000);pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);resolve()}})});const answer=await request('rtc',pc.localDescription);await pc.setRemoteDescription(answer)}catch(e){if(pc543)pc543.close();$('rtcStatus').textContent='Chưa kết nối: bật WebRTC rồi thử lại. '+e.message}finally{b.disabled=false}});\nwindow.addEventListener('pagehide',()=>{if(pc543)pc543.close();Object.values(mediaURLs).forEach(URL.revokeObjectURL)});liveFrame543();\n$('chatForm').addEventListener('submit',async e=>{e.preventDefault();if(busy||!init)return;const input=$('chatInput');const text=input.value.trim();if(!text)return;busy=true;$('chatSend').disabled=true;$('chatReceipt').textContent='Đang gửi tới Mac…';try{await request('command',{command:'chat_text',text});input.value='';$('chatReceipt').textContent='Đã chuyển yêu cầu · chờ xác nhận hàng đợi';toast('Đã chuyển tin nhắn. Xem phản hồi ASO.')}catch(e){$('chatReceipt').textContent=e.message;toast(e.message)}finally{busy=false;$('chatSend').disabled=false}});document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tab){tab(b.dataset.tab);return}const c=b.dataset.c;if(!c||busy||!init)return;if(['stop','rs','rollback','update','controloff'].includes(c)&&!confirm('Xác nhận thao tác '+b.textContent+'?'))return;busy=true;b.disabled=true;try{await request('command',{command:c});tg?.HapticFeedback?.impactOccurred('light');$('lastCommand').textContent='Đã xếp lệnh /'+c+' · chờ phản hồi từ Mac';toast('Đã xếp lệnh. Xem phản hồi bên dưới.')}catch(e){toast(e.message)}finally{busy=false;b.disabled=false}});poll();\n</script></body></html>"
 
 # Private, expiring Telegram Mini App. No filesystem access from HTTP.
-CONTROL_COMMANDS539=frozenset('run stop rs status s r5 r15 r30 rtmpopen rtmpoff rtmp1 rtmp5 rtmp10 rtmp30 rtmp60 rtmp120 rtmp480 rtmp720 rtmp1080 rtmpfps15 rtmpfps30 rtmpfps60 rtmpsw rtmphw rtmpauto live1 live2 live5 liveoff st stoff chat log sendlog update version rollback loginon loginoff hiddenon hiddenoff benchsendon benchsendoff quiet unquiet controloff'.split())
+CONTROL_COMMANDS539=frozenset('run stop rs status s r5 r15 r30 rtmpopen rtmpoff rtmp1 rtmp5 rtmp10 rtmp30 rtmp60 rtmp120 rtmp480 rtmp720 rtmp1080 rtmpfps15 rtmpfps30 rtmpfps60 rtmpsw rtmphw rtmpauto live1 live2 live5 liveoff st stoff chat log sendlog update version rollback loginon loginoff hiddenon hiddenoff benchsendon benchsendoff quiet unquiet controloff centerlive1 centerlive2 centerlive5'.split())
 def control_auth539(raw,token,owner,now=None):
     from urllib.parse import parse_qsl
     try:
@@ -3037,8 +3161,13 @@ def control_auth539(raw,token,owner,now=None):
         return -30<=age<=1800 and isinstance(user,dict) and type(user.get('id')) is int and user['id']==owner
     except (KeyError,ValueError,TypeError):return False
 
+def control_rtc_url543(url):
+    if not isinstance(url,str):return None
+    match=re.fullmatch(r'(https://[^/]+)/watch/([a-f0-9]{64})/?',url)
+    return (match[1],match[2]) if match and tunnel_base492(match[1]) else None
+
 def control_worker539(folder,owner):
-    from http.server import HTTPServer,BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
     parent=os.getppid();root=folder.parent
     token=read(root/'config.json',{}).get('token','')
     if not TOKEN.fullmatch(token):return
@@ -3046,7 +3175,7 @@ def control_worker539(folder,owner):
     if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():return
     stop=threading.Event();deadline=time.monotonic()+1800
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *args:stop.set())
-    nonce=secrets.token_hex(24);health=secrets.token_hex(16);tunnel=None
+    nonce=secrets.token_hex(24);health=secrets.token_hex(16);tunnel=None;command_lock=threading.Lock()
     def alive():
         return not stop.is_set() and os.getppid()==parent and time.monotonic()<deadline
     class Handler(BaseHTTPRequestHandler):
@@ -3058,7 +3187,7 @@ def control_worker539(folder,owner):
             self.send_response(status);self.send_header('Content-Type',mime+'; charset=utf-8')
             self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer')
             self.send_header('X-Content-Type-Options','nosniff')
-            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+            self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; media-src blob: 'self'; base-uri 'none'; form-action 'none'")
             self.send_header('Content-Length',str(len(body)));self.end_headers()
             self.wfile.write(body)
         def do_GET(self):
@@ -3068,26 +3197,48 @@ def control_worker539(folder,owner):
             self.reply(404,{})
         def do_POST(self):
             if not alive():return self.reply(410,{})
-            if self.path not in ('/'+nonce+'/state','/'+nonce+'/command'):return self.reply(404,{})
+            if self.path not in tuple('/'+nonce+'/'+x for x in ('state','command','media','rtc')):return self.reply(404,{})
             if not control_auth539(self.headers.get('X-Telegram-Init-Data',''),token,owner):return self.reply(403,{})
             try:
                 n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=1024:return self.reply(400,{})
+                if not 0<n<=65536:return self.reply(400,{})
                 data=json.loads(self.rfile.read(n))
                 if not isinstance(data,dict):return self.reply(400,{})
             except (ValueError,OSError):return self.reply(400,{})
             if self.path.endswith('/state'):
                 d=read(folder/'view.json',{})
                 return self.reply(200,d if isinstance(d,dict) else {})
+            if self.path.endswith('/media'):
+                kind=data.get('kind')
+                if kind not in ('live','image','video'):return self.reply(400,{})
+                try:
+                    with open(folder/('media-'+kind),'rb') as f:
+                        size=os.fstat(f.fileno()).st_size
+                        if not 0<size<=45*1024*1024:return self.reply(404,{})
+                        self.send_response(200);self.send_header('Content-Type',{'live':'image/jpeg','image':'image/png','video':'video/quicktime'}[kind]);self.send_header('Content-Length',str(size));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers()
+                        shutil.copyfileobj(f,self.wfile,65536)
+                    return
+                except (OSError,ValueError):return
+            if self.path.endswith('/rtc'):
+                target=control_rtc_url543(read(folder/'rtc.json',{}).get('url'))
+                if not target or data.get('type')!='offer' or not isinstance(data.get('sdp'),str) or len(data['sdp'])>60000:return self.reply(400,{})
+                base,key=target
+                req=urllib.request.Request(base+'/offer',data=json.dumps({'type':'offer','sdp':data['sdp']}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'ngrok-skip-browser-warning':'1'},method='POST')
+                try:
+                    with OPENER.open(req,timeout=45) as resp:answer=json.loads(resp.read(131072))
+                    if answer.get('type')!='answer' or not isinstance(answer.get('sdp'),str):return self.reply(502,{})
+                    return self.reply(200,answer)
+                except (OSError,ValueError):return self.reply(502,{})
             cmd=data.get('command')
-            if not isinstance(cmd,str) or cmd not in CONTROL_COMMANDS539:return self.reply(400,{})
+            if not isinstance(cmd,str) or (cmd not in CONTROL_COMMANDS539 and cmd!='chat_text'):return self.reply(400,{})
+            text=data.get('text','')
+            if cmd=='chat_text' and (not isinstance(text,str) or not text.strip() or len(text)>12000):return self.reply(400,{})
             request=folder/'command.json'
-            if request.exists():return self.reply(409,{})
-            # Single HTTP server serializes writers. Bot consumes before dispatch;
-            # a failed command is not automatically retried.
-            write(request,{'command':cmd,'epoch':time.time(),'id':str(time.time_ns())})
+            with command_lock:
+                if request.exists():return self.reply(409,{})
+                write(request,{'command':cmd,'epoch':time.time(),'id':str(time.time_ns()),**({'text':text} if cmd=='chat_text' else {})})
             self.reply(202,{'accepted':True})
-    server=HTTPServer(('127.0.0.1',0),Handler);server.timeout=.25
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.timeout=.25;server.daemon_threads=True
     thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.25},daemon=True);thread.start()
     try:
         port=server.server_address[1]
