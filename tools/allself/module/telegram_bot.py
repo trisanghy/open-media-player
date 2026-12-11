@@ -369,17 +369,144 @@ class Bot:
             if not pending or pending[0]!=requested or time.monotonic()>pending[1]:self.send('Xác nhận đã hết hạn. Mở /menu để thử lại.');return
             action=requested
         self.handle({'update_id':u.get('update_id'),'message':{'chat':chat,'from':sender,'text':'/'+action}})
+    # Private owner-scoped durable FIFO. A claimed delivery is never replayed.
+    def ingress_available517(self):
+        d=read(self.session/'snapshot.json',{})
+        return isinstance(d,dict) and d.get('telegram_ingress_abi')==1
+    def inbox517(self):
+        base=self.root/'inbox517'
+        if base.is_symlink():raise BotError('Thư mục nhận Telegram không hợp lệ.')
+        base.mkdir(mode=0o700,exist_ok=True)
+        p=base/(self.token_id+'-'+str(self.owner))
+        if p.is_symlink():raise BotError('Thư mục nhận Telegram không hợp lệ.')
+        p.mkdir(mode=0o700,exist_ok=True)
+        return p
+    def ingress_rows517(self):
+        rows=[]
+        for p in self.inbox517().iterdir():
+            if not p.name.isdigit() or p.is_symlink() or not p.is_dir():continue
+            d=read(p/'entry.json',{})
+            if isinstance(d,dict) and d.get('id')==p.name:rows.append((p,d))
+        return sorted(rows,key=lambda x:int(x[0].name))
+    def download517(self,media,folder,photo):
+        limit=20*1024*1024
+        size=media.get('file_size',0)
+        fid=media.get('file_id')
+        if not isinstance(fid,str) or not fid or len(fid)>512 or type(size) is not int or not 0<=size<=limit:
+            raise BotError('Tệp không hợp lệ hoặc vượt 20 MB.')
+        meta=self.call('getFile',{'file_id':fid})
+        remote=meta.get('file_path','') if isinstance(meta,dict) else ''
+        if not isinstance(remote,str) or not re.fullmatch(r'[A-Za-z0-9_./-]{1,512}',remote) or remote.startswith('/') or '..' in remote.split('/'):
+            raise BotError('Telegram chưa cung cấp đường dẫn tải hợp lệ.')
+        remote_size=meta.get('file_size',0)
+        if type(remote_size) is not int or not 0<=remote_size<=limit:raise BotError('Tệp vượt 20 MB.')
+        name='photo.jpg' if photo else str(media.get('file_name') or 'document')
+        name=name.replace('\\','/').split('/')[-1]
+        name=re.sub(r'[\x00-\x1f\x7f:]', '_',name).strip(' .')
+        if not name or name in ('entry.json','payload.part'):name='document'
+        if len(name.encode('utf-8'))>180:name='document'+pathlib.Path(name).suffix[:16]
+        path=folder/name
+        try:
+            request=urllib.request.Request('https://api.telegram.org/file/bot'+self.token+'/'+remote)
+            with OPENER.open(request,timeout=30) as response, path.open('xb') as out:
+                count=0
+                while True:
+                    chunk=response.read(65536)
+                    if not chunk:break
+                    count+=len(chunk)
+                    if count>limit:raise BotError('Tệp vượt 20 MB.')
+                    out.write(chunk)
+            if not count or (remote_size and count!=remote_size) or (size and count!=size):
+                raise BotError('Tải tệp chưa đầy đủ.')
+        except (OSError,ValueError,BotError):
+            path.unlink(missing_ok=True)
+            raise BotError('Không tải được tệp Telegram hoặc tệp quá lớn.') from None
+        return str(path)
+    def enqueue517(self,u,text,media=None,photo=False):
+        rid=str(u.get('update_id',''))
+        if not rid.isdigit() or len(rid)>20:return
+        if len(text)>12000:self.send('Tin nhắn vượt 12.000 ký tự.');return
+        folder=self.inbox517()/rid
+        if folder.exists() or folder.is_symlink():
+            self.send('Tin này đã được tiếp nhận trước đó; không gửi trùng.');return
+        rows=self.ingress_rows517()
+        if sum(d.get('state') in ('queued','claimed') for _,d in rows)>=32:
+            self.send('Hàng đợi đã có 32 tin; hãy thử lại sau.');return
+        retained=0
+        for p,d in rows:
+            for child in p.iterdir():
+                if child.name!='entry.json' and not child.is_symlink() and child.is_file():retained+=child.stat().st_size
+        if media and retained>236*1024*1024:
+            self.send('Kho tệp Telegram trên Mac gần đầy (256 MB); cần kiểm tra tệp cũ.');return
+        folder.mkdir(mode=0o700)
+        try:
+            files=[self.download517(media,folder,photo)] if media else []
+            if not text:text='Hãy xem tệp đính kèm này.'
+            write(folder/'entry.json',dict(id=rid,text=text,files=files,command='text',ingress_abi=1,state='queued',created=time.time()))
+        except (OSError,ValueError,BotError) as e:
+            shutil.rmtree(folder,ignore_errors=True)
+            self.send(str(e) if isinstance(e,BotError) else 'Không lưu được tin Telegram trên Mac.')
+            return
+        self.pump517()
+        self.send('Đã lưu '+('ảnh/tệp và chú thích' if files else 'tin nhắn')+' vào hàng đợi ưu tiên; không cần gửi lại.')
+    def finish517(self,rid,message):
+        if self.owner is None or not rid.isdigit():return
+        p=self.inbox517()/rid
+        if p.is_symlink():return
+        d=read(p/'entry.json',{})
+        if not isinstance(d,dict) or d.get('state')!='claimed':return
+        verified=message.startswith('Đã gửi và xác minh')
+        d['state']='verified' if verified else 'unknown'
+        d['finished']=time.time();write(p/'entry.json',d)
+        if verified:
+            for name in d.get('files',[]):
+                q=pathlib.Path(name)
+                if q.parent==p and not q.is_symlink():q.unlink(missing_ok=True)
+    def pump517(self):
+        if self.owner is None or not self.ingress_available517():return
+        rows=self.ingress_rows517()
+        # The app consults this heartbeat only while the bot is running.
+        # A request already written to request.json remains independently visible.
+        write(self.session/'ingress-priority517.json',{'epoch':time.time(),'count':sum(d.get('state') in ('queued','claimed') for _,d in rows)})
+        if self.pending:return
+        fresh=self.snapshot()
+        if not fresh or fresh.get('updating_aso'):return
+        request=self.session/'request.json';result=self.session/'result.json'
+        for p,d in rows:
+            if d.get('state')!='claimed':continue
+            rid=d['id']
+            if d.get('session')==str(self.session) and (read(request,{}).get('id')==rid or read(result,{}).get('id')==rid or time.time()-d.get('claimed',0)<650):
+                self.pending=(rid,time.monotonic());return
+            d['state']='unknown';write(p/'entry.json',d)
+            self.send('Một tin Telegram cũ chưa xác minh; giữ bản lưu, không tự gửi lại.')
+        if request.exists():return
+        for p,d in rows:
+            if d.get('state')!='queued':continue
+            d.update(state='claimed',claimed=time.time(),session=str(self.session))
+            write(p/'entry.json',d)
+            payload={k:d[k] for k in ('id','text','files','command','ingress_abi')}
+            payload['epoch']=time.time()
+            write(request,payload)
+            self.pending=(d['id'],time.monotonic())
+            return
     def handle(self,u):
         if 'callback_query' in u:self.callback502(u);return
-        m=u.get('message',{});chat=m.get('chat',{});sender=m.get('from',{});uid=sender.get('id');text=m.get('text','')
+        m=u.get('message',{});chat=m.get('chat',{});sender=m.get('from',{});uid=sender.get('id');text=m.get('text') or m.get('caption','')
         if chat.get('type')!='private' or type(uid) is not int or chat.get('id')!=uid or sender.get('is_bot') or not isinstance(text,str):return
         text=text.strip()
-        if not text:return
+        if not text and not (m.get('photo') or m.get('document')):return
         if self.owner is None:
             if self.code and text.startswith('/pair ') and hmac.compare_digest(text[6:].strip(),self.code):
                 write(self.root/'owner.json',{'owner':uid,'token_id':self.token_id});self.owner=uid;self.code='';self.send('Đã kết nối All Self OMP. /h để xem lệnh.');self.last_reply=None
             return
         if uid!=self.owner:return
+        if m.get('photo') or m.get('document'):
+            if not self.ingress_available517():self.send('Cần cập nhật All Self 5.17 bằng /updateaso để nhận ảnh và tệp.');return
+            photos=m.get('photo')
+            photo=isinstance(photos,list) and bool(photos)
+            media=photos[-1] if photo else m.get('document')
+            if isinstance(media,dict):self.enqueue517(u,text,media,photo)
+            return
         if text=='/menu':self.menu502();return
         if text=='/updateaso':
             self.request_app_update512(u);return
@@ -398,7 +525,7 @@ class Bot:
                 '/stop – dừng vòng tối ưu, không tự chạy lại\n'
                 '/rs – dừng và bắt đầu lại vòng test\n'
                 '/lc10 – đổi số lượt trước khi mở chat mới (1–100)\n'
-                'Gửi văn bản tự do để chat ChatGPT.\n'
+                'Gửi văn bản, ảnh hoặc tài liệu (20 MB/tệp) để chat ChatGPT.\n'
                 '/log – xem nhật ký trên Telegram\n'
                 '/sendlog – gửi nhật ký vòng hiện tại vào ChatGPT.\n'
                 '/st hoặc /stream – xem màn hình trực tiếp\n'
@@ -454,6 +581,9 @@ class Bot:
             command='limit';text=str(limit)
         elif text.startswith('/send '):text=text[6:].strip()
         elif text.startswith('/'):self.send('Lệnh không hỗ trợ. /h');return
+        if command=='text' and self.ingress_available517():
+            if text:self.enqueue517(u,text)
+            return
         if not d or self.pending or (command=='text' and (not d.get('free') or d.get('busy'))):self.send('All Self đang bận hoặc chưa sẵn sàng. Yêu cầu chưa gửi; dùng /status và thử lại.');return
         if not text or len(text)>12000:self.send('Tin nhắn trống hoặc quá dài (tối đa 12.000 ký tự).');return
         if (self.session/'request.json').exists():self.send('Đang có yêu cầu chờ xử lý.');return
@@ -468,8 +598,16 @@ class Bot:
         if self.pending:
             req,started=self.pending;p=self.session/'result.json';d=read(p,{})
             if d.get('id')==req:
-                p.unlink(missing_ok=True);self.pending=None;self.send(d.get('message','Đã xử lý yêu cầu.'))
-            elif time.monotonic()-started>150:self.pending=None;self.send('Hết thời gian xác minh gửi. Không tự gửi lại; kiểm tra /chat.')
+                message=d.get('message','Đã xử lý yêu cầu.')
+                self.finish517(req,message)
+                p.unlink(missing_ok=True);self.pending=None;self.send(message)
+            else:
+                queued=self.ingress_available517() and any(x.get('id')==req and x.get('state')=='claimed' for _,x in self.ingress_rows517())
+                waiting=queued and read(self.session/'request.json',{}).get('id')==req
+                if not waiting and time.monotonic()-started>(650 if queued else 150):
+                    self.finish517(req,'unknown');self.pending=None
+                    self.send('Hết thời gian xác minh gửi. Không tự gửi lại; kiểm tra /chat.')
+        self.pump517()
         if self.owner is None:return
         d=self.snapshot()
         if not d:return
@@ -508,7 +646,49 @@ class Bot:
                 self.tick();self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.7)
             except BotError as e:self.state(str(e));time.sleep(5)
 
+def ingress517_selftest():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        sent=[];b=Bot(root,session,lambda m,p=None:sent.append((m,p)));b.owner=8
+        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'free':False,'busy':True,'worker':True})
+        def msg(n,text='',uid=8,kind='private',**extra):
+            return {'update_id':n,'message':dict(chat={'type':kind,'id':uid},**{'from':{'id':uid}},text=text,**extra)}
+        b.handle(msg(1,'wrong',uid=7));assert not (session/'request.json').exists()
+        b.handle(msg(2,'first'));assert read(session/'request.json')['text']=='first'
+        b.handle(msg(3,'second'));assert read(session/'request.json')['id']=='2'
+        assert read(session/'ingress-priority517.json')['count']==2
+        assert not (session/'stop-request498.json').exists()
+        b.handle(msg(3,'second'));assert len(b.ingress_rows517())==2
+        b.pending=('2',time.monotonic()-700);b.tick();assert b.pending[0]=='2'
+        (session/'request.json').unlink();write(session/'result.json',{'id':'2','message':'Đã gửi và xác minh tin nhắn trên Chrome.'})
+        b.tick();assert read(session/'request.json')['id']=='3'
+        (session/'request.json').unlink();write(session/'result.json',{'id':'3','message':'unknown'})
+        b.tick();assert not b.pending and [d['state'] for _,d in b.ingress_rows517()]==['verified','unknown']
+        def fake(media,folder,photo):
+            q=folder/('photo.jpg' if photo else 'note.txt');q.write_bytes(b'abc');return str(q)
+        with patch.object(b,'download517',side_effect=fake):
+            b.handle(msg(4,photo=[{'file_id':'x'}],caption='ảnh'))
+            req=read(session/'request.json');assert req['text']=='ảnh' and pathlib.Path(req['files'][0]).read_bytes()==b'abc'
+            b.handle(msg(5,document={'file_id':'y'}))
+            b.handle(msg(6,document={'file_id':'z'},kind='group'))
+            assert len(b.ingress_rows517())==4
+        (session/'request.json').unlink();write(session/'result.json',{'id':'4','message':'Đã gửi và xác minh tin nhắn trên Chrome.'})
+        b.tick();assert not pathlib.Path(req['files'][0]).exists()
+        assert read(session/'request.json')['text']=='Hãy xem tệp đính kèm này.'
+        # Restarted module adopts the already-claimed request, never submits it twice.
+        c=Bot(root,session,lambda m,p=None:None);c.owner=8;c.pump517()
+        assert c.pending[0]=='5' and read(session/'request.json')['id']=='5'
+        with patch.object(b,'call',return_value={'file_path':'../bad'}):
+            try:b.download517({'file_id':'x'},root,False);raise AssertionError('unsafe path')
+            except BotError:pass
+        try:b.download517({'file_id':'x','file_size':21*1024*1024},root,False);raise AssertionError('oversize')
+        except BotError:pass
+    print('ALLSELF_TELEGRAM_INGRESS_517_SELFTEST_OK')
+
 def selftest():
+    ingress517_selftest()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -1652,7 +1832,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.4"
+MODULE_VERSION508="1.0.5"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
