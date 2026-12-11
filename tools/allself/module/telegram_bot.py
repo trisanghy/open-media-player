@@ -203,7 +203,7 @@ class Bot:
         except ValueError:self.send('Chưa cấu hình RTMP hợp lệ. Trên Mac bấm Cấu hình RTMP trong All Self; nhập Server URL và Stream Key của kênh Telegram riêng. Không gửi key vào bot.');return
         old=(self.rtmp_height497,self.rtmp_fps497)
         if cmd in ('480','720','1080'):self.rtmp_height497=int(cmd)
-        elif cmd in ('fps15','fps30'):self.rtmp_fps497=int(cmd[3:])
+        elif cmd in ('fps15','fps30','fps60'):self.rtmp_fps497=int(cmd[3:])
         if cmd not in ('test','start','hw','sw') and self.rtmp_proc497 and self.rtmp_proc497.poll() is None and old==(self.rtmp_height497,self.rtmp_fps497):
             self.send('RTMP đang hoạt động. Dùng /rtmpstatus để xem trạng thái.');return
         if not self.rtmp_stop497():self.send('RTMP cũ đang dừng; thử lại sau.');return
@@ -815,7 +815,7 @@ class Bot:
                 '/ststatus \u2013 tr\u1ea1ng th\xe1i \xb7 /stoff \u2013 t\u1eaft\n'
                 '/st \u2013 t\u1ef1 \u0111\u1ed9ng, \u01b0u ti\xean localhost.run \xb7 /stlhr \u2013 b\u1ecf qua Cloudflare \xb7 /stcf \u2013 \u01b0u ti\xean Cloudflare n\u1ebfu kh\xf4ng b\u1ecb gi\u1edbi h\u1ea1n. Ti\u1ec1n t\u1ed1 /stream c\u0169ng d\xf9ng cho c\xe1c l\u1ec7nh tr\xean. Link ri\xeang h\u1ebft h\u1ea1n sau 10 ph\xfat.\n'
                 '/rtmp \u2013 ph\xe1t m\xe0n h\xecnh v\xe0o k\xeanh Telegram \u0111\xe3 c\u1ea5u h\xecnh tr\xean Mac\n'
-                '/rtmp480 \xb7 /rtmp720 \xb7 /rtmp1080 \xb7 /rtmpfps15 \xb7 /rtmpfps30 \xb7 /rtmpstatus \xb7 /rtmpoff \xb7 /rtmpdiag \xb7 /rtmpview (m\u1edf k\xeanh) \xb7 /rtmptest (b\u1ea3ng m\xe0u 60 gi\xe2y) \xb7 /rtmpsw (CPU m\u1eb7c \u0111\u1ecbnh) \xb7 /rtmphw (GPU, t\u1ef1 chuy\u1ec3n CPU n\u1ebfu l\u1ed7i)\n'
+                '/rtmp480 \xb7 /rtmp720 \xb7 /rtmp1080 \xb7 /rtmpfps15 \xb7 /rtmpfps30 · /rtmpfps60 \xb7 /rtmpstatus \xb7 /rtmpoff \xb7 /rtmpdiag \xb7 /rtmpview (m\u1edf k\xeanh) \xb7 /rtmptest (b\u1ea3ng m\xe0u 60 gi\xe2y) \xb7 /rtmpsw (CPU m\u1eb7c \u0111\u1ecbnh) \xb7 /rtmphw (GPU, t\u1ef1 chuy\u1ec3n CPU n\u1ebfu l\u1ed7i)\n'
                 '/live \u2013 \u1ea3nh m\xe0n h\xecnh c\u1eadp nh\u1eadt trong m\u1ed9t tin nh\u1eafn Telegram (2 gi\xe2y)\n'
                 '/live1 \xb7 /live2 \xb7 /live5 \xb7 /livestatus \xb7 /liveoff'
             );return
@@ -1281,7 +1281,7 @@ def live_pace_selftest533():
 def rtmp_buffer_selftest534():
     destination='rtmps://dc1-1.rtmp.t.me/s/12345678:testkey'
     for height in (480,720,1080):
-        for fps in (15,30):
+        for fps in (15,30,60):
             for encoder in ('libx264','h264_videotoolbox'):
                 args=rtmp_args497('ffmpeg','0',height,fps,destination,False,encoder)
                 def opt(name):return args[args.index(name)+1]
@@ -1293,8 +1293,27 @@ def rtmp_buffer_selftest534():
                 assert relay[relay.index('-max_interleave_delta')+1]=='250000'
     print('ALLSELF_RTMP_BUFFER_534_SELFTEST_OK')
 
+def rtmp_fps_selftest535():
+    from unittest.mock import patch
+    assert rtmp_command497('/rtmpfps60')=='fps60'
+    assert stream_command486('/stfps60') is None
+    assert 'rtmpfps60' in MENU_ACTIONS502
+    assert any(button.get('callback_data')=='as502:rtmpfps60' for row in menu_keyboard502('rtmpmenu')['inline_keyboard'] for button in row)
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);session=root/'s';session.mkdir()
+        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
+        b=Bot(root,session,lambda m,p=None:None);b.owner=8
+        with patch(__name__+'.rtmp_destination497',return_value='rtmps://example.invalid/s/test'),patch.object(subprocess,'Popen') as spawn,patch.object(b,'rtmp_stop497',return_value=True):
+            b.handle({'update_id':42,'message':{'chat':{'id':8,'type':'private'},'from':{'id':8},'text':'/rtmpfps60'}})
+            assert b.rtmp_fps497==60 and b.stream_fps==15
+            assert spawn.call_args.args[0][-1]=='60'
+        args=rtmp_args497('ffmpeg','0',720,60,'sample.flv')
+        assert args[args.index('-framerate')+1]=='60'
+        assert args[args.index('-g')+1]=='120'
+    print('ALLSELF_RTMP60_535_SELFTEST_OK')
+
 def selftest():
-    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534()
+    ingress517_selftest();album_selftest521();settings_selftest523();updateaso_selftest524();chat_priority_selftest526();reconnect_selftest529();rtmp_duration_selftest530();live_restart_selftest531();auto_module_selftest532();live_pace_selftest533();rtmp_buffer_selftest534();rtmp_fps_selftest535()
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td);session=root/'s';session.mkdir();write(root/'config.json',{'token':'123456:'+ 'x'*30,'code':'ABC123'})
@@ -1986,7 +2005,7 @@ def stream_auto487(folder,height,fps):
 # RTMPS destination restricted to Telegram. Never accept keys from bot messages.
 from urllib.parse import urlsplit
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|test|hw|sw|diag|view|open)?',text)
+    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|fps60|test|hw|sw|diag|view|open)?',text)
     if m:return m[1] or 'start'
     duration=re.fullmatch(r'/rtmp ?([0-9]{1,9})',text)
     if duration:
@@ -2017,7 +2036,7 @@ def rtmp_destination497(cfg):
         return server.strip().rstrip('/')+'/'+key.strip()
     except (KeyError,TypeError,ValueError):raise ValueError('RTMPS Telegram hoặc Stream Key không hợp lệ.') from None
 def rtmp_args497(ffmpeg,index,height,fps,destination,test=False,encoder='libx264'):
-    if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
+    if height not in QUALITY486 or fps not in (15,30,60) or not str(index).isdigit():raise ValueError('invalid screen configuration')
     # Normalized zero-based video/audio timestamps and fixed frame cadence.
     # Use 16:9 output with square pixels, padded rather than distorted.
     width={480:854,720:1280,1080:1920}[height]
@@ -2042,8 +2061,22 @@ def rtmp_codec_smoke501():
         frames=[line for line in decoded.stdout.decode().splitlines() if line and not line.startswith('#')]
         assert len(frames)>=70 and len({line.split(',')[-1].strip() for line in frames})>10
         print('RTMP_SOFTWARE_FLV_DECODE_PASS frames='+str(len(frames)),flush=True)
+    rtmp_codec60_smoke535(ff)
     rtmp_loopback503(ff)
     rtmp_tls_smoke504(ff)
+def rtmp_codec60_smoke535(ff):
+    # Real synthetic 480p60 encode/decode; no screen capture or external stream.
+    with tempfile.TemporaryDirectory(prefix='allself-rtmp60-') as td:
+        out=str(pathlib.Path(td)/'sample60.flv')
+        args=rtmp_args497(ff,'0',480,60,out,True)
+        for flag in ('-rw_timeout','-tls_verify'):
+            i=args.index(flag);del args[i:i+2]
+        args[-1:]=['-t','3','-y',out]
+        subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=40,check=True)
+        decoded=subprocess.run([ff,'-hide_banner','-nostdin','-loglevel','error','-xerror','-i',out,'-map','0:v:0','-f','framemd5','-'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20,check=True)
+        frames=[line for line in decoded.stdout.decode().splitlines() if line and not line.startswith('#')]
+        assert len(frames)>=170 and len({line.split(',')[-1].strip() for line in frames})>30
+        print('ALLSELF_RTMP60_FLV_DECODE_PASS frames='+str(len(frames)),flush=True)
 def rtmp_loopback503(ff):
     import socket
     # Local receiver, real RTMP handshake, publish, demux and decoded frames.
@@ -2406,7 +2439,7 @@ MENU_ROWS502={
     'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')],[('Cài đặt ASO','settingsmenu')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
-    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
+    'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30'),('60 FPS','rtmpfps60')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')]],
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
     'runner':[[('Bắt đầu','run'),('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],
@@ -2442,7 +2475,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.21"
+MODULE_VERSION508="1.0.22"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
