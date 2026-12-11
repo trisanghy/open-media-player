@@ -494,6 +494,12 @@ class Bot:
         m=u.get('message',{});chat=m.get('chat',{});sender=m.get('from',{});uid=sender.get('id');text=m.get('text') or m.get('caption','')
         if chat.get('type')!='private' or type(uid) is not int or chat.get('id')!=uid or sender.get('is_bot') or not isinstance(text,str):return
         text=text.strip()
+        # Normalize Telegram commands addressed explicitly to this bot, not free text.
+        match=re.fullmatch(r'/([A-Za-z][A-Za-z0-9_]*)(?:@([A-Za-z0-9_]+))?(\s[\s\S]*)?',text)
+        if match and not (m.get('photo') or m.get('document')):
+            cmd,target,args=match.groups()
+            if target and target.lower()!=getattr(self,'bot_username519','').lower():return
+            text='/'+cmd.lower()+(args or '')
         if not text and not (m.get('photo') or m.get('document')):return
         if self.owner is None:
             if self.code and text.startswith('/pair ') and hmac.compare_digest(text[6:].strip(),self.code):
@@ -523,6 +529,7 @@ class Bot:
                 '/r 15 – quay màn hình 15 giây (1–60)\n'
                 '/chat – nội dung chat hiện trong All Self\n'
                 '/stop – dừng vòng tối ưu, không tự chạy lại\n'
+                '/run – bắt đầu tối ưu khi đang dừng\n'
                 '/rs – dừng và bắt đầu lại vòng test\n'
                 '/lc10 – đổi số lượt trước khi mở chat mới (1–100)\n'
                 'Gửi văn bản, ảnh hoặc tài liệu (20 MB/tệp) để chat ChatGPT.\n'
@@ -573,6 +580,10 @@ class Bot:
             self.capture_screen(seconds);return
         command='text'
         if text=='/sendlog':command='sendlog'
+        elif text=='/run':
+            if d.get('telegram_run_abi')!=1:self.send('Cần cập nhật All Self 5.18 bằng /updateaso.');return
+            if self.stop_request498 is not None:self.send('Đang dừng runner; thử /run sau khi dừng xong.');return
+            command='run'
         elif text=='/rs':command='restart'
         elif re.fullmatch(r'/lc(?:\s*\d+)?',text):
             match=re.fullmatch(r'/lc\s*(\d{1,3})',text)
@@ -580,7 +591,7 @@ class Bot:
             if not 1<=limit<=100:self.send('Cú pháp /lc10 hoặc /lc 10 (1–100 lượt).');return
             command='limit';text=str(limit)
         elif text.startswith('/send '):text=text[6:].strip()
-        elif text.startswith('/'):self.send('Lệnh không hỗ trợ. /h');return
+        elif text.startswith('/'):self.send('Lệnh '+text.split()[0][:80]+' chưa được hỗ trợ trên module '+MODULE_VERSION508+'. Dùng /menu hoặc /h; để gửi nguyên văn, dùng /send '+text.split()[0][:80]);return
         if command=='text' and self.ingress_available517():
             if text:self.enqueue517(u,text)
             return
@@ -632,17 +643,26 @@ class Bot:
             self.send('ChatGPT · OMP:\n'+reply[-12000:]);self.last_reply=sig
     def state(self,status):write(self.session/'state.json',{'status':status,'paired':self.owner is not None,'epoch':time.time()})
     def run(self):
-        # Drop stale queued commands on startup rather than executing old remote input.
-        me=self.call('getMe');name=me.get('username','')
-        backlog=self.call('getUpdates',{'offset':-1,'timeout':0,'allowed_updates':['message','callback_query']}) or []
-        offset=max([x['update_id']+1 for x in backlog],default=0)
+        # Keep pending updates on restart; only acknowledge handled updates.
+        me=self.call('getMe');name=me.get('username','');self.bot_username519=name
+        offset=0
         self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'))
         while True:
             try:
                 updates=self.call('getUpdates',{'offset':offset,'timeout':3,'allowed_updates':['message','callback_query']}) or []
                 for u in updates:
+                    # Stale control commands must not unexpectedly restart or update the Mac.
+                    m=u.get('message',{});q=u.get('callback_query',{});stamp=m.get('date',q.get('message',{}).get('date',0))
+                    body=m.get('text','')
+                    stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300
+                    if stale and (q or (isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '))):
+                        offset=max(offset,u['update_id']+1);continue
+                    try:self.handle(u)
+                    except SystemExit:
+                        # Confirm this explicit reload/update before replacing the process.
+                        self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
+                        raise
                     offset=max(offset,u['update_id']+1)
-                    self.handle(u)
                 self.tick();self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.7)
             except BotError as e:self.state(str(e));time.sleep(5)
 
@@ -747,6 +767,19 @@ def selftest():
             b.handle(msg(7,'/updateaso'));b.handle(msg(8,'/updateaso','group'));assert not req.exists()
             b.handle(msg(8,'/updateaso',n=992));assert read(req,{})['command']=='updateaso'
             req.unlink();b.pending=saved
+        assert 'run' in MENU_ACTIONS502 and 'updateaso' in MENU_ACTIONS502
+        assert any(x['callback_data']=='as502:updateaso' for row in menu_keyboard502('main')['inline_keyboard'] for x in row)
+        saved=b.pending;b.pending=None;b.bot_username519='MyTestBot'
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'telegram_run_abi':1,'free':True,'busy':False}):
+            req=session/'request.json';req.unlink(missing_ok=True)
+            b.handle(msg(7,'/run',n=993));b.handle(msg(8,'/run','group',n=994));assert not req.exists()
+            b.handle(msg(8,'/RUN@mytestbot',n=995));assert read(req,{})['command']=='run'
+            b.handle(msg(8,'/run',n=996));assert read(req,{})['id']=='995'
+            req.unlink();b.pending=None
+            b.handle(msg(8,'/run@otherbot',n=997));assert not req.exists()
+        with __import__('unittest.mock',fromlist=['patch']).patch.object(b,'snapshot',return_value={'free':True}):
+            b.handle(msg(8,'/run',n=998));assert not req.exists()
+        b.pending=saved
         sample=b'MODULE_VERSION508="1.0.1"\nMODULE_ABI508=1\n'
         checksum=hashlib.sha256(sample).hexdigest()
         assert module_validate508(sample,{'abi':1,'version':'1.0.1','sha256':checksum})==(checksum,'1.0.1')
@@ -1807,12 +1840,12 @@ async def stream_loop498(folder,height,fps):
 
 MENU_TITLES502={'main':'All Self · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram'}
 MENU_ROWS502={
-    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('🌐 Xem trên web','rtmpweb')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')]],
+    'main':[[('▶ Bật / xem Live','rtmpopen'),('⏹ Tắt Live','rtmpoff')],[('🌐 Xem trên web','rtmpweb')],[('Trạng thái','status'),('Chụp / quay','capture')],[('Live ảnh','photo'),('RTMP','rtmpmenu'),('WebRTC','streammenu')],[('Vòng tối ưu','runner'),('Chat / log','logs')],[('Module Telegram','modulemenu'),('Hướng dẫn','h')],[('Bắt đầu ASO','run'),('Cập nhật ASO','updateaso')]],
     'capture':[[('Chụp ảnh','s')],[('Quay 5s','r5'),('15s','r15'),('30s','r30'),('60s','r60')]],
     'photo':[[('Bật Live','live'),('Thông tin','livestatus'),('Tắt','liveoff')],[('1 giây','live1'),('2 giây','live2'),('5 giây','live5')],[('480p','live480'),('720p','live720'),('1080p','live1080')],[('JPEG 45%','liveq45'),('65%','liveq65'),('85%','liveq85')],[('Bật/tắt info','liveinfo')]],
     'rtmpmenu':[[('Bật RTMP','rtmp'),('Trạng thái','rtmpstatus'),('Tắt','rtmpoff')],[('480p','rtmp480'),('720p','rtmp720'),('1080p','rtmp1080')],[('15 FPS','rtmpfps15'),('30 FPS','rtmpfps30')],[('CPU','rtmpsw'),('Phần cứng','rtmphw'),('Test màu','rtmptest')],[('Chẩn đoán lỗi','rtmpdiag'),('Mở kênh LIVE','rtmpview')],[('🌐 Xem trên web','rtmpweb')]],
     'streammenu':[[('Bật WebRTC','st'),('Trạng thái','ststatus'),('Tắt','stoff')],[('480p','st480'),('720p','st720'),('1080p','st1080')],[('15 FPS','stfps15'),('30 FPS','stfps30')],[('localhost.run','stlhr'),('Cloudflare','stcf')]],
-    'runner':[[('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
+    'runner':[[('Bắt đầu','run'),('Trạng thái','status')],[('Giới hạn 10','lc10'),('20','lc20'),('30','lc30'),('50','lc50')],[('Dừng vòng','stop'),('Khởi động lại','rs')]],
     'logs':[[('Xem ChatGPT','chat'),('Xem log','log')],[('Gửi log vào ChatGPT','sendlog')]],
     'modulemenu':[[('Phiên bản','version'),('Cập nhật','update')],[('Nạp lại','reload'),('Quay lui','rollback')],[('Cập nhật toàn bộ All Self','updateaso')]]
 }
@@ -1832,7 +1865,7 @@ def live_keyboard502(interval,size,jpeg,details):
         [('Info '+('✓' if details else '✗'),'liveinfo'),('Trạng thái','livestatus'),('Dừng Live','liveoff')]
     ],'lv502')
 
-MODULE_VERSION508="1.0.5"
+MODULE_VERSION508="1.0.6"
 MODULE_ABI508=1
 MODULE_REPO508='https://github.com/trisanghy/open-media-player.git'
 MODULE_REF508='refs/heads/tools/allself-telegram-module'
