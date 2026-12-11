@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.322: include bounded real-media trace after matched screening.
+# Unified supervisor V13.323: retain real-media evidence before optional chrome screening.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8694,7 +8694,7 @@ def field_black_screen_suite():
  sys.path.insert(0,os.environ['OMP_FIELD_TOOLS'])
  from screen_evidence import FrameEvidence
  from omp_black_screen_ab import samples,detect
- rows=[];real_rows=[];real_plan_info={'state':'NOT_RUN'}
+ rows=[];real_rows=[];real_plan_info={'state':'NOT_RUN'};real_attempted=False
  def field_phase(mag,green,separation):
   if min(mag,green)<=.045 or abs(separation)<.04:return 0
   return 1 if separation>0 else -1
@@ -8985,6 +8985,10 @@ def field_black_screen_suite():
    if traced and not r.get('trace_samples'):return False
    if r.get('seek_requested') and (r.get('seek_command_status')!='posted_unconfirmed' or not r.get('after_seek')):return False
   return True
+ def real_before_shell(rows,permission):
+  if not (matched_focus and focused_shell and permission):return False
+  expected=field_arms[:-len(shell_arms)]
+  return (tuple(r.get('arm') for r in rows)==expected and all(r.get('process_stopped') for r in rows) and native_gap_result(rows)['valid_pairs']==3 and matched_renderer_result(rows)['valid_triplets']==3 and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows)))
  def field_collection_complete(rows,permission):
   if not permission or tuple(r.get('arm') for r in rows)!=field_arms:return False
   if gap_only:return native_gap_result(rows)['valid_pairs']==3 and (not matched_focus or matched_renderer_result(rows)['valid_triplets']==3) and (not focused_shell or focused_shell_result(rows)['collection_complete']) and (not default_focus or default_focus_collected(rows)) and (not idle_focus or idle_focus_collected(rows))
@@ -9215,7 +9219,7 @@ def field_black_screen_suite():
    return source_window_evidence(json.loads(q.stdout),active)
   except s.TimeoutExpired:return dict(state='PROBE_TIMEOUT',exact_playback_source_verified=False)
   except (OSError,ValueError,TypeError,s.SubprocessError):return dict(state='PROBE_FAILED',exact_playback_source_verified=False)
- def real_trace_trials():
+ def real_trace_trials(progress=94):
   chosen,plan=real_candidates()
   results=[]
   for i,(media,meta) in enumerate(chosen):
@@ -9226,7 +9230,7 @@ def field_black_screen_suite():
    trace=root/('real-%02d.stderr.log'%i)
    row=dict(profile=meta,visual_status='NOT_OBSERVED',exact_source_verified=False,trace_samples=0,seek_command_status='not_requested',process_stopped=False)
    try:
-    print('OMP_PROGRESS 94 Field real-video trace only %d/%d'%(i+1,len(chosen)),flush=True)
+    print('OMP_PROGRESS %d Field real-video trace only %d/%d'%(progress,i+1,len(chosen)),flush=True)
     started=time.monotonic()
     run(['/usr/bin/open','-n','-a',app,'--stderr',trace,media,'--args','--omp-field-trace'],check=True,capture_output=True,timeout=10)
     while time.monotonic()-started<12:
@@ -9543,13 +9547,20 @@ def field_black_screen_suite():
     except (OSError,ValueError,RuntimeError,s.SubprocessError):row['process_stopped']=False
    emit(row)
    if not row['process_stopped']:return summary('BLOCKED','graceful_quit_unverified')
+   # The chrome block has repeatedly hit a replacement PID.
+   # Preserve real-media evidence once the required baseline is collected.
+   if not real_attempted and real_before_shell(rows,permission):
+    real_attempted=True
+    real_rows,real_plan_info=real_trace_trials(progress=48+int(index*42/max(1,len(field_arms)-1)))
+    if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
   collected=field_collection_complete(rows,permission)
   # Synthetic screening cannot establish real-media behavior. Reuse the
   # bounded trace-only path after a complete matched screening.
   if gap_only and (not matched_focus or not collected):
    return summary('COLLECTED' if collected else 'PENDING')
-  real_rows,real_plan_info=real_trace_trials()
-  if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
+  if not real_attempted:
+   real_rows,real_plan_info=real_trace_trials()
+   if real_plan_info['state'].startswith('BLOCKED'):return summary('BLOCKED','real_trace_cleanup_unverified')
   return summary('COLLECTED' if collected else 'PENDING')
  except (OSError,ValueError,RuntimeError,s.SubprocessError) as exc:
   return summary('BLOCKED',type(exc).__name__)
