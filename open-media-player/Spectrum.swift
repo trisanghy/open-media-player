@@ -52,22 +52,27 @@ actor OMPSpectrumReader{
     // The old recurrence remains available for A/B or compatibility testing.
     private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
     private var frequencyBasis:[Double]=[]
-    // Same row-major cosine/sine basis; batch all 64 dot products into
+    // The display always receives 64 values. Analyze 16 logarithmic bands
+    // by default; keep 32 real bands available for A/B or fidelity fallback.
+    // This launch-time choice also fixes the dimensions of the basis caches.
+    private static let analysisBandCount = UserDefaults.standard.bool(forKey:"media.spectrumLegacy32Bands") ? 32 : 16
+    // Same row-major cosine/sine basis; batch the dot products into
     // one Accelerate operation. Keep the previous path for A/B testing.
     private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
     private let legacyFullBasis=UserDefaults.standard.bool(forKey:"media.spectrumLegacyFullBasis")
-    private var dftOutput=Array(repeating:0.0,count:64)
+    private var dftOutput=Array(repeating:0.0,count:2*OMPSpectrumReader.analysisBandCount)
     // Scratch is actor-owned and never escapes in the returned display array.
-    private var analysisBands=Array(repeating:0.0,count:32)
+    private var analysisBands=Array(repeating:0.0,count:OMPSpectrumReader.analysisBandCount)
     private struct DisplayBin{
         let left:Int
         let right:Int
         let fraction:Double
     }
     private static let displayBins:[DisplayBin]=(0..<64).map{index in
-        let position=Double(index)*Double(32-1)/63.0
+        let last=OMPSpectrumReader.analysisBandCount-1
+        let position=Double(index)*Double(last)/63.0
         let left=Int(position)
-        return DisplayBin(left:left,right:min(31,left+1),fraction:position-Double(left))
+        return DisplayBin(left:left,right:min(last,left+1),fraction:position-Double(left))
     }
     private var pairedSamples=Array(repeating:0.0,count:2048)
     private var samples=Array(repeating:0.0,count:2048)
@@ -109,7 +114,7 @@ actor OMPSpectrumReader{
         return true
     }
     func bands(url:URL,time:Double)->[Double]{
-        let count=32,n=2048
+        let count=Self.analysisBandCount,n=2048
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
@@ -249,7 +254,7 @@ actor OMPSpectrumReader{
             }
             coefficientRate=rate
         }
-        // Analyze 32 logarithmically spaced bands, then reconstruct the 64
+        // Analyze 16 (or legacy 32) logarithmically spaced bands, then reconstruct the 64
         // display positions by linear interpolation in log-frequency space.
         // Keep both frequency endpoints, the PCM window and analysis cadence.
         if legacyGoertzel{
@@ -306,7 +311,7 @@ actor OMPSpectrumReader{
             }
         }else if !legacyDotProducts{
             // Each row is the same Double cosine or sine vector as before.
-            // A (64 x 2048) times B (2048 x 1) produces 64 scalar components.
+            // A (2*count x 2048) times B (2048 x 1) produces 2*count scalar components.
             // No bin approximation, change of window or analysis cadence.
             guard frequencyBasis.count==2*count*n,dftOutput.count==2*count else{return zero}
             samples.withUnsafeBufferPointer{signal in
@@ -341,7 +346,7 @@ actor OMPSpectrumReader{
             }
         }
         // Same 64 output positions and evaluation order. Only this immutable
-        // result crosses the actor boundary; the 32-band scratch stays local.
+        // result crosses the actor boundary; the analysis scratch stays local.
         return analysisBands.withUnsafeBufferPointer{bands in
             Self.displayBins.map{bin in
                 bands[bin.left]+(bands[bin.right]-bands[bin.left])*bin.fraction
