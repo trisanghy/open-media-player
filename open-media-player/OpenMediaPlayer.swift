@@ -3293,12 +3293,25 @@ final class PlayerState: ObservableObject {
             while Self.shouldWaitForExternalFolderScan(initialVideo:initialVideoScan && self?.current?.kind == .video,outputReady:self?.videoOutputReady ?? true,elapsed:ProcessInfo.processInfo.systemUptime-scanWaitBegin,cancelled:Task.isCancelled){
                 do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
             }
-            guard !Task.isCancelled,let self else{return}
-            if initialVideoScan{guard await self.waitForStartupVideoPriority(settleDelay:0.9) else{return}}
-            let rows=await Task.detached(priority:.utility){
-                OMPExternalOpen.siblings(files).map{MediaEntry(url:$0)}
-            }.value
+            if initialVideoScan{
+                guard let self,await self.waitForStartupVideoPriority(settleDelay:0.9) else{return}
+            }
+            guard !Task.isCancelled,self != nil else{return}
+            let scan=Task.detached(priority:.utility){ () -> [MediaEntry] in
+                var entries:[MediaEntry]=[]
+                for url in OMPExternalOpen.siblings(files){
+                    guard !Task.isCancelled else{return []}
+                    entries.append(MediaEntry(url:url))
+                }
+                return entries
+            }
+            let rows=await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
             guard !Task.isCancelled,
+                  let self,
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
             guard !rows.isEmpty else{return}
             self.applyExternalFolder(rows,current:current)
