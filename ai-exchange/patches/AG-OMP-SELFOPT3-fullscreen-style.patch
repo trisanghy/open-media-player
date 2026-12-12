@@ -1,0 +1,84 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 9f1e316..a8ba4f3 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -1876,18 +1876,23 @@ private final class OMPPhotoWindowSnapshot{
+         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
+         presentation=NSApp.presentationOptions
+     }
+-    // Animate the real window, not a fake fullscreen overlay or a copied
+-    // video frame. AppKit retains the same content view and playback host.
++    // Retain the same real window, content view and playback host.
++    // Avoid 0.22s animator().setFrame() resize steps that trigger repeated
++    // NSHostingView/Metal/VLC layouts on fullscreen enter and exit.
++    private static let legacyAnimatedFrame=UserDefaults.standard.bool(forKey:"media.fullscreen.legacyAnimatedFrame")
+     private func transitionFrame(_ target:NSRect,in window:NSWindow,animated:Bool){
+         guard window.frame != target else{return}
+-        if animated && window.isVisible && !window.isMiniaturized{
++        if Self.legacyAnimatedFrame && animated && window.isVisible && !window.isMiniaturized{
+             NSAnimationContext.runAnimationGroup{context in
+                 context.duration=0.22
+                 context.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
+                 window.animator().setFrame(target,display:true)
+             }
+         }else{
++            CATransaction.begin()
++            CATransaction.setDisableActions(true)
+             window.setFrame(target,display:false,animate:false)
++            CATransaction.commit()
+             window.contentView?.needsDisplay=true
+         }
+     }
+@@ -1943,7 +1948,16 @@ private final class OMPPhotoWindowSnapshot{
+     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
+         guard let window,let screen=window.screen ?? NSScreen.main else{return}
+         let target=screen.frame
++        let frameChanged=window.frame != target
+         var phaseStart=ProcessInfo.processInfo.systemUptime
++        NSAnimationContext.beginGrouping()
++        NSAnimationContext.current.duration=0
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer{
++            CATransaction.commit()
++            NSAnimationContext.endGrouping()
++        }
+         if borderless{
+             // A hidden title is still a titled AppKit window and can retain a
+             // top strip and rounded corners. Remove the titlebar itself, but
+@@ -1979,16 +1993,23 @@ private final class OMPPhotoWindowSnapshot{
+         transitionFrame(target,in:window,animated:animated)
+         markPhase("frame", &phaseStart)
+         if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
+-        // AppKit's normal layout pass handles the changed frame; avoid a
+-        // second forced synchronous SwiftUI layout in the input callback.
+-        window.contentView?.needsLayout=true
++        if !frameChanged{window.contentView?.needsLayout=true}
+         markPhase("layoutAndFocus", &phaseStart)
+     }
+     func restore(animated:Bool=false,isolateContent:Bool=false){
+         var phaseStart=ProcessInfo.processInfo.systemUptime
++        NSAnimationContext.beginGrouping()
++        NSAnimationContext.current.duration=0
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer{
++            CATransaction.commit()
++            NSAnimationContext.endGrouping()
++        }
+         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
+         markPhase("presentationOptions", &phaseStart)
+         guard let window else{return}
++        let frameChanged=window.frame != frame
+         if window.level != level{window.level=level}
+         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
+         markPhase("windowLevel", &phaseStart)
+@@ -2006,7 +2027,7 @@ private final class OMPPhotoWindowSnapshot{
+         markPhase("windowChrome", &phaseStart)
+         transitionFrame(frame,in:window,animated:animated)
+         markPhase("frame", &phaseStart)
+-        window.contentView?.needsLayout=true
++        if !frameChanged{window.contentView?.needsLayout=true}
+         if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
+         markPhase("layoutAndFocus", &phaseStart)
+     }
