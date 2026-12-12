@@ -4517,6 +4517,9 @@ final class PlayerState: ObservableObject {
     }
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
+    private weak var connectedVideoPlayer:VLCMediaPlayer?
+    private static let traceLegacyInitialSurfaceMove=fieldTraceEnabled &&
+        UserDefaults.standard.bool(forKey:"media.video.legacyInitialSurfaceMove")
     // The main representable has already synchronized its surface and
     // sizing before this check. Reconnect only for attachment/start/recovery
     // work; unrelated library and sheet publications do not need a second
@@ -4543,11 +4546,22 @@ final class PlayerState: ObservableObject {
         if queuedReturn && (!pipReturnReady || videoHostAway || window is NSPanel){return}
         let isPiPReturn=returningFromPiP || queuedReturn
         if queuedReturn{pipReturnPlayback=nil;pipReturnReady=false}
-        let moved=afterWindowMove || isPiPReturn || connectedVideoWindow !== window || connectedVideoParent !== parent
+        // Attaching a new player is not a window transfer. Toggling its
+        // video track shortly after play can discard the opening keyframe.
+        let reparented:Bool
+        if Self.traceLegacyInitialSurfaceMove{
+            reparented=connectedVideoWindow !== window || connectedVideoParent !== parent
+        }else{
+            reparented=connectedVideoPlayer === player &&
+                ((connectedVideoWindow.map{$0 !== window} ?? false) ||
+                 (connectedVideoParent.map{$0 !== parent} ?? false))
+        }
+        let moved=afterWindowMove || isPiPReturn || reparented
         if !moved,pipTransferTeardown==videoSurfaceGeneration{return}
+        fieldTraceEvent("surface_reconnect","moved=\(moved ? 1:0)")
         if moved{finishPendingPiPTransfer()}
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
-        connectedVideoWindow=window;connectedVideoParent=parent
+        connectedVideoWindow=window;connectedVideoParent=parent;connectedVideoPlayer=player
         nativeDrawable=host.native
         // PiP/TV can outlive the main SwiftUI representable. Synchronize
         // the renderer selection directly, especially after next/previous.
@@ -4749,19 +4763,21 @@ final class PlayerState: ObservableObject {
             player.drawable=nil;player.drawable=host.native
             host.invalidateSizing()
             let generation=UUID();videoSurfaceGeneration=generation
-            let playback=playbackGeneration
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host] in
-                guard let self,let host,self.videoSurfaceGeneration==generation,
-                      self.playbackGeneration==playback,self.videoHost === host,
+            let playback=playbackGeneration,engine=player
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host,weak engine] in
+                guard let self,let host,let engine,self.videoSurfaceGeneration==generation,
+                      self.playbackGeneration==playback,self.player === engine,self.videoHost === host,
                       host.window === self.connectedVideoWindow,host.superview === self.connectedVideoParent,!self.useFrameOutput else{return}
-                self.player.drawable=host.native
+                engine.drawable=host.native
                 // Recreate only the native video output. Keep the audio decoder,
                 // playback position, subtitles and current media untouched.
-                let track=self.player.currentVideoTrackIndex
-                if track>=0,self.player.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
+                let track=engine.currentVideoTrackIndex
+                if track>=0,engine.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
+                   (Self.traceLegacyInitialSurfaceMove || engine.currentAudioTrackIndex>=0),
                    ProcessInfo.processInfo.systemUptime>=self.videoRestoreGraceUntil{
-                    self.player.currentVideoTrackIndex = -1
-                    self.player.currentVideoTrackIndex = track
+                    self.fieldTraceEvent("surface_es_reset")
+                    engine.currentVideoTrackIndex = -1
+                    engine.currentVideoTrackIndex = track
                 }
                 host.invalidateSizing()
                 host.native.needsDisplay=true
