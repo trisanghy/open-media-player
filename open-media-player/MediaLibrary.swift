@@ -53,19 +53,26 @@ enum OMPExternalOpen{
     // Read only immediate sibling media. No recursive library scan, metadata decode,
     // or implicit playlist import; the original selection stays the playback target.
     static func siblings(_ selected:[URL])->[URL]{
+        guard !Task.isCancelled else{return []}
         let originals=files(selected).filter{[MediaKind.photos,.music,.video].contains(MediaKind.classify($0) ?? .playlists)}
         var folders=Set<String>(),rows=originals
         let fm=FileManager.default
         for file in originals{
+            guard !Task.isCancelled else{return []}
             let parent=file.deletingLastPathComponent()
             guard folders.insert(parent.path).inserted else{continue}
             let children=(try? fm.contentsOfDirectory(at:parent,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles])) ?? []
-            rows += children.filter{child in
-                guard [MediaKind.photos,.music,.video].contains(MediaKind.classify(child) ?? .playlists) else{return false}
-                return (try? child.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true
+            for child in children{
+                guard !Task.isCancelled else{return []}
+                guard [MediaKind.photos,.music,.video].contains(MediaKind.classify(child) ?? .playlists),
+                      (try? child.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{continue}
+                rows.append(child)
             }
         }
-        return files(rows).sorted{
+        guard !Task.isCancelled else{return []}
+        let existing=files(rows)
+        guard !Task.isCancelled else{return []}
+        return existing.sorted{
             let order=$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent)
             return order == .orderedSame ? $0.path<$1.path : order == .orderedAscending
         }
@@ -345,7 +352,8 @@ struct OMPViewportTransform:Equatable{
         guard delta.isFinite,anchorX.isFinite,anchorY.isFinite else{return}
         // Slightly amplify small native pinch increments without changing large gestures.
         let gain=1+0.35*max(0,1-abs(delta))
-        zoomTo(zoom*max(0.1,1+delta*gain),anchorX:anchorX,anchorY:anchorY)
+        // zoomTo clamps to fit and centers the viewport when the gesture closes it.
+        zoomTo(zoom*max(0,1+delta*gain),anchorX:anchorX,anchorY:anchorY)
     }
     mutating func zoomByMouseWheel(_ delta:Double,anchorX:Double,anchorY:Double){
         guard delta.isFinite else{return}
