@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.332: remove static RAM capacity hold; retain measured runtime memory protection.
+# Unified supervisor V13.333: separate measured source and score provenance; report actual spectrum submission rates.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7272,7 +7272,7 @@ finish(){
       stop_owned_benchmark "$PID" || log 'OMP_FORCE_QUIT cleanup unverified; next launch must pass preflight'
     fi
   fi
-  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo '===== CUMULATIVE V17 RESULTS ====='; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo '===== CUMULATIVE V17 RESULTS ====='; echo 'V17_HISTORICAL_ONLY: not updated by fresh SYSTEM AUDIT V2.1; use SYSTEM_COVERAGE and SYSTEM_CURRENT_RESULT above'; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   # Freeze actual round history before sealing the report; delivery retries do not recompute it.
   if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ] && [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" != 1 ]; then
     if python3 - "$REPORT" "$STATE_DIR/outbox" > "$DIR/trend.txt" <<'OMP_TREND_PY'
@@ -7698,6 +7698,11 @@ log 'APPLE DEVELOPMENT SIGNATURE VERIFIED'
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null) || ACTUAL_VERSION=-
 [[ "$ACTUAL_VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || ACTUAL_VERSION=-
 printf 'OMP_IDENTITY %s %s %s\n' "$ACTUAL_VERSION" "$INSTALLED_SHA" "$REV"
+if [ "$INSTALLED_SHA" = "$REV" ]; then
+  log "BENCHMARK_SOURCE_VERIFIED mode=exact app_version=$ACTUAL_VERSION app_sha=$INSTALLED_SHA runner_sha=$REV"
+else
+  log "BENCHMARK_SOURCE_VERIFIED mode=runner_only_equivalent app_version=$ACTUAL_VERSION app_sha=$INSTALLED_SHA runner_sha=$REV"
+fi
 # The new hybrid batch, lyric and similarity paths require a fresh UI
 # regression for this experiment, not cumulative historical PASS.
 if [ "${OMP_TEST_SCOPE:-video}" = ui ] && { [ "$ACTUAL_VERSION" = 0.10.2.130 ] || [ "$ACTUAL_VERSION" = 0.10.2.134 ]; }; then
@@ -8230,6 +8235,8 @@ ui_audit_rows(){
       my @unexpected=sort grep { !$expected{$_} } keys %names;
       print "UI_AUDIT_ROSTER missing=".join(",",@missing)." unexpected=".join(",",@unexpected)."\n";
       my $ok=$j->{fullValid} && @$rows==118 && !$duplicates && !@missing && !@unexpected && ($counts{PASS}//0)==118 && @fresh==118 && !(grep { $_->[2] ne "none" } @fresh);
+      print "UI_AUDIT_SCORE_VERIFIED=".($ok?"yes":"no")."\n";
+      # Legacy consumer marker denotes score completeness, not binary SHA.
       print "UI_AUDIT_CURRENT_SHA_VERIFIED=".($ok?"yes":"no")."\n";
       exit($ok?0:2);
     }
@@ -8413,7 +8420,7 @@ audit_phase(){
     cat "$P/after.json" >> "$REPORT"; echo >> "$REPORT"
     log "SYSTEM_CLOCK phase=$name app_elapsed_delta_s=$delta uptime_delta_s=$wall_delta (not native audio/video presentation proof)"
     # Derive counter deltas without transmitting file paths or media identities.
-    /usr/bin/perl -MJSON::PP -e 'use strict;use warnings;sub rd{local $/;open my $f,"<",$_[0] or die $!;decode_json(<$f>)}my($a,$b)=map{rd($_)}@ARGV;for my $k(qw(renderedFrameCount spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted castDiscoveryPollCount recoveryCount)){if(defined $a->{$k}&&defined $b->{$k}&&$a->{$k}=~/^\d+$/&&$b->{$k}=~/^\d+$/){print "$k delta=".($b->{$k}-$a->{$k})."\n"}}' "$P/before.json" "$P/after.json" >> "$REPORT" 2>&1
+    /usr/bin/perl -MJSON::PP -e 'use strict;use warnings;sub rd{local $/;open my $f,"<",$_[0] or die $!;decode_json(<$f>)}my($a,$b)=map{rd($_)}@ARGV[0,1];my $phase=$ARGV[2];my %delta;for my $k(qw(renderedFrameCount spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted castDiscoveryPollCount recoveryCount)){if(defined $a->{$k}&&defined $b->{$k}&&$a->{$k}=~/^\d+$/&&$b->{$k}=~/^\d+$/){$delta{$k}=$b->{$k}-$a->{$k};print "$k delta=$delta{$k}\n"}}if($phase=~/^music_/){my($x,$y)=map{$_->{spectrumSampleUptime}}($a,$b);my $t=defined($x)&&defined($y)&&$x=~/^\d+(?:\.\d+)?$/&&$y=~/^\d+(?:\.\d+)?$/&&$y>$x?$y-$x:0;my @keys=qw(spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted);if($t>0&&!(grep{!defined($delta{$_})||$delta{$_}<0}@keys)){printf "SYSTEM_SPECTRUM_RATE phase=%s uptime_s=%.3f callback_hz=%.3f direct_hz=%.3f legacy_hz=%.3f (submitted not displayed)\n",$phase,$t,map{$delta{$_}/$t}@keys}else{print "SYSTEM_SPECTRUM_RATE phase=$phase unavailable=counter_or_clock\n"}}' "$P/before.json" "$P/after.json" "$name" >> "$REPORT" 2>&1
   fi
   sort -n "$P/cpu.txt" > "$P/cpu-sorted.txt"
   read -r avg p95 peak n < <(awk '{a[NR]=$1;s+=$1}END{if(NR){p=int(NR*.95+.999);printf "%.3f %.3f %.3f %d\n",s/NR,a[p],a[NR],NR}else print "- - - 0"}' "$P/cpu-sorted.txt")
