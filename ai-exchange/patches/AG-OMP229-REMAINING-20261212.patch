@@ -1,0 +1,90 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 30e1a8f..404b0ed 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -2751,6 +2751,7 @@ final class PlayerState: ObservableObject {
+         resetEndDetection()
+         clearBackgroundVideoState()
+         OMPVideoSwipePhases.mark("engineResetState",&phase)
++        videoSurfaceGeneration=UUID()
+         let old=player
+         old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
+         OMPVideoSwipePhases.mark("engineStopDetach",&phase)
+@@ -4515,8 +4516,10 @@ final class PlayerState: ObservableObject {
+     fileprivate func completePiPReturn(){
+         if pipReturnPlayback==playbackGeneration{pipReturnReady=true}
+     }
++    private static let legacyInitialSurfaceMove=UserDefaults.standard.bool(forKey:"media.video.legacyInitialSurfaceMove")
+     private weak var connectedVideoWindow:NSWindow?
+     private weak var connectedVideoParent:NSView?
++    private weak var connectedVideoPlayer:VLCMediaPlayer?
+     // The main representable has already synchronized its surface and
+     // sizing before this check. Reconnect only for attachment/start/recovery
+     // work; unrelated library and sheet publications do not need a second
+@@ -4543,11 +4546,24 @@ final class PlayerState: ObservableObject {
+         if queuedReturn && (!pipReturnReady || videoHostAway || window is NSPanel){return}
+         let isPiPReturn=returningFromPiP || queuedReturn
+         if queuedReturn{pipReturnPlayback=nil;pipReturnReady=false}
+-        let moved=afterWindowMove || isPiPReturn || connectedVideoWindow !== window || connectedVideoParent !== parent
++        let previousWindow=connectedVideoWindow
++        let previousParent=connectedVideoParent
++        let samePlayer=connectedVideoPlayer === player
++        // Only an already-bound player moving across windows/containers needs a
++        // post-move vout reset. Initial attachment (previousWindow == nil) and
++        // a freshly created player in the same window must not toggle the video ES.
++        let moved:Bool
++        if Self.legacyInitialSurfaceMove{
++            moved=afterWindowMove || isPiPReturn || previousWindow !== window || previousParent !== parent
++        }else{
++            let reparentedActivePlayer=samePlayer && ((previousWindow != nil && previousWindow !== window) || (previousParent != nil && previousParent !== parent))
++            moved=afterWindowMove || isPiPReturn || reparentedActivePlayer
++        }
++        fieldTraceEvent("surface_reconnect","moved=\(moved ? 1:0) prev_win=\(previousWindow != nil ? 1:0) prev_parent=\(previousParent != nil ? 1:0) same_player=\(samePlayer ? 1:0) after_move=\(afterWindowMove ? 1:0) pip_ret=\(isPiPReturn ? 1:0)")
+         if !moved,pipTransferTeardown==videoSurfaceGeneration{return}
+         if moved{finishPendingPiPTransfer()}
+         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
+-        connectedVideoWindow=window;connectedVideoParent=parent
++        connectedVideoWindow=window;connectedVideoParent=parent;connectedVideoPlayer=player
+         nativeDrawable=host.native
+         // PiP/TV can outlive the main SwiftUI representable. Synchronize
+         // the renderer selection directly, especially after next/previous.
+@@ -4750,18 +4766,21 @@ final class PlayerState: ObservableObject {
+             host.invalidateSizing()
+             let generation=UUID();videoSurfaceGeneration=generation
+             let playback=playbackGeneration
++            let engine=player
+             DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host] in
+                 guard let self,let host,self.videoSurfaceGeneration==generation,
+-                      self.playbackGeneration==playback,self.videoHost === host,
++                      self.playbackGeneration==playback,self.player === engine,self.videoHost === host,
+                       host.window === self.connectedVideoWindow,host.superview === self.connectedVideoParent,!self.useFrameOutput else{return}
+-                self.player.drawable=host.native
++                engine.drawable=host.native
+                 // Recreate only the native video output. Keep the audio decoder,
+                 // playback position, subtitles and current media untouched.
+-                let track=self.player.currentVideoTrackIndex
+-                if track>=0,self.player.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
++                // Never disable the sole video ES on video-only media.
++                let track=engine.currentVideoTrackIndex
++                if track>=0,engine.currentAudioTrackIndex>=0,engine.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
+                    ProcessInfo.processInfo.systemUptime>=self.videoRestoreGraceUntil{
+-                    self.player.currentVideoTrackIndex = -1
+-                    self.player.currentVideoTrackIndex = track
++                    self.fieldTraceEvent("surface_es_reset","track=\(track)")
++                    engine.currentVideoTrackIndex = -1
++                    engine.currentVideoTrackIndex = track
+                 }
+                 host.invalidateSizing()
+                 host.native.needsDisplay=true
+@@ -6323,7 +6342,10 @@ final class PlayerState: ObservableObject {
+         let media = VLCMedia(url:item.url)
+         if item.kind != .music {
+             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
+-            if !useFrameOutput && !casting { media.addOption(":vout=macosx") }
++            if !useFrameOutput && !casting {
++                let useCAOpenGLLayer=Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-vout-caopengllayer")
++                media.addOption(useCAOpenGLLayer ? ":vout=caopengllayer":":vout=macosx")
++            }
+             if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
+         }
+         return media
