@@ -156,7 +156,7 @@ source_started=$SECONDS
 echo "OMP_BUILD_STAGE 25 Đồng bộ mã nguồn"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
-branch=experiment/open-media-player-self-optimize
+branch=experiment/omp-codex-ag-combined-20261212
 # Install-only cache; try/list keep their previous temporary source behavior.
 # The existing update lock serializes all use of this private cache.
 source_dir="$work/source"
