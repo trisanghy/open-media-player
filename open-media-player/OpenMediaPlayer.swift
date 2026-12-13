@@ -22023,6 +22023,7 @@ struct PlayerView: View {
                     "castDiscoveryPollCount":state.castDiscoveryPollCount,
                     "castDiscoveryScanning":state.castScanning,
                     "spectrumRequestedHz":spectrumRefreshRate,
+                    "spectrumNativeBarRasterPolicy":OMPSpectrumView.isolatedNativeBarRaster ? "isolated_layer_candidate":"legacy_nsview",
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
                     "benchmarkSpectrumSuppressed":musicPrefs.benchmarkSpectrumSuppressed,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
