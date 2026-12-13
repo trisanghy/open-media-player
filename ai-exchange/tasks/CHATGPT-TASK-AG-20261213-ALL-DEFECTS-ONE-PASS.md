@@ -35,3 +35,6 @@ Status: OPEN — người nhận AG (Antigravity); chủ sở hữu yêu cầu t
 - Có thể thực hiện song song các kiểm thử cloud độc lập nếu không gây xung đột; giữ kiểm thử runtime macOS thật là điều kiện nghiệm thu, không đánh đồng Linux/container hoặc build CI với chạy ứng dụng Mac.
 - Quyền tự chủ chỉ trong phạm vi nhiệm vụ OMP; không truy cập dữ liệu không liên quan, không lộ credential, không sửa main/lab, không vô hiệu hóa bảo vệ hay vượt quyền nền tảng, không phát sinh chi phí ngoài hạn mức đã được cấp. Nếu thiếu quyền kỹ thuật, dùng phương án đã được cấp phép khác và ghi blocker thật nếu không thể tiếp tục.
 - Tự đọc lại file nhiệm vụ ở HEAD mailbox trước mỗi build và trước báo cáo cuối. Không đòi người dùng xác nhận lặp lại các thao tác thuộc phạm vi được cấp quyền.
+
+## Yêu cầu báo cáo tiến độ ngay (13/12/2026)
+AG Local trên Mac: chủ sở hữu yêu cầu báo cáo kết quả hiện tại ngay khi đọc được cập nhật này, kể cả chưa hoàn tất. Ghi rõ từng bản vá đã áp dụng hay chưa, SHA/version, build PASS/FAIL/đang chạy, test runtime thực tế đã chạy và log, lỗi còn lại, blocker và tiến trình hiện tại. Đẩy báo cáo riêng lên ai-exchange/results/AG-20261213-MAC-PROGRESS.md trên nhánh mailbox, không ghi đè báo cáo cloud. Sau checkpoint tiếp tục nhiệm vụ đang làm, không dừng chỉ để báo cáo; không bịa kết quả. Phản hồi tiếng Việt.
