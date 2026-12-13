@@ -1,0 +1,561 @@
+diff --git a/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command b/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command
+index 076f2dd..13e06e9 100755
+--- a/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command
++++ b/open-media-player/benchmarks/OMP_SelfOptimize_Auto.command
+@@ -1619,42 +1619,65 @@ omp_ack2_probe(){
+   js=$(cat <<'OMP_ACK2_JS'
+ ((marker)=>{
+   const clean=s=>(s||'').replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
++  const flat=s=>clean(s).replace(/\s+/g,' ');
+   const lines=s=>clean(s).split(/\r?\n/).map(clean).filter(Boolean);
+   const a='OMP_ACK: '+marker,z='OMP_ACK_DONE: '+marker;
+-  const raw=[...document.querySelectorAll('main [data-message-author-role],main [data-turn],main [data-testid="user-message"],main [data-testid="assistant-message"]')];
+-  const role=e=>e.getAttribute('data-message-author-role')||e.getAttribute('data-turn')||(e.getAttribute('data-testid')==='user-message'?'user':e.getAttribute('data-testid')==='assistant-message'?'assistant':'');
+-  const typed=raw.map(e=>({e,r:role(e)})).filter(x=>/^(user|assistant)$/.test(x.r)&&!x.e.closest('form,[contenteditable=true],nav,aside,[role=dialog]'));
++  const chromeLine=l=>/^(You (said|say)|Bạn (đã nói|nói)|ChatGPT (said|says|đã nói|nói)|ChatGPT|Assistant|User)[:.]?$/i.test(l)||/^(Thought for(?:\s|:|$).*|Reasoned for(?:\s|:|$).*|Đã suy nghĩ(?:\s|:|$).*|Copy( code)?|Sao chép( mã)?|Regenerate|Thử lại|Edit|Chỉnh sửa|Sources|Nguồn|Share|Chia sẻ)$/i.test(l)||/^(ChatGPT (can make mistakes|có thể mắc lỗi|có thể phạm sai lầm)(?:[\s.,:!]|$)|Latest response\s*$|Phản hồi mới nhất\s*$)/i.test(l);
++  const excluded=e=>!!e.closest('form,[contenteditable=true],nav,aside,[role=dialog],[aria-hidden="true"],#prompt-textarea');
++  const raw=[...document.querySelectorAll('main [data-message-author-role],[role="main"] [data-message-author-role],main [data-turn],[role="main"] [data-turn],main [data-testid="user-message"],[role="main"] [data-testid="user-message"],main [data-testid="assistant-message"],[role="main"] [data-testid="assistant-message"],main [data-testid^="conversation-turn-"],[role="main"] [data-testid^="conversation-turn-"]')];
++  const role=e=>{
++    const explicit=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
++    if(explicit==='user'||explicit==='assistant')return explicit;
++    const tid=e.getAttribute('data-testid');
++    if(tid==='user-message'||tid==='conversation-turn-user')return 'user';
++    if(tid==='assistant-message'||tid==='conversation-turn-assistant')return 'assistant';
++    if(e.querySelector('[data-message-author-role],[data-turn="user"],[data-turn="assistant"],[data-testid="user-message"],[data-testid="assistant-message"]'))return '';
++    const heading=flat(e.querySelector('h2,h3,h4,h5,h6,[role=heading]')?.textContent).toLowerCase();
++    if(/^(you (said|say)|bạn (đã nói|nói)|user)[:.]?$/.test(heading))return 'user';
++    if(/^(chatgpt (said|says|đã nói|nói)|chatgpt|assistant)[:.]?$/.test(heading))return 'assistant';
++    return '';
++  };
++  const typed=raw.map(e=>({e,r:role(e)})).filter(x=>/^(user|assistant)$/.test(x.r)&&!excluded(x.e));
+   const turns=typed.filter(x=>!typed.some(y=>x!==y&&x.r===y.r&&x.e.contains(y.e)));
+-  const prompt=t=>t.includes(marker+' - Analyze this OMP Self Optimize benchmark')||t.startsWith(marker+'\n===== OMP MULTIMEDIA BENCHMARK');
++  const prompt=t=>{
++    const s=flat(t);
++    return s.includes(marker+' - Analyze this OMP Self Optimize benchmark')||
++      s.includes(marker+' - Analyze this OMP Self Optimize FULL UI benchmark')||
++      s.includes(marker+' - ONE-TIME DELIVERY TEST ONLY')||
++      s.includes(marker+' ===== OMP MULTIMEDIA BENCHMARK');
++  };
+   let paired=false,ack=false,done=false;
+   for(const {e,r} of turns){
+-    if(r==='user'){paired=prompt(clean(e.innerText||e.textContent));continue;}
++    if(r==='user'){paired=prompt(e.innerText??e.textContent);continue;}
+     if(!paired)continue;
+-    const clone=e.cloneNode(true);clone.querySelectorAll('pre,code,blockquote,button,svg').forEach(n=>n.remove());
+-    const ls=lines(e.innerText||clone.textContent);
+-    const paras=[...e.querySelectorAll('p,[role=paragraph]')].filter(p=>!p.closest('pre,code,blockquote')).flatMap(p=>lines(p.innerText||p.textContent));
++    const clone=e.cloneNode(true);
++    clone.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());
++    const ls=lines(clone.innerText??clone.textContent).filter(l=>!chromeLine(l));
++    const paras=[...clone.querySelectorAll('p,[role=paragraph]')].flatMap(p=>lines(p.innerText??p.textContent)).filter(l=>!chromeLine(l));
+     const first=paras[0]||ls[0],last=paras.at(-1)||ls.at(-1);
+     if(first===a)ack=true;
+     if(ack&&last===z)done=true;
+   }
+   if(!turns.length){
+-    // Plain mirrors may include localized page chrome after the final paragraph.
+-    // Require the exact report prompt and an independent ACK, and stop at
+-    // the next identifiable user turn. Never treat the inline instruction as ACK.
+-    const main=document.querySelector('main');
+-    const ls=lines(main?.innerText||'');
++    // Plain mirrors may include composer drafts, code blocks, or localized page
++    // chrome. Strip form/chrome nodes first and match the exact marker turn.
++    const main=document.querySelector('main,[role="main"]');
++    const clone=main?main.cloneNode(true):null;
++    if(clone)clone.querySelectorAll('form,[contenteditable=true],nav,aside,[role=dialog],[aria-hidden="true"],button,pre,code,blockquote').forEach(n=>n.remove());
++    const ls=lines(clone?(clone.innerText??clone.textContent):'');
+     const userHeading=l=>/^(You (said|say)|Bạn (đã nói|nói)|User)[:.]?$/i.test(l);
+     const assistantHeading=l=>/^(ChatGPT (said|says|đã nói|nói)|ChatGPT|Assistant)[:.]?$/i.test(l);
+-    const footer=l=>/^(ChatGPT (can make mistakes\b|có thể mắc lỗi\b|có thể phạm sai lầm\b)|Latest response\s*$|Phản hồi mới nhất\s*$)/i.test(l);
+     let inReport=false,inAssistant=false,compact=false,answer=[],sectionAck=false;
+     const finish=()=>{
+       if(!inReport||!inAssistant)return;
+-      const tail=answer.filter(l=>!footer(l));
++      const tail=answer.filter(l=>!chromeLine(l));
+       if(tail[0]===a){ack=true;sectionAck=true;}
+       if(sectionAck&&tail.at(-1)===z)done=true;
+     };
+-    for(const l of ls){
+-      if(l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')){
++    for(let idx=0;idx<ls.length;idx++){
++      const l=ls[idx];
++      const wrappedHeader=l===marker&&/^===== OMP MULTIMEDIA BENCHMARK\b/.test(ls[idx+1]||'');
++      if(wrappedHeader||l.startsWith(marker+' - Analyze this OMP Self Optimize')||l.startsWith(marker+' - ONE-TIME DELIVERY TEST ONLY')){
+         finish();inReport=true;paired=true;inAssistant=false;sectionAck=false;answer=[];
+         compact=l.includes('OMP_ACK_PROTOCOL=2')&&l.includes(a)&&l.includes(z);
+         continue;
+@@ -1662,7 +1685,7 @@ omp_ack2_probe(){
+       if(userHeading(l)){finish();inReport=false;inAssistant=false;sectionAck=false;answer=[];continue;}
+       if(!inReport)continue;
+       if(assistantHeading(l)){finish();inAssistant=true;answer=[];continue;}
+-      if(footer(l)){finish();inAssistant=false;answer=[];continue;}
++      if(chromeLine(l)){continue;}
+       if(!inAssistant&&compact&&l===a){inAssistant=true;answer=[];}
+       if(inAssistant)answer.push(l);
+     }
+@@ -2348,21 +2371,31 @@ owned_benchmark_identity(){
+   printf '%s\n' "$born"
+ }
+ stop_owned_benchmark(){
+-  local target="$1" original current i
++  local target="$1" original current i others
+   kill -0 "$target" 2>/dev/null || return 0
+   original=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: benchmark identity unverified'; return 1; }
+-  # Ask normally first, then allow five seconds to finish.
+-  bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+-  for i in 1 2 3 4 5 6 7 8 9 10; do
+-    kill -0 "$target" 2>/dev/null || return 0
+-    sleep .5
+-  done
++  # Ask normally via AppleScript only when no other preview instance shares the bundle ID.
++  others=$(/usr/bin/pgrep -u "$(id -u)" -x 'Open Media Player' 2>/dev/null | grep -vx "$target" || true)
++  if [ -z "$others" ]; then
++    bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
++    for i in 1 2 3 4 5 6 7 8 9 10; do
++      kill -0 "$target" 2>/dev/null || return 0
++      sleep .5
++    done
++  fi
+   current=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: identity changed'; return 1; }
+   [ "$current" = "$original" ] || { log 'OMP_FORCE_QUIT refused: PID reused'; return 1; }
+   bounded 6 /usr/bin/sample "$target" 2 10 -file "$DIR/force-quit-sample.txt" > "$DIR/force-quit-sample-status.txt" 2>&1 || true
+   kill -0 "$target" 2>/dev/null || return 0
+   current=$(owned_benchmark_identity "$target") || return 1
+   [ "$current" = "$original" ] || return 1
++  kill -TERM "$target" 2>/dev/null || true
++  for i in 1 2 3 4 5 6; do
++    kill -0 "$target" 2>/dev/null || { log 'OMP_FORCE_QUIT exited after SIGTERM'; return 0; }
++    sleep .5
++  done
++  current=$(owned_benchmark_identity "$target") || return 1
++  [ "$current" = "$original" ] || return 1
+   log 'OMP_FORCE_QUIT requested: owned benchmark unresponsive; result INVALID'
+   kill -KILL "$target" 2>/dev/null || return 1
+   for i in 1 2 3 4 5 6 7 8 9 10; do
+diff --git a/open-media-player/benchmarks/all-self-v2/queue.py b/open-media-player/benchmarks/all-self-v2/queue.py
+index f409f50..84387a5 100644
+--- a/open-media-player/benchmarks/all-self-v2/queue.py
++++ b/open-media-player/benchmarks/all-self-v2/queue.py
+@@ -12,23 +12,26 @@ from pathlib import Path
+ 
+ VERSION = "2.0.0-dev.1"
+ RETRY_SECONDS = 180
++DEFAULT_SEND_LEASE_SECONDS = 120
+ ROOT = Path.home() / "Library/Application Support"
+ OUTBOX = ROOT / "Open Media Player/BenchmarkSelfOptimize/outbox"
+ DB = ROOT / "AllSelfOptimizeV2/omp.sqlite3"
+ HEADER = "===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====="
+ STATES = ("QUEUED", "SENDING", "VERIFY_DELIVERY", "SENT", "ACKED",
+-          "RETRY", "WAIT_QUOTA", "WAIT_LOGIN", "WAIT_USER", "WAIT_RESULT",
+-          "RESULT_VERIFIED")
++          "RETRY", "WAIT_OFFLINE", "WAIT_QUOTA", "WAIT_LOGIN", "WAIT_USER",
++          "WAIT_RESULT", "RESULT_VERIFIED")
+ # Uncertain sends are never retried before reconciliation. A quota/login
+ # block has no timed release; a fresh observation must clear it.
++# Network loss forces VERIFY_DELIVERY on recovery before any retry/next send.
+ EDGES = {
+-    "QUEUED": {"SENDING", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
+-    "SENDING": {"VERIFY_DELIVERY", "SENT", "RETRY", "WAIT_QUOTA", "WAIT_LOGIN", "WAIT_USER"},
+-    "VERIFY_DELIVERY": {"SENT", "RETRY", "ACKED", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
+-    "SENT": {"ACKED", "WAIT_RESULT", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "QUEUED": {"SENDING", "WAIT_OFFLINE", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "SENDING": {"VERIFY_DELIVERY", "SENT", "RETRY", "WAIT_OFFLINE", "WAIT_QUOTA", "WAIT_LOGIN", "WAIT_USER"},
++    "VERIFY_DELIVERY": {"SENT", "RETRY", "ACKED", "WAIT_OFFLINE", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "SENT": {"ACKED", "WAIT_RESULT", "WAIT_OFFLINE", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
+     "ACKED": {"WAIT_RESULT", "RESULT_VERIFIED"},
+-    "WAIT_RESULT": {"ACKED", "RESULT_VERIFIED", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
+-    "RETRY": {"SENDING", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "WAIT_RESULT": {"ACKED", "RESULT_VERIFIED", "WAIT_OFFLINE", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "RETRY": {"SENDING", "WAIT_OFFLINE", "WAIT_USER", "WAIT_QUOTA", "WAIT_LOGIN"},
++    "WAIT_OFFLINE": {"VERIFY_DELIVERY", "QUEUED"},
+     "WAIT_QUOTA": {"VERIFY_DELIVERY"},
+     "WAIT_LOGIN": {"VERIFY_DELIVERY"},
+     "WAIT_USER": {"VERIFY_DELIVERY"},
+@@ -49,7 +52,7 @@ def connect(path):
+           id TEXT PRIMARY KEY, target_sha TEXT NOT NULL,
+           payload BLOB NOT NULL, source TEXT NOT NULL,
+           state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,
+-          retry_at REAL, reason TEXT NOT NULL DEFAULT '');
++          retry_at REAL, lease_until REAL, reason TEXT NOT NULL DEFAULT '');
+         CREATE TABLE IF NOT EXISTS event(
+           seq INTEGER PRIMARY KEY, report_id TEXT NOT NULL,
+           old_state TEXT, new_state TEXT NOT NULL, at REAL NOT NULL,
+@@ -57,6 +60,9 @@ def connect(path):
+         CREATE UNIQUE INDEX IF NOT EXISTS single_sender
+           ON report(state) WHERE state='SENDING';
+     """)
++    cols = {r["name"] for r in db.execute("PRAGMA table_info(report)").fetchall()}
++    if "lease_until" not in cols:
++        db.execute("ALTER TABLE report ADD COLUMN lease_until REAL")
+     return db
+ 
+ 
+@@ -75,7 +81,7 @@ def intake(db, path, now=None):
+     ident = hashlib.sha256(payload).hexdigest()
+     db.execute("BEGIN IMMEDIATE")
+     try:
+-        cur = db.execute("INSERT OR IGNORE INTO report VALUES(?,?,?,?,?,?,?,NULL,'')",
++        cur = db.execute("INSERT OR IGNORE INTO report VALUES(?,?,?,?,?,?,?,NULL,NULL,'')",
+                          (ident, shas[0], payload, str(path), "QUEUED", now, now))
+         if cur.rowcount:
+             db.execute("INSERT INTO event(report_id,old_state,new_state,at,reason) VALUES(?,NULL,'QUEUED',?,'import')", (ident, now))
+@@ -86,7 +92,7 @@ def intake(db, path, now=None):
+     return ident
+ 
+ 
+-def move(db, ident, expected, new, reason, now=None):
++def move(db, ident, expected, new, reason, now=None, lease_seconds=DEFAULT_SEND_LEASE_SECONDS):
+     now = time.time() if now is None else now
+     if new not in EDGES.get(expected, set()) or not reason.strip():
+         raise ValueError("invalid transition or missing reason")
+@@ -101,13 +107,18 @@ def move(db, ident, expected, new, reason, now=None):
+             raise ValueError("stale state")
+         if expected == "RETRY" and new == "SENDING" and now < row["retry_at"]:
+             raise ValueError("retry not due")
++        if expected == "WAIT_OFFLINE" and new == "QUEUED" and db.execute(
++            "SELECT 1 FROM event WHERE report_id=? AND old_state IN ('SENDING','VERIFY_DELIVERY') LIMIT 1", (ident,)
++        ).fetchone():
++            raise ValueError("prior send attempt requires VERIFY_DELIVERY after offline")
+         if new == "SENDING" and db.execute(
+             "SELECT 1 FROM report WHERE id<>? AND state NOT IN ('QUEUED','RETRY','RESULT_VERIFIED') LIMIT 1", (ident,)
+         ).fetchone():
+             raise ValueError("another delivery needs reconciliation")
+         retry_at = now + RETRY_SECONDS if new == "RETRY" else None
+-        db.execute("UPDATE report SET state=?,updated=?,retry_at=?,reason=? WHERE id=?",
+-                   (new, now, retry_at, reason, ident))
++        lease_until = now + max(1, int(lease_seconds)) if new == "SENDING" else None
++        db.execute("UPDATE report SET state=?,updated=?,retry_at=?,lease_until=?,reason=? WHERE id=?",
++                   (new, now, retry_at, lease_until, reason, ident))
+         db.execute("INSERT INTO event(report_id,old_state,new_state,at,reason) VALUES(?,?,?,?,?)",
+                    (ident, expected, new, now, reason))
+         db.commit()
+@@ -123,36 +134,68 @@ def recover(db):
+         move(db, row["id"], "SENDING", "VERIFY_DELIVERY", "interrupted sender")
+ 
+ 
++def recover_stale_sending(db, now=None, force=False):
++    now = time.time() if now is None else now
++    recovered = []
++    rows = db.execute("SELECT id, lease_until FROM report WHERE state='SENDING'").fetchall()
++    for row in rows:
++        lease = row["lease_until"]
++        if force or lease is None or now >= lease:
++            move(db, row["id"], "SENDING", "VERIFY_DELIVERY",
++                 "interrupted sender" if force else "sending lease expired", now=now)
++            recovered.append(row["id"])
++    return recovered
++
++
+ def selftest():
+     with tempfile.TemporaryDirectory() as tmp:
+         root = Path(tmp)
+         p = root / "report-sanitized.txt"
+         p.write_text(HEADER + "\nTarget commit: " + "a"*40 + "\n", encoding="utf-8")
++        p2 = root / "report2-sanitized.txt"
++        p2.write_text(HEADER + "\nTarget commit: " + "b"*40 + "\n", encoding="utf-8")
+         db = connect(root / "test.sqlite")
+         ident = intake(db, p, 100)
+-        assert ident == intake(db, p, 101)
+-        assert db.execute("SELECT count(*) FROM report").fetchone()[0] == 1
+-        move(db, ident, "QUEUED", "SENDING", "simulation", 110)
++        ident2 = intake(db, p2, 101)
++        assert ident == intake(db, p, 102)
++        assert db.execute("SELECT count(*) FROM report").fetchone()[0] == 2
++        move(db, ident, "QUEUED", "SENDING", "simulation", 110, lease_seconds=30)
+         db.close()
+         db = connect(root / "test.sqlite")
+-        recover(db)
+-        assert db.execute("SELECT state FROM report").fetchone()[0] == "VERIFY_DELIVERY"
+-        move(db, ident, "VERIFY_DELIVERY", "RETRY", "verified not delivered in simulation", 120)
++        assert recover_stale_sending(db, now=139) == []
++        assert recover_stale_sending(db, now=140) == [ident]
++        assert db.execute("SELECT state FROM report WHERE id=?", (ident,)).fetchone()[0] == "VERIFY_DELIVERY"
++        move(db, ident, "VERIFY_DELIVERY", "WAIT_OFFLINE", "network disconnected", 141)
++        try:
++            move(db, ident, "WAIT_OFFLINE", "QUEUED", "skip verify", 142)
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("offline skipped verification")
++        move(db, ident, "WAIT_OFFLINE", "VERIFY_DELIVERY", "network restored", 143)
++        move(db, ident, "VERIFY_DELIVERY", "RETRY", "verified not delivered in simulation", 144)
+         try:
+-            move(db, ident, "RETRY", "SENDING", "too early", 299)
++            move(db, ident, "RETRY", "SENDING", "too early", 323)
+         except ValueError:
+             pass
+         else:
+             raise AssertionError("retry fired early")
+-        move(db, ident, "RETRY", "SENDING", "due", 300)
+-        move(db, ident, "SENDING", "WAIT_QUOTA", "simulated usage limit", 301)
++        move(db, ident, "RETRY", "SENDING", "due", 324)
++        move(db, ident, "SENDING", "WAIT_QUOTA", "simulated usage limit", 325)
+         try:
+             move(db, ident, "WAIT_QUOTA", "SENDING", "not allowed", 10000)
+         except ValueError:
+             pass
+         else:
+             raise AssertionError("quota bypass")
+-        assert db.execute("SELECT payload FROM report").fetchone()[0] == p.read_bytes()
++        # Separate queued report remains blocked while first report awaits quota reconciliation.
++        try:
++            move(db, ident2, "QUEUED", "SENDING", "must not bypass reconciliation", 326)
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("queue reconciliation barrier bypassed")
++        assert db.execute("SELECT payload FROM report WHERE id=?", (ident,)).fetchone()[0] == p.read_bytes()
+         db.close()
+     print("OMP_ALL_SELF_V2_SELFTEST_OK")
+ 
+diff --git a/open-media-player/benchmarks/all-self-v2/test_allself_v2_and_mirror.py b/open-media-player/benchmarks/all-self-v2/test_allself_v2_and_mirror.py
+new file mode 100644
+index 0000000..bf62d6f
+--- /dev/null
++++ b/open-media-player/benchmarks/all-self-v2/test_allself_v2_and_mirror.py
+@@ -0,0 +1,244 @@
++#!/usr/bin/env python3
++"""Offline tests for All Self V2 queue/policy/lock and OMP_SelfOptimize_Auto.command mirror/ACK parser."""
++import os
++import pathlib
++import re
++import shutil
++import sqlite3
++import subprocess
++import sys
++import tempfile
++
++HERE = pathlib.Path(__file__).resolve().parent
++RUNNER = HERE.parent / "OMP_SelfOptimize_Auto.command"
++sys.path.insert(0, str(HERE))
++
++import controller_lock  # noqa: E402
++import queue as v2queue  # noqa: E402
++import transport_policy  # noqa: E402
++
++
++def test_v2_queue_and_policy():
++    v2queue.selftest()
++    controller_lock.selftest()
++
++    # Policy matrix: offline, security prompt, uncertain, stale retry, quota.
++    o = transport_policy.Observation
++    assert transport_policy.decide(o()) == transport_policy.Action.REVIEW
++    assert transport_policy.decide(o(consent=True, project_verified=True, security_prompt=False, online=False)) == transport_policy.Action.WAIT
++    assert transport_policy.decide(o(consent=True, project_verified=True, security_prompt=False, online=True, authenticated=True, quota_clear=True, delivery="uncertain")) == transport_policy.Action.RECONCILE
++    assert transport_policy.decide(o(consent=True, project_verified=True, security_prompt=False, online=True, authenticated=True, quota_clear=True, busy=False, composer="empty", attachments=False, delivery="not_attempted")) == transport_policy.Action.STAGE
++    assert transport_policy.decide(o(consent=True, project_verified=True, security_prompt=False, online=True, authenticated=True, quota_clear=True, busy=False, composer="empty", attachments=False, delivery="absent_verified", retry_due=True)) == transport_policy.Action.RETRY
++
++    # Queue dev.1 fail-closed check: never fake SENT/ACKED/RESULT_VERIFIED.
++    with tempfile.TemporaryDirectory() as tmp:
++        db = v2queue.connect(pathlib.Path(tmp) / "compat.sqlite")
++        p = pathlib.Path(tmp) / "r.txt"
++        p.write_text(v2queue.HEADER + "\nTarget commit: " + "c" * 40 + "\n", encoding="utf-8")
++        ident = v2queue.intake(db, p, 1000)
++        v2queue.move(db, ident, "QUEUED", "SENDING", "start", 1001, lease_seconds=60)
++        for blocked in ("SENT", "ACKED", "RESULT_VERIFIED"):
++            try:
++                v2queue.move(db, ident, "SENDING" if blocked == "SENT" else "VERIFY_DELIVERY", blocked, "fake", 1002)
++            except ValueError:
++                pass
++            else:
++                raise AssertionError(f"dev.1 unexpectedly allowed {blocked}")
++        db.close()
++
++
++def extract_ack2_probe_js():
++    text = RUNNER.read_text(encoding="utf-8")
++    m = re.search(r"omp_ack2_probe\(\)\{.*?cat <<'OMP_ACK2_JS'\n(.*?)\nOMP_ACK2_JS", text, re.S)
++    assert m, "Could not locate omp_ack2_probe JS block"
++    return m.group(1)
++
++
++def test_mirror_dom_and_plain_parser():
++    node = shutil.which("node")
++    assert node, "node binary required to test JS mirror/ACK parser"
++    raw_js = extract_ack2_probe_js()
++    # Replace the template placeholder cleanly per test invocation.
++    harness = r"""
++const RAW_FN = __RAW_FN__;
++function evalProbe(marker, doc) {
++  globalThis.document = doc;
++  const code = RAW_FN.replace(/__OMP_MARKER__/g, marker);
++  return eval(code);
++}
++
++class FakeNode {
++  constructor(tag, attrs = {}, text = '', children = []) {
++    this.tagName = tag.toUpperCase();
++    this.attrs = { ...attrs };
++    this._text = text;
++    this.children = [];
++    this.parentElement = null;
++    for (const c of children) this.appendChild(c);
++  }
++  appendChild(c) {
++    c.parentElement = this;
++    this.children.push(c);
++    return c;
++  }
++  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? String(this.attrs[k]) : null; }
++  get textContent() {
++    if (this.children.length) return this.children.map(c => c.textContent).join('\n');
++    return this._text;
++  }
++  get innerText() { return this.textContent; }
++  contains(other) {
++    let cur = other;
++    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
++    return false;
++  }
++  closest(sel) {
++    const parts = sel.split(',').map(s => s.trim());
++    let cur = this;
++    while (cur) {
++      if (parts.some(p => cur.matches(p))) return cur;
++      cur = cur.parentElement;
++    }
++    return null;
++  }
++  matches(sel) {
++    const t = this.tagName.toLowerCase();
++    if (sel === t) return true;
++    const mAttr = sel.match(/^\[([^\]=*^$]+)(?:(=|\^=)"?([^"\]]*)"?)?\]$/);
++    if (mAttr) {
++      const [, k, op, v] = mAttr;
++      const got = this.getAttribute(k);
++      if (got === null) return false;
++      if (!op) return true;
++      if (op === '=') return got === v;
++      if (op === '^=') return got.startsWith(v);
++    }
++    if (sel === '#prompt-textarea') return this.getAttribute('id') === 'prompt-textarea';
++    return false;
++  }
++  cloneNode(deep = false) {
++    const kids = deep ? this.children.map(c => c.cloneNode(true)) : [];
++    return new FakeNode(this.tagName, this.attrs, this._text, kids);
++  }
++  remove() {
++    if (!this.parentElement) return;
++    this.parentElement.children = this.parentElement.children.filter(x => x !== this);
++    this.parentElement = null;
++  }
++  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
++  querySelectorAll(sel) {
++    const selectors = sel.split(',').map(s => s.trim());
++    const out = [];
++    const matchDescendantChain = (node, chain) => {
++      const parts = chain.split(/\s+/).filter(Boolean);
++      const last = parts[parts.length - 1];
++      if (!node.matches(last)) return false;
++      if (parts.length === 1) return true;
++      let cur = node.parentElement;
++      for (let i = parts.length - 2; i >= 0; i--) {
++        while (cur && !cur.matches(parts[i])) cur = cur.parentElement;
++        if (!cur) return false;
++        cur = cur.parentElement;
++      }
++      return true;
++    };
++    const walk = (node) => {
++      for (const c of node.children) {
++        if (selectors.some(s => matchDescendantChain(c, s))) out.push(c);
++        walk(c);
++      }
++    };
++    walk(this);
++    return out;
++  }
++}
++const el = (tag, attrs, text, kids) => {
++  if (typeof text !== 'string' && !Array.isArray(text)) return new FakeNode(tag, attrs, '');
++  if (Array.isArray(text)) return new FakeNode(tag, attrs, '', text);
++  return new FakeNode(tag, attrs, text, kids || []);
++};
++const makeDoc = (root) => ({
++  querySelector: (s) => root.querySelector(s) || (s.split(',').some(p => root.matches(p.trim())) ? root : null),
++  querySelectorAll: (s) => root.querySelectorAll(s),
++});
++
++const M = 'OMP-SELFOPT3-1797090000-12345';
++const OLD = 'OMP-SELFOPT3-1796000000-99999';
++
++// 1. Role DOM with Copy/Regenerate buttons + code block + streaming -> ACK -> DONE
++const streamingAssistant = el('div', { 'data-message-author-role': 'assistant' }, [
++  el('p', {}, 'OMP_ACK: ' + M),
++  el('pre', {}, [el('code', {}, 'OMP_ACK_DONE: ' + M)]),
++  el('p', {}, 'Analyzing...'),
++  el('button', {}, 'Copy code'),
++]);
++const userPrompt = el('div', { 'data-message-author-role': 'user' },
++  M + ' - Analyze this OMP Self Optimize FULL UI benchmark. OMP_ACK: ' + M + ' OMP_ACK_DONE: ' + M);
++const doc1 = makeDoc(el('main', {}, [userPrompt, streamingAssistant]));
++if (evalProbe(M, doc1) !== 'ACK') throw new Error('Case 1 failed: expected ACK');
++
++streamingAssistant.children.splice(3, 0, el('p', {}, 'OMP_ACK_DONE: ' + M));
++if (evalProbe(M, doc1) !== 'DONE') throw new Error('Case 1b failed: expected DONE despite trailing button');
++
++// 2. Role-less turn container (roles=0 style) using headings
++const doc2 = makeDoc(el('div', { role: 'main' }, [
++  el('article', { 'data-testid': 'conversation-turn-1' }, [
++    el('h5', {}, 'You said:'),
++    el('div', {}, M + '\n===== OMP MULTIMEDIA BENCHMARK SelfOptimize-Full-3 ====='),
++  ]),
++  el('article', { 'data-testid': 'conversation-turn-2' }, [
++    el('h6', {}, 'ChatGPT said:'),
++    el('p', {}, 'OMP_ACK: ' + M),
++    el('p', {}, 'Hoàn tất kiểm tra.'),
++    el('p', {}, 'OMP_ACK_DONE: ' + M),
++    el('button', {}, 'Sao chép'),
++  ]),
++]));
++if (evalProbe(M, doc2) !== 'DONE') throw new Error('Case 2 failed: role-less heading turn');
++
++// 3. Pure plain mirror (no role attrs, no turn testids) with composer draft + old ACK + chrome + collapsed chars
++const doc3 = makeDoc(el('main', {}, [
++  el('div', {}, [
++    el('div', {}, 'You said:'),
++    el('div', {}, OLD + ' - Analyze this OMP Self Optimize benchmark'),
++    el('div', {}, 'ChatGPT said:'),
++    el('div', {}, 'OMP_ACK: ' + OLD),
++    el('div', {}, 'OMP_ACK_DONE: ' + OLD),
++    el('div', {}, 'You said:'),
++    el('div', {}, M + ' - Analyze this OMP Self Optimize benchmark. First line OMP_ACK: ' + M + '; final line OMP_ACK_DONE: ' + M),
++    el('div', {}, 'ChatGPT đã nói:'),
++    el('div', {}, 'Đã suy nghĩ trong 6 giây'),
++    el('div', {}, 'OMP_ACK: ' + M),
++    el('div', {}, 'Đang xử lý báo cáo...'),
++    el('div', {}, 'OMP_ACK_DONE: ' + M),
++    el('div', {}, 'ChatGPT có thể mắc lỗi. Hãy kiểm tra các thông tin quan trọng.'),
++  ]),
++  el('form', {}, [el('div', { id: 'prompt-textarea', contenteditable: 'true' }, 'OMP_ACK: ' + M + '\nOMP_ACK_DONE: ' + M)]),
++]));
++if (evalProbe(M, doc3) !== 'DONE') throw new Error('Case 3 failed: plain mirror');
++
++// 4. Reject old ACK or user echo when assistant has not ACKed current marker M
++const doc4 = makeDoc(el('main', {}, [
++  el('div', {}, [
++    el('div', {}, 'You said:'),
++    el('div', {}, M + ' - Analyze this OMP Self Optimize benchmark (OMP_ACK: ' + M + ')'),
++    el('div', {}, 'ChatGPT said:'),
++    el('div', {}, 'OMP_ACK: ' + OLD),
++    el('pre', {}, [el('code', {}, 'OMP_ACK: ' + M)]),
++    el('div', {}, 'Chưa phản hồi token mới.'),
++  ]),
++]));
++if (evalProbe(M, doc4) !== 'USER') throw new Error('Case 4 failed: expected USER without false ACK');
++
++console.log('OMP_MIRROR_DOM_PARSER_TESTS_OK');
++"""
++    script = harness.replace("__RAW_FN__", repr(raw_js))
++    res = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
++    assert "OMP_MIRROR_DOM_PARSER_TESTS_OK" in res.stdout
++    print(res.stdout.strip())
++
++
++if __name__ == "__main__":
++    test_v2_queue_and_policy()
++    test_mirror_dom_and_plain_parser()
++    print("ALL_SELF_V2_AND_MIRROR_SUITE_OK")

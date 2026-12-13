@@ -1,0 +1,221 @@
+diff --git a/open-media-player/FrameOutput.m b/open-media-player/FrameOutput.m
+index d49a196..a473c06 100644
+--- a/open-media-player/FrameOutput.m
++++ b/open-media-player/FrameOutput.m
+@@ -379,12 +379,13 @@ static void Display(void *opaque,void *picture) {
+     return YES;
+ }
+ - (void)detachPlayer:(NSObject *)player {
+-    if (!self.attached) return;
+-    void *mp=PlayerPointer(player);
+-    SetCallbacks callbacks=(SetCallbacks)VLCFunction("libvlc_video_set_callbacks");
+-    SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
+-    @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
+-    if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
++    if (self.attached) {
++        void *mp=PlayerPointer(player);
++        SetCallbacks callbacks=(SetCallbacks)VLCFunction("libvlc_video_set_callbacks");
++        SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
++        @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
++        if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
++    }
+     self.latestFrame=nil; self.videoLayer.contents=nil;
+ }
+ @end
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 9f1e316..a7b6b47 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -468,10 +468,24 @@ private struct OMPAdvancedPhotoMetadata:View{
+ 
+ 
+ @MainActor private enum OMPCoverLookup {
+-    static let cache=NSCache<NSString,NSImage>()
++    static let cache:NSCache<NSString,NSImage>={
++        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
++        let c=NSCache<NSString,NSImage>()
++        c.countLimit=low ? 64:128
++        c.totalCostLimit=(low ? 16:32)*1024*1024
++        return c
++    }()
+     static var misses:[String:Date]=[:]
+     static var nextRequest=Date.distantPast
+     static var pending=0
++    static func imageCost(_ image:NSImage)->Int{
++        let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
++        if repPixels>0{return repPixels*4}
++        if let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil){return max(1,cg.width*cg.height*4)}
++        let w=max(1,Int(image.size.width*2)),h=max(1,Int(image.size.height*2))
++        return max(1024,w*h*4)
++    }
++    static func purgeCaches(){cache.removeAllObjects();misses.removeAll()}
+     private static func storeLookup(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
+         let a=EnrichmentTools.artistKey(artist)
+         let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
+@@ -554,13 +568,13 @@ private struct OMPAdvancedPhotoMetadata:View{
+         if let image=cache.object(forKey:key as NSString){return image}
+         // A disk hit is already persisted; re-encoding it wastes time and
+         // introduces another lossy JPEG generation.
+-        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString);return image}
++        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString,cost:imageCost(image));return image}
+         for term in EnrichmentTools.artistQueries(artist).prefix(4) {
+             guard let u=EnrichmentTools.url("https://api.deezer.com/search/artist",[("q",term),("limit","15")]),
+                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]],!Task.isCancelled else{continue}
+             let exact=rows.filter{EnrichmentTools.artistKey($0["name"] as? String ?? "")==a}
+             guard exact.count==1,let image=await deezerImage(exact[0]["picture_medium"] as? String) else{continue}
+-            cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image
++            cache.setObject(image,forKey:key as NSString,cost:imageCost(image));OMPSongArt.save(image,key);return image
+         }
+         // Wikimedia portrait only for an exact artist title and musician description.
+         for lang in ["vi","en"] {
+@@ -1015,8 +1029,17 @@ private struct OMPMediaThumbnail:View,Equatable {
+         lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius
+     }
+     private static let cache:NSCache<NSString,NSImage>={
+-        let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
++        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
++        let c=NSCache<NSString,NSImage>()
++        c.countLimit=low ? 800:1600
++        c.totalCostLimit=(low ? 64:128)*1024*1024
++        return c
+     }()
++    @MainActor static func purgeRAMCache(){
++        cache.removeAllObjects()
++        localMisses.removeAll(keepingCapacity:true)
++        coverStamps.removeAll(keepingCapacity:true)
++    }
+     @MainActor private static var activeLoads=0
+     @MainActor private static var pending:[String:Task<(NSImage?,Double?),Never>]=[:]
+     @MainActor private static var generations:[String:UUID]=[:]
+@@ -1094,7 +1117,8 @@ private struct OMPMediaThumbnail:View,Equatable {
+     }
+     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
+     static func remember(_ image:NSImage,id:String){
+-        let pixels=image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)}.max() ?? 102400
++        let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
++        let pixels=repPixels>0 ? repPixels:(image.cgImage(forProposedRect:nil,context:nil,hints:nil).map{max(1,$0.width*$0.height)} ?? max(1024,Int(max(1,image.size.width*2)*max(1,image.size.height*2))))
+         cache.setObject(image,forKey:id as NSString,cost:pixels*4)
+     }
+     @MainActor static func rememberSongArtwork(_ image:NSImage,id:String){
+@@ -1351,7 +1375,8 @@ private struct OMPMediaThumbnail:View,Equatable {
+         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
+         if let latest=cached(id){found=latest}
+         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
+-        if completedDurations.count>=30000{completedDurations.removeAll();localMisses.removeAll()}
++        if completedDurations.count>=12000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
++        if generations.count>=12000 && pending.isEmpty{generations.removeAll(keepingCapacity:true)}
+         completedDurations[id]=safeLength
+         if let found{
+             // Saved cover sync and existing RAM hits already inserted the
+@@ -2694,7 +2719,36 @@ final class PlayerState: ObservableObject {
+         if asynchronously{activityPersistence.async(execute:write)}
+         else{activityPersistence.sync(execute:write)}
+     }
++    private var memoryPressureSource:DispatchSourceMemoryPressure?
++    func installMemoryPressureWatchdog(){
++        guard memoryPressureSource==nil else{return}
++        let source=DispatchSource.makeMemoryPressureSource(eventMask:[.warning,.critical],queue:.main)
++        source.setEventHandler{[weak self,weak source] in
++            guard let self,let source else{return}
++            let critical=source.data.contains(.critical)
++            self.purgeInactiveImageCaches(aggressive:critical)
++        }
++        memoryPressureSource=source
++        source.resume()
++    }
++    func purgeInactiveImageCaches(aggressive:Bool=false){
++        photoNativeCache.removeAllObjects()
++        if aggressive || current?.kind != .photos{photoDecodeCache.removeAllObjects()}
++        OMPMediaThumbnail.purgeRAMCache()
++        OMPCoverLookup.purgeCaches()
++        OMPCoverBackdropTexture.purgeCaches()
++        NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil)
++        if aggressive{
++            let keepID=current?.id
++            warmMusicInfo=warmMusicInfo.filter{$0.key==keepID}
++            warmMusicOrder=keepID.flatMap{warmMusicInfo[$0] != nil ? [$0]:nil} ?? []
++            preparedMusicMedia=preparedMusicMedia.filter{$0.key==keepID}
++            preparedMusicURLs=preparedMusicURLs.filter{$0.key==keepID}
++        }
++    }
+     func prepareForTermination() {
++        memoryPressureSource?.cancel();memoryPressureSource=nil
++        purgeInactiveImageCaches(aggressive:true)
+         cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()
+         OMPPlaybackSessionStore.flush()
+         automaticLyricPersistence.sync{}
+@@ -3476,11 +3530,13 @@ final class PlayerState: ObservableObject {
+     private var photoHistoryTimer:Timer?
+     private var lastRecordedPhotoID:String?
+     private let photoDecodeCache:NSCache<NSString,NSImage> = {
+-        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=128*1024*1024;cache.countLimit=8;return cache
++        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
++        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 48:96)*1024*1024;cache.countLimit=low ? 4:6;return cache
+     }()
+     private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.utility)
+     private let photoNativeCache:NSCache<NSString,NSImage> = {
+-        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=192*1024*1024;cache.countLimit=5;return cache
++        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
++        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 64:144)*1024*1024;cache.countLimit=low ? 2:4;return cache
+     }()
+     private var photoKeyHeld=false
+     private var photoRequestedAt=0.0
+@@ -5055,8 +5111,9 @@ final class PlayerState: ObservableObject {
+                 }
+             }
+         }
++        installMemoryPressureWatchdog()
+     }
+-    deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
++    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+     // Local music duration is normally constant after opening. Keep a short
+     // bounded cache of the two native duration queries, not the playback clock.
+     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
+@@ -6141,7 +6198,7 @@ final class PlayerState: ObservableObject {
+                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
+                 return
+             }
+-        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic()}
++        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic();photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
+         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
+         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
+         OMPVideoSwipePhases.mark("loadValidateAndCleanup",&phase)
+@@ -7097,7 +7154,7 @@ final class PlayerState: ObservableObject {
+         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
+         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
+     }
+-    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
++    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true);photoNativeCache.removeAllObjects();photoDecodeCache.removeAllObjects();NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil) }
+ }
+ 
+ final class PlayerSystemControls: NSObject {
+@@ -12857,11 +12914,12 @@ setInterval(poll,140);requestAnimationFrame(frame);
+ private enum OMPCoverBackdropTexture{
+     private static func makeCache()->NSCache<NSImage,NSImage>{
+         let cache=NSCache<NSImage,NSImage>()
+-        cache.countLimit=12;cache.totalCostLimit=1024*1024
++        cache.countLimit=6;cache.totalCostLimit=1024*1024
+         return cache
+     }
+     private static let darkCache=makeCache()
+     private static let lightCache=makeCache()
++    static func purgeCaches(){darkCache.removeAllObjects();lightCache.removeAllObjects()}
+     private static let context=CIContext(options:[.useSoftwareRenderer:true,.cacheIntermediates:false])
+     static func cached(_ cover:NSImage?,light:Bool)->NSImage?{
+         guard let cover else{return nil}
+@@ -16817,6 +16875,7 @@ struct PlayerView: View {
+         if let indexed=state.indexedFacts[item.id]{return indexed.size}
+         if let cached=fileFacts.sizes[item.id]{return cached}
+         let size=Int64((try? item.url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
++        if fileFacts.sizes.count>=16384{fileFacts.sizes.removeAll(keepingCapacity:true)}
+         fileFacts.sizes[item.id]=size;return size
+     }
+     private func mediaFileDate(_ item:MediaEntry)->Date {
+@@ -16824,6 +16883,7 @@ struct PlayerView: View {
+         if let indexed=state.indexedFacts[item.id]{return indexed.modified}
+         if let cached=fileFacts.dates[item.id]{return cached}
+         let date=(try? item.url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
++        if fileFacts.dates.count>=16384{fileFacts.dates.removeAll(keepingCapacity:true)}
+         fileFacts.dates[item.id]=date;return date
+     }
+     private struct LibraryReturnContext{
