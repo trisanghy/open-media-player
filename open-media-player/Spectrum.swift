@@ -681,10 +681,14 @@ struct OMPSpectrumView:View,Equatable{
                                 lastElapsed=elapsed;anchor=now
                             }
                             let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
+                            let analysisStart=OMPSpectrumBenchmarkCounters.analysisTimingStart()
                             let target=await reader.bands(url:url,time:position)
+                            OMPSpectrumBenchmarkCounters.analysisCompleted(analysisStart)
                             guard !Task.isCancelled,state.playing else{return}
                             let stamp=CFAbsoluteTimeGetCurrent()
+                            let retargetStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
                             frameStore.frames.retarget(target,at:stamp)
+                            OMPSpectrumBenchmarkCounters.retargetCompleted(retargetStart)
                             // Native display link already invalidates the canvas at
                             // the screen cadence. Avoid a second analysis-rate state publisher.
                             if reduceMotion{frames=frameStore.frames}
@@ -758,6 +762,13 @@ private final class OMPSpectrumFrameStore:ObservableObject{
 // Submission counts are not proof of actual on-screen presentation.
 enum OMPSpectrumBenchmarkCounters{
     private static var enabled=false
+    private static var generation:UInt64=0
+    private(set) static var analysisCount:UInt64=0
+    // Await latency includes actor scheduling; it is not CPU time.
+    private(set) static var analysisAwaitMs:Double=0
+    private(set) static var retargetMs:Double=0
+    // Full native draw wall time includes clear and path/fill, not GPU completion.
+    private(set) static var nativeBarDrawMs:Double=0
     private(set) static var directCallbacks:UInt64=0
     private(set) static var directSubmitted:UInt64=0
     private(set) static var legacySubmitted:UInt64=0
@@ -768,12 +779,29 @@ enum OMPSpectrumBenchmarkCounters{
     private(set) static var nativeBarPathBuildMs:Double=0
     private(set) static var nativeBarFillMs:Double=0
     static func start(){
+        generation &+= 1;analysisCount=0;analysisAwaitMs=0;retargetMs=0;nativeBarDrawMs=0
         directCallbacks=0;directSubmitted=0;legacySubmitted=0
         nativeBarCallbacks=0;nativeBarDraws=0
         nativeBarPathBuilds=0;nativeBarPathCacheHits=0;nativeBarPathBuildMs=0;nativeBarFillMs=0;enabled=true
     }
     static func nativeBarCallback(){if enabled{nativeBarCallbacks &+= 1}}
-    static func nativeBarDraw(){if enabled{nativeBarDraws &+= 1}}
+    static func nativeBarDraw(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarDraws &+= 1
+        nativeBarDrawMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func analysisTimingStart()->(generation:UInt64,time:Double)?{
+        enabled ? (generation,ProcessInfo.processInfo.systemUptime):nil
+    }
+    static func analysisCompleted(_ start:(generation:UInt64,time:Double)?){
+        guard enabled,let start,start.generation==generation else{return}
+        analysisCount &+= 1
+        analysisAwaitMs += max(0,ProcessInfo.processInfo.systemUptime-start.time)*1000
+    }
+    static func retargetCompleted(_ start:Double?){
+        guard enabled,let start else{return}
+        retargetMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
     static func nativeBarTimingStart()->Double?{enabled ? ProcessInfo.processInfo.systemUptime:nil}
     static func nativeBarPathBuilt(_ start:Double?){
         guard enabled,let start else{return}
@@ -1676,6 +1704,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         }
         override func draw(_ dirtyRect:NSRect){
             guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
+            let drawStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
             ctx.clear(dirtyRect)
             let time=CFAbsoluteTimeGetCurrent()
             let frame=store.frames
@@ -1700,7 +1729,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             ctx.fillPath()
             OMPSpectrumBenchmarkCounters.nativeBarFilled(fillStart)
             redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(bounds))
-            OMPSpectrumBenchmarkCounters.nativeBarDraw()
+            OMPSpectrumBenchmarkCounters.nativeBarDraw(drawStart)
         }
     }
     final class Coordinator:NSObject{
