@@ -749,7 +749,8 @@ private struct OMPSpectrumFrames{
 // The analysis task and synchronous Canvas consume this main-thread snapshot.
 private final class OMPSpectrumFrameStore:ObservableObject{
     // Intentionally not @Published: rendering samples the snapshot directly.
-    var frames=OMPSpectrumFrames()
+    private(set) var revision:UInt64=0
+    var frames=OMPSpectrumFrames(){didSet{revision &+= 1}}
     lazy var reader=OMPSpectrumReader()
 }
 // Main-run-loop counters enabled only during the existing local benchmark.
@@ -1592,6 +1593,18 @@ private func ompSpectrumBarPath(_ size:CGSize,levels:[Double],style:Int)->Path{
     }
     return bars
 }
+private struct OMPSpectrumBarRedrawState{
+    private var settledRevision:UInt64?
+    mutating func invalidate(){settledRevision=nil}
+    func needsRedraw(revision:UInt64,settled:Bool)->Bool{
+        !settled || settledRevision != revision
+    }
+    mutating func didDraw(revision:UInt64,settled:Bool,fullBounds:Bool){
+        if settled && fullBounds{settledRevision=revision}
+        else if !settled || settledRevision != revision{invalidate()}
+    }
+}
+
 @available(macOS 14.0,*)
 private struct OMPSpectrumNativeBars:NSViewRepresentable{
     let store:OMPSpectrumFrameStore
@@ -1601,19 +1614,35 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         var store:OMPSpectrumFrameStore?
         var style=0
         var moved:(()->Void)?
+        private var redrawState=OMPSpectrumBarRedrawState()
         override var isFlipped:Bool{true}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
-        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();moved?()}
+        func invalidateBars(){redrawState.invalidate();needsDisplay=true}
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow();invalidateBars();moved?()
+        }
         override func setFrameSize(_ newSize:NSSize){
-            super.setFrameSize(newSize);needsDisplay=true
+            let changed=frame.size != newSize
+            super.setFrameSize(newSize)
+            if changed{invalidateBars()}
+        }
+        func requestDisplay(at time:Double){
+            guard let store else{return}
+            // Keep every display tick and every interpolated frame. Once the
+            // exact target has been drawn, another raster of the same data
+            // and geometry is unnecessary until a new analysis revision.
+            let settled=(time-store.frames.start)/0.065>=1
+            if redrawState.needsRedraw(revision:store.revision,settled:settled){needsDisplay=true}
         }
         override func draw(_ dirtyRect:NSRect){
             guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
             ctx.clear(dirtyRect)
-            let levels=store.frames.values(at:CFAbsoluteTimeGetCurrent())
+            let time=CFAbsoluteTimeGetCurrent()
+            let levels=store.frames.values(at:time)
             ctx.addPath(ompSpectrumBarPath(bounds.size,levels:levels,style:style).cgPath)
             ctx.setFillColor(CGColor(gray:1,alpha:0.78))
             ctx.fillPath()
+            redrawState.didDraw(revision:store.revision,settled:(time-store.frames.start)/0.065>=1,fullBounds:dirtyRect.contains(bounds))
             OMPSpectrumBenchmarkCounters.nativeBarDraw()
         }
     }
@@ -1625,7 +1654,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         @objc func tick(_ sender:CADisplayLink){
             guard let host else{return}
             OMPSpectrumBenchmarkCounters.nativeBarCallback()
-            host.needsDisplay=true
+            host.requestDisplay(at:CFAbsoluteTimeGetCurrent())
         }
         func refresh(){
             guard let host,host.window != nil else{stop();return}
@@ -1659,7 +1688,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         // another rasterization on top of the existing display-link cadence.
         let changed=view.store !== store || view.style != style
         view.store=store;view.style=style
-        if changed{view.needsDisplay=true}
+        if changed{view.invalidateBars()}
         let c=context.coordinator
         c.requestedRate=refreshRate;c.refresh()
     }
