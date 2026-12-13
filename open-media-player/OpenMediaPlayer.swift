@@ -21018,6 +21018,7 @@ struct PlayerView: View {
         var photoWidthFitChecks:[[String:Any]]=[]
         var videoWidthFitChecks:[[String:Any]]=[]
         var videoPausedGeometrySetup:[[String:Any]]=[]
+        var iptvSetup:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
         var cachedSetupFailures:[String]=[]
@@ -21700,14 +21701,40 @@ struct PlayerView: View {
             await fullscreenGestureSuite(kind,name:name)
         }
         // IPTV is deliberately a separate UI test, not a CPU/media audit.
-        // Use an already-enabled, consented source; no URLs enter the report.
+        // Use the same already-enabled, consented source for a bounded retry.
+        // Setup time stays outside scored gestures; never export source URLs.
         if focused(),let stream=state.enabledStreamSources.flatMap({$0.entries}).first(where:{state.isVisibleInLibrary($0)}){
-            state.select(stream,context:[stream]);revealExternalMedia()
-            if await wait({state.current?.id==stream.id && !browsing && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:15){
+            var ready=false
+            for attempt in 1...2{
+                guard focused() else{interrupted=true;break}
+                state.select(stream,context:[stream]);revealExternalMedia()
+                let started=ProcessInfo.processInfo.systemUptime
+                ready=await wait({state.current?.id==stream.id && !browsing && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:15)
+                let stillFocused=focused()
+                ready=ready && stillFocused
+                iptvSetup.append(["attempt":attempt,"ready":ready,"focusValid":stillFocused,
+                                  "mediaMatched":state.current?.id==stream.id,"browsing":browsing,
+                                  "playing":state.player.isPlaying,"hasVideoOut":state.player.hasVideoOut,
+                                  "frameCount":state.frameOutput.frameCount,"engineState":String(describing:state.player.state),
+                                  "waitMs":(ProcessInfo.processInfo.systemUptime-started)*1000])
+                if !stillFocused{interrupted=true;break}
+                if ready{break}
+                if attempt==1{
+                    state.stop()
+                    let resetReady=await wait({state.current==nil && !state.player.isPlaying && !state.player.hasVideoOut},limit:3)
+                    iptvSetup[iptvSetup.count-1]["resetReady"]=resetReady
+                    if !focused(){interrupted=true;break}
+                    if !resetReady{break}
+                }
+            }
+            if ready{
                 await fullscreenGestureSuite(.streams,name:"iptv")
-            }else{for label in gestureLabels("iptv"){skip(label,"stream_not_ready")}}
+            }else{for label in gestureLabels("iptv"){skip(label,interrupted ? "focus_or_input_interrupted":"stream_not_ready")}}
             state.stop()
-        }else{for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}}
+        }else{
+            if !focused(){interrupted=true}
+            for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}
+        }
         let valid = !interrupted && !externalInput && cachedSetupFailures.isEmpty && fixtureFailures.isEmpty && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
             for row in rows{
@@ -21730,6 +21757,7 @@ struct PlayerView: View {
                 "fullCachedSetupFailures":cachedSetupFailures,"fullFixtureFailures":fixtureFailures,
                 "videoFullscreenGesturePolicy":"paused-local-video-v1",
                 "fullVideoPausedGeometrySetup":videoPausedGeometrySetup,
+                "fullIPTVSetup":iptvSetup,
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"videoWidthFitChecks":videoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
