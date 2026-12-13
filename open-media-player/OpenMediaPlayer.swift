@@ -21923,6 +21923,8 @@ struct PlayerView: View {
                     "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
                     "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
                     "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
+                    "spectrumNativeBarCallbacks":OMPSpectrumBenchmarkCounters.nativeBarCallbacks,
+                    "spectrumNativeBarDraws":OMPSpectrumBenchmarkCounters.nativeBarDraws,
                     "castDiscoveryPollCount":state.castDiscoveryPollCount,
                     "castDiscoveryScanning":state.castScanning,
                     "spectrumRequestedHz":spectrumRefreshRate,

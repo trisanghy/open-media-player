@@ -759,9 +759,14 @@ enum OMPSpectrumBenchmarkCounters{
     private(set) static var directCallbacks:UInt64=0
     private(set) static var directSubmitted:UInt64=0
     private(set) static var legacySubmitted:UInt64=0
+    private(set) static var nativeBarCallbacks:UInt64=0
+    private(set) static var nativeBarDraws:UInt64=0
     static func start(){
-        directCallbacks=0;directSubmitted=0;legacySubmitted=0;enabled=true
+        directCallbacks=0;directSubmitted=0;legacySubmitted=0
+        nativeBarCallbacks=0;nativeBarDraws=0;enabled=true
     }
+    static func nativeBarCallback(){if enabled{nativeBarCallbacks &+= 1}}
+    static func nativeBarDraw(){if enabled{nativeBarDraws &+= 1}}
     static func stop(){enabled=false}
     static func callback(){if enabled{directCallbacks &+= 1}}
     static func submitted(direct:Bool){
@@ -1609,6 +1614,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             ctx.addPath(ompSpectrumBarPath(bounds.size,levels:levels,style:style).cgPath)
             ctx.setFillColor(CGColor(gray:1,alpha:0.78))
             ctx.fillPath()
+            OMPSpectrumBenchmarkCounters.nativeBarDraw()
         }
     }
     final class Coordinator:NSObject{
@@ -1616,7 +1622,11 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         var requestedRate=60
         var appliedRate=0
         var link:CADisplayLink?
-        @objc func tick(_ sender:CADisplayLink){host?.needsDisplay=true}
+        @objc func tick(_ sender:CADisplayLink){
+            guard let host else{return}
+            OMPSpectrumBenchmarkCounters.nativeBarCallback()
+            host.needsDisplay=true
+        }
         func refresh(){
             guard let host,host.window != nil else{stop();return}
             if link==nil{
@@ -1645,7 +1655,11 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         return view
     }
     func updateNSView(_ view:Host,context:Context){
-        view.store=store;view.style=style;view.needsDisplay=true
+        // A parent update with identical configuration must not request
+        // another rasterization on top of the existing display-link cadence.
+        let changed=view.store !== store || view.style != style
+        view.store=store;view.style=style
+        if changed{view.needsDisplay=true}
         let c=context.coordinator
         c.requestedRate=refreshRate;c.refresh()
     }
