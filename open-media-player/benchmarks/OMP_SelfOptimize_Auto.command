@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.339: separate unscored runtime sample leaf counts from inclusive stack summaries.
+# Unified supervisor V13.340: verified main-thread stack context counts for unscored runtime profiles.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8559,6 +8559,47 @@ audit_phase(){
             if (++shown<=25) printf "SYSTEM_PROFILE_LEAF phase=%s samples=%s class=%s symbol=%s\n",phase,count,wait?"wait_symbol":"framework_leaf",line
           }
           END {if (!shown) printf "SYSTEM_PROFILE_LEAF phase=%s unavailable=no_matching_collapsed_leaves\n",phase}
+        ' "$P/sample.txt" >> "$REPORT" 2>&1
+        # Collapsed top-of-stack summaries can omit rare work. Count residual
+        # samples from the complete main-thread tree, not inclusive ancestors.
+        # Categories describe stack context, not CPU time or exclusive function cost.
+        awk -v phase="$name" '
+          function close_node(    k,r,c) {
+            k=depth; r=n[k]-children[k]
+            if(r<0){bad=1;r=0}
+            c=waiting[k]?"wait_symbol":context[k]
+            totals[c]+=r; accounted+=r
+            if(k>1)children[k-1]+=n[k];else roots+=n[k]
+            delete n[k];delete children[k];delete context[k];delete waiting[k];delete indent[k];depth--
+          }
+          /Call graph:/ {graph=1;next}
+          /^[[:space:]]*(Total number in stack|Sort by top of stack|Binary Images:)/ {if(main){while(depth)close_node();main=0}graph=0;ended=1}
+          graph && /^[[:space:]]*([0-9]+[[:space:]]+)?(Thread_[^[:space:]:]+|Thread[[:space:]]+[0-9]+)([[:space:]:]|$)/ {
+            if(main)while(depth)close_node()
+            main=($0 ~ /com[.]apple[.]main-thread|DispatchQueue_1([[:space:]:]|$)|[Mm]ain [Tt]hread/)
+            if(main){headers++; expected=$1+0}
+            next
+          }
+          graph && main && /^[[:space:]+!|:]+[0-9]+[[:space:]]/ {
+            line=$0; sub(/^[[:space:]+!|:]*/,"",line); pos=length($0)-length(line)
+            count=line+0; sub(/^[0-9]+[[:space:]]+/,"",line)
+            while(depth && indent[depth]>=pos)close_node()
+            c=depth?context[depth]:"other"
+            if(line ~ /OMPSpectrum/)c="spectrum"
+            else if(c!="spectrum" && line ~ /NSHostingView[.]layout|layoutSubtree|layoutIfNeeded|ViewGraphRootValueUpdater[.]render/)c="layout"
+            else if(c=="other" && line ~ /NSAnimation|DisplayLink/)c="animation_or_display_link"
+            else if(c=="other" && line ~ /\(in (QuartzCore|CoreAnimation|Metal|IOGPU)\)/)c="compositor"
+            depth++;indent[depth]=pos;n[depth]=count;children[depth]=0;context[depth]=c
+            waiting[depth]=(line ~ /^(mach_msg[0-9_]*_trap|semaphore_[[:alnum:]_]*wait[[:alnum:]_]*|__psynch_cvwait|__ulock_wait[[:alnum:]_]*|kevent[[:alnum:]_]*|__workq_kernreturn|poll|select|nanosleep|__semwait_signal)[[:space:]]/)
+          }
+          END {
+            while(depth)close_node()
+            if(!ended || headers!=1 || expected<=0 || roots!=expected || accounted!=roots || bad){
+              printf "SYSTEM_PROFILE_MAIN_CONTEXT phase=%s unavailable=tree_unverified\n",phase
+            }else{
+              printf "SYSTEM_PROFILE_MAIN_CONTEXT phase=%s samples=%d wait_symbol=%d spectrum=%d layout=%d animation_or_display_link=%d compositor=%d other=%d (stack context not CPU time)\n",phase,roots,totals["wait_symbol"],totals["spectrum"],totals["layout"],totals["animation_or_display_link"],totals["compositor"],totals["other"]
+            }
+          }
         ' "$P/sample.txt" >> "$REPORT" 2>&1
       else log "SYSTEM_PROFILE unavailable_or_state_changed phase=$name"; fi
   fi
