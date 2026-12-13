@@ -1,0 +1,675 @@
+diff --git a/tools/allself/update.command b/tools/allself/update.command
+index f686216..72e1609 100755
+--- a/tools/allself/update.command
++++ b/tools/allself/update.command
+@@ -1,9 +1,9 @@
+ #!/bin/bash
+-# All Self Web updater 5.30. Use verified local 4.57 installer; no credentials needed.
++# All Self Web updater 5.31. Use verified local 4.57 installer; no credentials needed.
+ set -euo pipefail
+ umask 077
+ base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
+-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.30.command"
++out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.31.command"
+ mkdir -p "$HOME/Downloads"
+ if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
+ python3 - "$base" "$out" <<'PY'
+@@ -5843,13 +5843,656 @@ def telegram548(w):
+     return once(w,'MODULE_VERSION508="1.0.34"','MODULE_VERSION508="1.0.35"')
+ edit('telegram_bot.py',telegram548)
+ 
++# 5.31: fix sendManual phantom pendingDraft458 & contradictory Send lock, bound
++# manual-send timeouts, add force-stop SIGKILL escalation + Quit orphan kill,
++# prevent infinite watchdog restart loop, prevent Web BUSY_GENERATING from
++# nuking active chat, and include Telegram 1.0.36/549 WebRTC/Live/Queue fixes.
++def swift531(w):
++    w=once(w,
++        "    var watchdogRestart509=false\n    var watchdogDeadline509:TimeInterval=0\n    var watchdogCheck509=false",
++        "    var watchdogRestart509=false\n    var watchdogDeadline509:TimeInterval=0\n    var watchdogCheck509=false\n    var watchdogConsecutiveRestarts531=0\n    var watchdogNextAllowed531:TimeInterval=0\n    var stopRequestedAt531:TimeInterval=0")
++    w=once(w,
++        """        for b in [archiveButton,deleteButton,sendChatButton,newChatButton,checkChatButton,clearChatButton,attachButton ] {b?.isEnabled=free;b?.toolTip=free ? nil : "Bấm Dừng để hủy tác vụ đang chạy."}
++        let draftFree=chatTransportAvailable526
++        // Receipt uncertainty is not a composer lock. The backend still
++        // refuses duplicate sends of the same unconfirmed payload.
++        let canEdit = !quitting && !asoUpdatePending512
++        sendChatButton.isEnabled=draftFree;chatInput.isEditable=canEdit;attachButton.isEnabled=draftFree
++        attachmentPicker.isEnabled=draftFree && !attachedFiles.isEmpty;removeAttachButton.isEnabled=draftFree && !attachedFiles.isEmpty
++        startButton.isEnabled=free && !autoLoop480 && !watchdogRestart509;resendButton.isEnabled=free && !watchdogRestart509
++        stopButton.isEnabled = !quitting && (watchdogRestart509 || (!stopRequested && (worker != nil || browserHelper != nil || auxiliary != nil || autoLoop480)))""",
++        """        for b in [archiveButton,deleteButton,newChatButton,checkChatButton,clearChatButton] {b?.isEnabled=free && !watchdogRestart509;b?.toolTip=(free && !watchdogRestart509) ? nil : "Bấm Dừng để hủy tác vụ đang chạy."}
++        let draftFree=chatTransportAvailable526 && !watchdogRestart509 && !manualBusy
++        let canEdit = !quitting && !asoUpdatePending512
++        sendChatButton.isEnabled=draftFree;chatInput.isEditable=canEdit;attachButton.isEnabled=draftFree
++        attachmentPicker.isEnabled=draftFree && !attachedFiles.isEmpty;removeAttachButton.isEnabled=draftFree && !attachedFiles.isEmpty
++        startButton.isEnabled=free && !autoLoop480 && !watchdogRestart509;resendButton.isEnabled=free && !watchdogRestart509
++        let hasActiveWork = (worker != nil || browserHelper != nil || auxiliary != nil || autoLoop480)
++        if stopRequested && hasActiveWork && stopRequestedAt531>0 && ProcessInfo.processInfo.systemUptime-stopRequestedAt531>=6 {
++            forceKillHungChildren531()
++        }
++        stopButton.title = (stopRequested && hasActiveWork) ? "Bắt buộc dừng" : "Dừng"
++        stopButton.isEnabled = !quitting && (watchdogRestart509 || hasActiveWork)""")
++    w=once(w,
++        r"""    @objc func sendManual(){
++        guard chatTransportAvailable526 else{chatStatus.stringValue="Đang có tác vụ Chrome; giữ nguyên nháp.";return}
++        let text=chatInput.string,files=attachedFiles
++        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !files.isEmpty else{return}
++        let needsFiles = !files.isEmpty || text.unicodeScalars.count>12000 || text.utf8.count>32000
++        // The automatic handoff uses the same button. Do not cancel its
++        // first submission or safe retry. A new user message supersedes ACK wait.
++        if autoLoop480 && (autoAccepted480 || text != autoPrompt480) {leaveAutoWait516()}
++        if let sent=pendingDraft458,sent.text==text && sent.files==files{checkManual();return}
++        pendingDraft458=(text,files);receiptChecks477=0;nextCheck458=ProcessInfo.processInfo.systemUptime+2
++        if !needsFiles{runBrowser("manual-send",text:text,manual:true){rc,result in
++            if rc==0 && result.split(separator:"\n").last?.hasPrefix("Đã gửi tin nhắn (")==true{self.finishDraft458(text,files)}
++        };return}
++        guard let data=try? JSONSerialization.data(withJSONObject:["text":text,"files":files.map{$0.path}]),let payload=String(data:data,encoding:.utf8) else{chatStatus.stringValue="Không tạo được yêu cầu gửi";return}
++        runBrowser("manual-send-files",text:payload,manual:true){rc,result in
++            let last=result.split(separator:"\n").last.map(String.init) ?? ""
++            if rc==0 && last.hasPrefix("Đã gửi tin nhắn (") {self.finishDraft458(text,files)}
++            else{self.chatStatus.stringValue=String(last.prefix(240))+" · giữ nháp/tệp trên Mac"}
++        }
++    }""",
++        r"""    @objc func sendManual(){
++        guard !quitting,!asoUpdatePending512,!watchdogRestart509,browserHelper==nil,auxiliary==nil,(worker==nil || autoLoop480) else{chatStatus.stringValue="Đang có tác vụ Chrome; giữ nguyên nháp.";refreshControls();return}
++        guard !manualBusy else{chatStatus.stringValue="ChatGPT đang phản hồi; giữ nguyên nháp.";return}
++        let text=chatInput.string,files=attachedFiles
++        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !files.isEmpty else{return}
++        let needsFiles = !files.isEmpty || text.unicodeScalars.count>12000 || text.utf8.count>32000
++        if autoLoop480 && (autoAccepted480 || text != autoPrompt480) {leaveAutoWait516()}
++        if let sent=pendingDraft458,sent.text==text && sent.files==files{checkManual();return}
++        let priorPending=pendingDraft458
++        pendingDraft458=(text,files);receiptChecks477=0;nextCheck458=ProcessInfo.processInfo.systemUptime+2
++        if !needsFiles{runBrowser("manual-send",text:text,manual:true){rc,result in
++            let last=result.split(separator:"\n").last.map(String.init) ?? ""
++            if rc==0 && last.hasPrefix("Đã gửi tin nhắn ("){self.finishDraft458(text,files)}
++            else if rc==1 && last=="Đang bận"{self.pendingDraft458=priorPending}
++        };return}
++        guard let data=try? JSONSerialization.data(withJSONObject:["text":text,"files":files.map{$0.path}]),let payload=String(data:data,encoding:.utf8) else{pendingDraft458=priorPending;chatStatus.stringValue="Không tạo được yêu cầu gửi";return}
++        runBrowser("manual-send-files",text:payload,manual:true){rc,result in
++            let last=result.split(separator:"\n").last.map(String.init) ?? ""
++            if rc==0 && last.hasPrefix("Đã gửi tin nhắn (") {self.finishDraft458(text,files)}
++            else if rc==1 && last=="Đang bận"{self.pendingDraft458=priorPending;self.chatStatus.stringValue="Đang có tác vụ Chrome; giữ nháp/tệp"}
++            else{self.chatStatus.stringValue=String(last.prefix(240))+" · giữ nháp/tệp trên Mac"}
++        }
++    }""")
++    w=once(w,
++        '        let timeout=timeoutOverride ?? (action.hasPrefix("bulk-") || ["manual-send-files","manual-send","manual-new","chat-reset-470"].contains(action) ? 600 : ((action=="manual-send" || action=="manual-rotate" || action=="manual-new" || action=="chat-reset-470") ? 240:40))',
++        '        let timeout=timeoutOverride ?? (action.hasPrefix("bulk-") ? 480 : (action=="manual-send-files" ? 210 : (["manual-send","manual-rotate","manual-new","chat-reset-470","report-draft-475"].contains(action) ? 110 : 40)))')
++    w=once(w,
++        '        autoNextScheduled480=true;status.stringValue="100% · Phản hồi hoàn tất; vòng đo tiếp theo"',
++        '        watchdogConsecutiveRestarts531=0;autoNextScheduled480=true;status.stringValue="100% · Phản hồi hoàn tất; vòng đo tiếp theo"')
++    w=once(w,
++        "    func signalStop(_ p:Process?){if let p=p,p.isRunning{p.terminate()}}",
++        "    func signalStop(_ p:Process?){if let p=p,p.isRunning{p.terminate()}}\n    func forceKillProcess531(_ p:Process?){\n        guard let p=p,p.isRunning else{return}\n        let pid=p.processIdentifier\n        if pid>0{kill(-pid,SIGKILL);kill(pid,SIGKILL)}\n    }\n    func forceKillHungChildren531(){\n        forceKillProcess531(browserHelper);forceKillProcess531(auxiliary);forceKillProcess531(worker)\n        forceKillProcess531(mirrorProcess);forceKillProcess531(hideProcess)\n        append(\"ALLSELF_FORCE_STOP_531 Đã ép dừng tiến trình con bị treo để giải phóng khóa Chrome.\\n\")\n    }")
++    w=once(w,
++        "            guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning,!telegramPriority517() else{return}\n            stopRequested=false",
++        "            guard worker==nil,browserHelper==nil,auxiliary==nil,mirrorProcess==nil,!mirrorRunning,!telegramPriority517(),now>=watchdogNextAllowed531 else{return}\n            stopRequested=false")
++    w=once(w,
++        """            watchdogRestart509=false;watchdogCheck509=false
++            append("ALLSELF_WATCHDOG_509 Runner cũ đã dừng; tự bật tối ưu lại.\\n")
++            start();refreshControls();return
++        }
++        guard autoLoop480,!stopRequested,browserHelper==nil,!telegramPriority517(),chatWatchdog509.expired(now) else{return}
++        append("ALLSELF_WATCHDOG_509 15 phút hộp chat không có nội dung mới; tự dừng tối ưu.\\n")
++        stop()
++        watchdogRestart509=true;watchdogDeadline509=now+120;watchdogCheck509=false""",
++        """            watchdogRestart509=false;watchdogCheck509=false
++            watchdogConsecutiveRestarts531+=1
++            append("ALLSELF_WATCHDOG_509 Runner cũ đã dừng; tự bật tối ưu lại (lần \\(watchdogConsecutiveRestarts531)/3).\\n")
++            start();refreshControls();return
++        }
++        guard autoLoop480,!stopRequested,browserHelper==nil,!telegramPriority517(),chatWatchdog509.expired(now) else{return}
++        if watchdogConsecutiveRestarts531>=3{
++            append("ALLSELF_WATCHDOG_509 Đã tự khởi động lại 3 lần liên tiếp không tiến triển; dừng an toàn để tránh vòng lặp.\\n")
++            stop()
++            status.stringValue="Watchdog: đã dừng sau 3 lần khởi động lại không có phản hồi mới"
++            refreshControls();return
++        }
++        let backoff=TimeInterval(min(300,30*(1<<min(watchdogConsecutiveRestarts531,3))))
++        append("ALLSELF_WATCHDOG_509 15 phút hộp chat không có nội dung mới; tự dừng tối ưu (chờ \\(Int(backoff))s).\\n")
++        stop()
++        watchdogRestart509=true;watchdogNextAllowed531=now+backoff;watchdogDeadline509=now+backoff+120;watchdogCheck509=false""")
++    w=once(w,
++        """    @objc func stop(){
++        asoUpdatePending512=false
++        watchdogRestart509=false;watchdogCheck509=false
++        telegramRestart484=false
++        autoLoop480=false;autoNextScheduled480=false
++        stopRequested=true;status.stringValue="Đang dừng tác vụ · giữ nguyên journal…";cancelMirror()
++        signalStop(browserHelper);signalStop(auxiliary);signalStop(worker);refreshControls()
++    }""",
++        """    @objc func stop(){
++        if stopRequested && (worker != nil || browserHelper != nil || auxiliary != nil){
++            forceKillHungChildren531();status.stringValue="Đã gửi SIGKILL dừng tác vụ treo.";refreshControls();return
++        }
++        asoUpdatePending512=false
++        watchdogRestart509=false;watchdogCheck509=false
++        telegramRestart484=false
++        autoLoop480=false;autoNextScheduled480=false
++        stopRequested=true;stopRequestedAt531=ProcessInfo.processInfo.systemUptime
++        status.stringValue="Đang dừng tác vụ · giữ nguyên journal…";cancelMirror()
++        signalStop(browserHelper);signalStop(auxiliary);signalStop(worker);refreshControls()
++    }""")
++    w=once(w,
++        "            guard chatTransportAvailable526,(worker==nil || duringBenchmark522) else{",
++        "            guard !watchdogRestart509,!asoUpdatePending512,chatTransportAvailable526,(worker==nil || duringBenchmark522) else{")
++    w=once(w,
++        """        if [worker,browserHelper,auxiliary,mirrorProcess,hideProcess].allSatisfy({$0?.isRunning != true}) || ProcessInfo.processInfo.systemUptime>=deadline {
++            DispatchQueue.main.async{sender.reply(toApplicationShouldTerminate:true)};return
++        }""",
++        """        let alive=[worker,browserHelper,auxiliary,mirrorProcess,hideProcess,telegramProcess].contains{$0?.isRunning == true}
++        if !alive {
++            DispatchQueue.main.async{sender.reply(toApplicationShouldTerminate:true)};return
++        }
++        if ProcessInfo.processInfo.systemUptime>=deadline {
++            forceKillHungChildren531();forceKillProcess531(telegramProcess)
++            DispatchQueue.main.asyncAfter(deadline:.now()+0.2){sender.reply(toApplicationShouldTerminate:true)};return
++        }""")
++    return w.replace('5.30','5.31')
++edit('main.swift',swift531)
++
++def web531(w):
++    w=once(w,
++        " if(one('[role=dialog], [role=menu], button[data-testid=\"stop-button\"],button[aria-label=\"Stop generating\"],button[aria-label=\"Dừng tạo\"]').length||(!manual&&one('main [data-message-author-role]').length))return 'NOT_EMPTY';",
++        " if(manual&&one('button[data-testid=\"stop-button\"],button[aria-label=\"Stop generating\"],button[aria-label=\"Dừng tạo\"],button[aria-label=\"Dừng phản hồi\"]').length)return 'BUSY_GENERATING';\n if(one('[role=dialog], [role=menu], button[data-testid=\"stop-button\"],button[aria-label=\"Stop generating\"],button[aria-label=\"Dừng tạo\"]').length||(!manual&&one('main [data-message-author-role]').length))return 'NOT_EMPTY';")
++    w=once(w,
++        "def manual_action(action,prompt='',files=None):",
++        "class ManualBusyError531(RuntimeError):pass\ndef manual_action(action,prompt='',files=None):")
++    w=once(w,
++        """                    if state=='STAGED':break
++                    if state=='DRAFT_PRESENT':raise RuntimeError('Có tệp đính kèm trong ô chat; không tự xóa tệp')
++                    if state=='CLEAR_FAILED':raise RuntimeError('Không xóa được văn bản nháp; chưa gửi')
++                    if time.monotonic()>=deadline:raise RuntimeError('Composer chưa sẵn sàng: '+state)
++                    time.sleep(.6)
++                else:raise RuntimeError('Composer chưa sẵn sàng: '+state)
++            except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):
++                if route_attempt:raise
++                log('Composer cũ không gửi được; mở chat mới')
++                t=prepare_new_manual('pre-click-composer-recovery',overwrite=False);continue""",
++        """                    if state=='STAGED':break
++                    if state=='DRAFT_PRESENT':raise RuntimeError('Có tệp đính kèm trong ô chat; không tự xóa tệp')
++                    if state=='CLEAR_FAILED':raise RuntimeError('Không xóa được văn bản nháp; chưa gửi')
++                    if time.monotonic()>=deadline:
++                        if state=='BUSY_GENERATING':raise ManualBusyError531('ChatGPT đang trả lời trong hội thoại này; giữ nguyên hội thoại, đợi xong rồi gửi.')
++                        raise RuntimeError('Composer chưa sẵn sàng: '+state)
++                    time.sleep(.6)
++                else:raise RuntimeError('Composer chưa sẵn sàng: '+state)
++            except ManualBusyError531:
++                raise
++            except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):
++                if route_attempt:raise
++                log('Composer cũ không gửi được; mở chat mới')
++                t=prepare_new_manual('pre-click-composer-recovery',overwrite=False);continue""")
++    w=once(w,
++        """                if result not in ('SEND_NOT_READY','WAIT_UPLOAD') or time.monotonic()>=ready_deadline:break
++                time.sleep(.6)
++                result=submit('send') if submit else manual_js(t,prompt,'submit')
++            if result!='SUBMIT_REQUESTED':
++                if result in ('SEND_NOT_READY','DRAFT_CHANGED','NOT_EMPTY','EDITOR_UNKNOWN','DRAFT_PRESENT','WRONG_ROUTE'):""",
++        """                if result not in ('SEND_NOT_READY','WAIT_UPLOAD','BUSY_GENERATING') or time.monotonic()>=ready_deadline:break
++                time.sleep(.6)
++                result=submit('send') if submit else manual_js(t,prompt,'submit')
++            if result!='SUBMIT_REQUESTED':
++                if result=='BUSY_GENERATING':
++                    pending.unlink(missing_ok=True)
++                    raise ManualBusyError531('ChatGPT đang trả lời trong hội thoại này; giữ nguyên hội thoại, đợi xong rồi gửi.')
++                if result in ('SEND_NOT_READY','DRAFT_CHANGED','NOT_EMPTY','EDITOR_UNKNOWN','DRAFT_PRESENT','WRONG_ROUTE'):""")
++    w=once(w,
++        "if __name__=='__main__':",
++        """def busy_preserving_selftest531():
++    from unittest.mock import patch
++    import tempfile
++    with tempfile.TemporaryDirectory() as td, \
++         patch.object(sys.modules[__name__],'ROOT',Path(td)), \
++         patch.object(sys.modules[__name__],'manual_count',return_value=0), \
++         patch.object(sys.modules[__name__],'manual_tab',return_value=('1','2','https://chatgpt.com/c/abc')), \
++         patch.object(sys.modules[__name__],'manual_target',return_value=('1','2','https://chatgpt.com/c/abc')), \
++         patch.object(sys.modules[__name__],'enforce_manual_single'), \
++         patch.object(sys.modules[__name__],'manual_js',return_value='BUSY_GENERATING'), \
++         patch.object(sys.modules[__name__],'prepare_new_manual') as prep, \
++         patch('time.monotonic',side_effect=lambda c=iter([0.0,0.0,0.0,19.0,19.0]):next(c,19.0)):
++        try:manual_action('manual-send','hello');raise AssertionError('must raise busy')
++        except ManualBusyError531:pass
++        prep.assert_not_called()
++    print('ALLSELF_BUSY_PRESERVING_531_SELFTEST_OK',flush=True)
++if __name__=='__main__':""")
++    w=once(w,
++        "    elif sys.argv[1:] == ['selftest']:isolated_selftest465();visibility_474_selftest();chat_report_475_selftest();receipt_477_selftest();receipt_478_selftest()",
++        "    elif sys.argv[1:] == ['selftest']:isolated_selftest465();visibility_474_selftest();chat_report_475_selftest();receipt_477_selftest();receipt_478_selftest();busy_preserving_selftest531()")
++    return w
++edit('web.py',web531)
++
++def telegram549(w):
++    w=once(w,
++        """            try:p.wait(timeout=12)
++            except subprocess.TimeoutExpired:
++                self.send('Đang dọn stream; thử /stoff lại sau.');return False""",
++        """            try:p.wait(timeout=5)
++            except subprocess.TimeoutExpired:
++                p.kill()
++                try:p.wait(timeout=3)
++                except subprocess.TimeoutExpired:
++                    self.send('Đang dọn stream; thử /stoff lại sau.');return False""")
++    w=once(w,
++        "        if cmd in ('fps15','fps30'):self.stream_fps=int(cmd[3:])",
++        "        if cmd in ('fps15','fps30','fps60'):self.stream_fps=int(cmd[3:])")
++    w=once(w,
++        """            try:p.wait(timeout=10)
++            except subprocess.TimeoutExpired:return False""",
++        """            try:p.wait(timeout=5)
++            except subprocess.TimeoutExpired:
++                p.kill()
++                try:p.wait(timeout=3)
++                except subprocess.TimeoutExpired:return False""")
++    w=once(w,
++        """                            else:
++                                with self.action538('upload_photo'):
++                                    self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details))""",
++        """                            elif self.live_message498 is None:
++                                with self.action538('upload_photo'):
++                                    self.live_message498=live_upload498(token,owner,None,data,caption,live_keyboard502(interval,size,jpeg,details),timeout=8)
++                            else:
++                                self.live_message498=live_upload498(token,owner,self.live_message498,data,caption,live_keyboard502(interval,size,jpeg,details),timeout=8)""")
++    w=once(w,
++        "                if self.live_message498 is not None and self.owner==owner and self.token==token:",
++        "                if self.live_message498 is not None and self.owner==owner and self.token==token and not self.live_restart531:")
++    w=once(w,
++        "            elif not closing:self.send('Control Center đã đóng hoặc mất HTTPS. Gửi /control để mở phiên mới.' if announced else 'Không mở được HTTPS Control Center. Menu Telegram vẫn dùng được.')",
++        "            elif not closing:\n                reason=d.get('reason','')\n                detail='\\n'+reason[:360] if isinstance(reason,str) and reason else ''\n                self.send(('Control Center đã đóng hoặc mất HTTPS. Gửi /control để mở phiên mới.' if announced else 'Không mở được HTTPS Control Center. Menu Telegram vẫn dùng được.')+detail)")
++    w=once(w,
++        """        request=folder/'command.json';cmd=read(request,{})
++        if not request.exists():return
++        request.unlink(missing_ok=True)
++        action=cmd.get('command')
++        if not isinstance(action,str) or (action not in CONTROL_COMMANDS539 and action!='chat_text'):return
++        if time.time()-cmd.get('epoch',0)>30:
++            self.control_event541('reply','Yêu cầu Control Center hết hạn trước khi xử lý; chưa gửi tới ChatGPT.');return
++        if getattr(self,'module_update532',None) is not None or snap.get('updating_aso'):
++            self.control_event541('reply','Chưa thực hiện /'+action+': đang cập nhật.');return
++        if action=='centerrtc':
++            self.center_rtc_start544();return
++        if action=='centerhttps':
++            self.center_rtc_start544('https');return
++        if action=='rtcfallback':
++            self.center_rtc_pending544=False
++            if not self.stream_stop486():
++                self.control_event541('reply','Chưa dừng được WebRTC; hãy thử Live ảnh sau.');return
++            self.control_live_only543=True
++            self.control_event541('reply','WebRTC chưa có hình; chuyển sang Live ảnh trực tiếp.')
++            self.live_control498('1');return
++        if action=='rtcfallbackoff':
++            self.center_rtc_pending544=False
++            self.live_restart531=None;self.live_cancel498.set()
++            self.control_event541('reply','Đã yêu cầu dừng Live ảnh dự phòng.');return
++        if action=='stoff':self.center_rtc_pending544=False
++        if action in ('centerlive1','centerlive2','centerlive5'):
++            self.control_live_only543=True;self.control_event541('command','Live View trong Mini App · '+action[-1]+'s');self.live_control498(action[-1]);return
++        if action=='chat_text':
++            text=cmd.get('text');rid=str(cmd.get('id',''))
++            if not isinstance(text,str) or not text.strip() or len(text)>12000 or not re.fullmatch(r'[0-9]{1,20}',rid):
++                self.control_event541('reply','Tin Mini App không hợp lệ.');return
++            if not self.ingress_available517():
++                self.control_event541('reply','Chưa có hàng đợi ChatGPT trên Mac; tin chưa gửi.');return
++            self.control_event541('user',text)
++            # Plain message, not Telegram command parsing. Reuse durable inbox,
++            # original queue limits, acknowledgement, and send verification.
++            self.enqueue517({'update_id':rid},text)
++            return
++        self.control_event541('command','/'+action+' · đã nhận từ Control Center')
++        self.handle({'update_id':cmd['id'],'message':{'chat':{'id':self.owner,'type':'private'},'from':{'id':self.owner},'text':'/'+action}})""",
++        """        items=[]
++        legacy=folder/'command.json'
++        if legacy.exists():
++            c=read(legacy,{});legacy.unlink(missing_ok=True)
++            if isinstance(c,dict):items.append(c)
++        qdir=folder/'commands539'
++        if qdir.is_dir():
++            for qp in sorted(qdir.glob('*.json'))[:16]:
++                if qp.name.startswith('.'):continue
++                c=read(qp,{});qp.unlink(missing_ok=True)
++                if isinstance(c,dict):items.append(c)
++        for cmd in items:
++            action=cmd.get('command')
++            if not isinstance(action,str) or (action not in CONTROL_COMMANDS539 and action!='chat_text'):continue
++            if time.time()-cmd.get('epoch',0)>45:
++                self.control_event541('reply','Yêu cầu Control Center hết hạn trước khi xử lý; chưa gửi tới ChatGPT.');continue
++            if getattr(self,'module_update532',None) is not None or snap.get('updating_aso'):
++                self.control_event541('reply','Chưa thực hiện /'+action+': đang cập nhật.');continue
++            if action=='centerrtc':
++                self.center_rtc_start544();continue
++            if action=='centerhttps':
++                self.center_rtc_start544('https');continue
++            if action=='rtcfallback':
++                self.center_rtc_pending544=False
++                if not self.stream_stop486():
++                    self.control_event541('reply','Chưa dừng được WebRTC; hãy thử Live ảnh sau.');continue
++                self.control_live_only543=True
++                self.control_event541('reply','WebRTC chưa có hình; chuyển sang Live ảnh trực tiếp.')
++                self.live_control498('1');continue
++            if action=='rtcfallbackoff':
++                self.center_rtc_pending544=False
++                self.live_restart531=None;self.live_cancel498.set()
++                self.control_event541('reply','Đã yêu cầu dừng Live ảnh dự phòng.');continue
++            if action=='stoff':self.center_rtc_pending544=False
++            if action in ('centerlive1','centerlive2','centerlive5'):
++                self.control_live_only543=True;self.control_event541('command','Live View trong Mini App · '+action[-1]+'s');self.live_control498(action[-1]);continue
++            if action=='chat_text':
++                text=cmd.get('text');rid=str(cmd.get('id',''))
++                if not isinstance(text,str) or not text.strip() or len(text)>12000 or not re.fullmatch(r'[0-9]{1,20}',rid):
++                    self.control_event541('reply','Tin Mini App không hợp lệ.');continue
++                if not self.ingress_available517():
++                    self.control_event541('reply','Chưa có hàng đợi ChatGPT trên Mac; tin chưa gửi.');continue
++                self.control_event541('user',text)
++                self.enqueue517({'update_id':rid},text)
++                continue
++            self.control_event541('command','/'+action+' · đã nhận từ Control Center')
++            self.handle({'update_id':cmd['id'],'message':{'chat':{'id':self.owner,'type':'private'},'from':{'id':self.owner},'text':'/'+action}})""")
++    w=once(w,
++        """    def run(self):
++        me=self.call('getMe');name=me.get('username','');self.bot_username519=name
++        offset=0
++        self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'))
++        while True:
++            try:
++                updates=self.call('getUpdates',{'offset':offset,'timeout':3,'allowed_updates':['message','callback_query']}) or []
++                for u in updates:
++                    m=u.get('message',{});stamp=m.get('date',0);body=m.get('text','')
++                    stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300
++                    if stale and isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '):
++                        offset=max(offset,u['update_id']+1);continue
++                    try:self.dispatch529(u)
++                    except SystemExit:
++                        self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
++                        raise
++                    offset=max(offset,u['update_id']+1)
++                self.tick();self.module_update_tick532(offset);self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.7)
++            except BotError as e:self.state(str(e));time.sleep(5)""",
++        """    def cleanup_children549(self):
++        self.live_restart531=None;self.live_cancel498.set()
++        with contextlib.suppress(Exception):self.control_close539()
++        with contextlib.suppress(Exception):self.stream_stop486()
++        with contextlib.suppress(Exception):self.rtmp_stop497()
++    def run(self):
++        signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(SystemExit(0)))
++        me=self.call('getMe');name=me.get('username','');self.bot_username519=name
++        offset=0
++        self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'))
++        try:
++            while True:
++                try:
++                    fast=bool(getattr(self,'live_restart531',None) or (getattr(self,'control_proc539',None) and self.control_proc539.poll() is None))
++                    updates=self.call('getUpdates',{'offset':offset,'timeout':1 if fast else 3,'allowed_updates':['message','callback_query']}) or []
++                    for u in updates:
++                        m=u.get('message',{});stamp=m.get('date',0);body=m.get('text','')
++                        stale=isinstance(stamp,(int,float)) and stamp>0 and time.time()-stamp>300
++                        if stale and isinstance(body,str) and body.startswith('/') and not body.lower().startswith('/send '):
++                            offset=max(offset,u['update_id']+1);continue
++                        try:self.dispatch529(u)
++                        except SystemExit:
++                            self.call('getUpdates',{'offset':u['update_id']+1,'timeout':0,'limit':1,'allowed_updates':['message','callback_query']})
++                            raise
++                        offset=max(offset,u['update_id']+1)
++                    self.tick();self.module_update_tick532(offset);self.state('Bot @'+name+' · '+('đã ghép đôi' if self.owner else 'chờ /pair'));time.sleep(.25 if fast else .7)
++                except BotError as e:self.state(str(e));time.sleep(5)
++        finally:
++            self.cleanup_children549()""")
++    w=once(w,
++        "                assert opt('-g')==str(fps*2) and opt('-bf')=='0' and opt('-flush_packets')=='1'",
++        "                assert opt('-g')==str(min(fps,30)) and opt('-bf')=='0' and opt('-flush_packets')=='1'")
++    w=once(w,
++        """    assert stream_command486('/stfps60') is None""",
++        """    assert stream_command486('/stfps60')=='fps60'""")
++    w=once(w,
++        """        assert args[args.index('-g')+1]=='120'""",
++        """        assert args[args.index('-g')+1]=='30'""")
++    w=once(w,
++        "        with patch.object(b,'control_open539') as reopen:b.control_tick539();reopen.assert_called_once()\n    print('ALLSELF_CONTROL_TUNNEL_546_SELFTEST_OK')",
++        "        with patch.object(b,'control_open539') as reopen:b.control_tick539();reopen.assert_called_once()\n    with patch(__name__+'.binary486',side_effect=RuntimeError),patch(__name__+'.shutil.which',return_value='/test/cloudflared'),patch(__name__+'.os.path.isfile',side_effect=lambda p:p=='/test/cloudflared'),patch(__name__+'.os.access',return_value=True):\n        assert control_cloudflared549()=='/test/cloudflared'\n    print('ALLSELF_CONTROL_TUNNEL_546_SELFTEST_OK')")
++    w=once(w,
++        ";control_frame_selftest548()",
++        ";control_frame_selftest548();allself_549_selftest()")
++    w=once(w,"    m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|status|lhr|cf)?',text)","    m=re.fullmatch(r'/(?:stream|st)(off|480|720|1080|fps15|fps30|fps60|status|lhr|cf)?',text)")
++    w=once(w,
++        "def ffmpeg_args486(ffmpeg,index,height,fps):\n    if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')\n    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-an','-vf','scale=-2:'+str(height),'-pix_fmt','yuv420p','-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1','-profile:v','baseline','-b:v',QUALITY486[height],'-g',str(fps),'-bf','0','-f','mpegts','-mpegts_flags','resend_headers','-flush_packets','1','pipe:1']",
++        """def stream_ice_servers545():
++    raw=os.environ.get('ALLSELF_ICE_SERVERS','')
++    servers=[]
++    if raw:
++        try:
++            for item in json.loads(raw):
++                if isinstance(item,dict) and item.get('urls'):servers.append(item)
++        except ValueError:pass
++    if not servers:
++        servers=[{'urls':'stun:stun.l.google.com:19302'},{'urls':'stun:stun1.l.google.com:19302'}]
++    return servers
++def ffmpeg_args486(ffmpeg,index,height,fps,encoder='h264_videotoolbox'):
++    if height not in QUALITY486 or fps not in (15,30,60) or not str(index).isdigit():raise ValueError('invalid screen configuration')
++    gop=str(min(fps,30))
++    if encoder=='libx264':
++        enc=['-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-threads','2']
++    elif encoder=='h264_videotoolbox':
++        enc=['-c:v','h264_videotoolbox','-allow_sw','1','-realtime','1']
++    else:raise ValueError('invalid stream encoder')
++    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-fflags','nobuffer','-flags','low_delay','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none','-an','-vf','scale=-2:'+str(height),'-fps_mode','cfr','-pix_fmt','yuv420p']+enc+['-profile:v','baseline','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g',gop,'-bf','0','-f','mpegts','-mpegts_flags','resend_headers','-flush_packets','1','pipe:1']
++def stream_codecs_h264_545(caps):
++    h264=[c for c in caps if getattr(c,'mimeType','').lower()=='video/h264']
++    if not h264:return []
++    rtx=[c for c in caps if getattr(c,'mimeType','').lower()=='video/rtx']
++    return h264+rtx""")
++    w=once(w,
++        """            capture=subprocess.Popen(ffmpeg_args486(ffmpeg,found[1],height,fps),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
++            try:
++                player=stream_open_player498(MediaPlayer,capture)
++            except Exception as e:
++                await stop_child486(capture)
++                stream_diagnostic498(folder,'media-open',e)
++                raise RuntimeError('Mac không mở được video màn hình H.264; kiểm tra Screen Recording và VideoToolbox.') from None
++            if not player.video:raise RuntimeError('Không đọc được video H.264.')
++            pc=RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls='stun:stun.l.google.com:19302')]))""",
++        """            last_err=None;stderr_tail=[]
++            preferred_enc=os.environ.get('ALLSELF_STREAM_ENCODER','')
++            enc_order=['libx264'] if preferred_enc=='libx264' else ['h264_videotoolbox','libx264']
++            for enc in enc_order:
++                stderr_tail.clear()
++                capture=subprocess.Popen(ffmpeg_args486(ffmpeg,found[1],height,fps,enc),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
++                def _drain(pipe,sink):
++                    try:
++                        while True:
++                            line=pipe.readline()
++                            if not line:break
++                            sink.append(line.decode(errors='replace').strip())
++                            if len(sink)>16:del sink[0]
++                    except OSError:pass
++                if capture.stderr:threading.Thread(target=_drain,args=(capture.stderr,stderr_tail),daemon=True).start()
++                try:
++                    player=stream_open_player498(MediaPlayer,capture)
++                    if not player.video:raise RuntimeError('no video track')
++                    last_err=None;break
++                except Exception as e:
++                    last_err=e
++                    await stop_child486(capture)
++                    capture=None;player=None
++                    stream_diagnostic498(folder,'media-open-'+enc,RuntimeError((str(e)+' | '+' ; '.join(stderr_tail[-4:]))[:300]))
++            if last_err is not None or not player or not player.video:
++                raise RuntimeError('Mac không mở được video màn hình H.264; kiểm tra Screen Recording và bộ mã hóa.')
++            ice_cfg=[RTCIceServer(**srv) for srv in stream_ice_servers545()]
++            pc=RTCPeerConnection(RTCConfiguration(iceServers=ice_cfg))""")
++    w=once(w,
++        """                codecs=[c for c in RTCRtpSender.getCapabilities('video').codecs if c.mimeType.lower()=='video/h264']
++                t.setCodecPreferences(codecs)""",
++        """                codecs=stream_codecs_h264_545(RTCRtpSender.getCapabilities('video').codecs)
++                if codecs:t.setCodecPreferences(codecs)""")
++    w=once(w,
++        "    if 'h264_videotoolbox' not in stream_run_command487([ff,'-hide_banner','-encoders'],15):raise RuntimeError('FFmpeg đóng gói thiếu VideoToolbox.')",
++        "    encs=stream_run_command487([ff,'-hide_banner','-encoders'],15)\n    if 'h264_videotoolbox' not in encs and 'libx264' not in encs:raise RuntimeError('FFmpeg đóng gói thiếu VideoToolbox và libx264.')")
++    w=once(w,"    duration=re.fullmatch(r'/rtmp ?([0-9]{1,9})',text)","    duration=re.fullmatch(r'/rtmp(?:1\\s+| ?)([0-9]{1,9})',text)")
++    w=once(w,
++        "    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g',str(fps*2),'-force_key_frames','expr:gte(t,n_forced*2)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-max_interleave_delta','250000','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]",
++        "    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-fflags','nobuffer','-flags','low_delay','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g',str(min(fps,30)),'-force_key_frames','expr:gte(t,n_forced*1)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-max_interleave_delta','250000','-avioflags','direct','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]")
++    w=once(w,"if not announced and count>=fps*3 and now-start>=3:","if not announced and count>=max(10,fps) and now-start>=1.2:")
++    w=once(w,"def live_upload498(token,owner,message_id,data,caption,markup=None):","def live_upload498(token,owner,message_id,data,caption,markup=None,timeout=15):")
++    w=once(w,"with OPENER.open(req,timeout=15) as response:","with OPENER.open(req,timeout=timeout) as response:")
++    w=once(w,"        player=factory(capture.stdout,format='mpegts',options={'probesize':'32768','analyzeduration':'1000000'},decode=False)","        player=factory(capture.stdout,format='mpegts',options={'probesize':'262144','analyzeduration':'1500000','fflags':'nobuffer','flags':'low_delay'},decode=False)")
++    w=once(w,"[('15 FPS','stfps15'),('30 FPS','stfps30')]","[('15 FPS','stfps15'),('30 FPS','stfps30'),('60 FPS','stfps60')]")
++    w=once(w,
++        "const $=id=>document.getElementById(id);let busy=false,toastTimer;",
++        "const $=id=>document.getElementById(id);let chatBusy=false,ctrlBusy=false,toastTimer;")
++    w=once(w,
++        r"async function request(route,body){const r=await fetch('./'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify(body||{}),cache:'no-store'});if(!r.ok){let detail='';try{detail=(await r.json()).error||''}catch(e){}throw Error(detail|| (r.status===403?'Mở lại bằng Telegram /control':r.status===409?'Đang có lệnh chờ xử lý':'Kết nối gián đoạn (HTTP '+r.status+')'))}return r.json()}",
++        r"async function request(route,body){const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch('./'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify(body||{}),signal:ctl.signal,cache:'no-store'});if(!r.ok){let detail='';try{detail=(await r.json()).error||''}catch(e){}throw Error(detail||(r.status===403?'Mở lại bằng Telegram /control':r.status===409?'Đang có lệnh chờ xử lý':r.status===429?'Hàng đợi lệnh đầy, đợi vài giây':'Kết nối gián đoạn (HTTP '+r.status+')'))}return await r.json()}catch(e){if(e.name==='AbortError')throw Error('Yêu cầu tới Mac quá 15 giây');throw e}finally{clearTimeout(tm)}}")
++    w=once(w,
++        r"""for(let i=0;i<90;i++){if(attempt!==rtcAttempt544)throw Error('Đã hủy');await sleep544(1500);let d;try{d=await request('state')}catch(e){continue} $('rtcStatus').textContent=d.rtc_detail||'Đang chuẩn bị WebRTC...';if(d.rtc_ready){ready=true;break}if(i>3&&d.rtc_phase==='error')throw Error(d.rtc_detail||'Mac không mở được WebRTC')}\n if(!ready)throw Error('Mac chưa sẵn sàng sau 135 giây');\n const pc=pc543=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.addTransceiver('video',{direction:'recvonly'});\n pc.ontrack=e=>{$('rtcVideo').srcObject=e.streams[0]||new MediaStream([e.track]);$('rtcVideo').play().catch(()=>{})};\n pc.onconnectionstatechange=()=>{if(pc!==pc543)return;$('rtcStatus').textContent='WebRTC: '+pc.connectionState+(pc.connectionState==='failed'?' · ICE thất bại; thử Wi-Fi khác hoặc Live ảnh.':'')};\n await pc.setLocalDescription(await pc.createOffer());\n await new Promise((resolve,reject)=>{if(pc.iceGatheringState==='complete'){resolve();return}const t=setTimeout(()=>reject(Error('ICE timeout')),15000);pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);resolve()}})});""",
++        r"""for(let i=0;i<22;i++){if(attempt!==rtcAttempt544)throw Error('Đã hủy');await sleep544(1200);let d;try{d=await request('state')}catch(e){continue} $('rtcStatus').textContent=d.rtc_detail||'Đang chuẩn bị WebRTC...';if(d.rtc_ready){ready=true;break}if(i>2&&d.rtc_phase==='error')throw Error(d.rtc_detail||'Mac không mở được WebRTC')}\n if(!ready)throw Error('Mac chưa sẵn sàng sau 26 giây');\n const pc=pc543=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}]});pc.addTransceiver('video',{direction:'recvonly'});\n pc.ontrack=e=>{$('rtcVideo').srcObject=e.streams[0]||new MediaStream([e.track]);$('rtcVideo').play().catch(()=>{})};\n pc.onconnectionstatechange=()=>{if(pc!==pc543)return;$('rtcStatus').textContent='WebRTC: '+pc.connectionState+(pc.connectionState==='failed'?' · ICE thất bại; chuyển HTTPS hoặc thử Wi-Fi khác.':'')};\n await pc.setLocalDescription(await pc.createOffer());\n await new Promise(resolve=>{if(pc.iceGatheringState==='complete'){resolve();return}let done=false;const fin=()=>{if(done)return;done=true;clearTimeout(t);resolve()};const t=setTimeout(fin,4500);pc.addEventListener('icecandidate',ev=>{if(!ev.candidate)fin()});pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete')fin()})});""")
++    w=once(w,
++        "$('chatForm').addEventListener('submit',async e=>{e.preventDefault();if(busy||!init)return;const input=$('chatInput');const text=input.value.trim();if(!text)return;busy=true;$('chatSend').disabled=true;$('chatReceipt').textContent='Đang gửi tới Mac…';try{await request('command',{command:'chat_text',text});input.value='';$('chatReceipt').textContent='Đã chuyển yêu cầu · chờ xác nhận hàng đợi';toast('Đã chuyển tin nhắn. Xem phản hồi ASO.')}catch(e){$('chatReceipt').textContent=e.message;toast(e.message)}finally{busy=false;$('chatSend').disabled=false}});document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tab){tab(b.dataset.tab);return}const c=b.dataset.c;if(!c||busy||!init)return;if(['stop','rs','rollback','update','controloff'].includes(c)&&!confirm('Xác nhận thao tác '+b.textContent+'?'))return;busy=true;b.disabled=true;try{await request('command',{command:c});tg?.HapticFeedback?.impactOccurred('light');$('lastCommand').textContent='Đã xếp lệnh /'+c+' · chờ phản hồi từ Mac';toast('Đã xếp lệnh. Xem phản hồi bên dưới.')}catch(e){toast(e.message)}finally{busy=false;b.disabled=false}});",
++        "$('chatForm').addEventListener('submit',async e=>{e.preventDefault();if(chatBusy||!init)return;const input=$('chatInput');const text=input.value.trim();if(!text)return;chatBusy=true;$('chatSend').disabled=true;$('chatReceipt').textContent='Đang gửi tới Mac…';try{await request('command',{command:'chat_text',text});input.value='';$('chatReceipt').textContent='Đã chuyển yêu cầu · chờ xác nhận hàng đợi';toast('Đã chuyển tin nhắn. Xem phản hồi ASO.')}catch(e){$('chatReceipt').textContent=e.message;toast(e.message)}finally{chatBusy=false;$('chatSend').disabled=false}});document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tab){tab(b.dataset.tab);return}const c=b.dataset.c;if(!c||ctrlBusy||!init)return;if(['stop','rs','rollback','update','controloff'].includes(c)&&!confirm('Xác nhận thao tác '+b.textContent+'?'))return;ctrlBusy=true;b.disabled=true;try{await request('command',{command:c});tg?.HapticFeedback?.impactOccurred('light');$('lastCommand').textContent='Đã xếp lệnh /'+c+' · chờ phản hồi từ Mac';toast('Đã xếp lệnh. Xem phản hồi bên dưới.')}catch(e){toast(e.message)}finally{ctrlBusy=false;b.disabled=false}});")
++    w=once(w,
++        "CONTROL_COMMANDS539=frozenset('run stop rs status s r5 r15 r30 rtmpopen rtmpoff rtmp1 rtmp5 rtmp10 rtmp30 rtmp60 rtmp120 rtmp480 rtmp720 rtmp1080 rtmpfps15 rtmpfps30 rtmpfps60 rtmpsw rtmphw rtmpauto live1 live2 live5 liveoff st stoff chat log sendlog update version rollback loginon loginoff hiddenon hiddenoff benchsendon benchsendoff quiet unquiet controloff centerlive1 centerlive2 centerlive5 centerrtc rtcfallback rtcfallbackoff centerhttps'.split())",
++        "CONTROL_COMMANDS539=frozenset('run stop rs status s r5 r15 r30 rtmpopen rtmpoff rtmp1 rtmp5 rtmp10 rtmp30 rtmp60 rtmp120 rtmp480 rtmp720 rtmp1080 rtmpfps15 rtmpfps30 rtmpfps60 rtmpsw rtmphw rtmpauto live1 live2 live5 liveoff st st480 st720 st1080 stfps15 stfps30 stfps60 stoff chat log sendlog update version rollback loginon loginoff hiddenon hiddenoff benchsendon benchsendoff quiet unquiet controloff centerlive1 centerlive2 centerlive5 centerrtc rtcfallback rtcfallbackoff centerhttps'.split())")
++    w=once(w,
++        """def control_worker539(folder,owner):
++    from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
++    parent=os.getppid();root=folder.parent
++    token=read(root/'config.json',{}).get('token','')
++    if not TOKEN.fullmatch(token):return
++    saved=read(root/'owner.json',{})
++    if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():return""",
++        """def control_cloudflared549():
++    try:return binary486('cloudflared')
++    except RuntimeError:
++        for candidate in ('/opt/homebrew/bin/cloudflared','/usr/local/bin/cloudflared',shutil.which('cloudflared')):
++            if candidate and os.path.isfile(candidate) and os.access(candidate,os.X_OK):return candidate
++        raise RuntimeError('Cloudflared unavailable')
++
++def control_worker539(folder,owner):
++    from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
++    parent=os.getppid();root=folder.parent
++    token=read(root/'config.json',{}).get('token','')
++    if not TOKEN.fullmatch(token):
++        write(folder/'state.json',{'phase':'error','reason':'Cấu hình Telegram không hợp lệ.'});return
++    saved=read(root/'owner.json',{})
++    if saved.get('owner')!=owner or saved.get('token_id')!=hashlib.sha256(token.encode()).hexdigest():
++        write(folder/'state.json',{'phase':'error','reason':'Không xác minh được tài khoản đã ghép đôi.'});return""")
++    w=once(w,
++        """            request=folder/'command.json'
++            with command_lock:
++                if request.exists():return self.reply(409,{})
++                write(request,{'command':cmd,'epoch':time.time(),'id':str(time.time_ns()),**({'text':text} if cmd=='chat_text' else {})})
++            self.reply(202,{'accepted':True})""",
++        """            qdir=folder/'commands539';qdir.mkdir(mode=0o700,exist_ok=True)
++            with command_lock:
++                pending=sorted(p for p in qdir.glob('*.json') if not p.name.startswith('.'))
++                if len(pending)>=32:return self.reply(429,{})
++                cid=str(time.time_ns())
++                qname=f"{int(cid):020d}-{uuid.uuid4().hex[:8]}.json"
++                write(qdir/qname,{'command':cmd,'epoch':time.time(),'id':cid,**({'text':text} if cmd=='chat_text' else {})})
++            self.reply(202,{'accepted':True})""")
++    w=once(w,
++        """        preferred=tunnel_plan492(tunnel_cooldown491(root),ngrok_binary492())
++        # Bounded retries within the original 30-minute session.
++        for index,(provider,protocol) in enumerate(preferred*3):
++            if not alive():break
++            if provider=='cloudflare' and tunnel_cooldown491(root):continue
++            logpath=folder/('tunnel-'+str(index)+'.log')
++            try:
++                if provider=='localhost.run':args=lhr_ssh492(folder,port)
++                elif provider=='cloudflare':args=tunnel_args490(binary486('cloudflared'),port,protocol)
++                else:args=[ngrok_binary492(),'http','http://127.0.0.1:'+str(port),'--log=stdout','--log-format=json','--inspect=false']""",
++        """        preferred=tunnel_plan492(tunnel_cooldown491(root),ngrok_binary492())
++        diagnostics={};unavailable=set()
++        for index,(provider,protocol) in enumerate(preferred*3):
++            if not alive():break
++            if provider in unavailable:continue
++            if provider=='cloudflare' and tunnel_cooldown491(root):
++                diagnostics[provider]='Cloudflare đang nghỉ do giới hạn yêu cầu (429).';continue
++            base=None
++            logpath=folder/('tunnel-'+str(index)+'.log')
++            try:
++                if provider=='localhost.run':args=lhr_ssh492(folder,port)
++                elif provider=='cloudflare':
++                    try:cloud=control_cloudflared549()
++                    except RuntimeError:
++                        diagnostics[provider]='Không tìm thấy Cloudflared đã cài đặt.';unavailable.add(provider);continue
++                    args=tunnel_args490(cloud,port,protocol)
++                else:args=[ngrok_binary492(),'http','http://127.0.0.1:'+str(port),'--log=stdout','--log-format=json','--inspect=false']""")
++    w=once(w,
++        """            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
++            finally:
++                if tunnel is not None:
++                    with contextlib.suppress(ProcessLookupError):tunnel.terminate()
++                    try:tunnel.wait(timeout=3)
++                    except subprocess.TimeoutExpired:tunnel.kill();tunnel.wait()
++                    tunnel=None
++        if alive():write(folder/'state.json',{'phase':'error'})""",
++        """                contents=tunnel_log490(logpath)
++                if provider=='cloudflare':diagnostics[provider]=tunnel_diagnosis490(contents,tunnel.poll())
++                elif provider=='localhost.run':diagnostics[provider]='localhost.run: '+lhr_diagnosis493(contents,base,'chưa xác minh HTTPS',tunnel.poll())
++                else:diagnostics[provider]='ngrok: chưa xác minh HTTPS.'
++            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
++                diagnostics[provider]=provider+': không khởi tạo được tunnel hoặc xác minh máy chủ.'
++            finally:
++                if tunnel is not None:
++                    with contextlib.suppress(ProcessLookupError):tunnel.terminate()
++                    try:tunnel.wait(timeout=3)
++                    except subprocess.TimeoutExpired:tunnel.kill();tunnel.wait()
++                    tunnel=None
++        if alive():
++            if tunnel_cooldown491(root) and 'cloudflare' not in diagnostics:diagnostics['cloudflare']='Cloudflare đang nghỉ do giới hạn yêu cầu (429).'
++            write(folder/'state.json',{'phase':'error','reason':' | '.join(diagnostics.values())[:360] or 'Không tìm thấy đường HTTPS khả dụng.'})""")
++    w=once(w,
++        "if __name__=='__main__':\n    if sys.argv[1:]==['selftest']:",
++        """def allself_549_selftest():
++    from types import SimpleNamespace
++    from unittest.mock import patch
++    assert rtmp_command497('/rtmp1 5')=='minutes:5'
++    assert rtmp_command497('/rtmp 5')=='minutes:5'
++    assert rtmp_command497('/rtmp1')=='minutes:1'
++    assert rtmp_command497('/rtmp1 9999')=='minutes:invalid'
++    sw=ffmpeg_args486('ffmpeg','0',1080,60,'libx264')
++    assert '-c:v' in sw and sw[sw.index('-c:v')+1]=='libx264' and sw[sw.index('-g')+1]=='30'
++    hw=ffmpeg_args486('ffmpeg','0',720,30,'h264_videotoolbox')
++    assert hw[hw.index('-allow_sw')+1]=='1' and '-fflags' in hw and hw[hw.index('-fflags')+1]=='nobuffer'
++    caps=[SimpleNamespace(mimeType='video/VP8'),SimpleNamespace(mimeType='video/H264'),SimpleNamespace(mimeType='video/rtx')]
++    flt=stream_codecs_h264_545(caps)
++    assert [c.mimeType for c in flt]==['video/H264','video/rtx']
++    assert stream_codecs_h264_545([SimpleNamespace(mimeType='video/VP8')])==[]
++    class _FakeP:
++        def __init__(self):self.stdout='pipe'
++    seen_opts={}
++    async def _probe():return stream_open_player498(lambda src,format,options,decode:seen_opts.update(options) or SimpleNamespace(video=object()),_FakeP())
++    asyncio.run(_probe())
++    assert int(seen_opts['probesize'])>=262144 and seen_opts.get('fflags')=='nobuffer'
++    assert 'let chatBusy=false,ctrlBusy=false' in CONTROL_PAGE539
++    assert 'innerHTML' not in CONTROL_PAGE539
++    with tempfile.TemporaryDirectory() as td:
++        root=pathlib.Path(td);session=root/'s';session.mkdir();cdir=root/'ctrl';cdir.mkdir();(cdir/'commands539').mkdir()
++        write(root/'config.json',{'token':'123456:'+'x'*30,'code':'ABC123'})
++        write(session/'snapshot.json',{'epoch':time.time(),'telegram_ingress_abi':1,'free':True})
++        b=Bot(root,session,lambda m,p=None:None);b.owner=8
++        b.control_proc539=SimpleNamespace(poll=lambda:None);b.control_dir539=cdir
++        write(cdir/'commands539'/'000001-a.json',{'command':'chat_text','text':'hello queued','epoch':time.time(),'id':'901'})
++        write(cdir/'commands539'/'000002-b.json',{'command':'stfps60','epoch':time.time(),'id':'902'})
++        with patch.object(b,'stream_control486') as st:
++            b.control_tick539()
++            st.assert_called_once_with('fps60')
++        assert read(session/'request.json',{})['text']=='hello queued'
++        assert list((cdir/'commands539').glob('*.json'))==[]
++    print('ALLSELF_549_WEBRTC_QUEUE_LIVE_SELFTEST_OK')
++
++if __name__=='__main__':
++    if sys.argv[1:]==['selftest']:""")
++    return once(w,'MODULE_VERSION508="1.0.35"','MODULE_VERSION508="1.0.37"')
++edit('telegram_bot.py',telegram549)
++
+ packed=io.BytesIO()
+ with zipfile.ZipFile(packed,'w') as z:
+     for i,data in entries.values():z.writestr(i,data)
+ b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
+ s=once(s,digest,hashlib.sha256(b).hexdigest())
+-s=s.replace('4.57','5.30').replace('allself-457.','allself-530.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_530_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_530_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'530'")
+-fd,tmp=tempfile.mkstemp(prefix='.allself530-',dir=out.parent)
++s=s.replace('4.57','5.31').replace('allself-457.','allself-531.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_531_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_531_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'530'")
++fd,tmp=tempfile.mkstemp(prefix='.allself531-',dir=out.parent)
+ try:
+     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
+     os.chmod(tmp,0o700);os.replace(tmp,out)

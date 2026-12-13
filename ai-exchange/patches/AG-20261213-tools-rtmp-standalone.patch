@@ -1,0 +1,162 @@
+diff --git a/tools/rtmp-standalone/engine.py b/tools/rtmp-standalone/engine.py
+index fd8b5f0..55d5cb7 100644
+--- a/tools/rtmp-standalone/engine.py
++++ b/tools/rtmp-standalone/engine.py
+@@ -46,17 +46,24 @@ def rtmp_destination497(cfg):
+         if not re.fullmatch(r'[A-Za-z0-9:_-]{8,256}',key.strip()):raise ValueError()
+         return server.strip().rstrip('/')+'/'+key.strip()
+     except (KeyError,TypeError,ValueError):raise ValueError('RTMPS Telegram hoặc Stream Key không hợp lệ.') from None
++def rtmp_minutes530(value):
++    try:n=int(value)
++    except (ValueError,TypeError):return 10
++    return n if 1<=n<=1440 else 10
++def rtmp_duration530(test,value):
++    return 60 if test else 60*rtmp_minutes530(value)
+ def rtmp_args497(ffmpeg,index,height,fps,destination,test=False,encoder='libx264'):
+-    if height not in QUALITY486 or fps not in (15,30) or not str(index).isdigit():raise ValueError('invalid screen configuration')
++    if height not in QUALITY486 or fps not in (15,30,60) or not str(index).isdigit():raise ValueError('invalid screen configuration')
+     # Normalized zero-based video/audio timestamps and fixed frame cadence.
+     # Use 16:9 output with square pixels, padded rather than distorted.
+     width={480:854,720:1280,1080:1920}[height]
+-    video=['-re','-f','lavfi','-i','testsrc2=size='+str(width)+'x'+str(height)+':rate='+str(fps)] if test else ['-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none']
++    gop=str(min(fps,30))
++    video=['-re','-f','lavfi','-i','testsrc2=size='+str(width)+'x'+str(height)+':rate='+str(fps)] if test else ['-thread_queue_size','128','-f','avfoundation','-framerate',str(fps),'-capture_cursor','1','-i',str(index)+':none']
+     vf='setpts=PTS-STARTPTS,fps='+str(fps)+',scale='+str(width)+':'+str(height)+':force_original_aspect_ratio=decrease:force_divisible_by=2,pad='+str(width)+':'+str(height)+':(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p'
+     if encoder=='libx264':encoding=['-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-threads','2']
+     elif encoder=='h264_videotoolbox':encoding=['-c:v','h264_videotoolbox','-allow_sw','0','-realtime','1']
+     else:raise ValueError('invalid RTMP encoder')
+-    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize','4000k','-g',str(fps*2),'-force_key_frames','expr:gte(t,n_forced*2)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
++    return [ffmpeg,'-hide_banner','-nostdin','-loglevel','error','-fflags','nobuffer','-flags','low_delay','-progress','pipe:1']+video+['-re','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-map','0:v:0','-map','1:a:0','-vf',vf,'-af','asetpts=N/SR/TB','-fps_mode','cfr','-pix_fmt','yuv420p']+encoding+['-profile:v','main','-b:v',QUALITY486[height],'-maxrate',QUALITY486[height],'-bufsize',QUALITY486[height],'-g',gop,'-force_key_frames','expr:gte(t,n_forced*1)','-bf','0','-c:a','aac','-b:a','96k','-ar','44100','-avoid_negative_ts','make_zero','-max_interleave_delta','250000','-avioflags','direct','-flush_packets','1','-f','flv','-flvflags','no_duration_filesize','-rw_timeout','15000000','-tls_verify','1',destination]
+ def rtmp_codec_smoke501():
+     # Exercise the same muxer, filters, GOP and software encoder used in production.
+     ff=binary486('ffmpeg')
+@@ -245,6 +252,7 @@ def rtmp_worker497(folder,height,fps):
+         encoder='h264_videotoolbox' if os.environ.get('ALLSELF_RTMP_ENCODER501')=='h264_videotoolbox' else 'libx264'
+         available=subprocess.run([ff,'-hide_banner','-encoders'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15,check=True).stdout.decode(errors='replace')
+         if 'libx264' not in available:raise RuntimeError('FFmpeg thiếu bộ mã hóa libx264; không thể mở chế độ tương thích.')
++        if encoder=='h264_videotoolbox' and 'h264_videotoolbox' not in available:encoder='libx264'
+         index='0'
+         if not test:
+             result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
+@@ -275,7 +283,7 @@ def rtmp_worker497(folder,height,fps):
+                         if count>last_frame:
+                             last_frame=count;last_progress=now
+                             # Avoid declaring success on a single initial progress event.
+-                            if not announced and count>=fps*3 and now-start>=3:
++                            if not announced and count>=max(10,fps) and now-start>=1.2:
+                                 announced=True;rtmp_state497(folder,'publishing','FFmpeg đang gửi video RTMPS tới Telegram ('+encoder+' · '+('Python TLS' if use_relay else 'FFmpeg TLS')+' · '+str(count)+' khung hình đã xử lý). Mở kênh riêng để xác nhận hình; chưa xác minh phía người xem.')
+                         if now-last_progress>30:stall=True;break
+                         time.sleep(.5)
+@@ -322,10 +330,25 @@ def rtmp_worker497(folder,height,fps):
+         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
+ 
+ if __name__=='__main__':
+-    if sys.argv[1:]==['selftest']:
++    if sys.argv[1:] in (['selftest'], ['--offline-selftest']):
+         assert rtmp_watch_url507({'watch':'https://t.me/c/123/1'})
+         assert not rtmp_watch_url507({'watch':'https://t.me/+secret'})
+-        rtmp_codec_smoke501()
++        assert rtmp_minutes530('1')==1 and rtmp_minutes530('1440')==1440 and rtmp_minutes530('0')==10 and rtmp_minutes530('9999')==10
++        assert rtmp_duration530(False,'5')==300 and rtmp_duration530(True,'60')==60
++        for h in (480,720,1080):
++            for fps in (15,30,60):
++                for enc in ('libx264','h264_videotoolbox'):
++                    a=rtmp_args497('ffmpeg','0',h,fps,'rtmps://dc1-1.rtmp.t.me/s/12345678:test',False,enc)
++                    assert a[a.index('-bufsize')+1]==QUALITY486[h]
++                    assert a[a.index('-g')+1]==str(min(fps,30))
++                    assert a[a.index('-max_interleave_delta')+1]=='250000'
++                    assert '-fflags' in a and a[a.index('-fflags')+1]=='nobuffer'
++                    assert '-flags' in a and a[a.index('-flags')+1]=='low_delay'
++                    r=rtmp_relay_args504(a,'rtmps://dc1-1.rtmp.t.me/s/12345678:test',12345)
++                    assert r[r.index('-rtmp_tcurl')+1]=='rtmps://dc1-1.rtmp.t.me/s'
++        print('RTMP_OFFLINE_SELFTEST_OK',flush=True)
++        if sys.argv[1:]==['selftest']:
++            rtmp_codec_smoke501()
+     elif len(sys.argv)==5 and sys.argv[1]=='run':
+         rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
+     else:sys.exit(2)
+diff --git a/tools/rtmp-standalone/main.swift b/tools/rtmp-standalone/main.swift
+index ada08da..a950abb 100644
+--- a/tools/rtmp-standalone/main.swift
++++ b/tools/rtmp-standalone/main.swift
+@@ -93,8 +93,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+         botOwner = (config["owner"] as? NSNumber)?.int64Value
+         token.placeholderString = botToken.isEmpty ? "Token bot riêng (tùy chọn)" : "Đã lưu · để trống để giữ token cũ"
+         fill(resolution, [("480p","480"),("720p","720"),("1080p","1080")], selected: String(config["height"] as? Int ?? 720))
+-        fill(rate, [("15 FPS","15"),("30 FPS","30")], selected: String(config["fps"] as? Int ?? 15))
+-        fill(duration, [("10 phút","600"),("30 phút","1800"),("1 giờ","3600"),("4 giờ","14400"),("24 giờ","86400")], selected: String(config["duration"] as? Int ?? 600))
++        fill(rate, [("15 FPS","15"),("30 FPS","30"),("60 FPS","60")], selected: String(config["fps"] as? Int ?? 15))
++        fill(duration, [("1 phút","60"),("5 phút","300"),("10 phút","600"),("30 phút","1800"),("1 giờ","3600"),("4 giờ","14400"),("24 giờ","86400")], selected: String(config["duration"] as? Int ?? 600))
+         fill(encoder, [("CPU · libx264","sw"),("GPU · VideoToolbox","hw")], selected: config["encoder"] as? String ?? "sw")
+         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+         login.target = self; login.action = #selector(changeLogin)
+@@ -183,19 +183,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+     }
+     @objc private func startScreen() { start(test: false) }
+     @objc private func startTest() { start(test: true) }
+-    private func start(test: Bool) {
++    private func start(test: Bool, durationSecondsOverride: Int? = nil) {
+         guard process == nil else { setStatus("Đang có phiên phát; dừng trước khi đổi cấu hình."); return }
+         guard save(), let resources = Bundle.main.resourceURL else { return }
+         let c = read(root.appendingPathComponent("rtmp.json"))
+         guard let u = c["server"] as? String, validServer(u), let k = c["key"] as? String, !k.isEmpty else { setStatus("Nhập Server URL và Stream Key trước."); return }
+         let folder = root.appendingPathComponent("session-"+UUID().uuidString)
++        let seconds = max(60, min(86400, durationSecondsOverride ?? selectedInt(duration,fallback:600)))
+         do {
+             try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
+             let p = Process(); p.executableURL = resources.appendingPathComponent("engine/RTMPEngine")
+             p.arguments = ["run",folder.path,String(selectedInt(resolution,fallback:720)),String(selectedInt(rate,fallback:15))]
+             var env = ProcessInfo.processInfo.environment
+             env["RTMP_FFMPEG"] = resources.appendingPathComponent("ffmpeg").path
+-            env["RTMP_DURATION"] = String(selectedInt(duration,fallback:600))
++            env["RTMP_DURATION"] = String(seconds)
+             env["ALLSELF_RTMP_TEST500"] = test ? "1" : "0"
+             env["ALLSELF_RTMP_ENCODER501"] = (encoder.selectedItem?.representedObject as? String) == "hw" ? "h264_videotoolbox" : "libx264"
+             p.environment = env
+@@ -207,6 +208,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+     @objc private func stop() {
+         guard let p = process, p.isRunning else { return }
+         stopping = true; p.terminate(); setStatus("Đang dừng phát…")
++        let pid = p.processIdentifier
++        DispatchQueue.main.asyncAfter(deadline:.now()+3.0) { [weak self] in
++            guard let self = self, self.process === p, p.isRunning else { return }
++            kill(pid, SIGKILL)
++        }
+     }
+     private func tick() {
+         if let p = process, let folder = session {
+@@ -290,7 +296,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+         case "/rtmptest": start(test:true); reply(status.stringValue)
+         case "/rtmpoff": stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng.")
+         case "/rtmpstatus": reply(status.stringValue)
+-        case "/rtmp480", "/rtmp720", "/rtmp1080", "/rtmpfps15", "/rtmpfps30", "/rtmpsw", "/rtmphw":
++        case "/rtmp480", "/rtmp720", "/rtmp1080", "/rtmpfps15", "/rtmpfps30", "/rtmpfps60", "/rtmpsw", "/rtmphw":
+             guard process == nil else { reply("Dừng phiên hiện tại trước khi đổi cấu hình."); return }
+             if text.hasPrefix("/rtmpfps") { let fps = String(text.dropFirst(8)); rate.selectItem(withTitle:fps+" FPS") }
+             else if text == "/rtmpsw" { encoder.selectItem(at:0) }
+@@ -301,8 +307,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
+             let link = trim(watch.stringValue)
+             if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
+             else { reply("Chưa cấu hình link bài đăng riêng.") }
+-        case "/start","/help","/h": reply("/rtmp · phát\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpview · mở kênh")
+-        default: break
++        case "/start","/help","/h": reply("/rtmp · phát\n/rtmp1 <phút> · phát N phút (vd /rtmp5 hoặc /rtmp1 5)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpview · mở kênh")
++        default:
++            let parts = text.split(whereSeparator:\.isWhitespace).map(String.init)
++            if let head = parts.first, head.hasPrefix("/rtmp") {
++                if head == "/rtmp", parts.count == 2, let m = Int(parts[1]), (1...1440).contains(m) {
++                    guard process == nil else { reply("Dừng phiên hiện tại trước khi đổi cấu hình."); return }
++                    start(test:false, durationSecondsOverride:m*60); reply(status.stringValue)
++                } else if head == "/rtmp1", parts.count == 2, let m = Int(parts[1]), (1...1440).contains(m) {
++                    guard process == nil else { reply("Dừng phiên hiện tại trước khi đổi cấu hình."); return }
++                    start(test:false, durationSecondsOverride:m*60); reply(status.stringValue)
++                } else if parts.count == 1, let m = Int(head.dropFirst(5)), (1...1440).contains(m) {
++                    guard process == nil else { reply("Dừng phiên hiện tại trước khi đổi cấu hình."); return }
++                    start(test:false, durationSecondsOverride:m*60); reply(status.stringValue)
++                } else {
++                    reply("Thời lượng RTMP hợp lệ: 1–1440 phút (ví dụ /rtmp1 hoặc /rtmp1 5).")
++                }
++            }
+         }
+     }
+     @objc private func quit() { NSApp.terminate(nil) }
