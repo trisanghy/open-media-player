@@ -1581,17 +1581,30 @@ private final class OMPSpectrumDisplayClock:ObservableObject{
     @Published var time=Date().timeIntervalSinceReferenceDate
 }
 private func ompSpectrumBarPath(_ size:CGSize,levels:[Double],style:Int)->Path{
-    let w=size.width,h=size.height,n=levels.count
+    ompSpectrumBarPath(size,count:levels.count,style:style){levels[$0]}
+}
+private func ompSpectrumBarPath(_ size:CGSize,count n:Int,style:Int,levelAt:(Int)->Double)->Path{
+    let w=size.width,h=size.height
     guard w>0,h>0,n>1 else{return Path()}
-    let dx=w/CGFloat(n),mid=h/2
+    let dx=w/CGFloat(n),mid=h/2,bw=dx*0.6,radius=min(bw/2,3)
     var bars=Path()
-    for (i,v) in levels.enumerated(){
-        let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
+    for i in 0..<n{
+        let x=dx*CGFloat(i)+dx*0.2,bh=max(1,CGFloat(levelAt(i))*h*0.88)
         let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
         if style==0{bars.addRect(r)}
-        else{bars.addPath(Path(roundedRect:r,cornerRadius:min(bw/2,3)))}
+        else{bars.addPath(Path(roundedRect:r,cornerRadius:radius))}
     }
     return bars
+}
+// The native bar renderer consumes interpolated values directly instead of
+// allocating a temporary band array on every draw. Keep the original Path
+// constructors (including continuous corner geometry) for visual parity.
+private func ompSpectrumInterpolatedBarPath(_ size:CGSize,from:[Double],target:[Double],start:Double,time:Double,style:Int)->Path{
+    let t=min(1,max(0,(time-start)/0.065))
+    let eased=t*t*(3-2*t)
+    return ompSpectrumBarPath(size,count:min(from.count,target.count),style:style){i in
+        from[i]+(target[i]-from[i])*eased
+    }
 }
 private struct OMPSpectrumBarRedrawState{
     private var settledRevision:UInt64?
@@ -1638,8 +1651,8 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
             ctx.clear(dirtyRect)
             let time=CFAbsoluteTimeGetCurrent()
-            let levels=store.frames.values(at:time)
-            ctx.addPath(ompSpectrumBarPath(bounds.size,levels:levels,style:style).cgPath)
+            let frame=store.frames
+            ctx.addPath(ompSpectrumInterpolatedBarPath(bounds.size,from:frame.from,target:frame.target,start:frame.start,time:time,style:style).cgPath)
             ctx.setFillColor(CGColor(gray:1,alpha:0.78))
             ctx.fillPath()
             redrawState.didDraw(revision:store.revision,settled:(time-store.frames.start)/0.065>=1,fullBounds:dirtyRect.contains(bounds))
