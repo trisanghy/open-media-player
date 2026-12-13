@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.336: verify runtime profile endpoints and report video track/output context.
+# Unified supervisor V13.337: report measured per-phase spectrum timing deltas.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8487,6 +8487,25 @@ audit_phase(){
     log "SYSTEM_CLOCK phase=$name app_elapsed_delta_s=$delta uptime_delta_s=$wall_delta (not native audio/video presentation proof)"
     # Derive counter deltas without transmitting file paths or media identities.
     /usr/bin/perl -MJSON::PP -e 'use strict;use warnings;sub rd{local $/;open my $f,"<",$_[0] or die $!;decode_json(<$f>)}my($a,$b)=map{rd($_)}@ARGV[0,1];my $phase=$ARGV[2];my %delta;for my $k(qw(renderedFrameCount spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted spectrumNativeBarCallbacks spectrumNativeBarDraws castDiscoveryPollCount recoveryCount)){if(defined $a->{$k}&&defined $b->{$k}&&$a->{$k}=~/^\d+$/&&$b->{$k}=~/^\d+$/){$delta{$k}=$b->{$k}-$a->{$k};print "$k delta=$delta{$k}\n"}}if($phase=~/^music_/){my($x,$y)=map{$_->{spectrumSampleUptime}}($a,$b);my $t=defined($x)&&defined($y)&&$x=~/^\d+(?:\.\d+)?$/&&$y=~/^\d+(?:\.\d+)?$/&&$y>$x?$y-$x:0;my @keys=qw(spectrumMetalCallbacks spectrumMetalDirectSubmitted spectrumMetalLegacySubmitted);if($t>0&&!(grep{!defined($delta{$_})||$delta{$_}<0}@keys)){printf "SYSTEM_SPECTRUM_RATE phase=%s uptime_s=%.3f callback_hz=%.3f direct_hz=%.3f legacy_hz=%.3f (submitted not displayed)\n",$phase,$t,map{$delta{$_}/$t}@keys}else{print "SYSTEM_SPECTRUM_RATE phase=$phase unavailable=counter_or_clock\n"}my @native=qw(spectrumNativeBarCallbacks spectrumNativeBarDraws);if($t>0&&!(grep{!defined($delta{$_})||$delta{$_}<0}@native)){printf "SYSTEM_SPECTRUM_NATIVE_RATE phase=%s uptime_s=%.3f callback_hz=%.3f draw_hz=%.3f (drawn not displayed)\n",$phase,$t,map{$delta{$_}/$t}@native}else{print "SYSTEM_SPECTRUM_NATIVE_RATE phase=$phase unavailable=counter_or_clock\n"}}' "$P/before.json" "$P/after.json" "$name" >> "$REPORT" 2>&1
+    if [ "$valid" = 1 ] && [[ "$name" == music_* ]]; then
+      # These counters are cumulative; report only the measured endpoint delta.
+      # Await includes scheduling; draw wall time is neither CPU nor display FPS.
+      /usr/bin/perl -MJSON::PP -e '
+        use strict; use warnings;
+        sub rd { local $/; open my $f,"<",$_[0] or die $!; decode_json(<$f>) }
+        sub nonneg { defined($_[0]) && !ref($_[0]) && $_[0] =~ /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/ }
+        my ($a,$b)=map { rd($_) } @ARGV[0,1];
+        my $phase=$ARGV[2];
+        my @keys=qw(spectrumAnalysisCount spectrumAnalysisAwaitMs spectrumRetargetMs spectrumNativeBarDrawMs spectrumNativeBarPathBuilds spectrumNativeBarPathCacheHits spectrumNativeBarPathBuildMs spectrumNativeBarFillMs);
+        my ($x,$y)=map { $_->{spectrumSampleUptime} } ($a,$b);
+        if (!nonneg($x) || !nonneg($y) || $y<=$x || grep { !nonneg($a->{$_}) || !nonneg($b->{$_}) || $b->{$_}<$a->{$_} } @keys) {
+          print "SYSTEM_SPECTRUM_TIMING phase=$phase unavailable=counter_or_clock\n";
+        } else {
+          my @d=map { $b->{$_}-$a->{$_} } @keys;
+          printf "SYSTEM_SPECTRUM_TIMING phase=%s uptime_s=%.3f analysis_count=%d analysis_await_ms=%.3f retarget_ms=%.3f native_draw_ms=%.3f path_builds=%d path_cache_hits=%d path_build_ms=%.3f fill_ms=%.3f draw_wall_pct=%.3f (not CPU or displayed FPS)\n",$phase,$y-$x,@d,$d[3]/(($y-$x)*10);
+        }
+      ' "$P/before.json" "$P/after.json" "$name" >> "$REPORT" 2>&1
+    fi
   fi
   sort -n "$P/cpu.txt" > "$P/cpu-sorted.txt"
   read -r avg p95 peak n < <(awk '{a[NR]=$1;s+=$1}END{if(NR){p=int(NR*.95+.999);printf "%.3f %.3f %.3f %d\n",s/NR,a[p],a[NR],NR}else print "- - - 0"}' "$P/cpu-sorted.txt")
