@@ -14528,6 +14528,8 @@ private final class OMPMusicPresentationPreferences:ObservableObject{
     private static let persistence=DispatchQueue(label:"org.openprojects.mediaplayer.musicPresentation",qos:.utility)
     private let defaults=UserDefaults.standard
     private var persistWork:DispatchWorkItem?
+    // Session-only diagnostic override; never stored in UserDefaults.
+    @Published var benchmarkSpectrumSuppressed=false
     @Published var spectrumEnabled:Bool{
         didSet{
             guard spectrumEnabled != oldValue else{return}
@@ -18832,7 +18834,7 @@ struct PlayerView: View {
     private func playingPanel()->some View {
         GeometryReader{geo in
             OMPMusicPresentationReader{prefs,_ in
-            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
+            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled && !prefs.benchmarkSpectrumSuppressed,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
             OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
@@ -21736,7 +21738,13 @@ struct PlayerView: View {
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
         OMPSpectrumBenchmarkCounters.start()
-        defer{OMPSpectrumBenchmarkCounters.stop()}
+        let musicPrefs=OMPMusicPresentationPreferences.shared
+        var spectrumRestoreTask:Task<Void,Never>?
+        func restoreSpectrum(){
+            spectrumRestoreTask?.cancel();spectrumRestoreTask=nil
+            if musicPrefs.benchmarkSpectrumSuppressed{musicPrefs.benchmarkSpectrumSuppressed=false}
+        }
+        defer{restoreSpectrum();OMPSpectrumBenchmarkCounters.stop()}
         let request=directory.appendingPathComponent("request")
         let response=directory.appendingPathComponent("response.json")
         // Benchmark-only: use directory notifications for atomic request
@@ -21917,11 +21925,24 @@ struct PlayerView: View {
                         state.requestActiveStreamPause()
                     }else if state.player.isPlaying{state.toggle()}
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
+                case "benchmark_spectrum_on1","benchmark_spectrum_on2":restoreSpectrum()
+                case "benchmark_spectrum_off":
+                    if state.current?.kind == .music && state.player.isPlaying && !musicFullscreen && musicPrefs.spectrumEnabled{
+                        restoreSpectrum()
+                        musicPrefs.benchmarkSpectrumSuppressed=true
+                        // Fail safe if the runner loses IPC or is interrupted.
+                        spectrumRestoreTask=Task { @MainActor in
+                            do{try await Task.sleep(nanoseconds:30_000_000_000)}catch{return}
+                            guard !Task.isCancelled else{return}
+                            musicPrefs.benchmarkSpectrumSuppressed=false
+                        }
+                    }else{result="spectrum_ab_state_unverified"}
                 case "status":break
                 case "ui_benchmark":uiReport=await benchmarkUI()
                 case "ui_full_benchmark":uiReport=await benchmarkFullUI()
-                case "stop":state.stop()
+                case "stop":restoreSpectrum();state.stop()
                 case "finish_music":
+                    restoreSpectrum()
                     state.benchmarkPreferNativeVideo=false
                     let previous=state.current?.id
                     let songs=OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
@@ -21938,6 +21959,7 @@ struct PlayerView: View {
                         if !state.player.isPlaying{result="music_not_playing"}
                     }else{result="no_local_music"}
                 case "finish","finish_hidden":
+                    restoreSpectrum()
                     state.benchmarkPreferNativeVideo=false
                     if command=="finish_hidden"{
                         NSApp.hide(nil)
@@ -22002,6 +22024,7 @@ struct PlayerView: View {
                     "castDiscoveryScanning":state.castScanning,
                     "spectrumRequestedHz":spectrumRefreshRate,
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
+                    "benchmarkSpectrumSuppressed":musicPrefs.benchmarkSpectrumSuppressed,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,

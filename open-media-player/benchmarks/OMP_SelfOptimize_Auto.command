@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.337: report measured per-phase spectrum timing deltas.
+# Unified supervisor V13.338: unscored spectrum on/off/on runtime diagnostic.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8565,6 +8565,34 @@ audit_phase(){
   check_superseded
   return 0
 }
+audit_spectrum_ab(){
+  local leg suppress start_clock start_uptime start_recovery start_draws start_analysis count avg delta
+  local P="$DIR/system-spectrum-ab" valid=1
+  mkdir -p "$P"
+  log 'SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on same_selected_source=1'
+  if ! select_media music || ! request show || ! audit_ready music true visible ||
+     [ "$(json spectrumEnabled)" != true ] || [ "$(json spectrumStyle)" != 1 ]; then
+    log 'SYSTEM_SPECTRUM_AB unavailable=setup'; return 1
+  fi
+  for leg in on1 off on2; do
+    suppress=false; [ "$leg" != off ] || suppress=true
+    if ! request "benchmark_spectrum_$leg" || [ "$(json result)" != ok ]; then valid=0; break; fi
+    sleep 3
+    if ! request status || ! audit_state_ok music true visible || ! runtime_source_long_enough music 15 ||
+       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ]; then valid=0; break; fi
+    start_clock=$(json elapsed); start_uptime=$(json spectrumSampleUptime); start_recovery=$(json recoveryCount)
+    start_draws=$(json spectrumNativeBarDraws); start_analysis=$(json spectrumAnalysisCount)
+    if ! watchable bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$P/$leg.top" 2>&1; then valid=0; break; fi
+    read -r avg count < <(awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/){s+=v;k++}}END{if(k)printf "%.3f %d\n",s/k,k;else print "- 0"}' "$P/$leg.top")
+    if ! request status || ! audit_state_ok music true visible || [ "$count" != 10 ] ||
+       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ] ||
+       [ "$(json spectrumStyle)" != 1 ] || [ -z "$start_recovery" ] || [ "$(json recoveryCount)" != "$start_recovery" ]; then valid=0; break; fi
+    if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v off="$suppress" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||f!~r||g!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f)exit 1;if(off=="true"?(e!=d||g!=f):(e<=d||g<=f))exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d analysis=%d",c,w,e-d,g-f}'); then valid=0; break; fi
+    log "SYSTEM_SPECTRUM_AB_LEG leg=$leg avg_cpu=$avg n=$count $delta unscored=1"
+  done
+  if [ "$valid" = 1 ]; then log 'SYSTEM_SPECTRUM_AB complete=1'; else log 'SYSTEM_SPECTRUM_AB complete=0 reason=state_or_counter_unverified'; fi
+  [ "$valid" = 1 ]
+}
 audit_transition(){
   local cycle="$1" start stop status=INVALID reason=TRANSITION_NOT_VERIFIED latency=-
   if [ "$IPC_FAILED" = 0 ] && request stop && request hide && audit_ready idle false hidden; then
@@ -8613,6 +8641,13 @@ if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   if request hide; then audit_phase idle_hidden_soak idle false hidden 6; else audit_missing idle_hidden_soak INVALID HIDE_FAILED; fi
   : > "$DIR/system-recovery-v21.tsv"
   for cycle in 1 2 3; do audit_transition "$cycle"; done
+  # Independent diagnostic after every scored phase and recovery cycle.
+  if [ "${OMP_SPECTRUM_AB:-1}" = 1 ] && [ "$IPC_FAILED" = 0 ] &&
+     awk -F '\t' '$1~/^music_(visible_playing|resumed)$/ && $2=="PENDING"{found=1}END{exit !found}' "$SYSTEM_RESULTS"; then
+    audit_spectrum_ab || true
+    request benchmark_spectrum_on2 || true
+    request stop || true
+  fi
   # Confirm exactly 16 named legacy media phases + 4 idle phases, no duplicate/skip/cache.
   if awk -F '\t' 'NR==FNR{g[$1]=1;next} FNR==1{next} {n++;if(!($1 in g)||seen[$1]++||$2!="PASS")bad=1} END{for(k in g)if(!seen[k])bad=1;exit !(n==20&&!bad)}' <(cat "$GOALS"; printf 'idle_visible\t1.5\nidle_hidden\t0.6\nidle_minimized\t0.6\nidle_hidden_soak\t0.6\n') "$SYSTEM_RESULTS" &&
      awk -F '\t' '{if($2!="PASS"||seen[$1]++)bad=1}END{exit !(NR==3&&!bad)}' "$DIR/system-recovery-v21.tsv"; then SYSTEM_PASS=1; fi
