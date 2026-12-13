@@ -1966,8 +1966,20 @@ private final class OMPPhotoWindowSnapshot{
         // The outer transition sets its final screen/original frame. Do
         // not force layout, redraw or a second style change here.
     }
+    // The measured style mutation runs before the fullscreen state changes.
+    // Suppress implicit animations here too, as in fillScreen and restore,
+    // without moving the native drawable or changing the transition ordering.
     func prepareBorderlessStyle(isolateContent:Bool=false){
-        guard let window else{return}
+        guard let window,window.styleMask != [.resizable] else{return}
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration=0
+        NSAnimationContext.current.allowsImplicitAnimation=false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer{
+            CATransaction.commit()
+            NSAnimationContext.endGrouping()
+        }
         changeStyle([.resizable],in:window,isolate:isolateContent)
     }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
