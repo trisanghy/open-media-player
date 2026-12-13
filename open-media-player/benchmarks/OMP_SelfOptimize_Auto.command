@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.338: unscored spectrum on/off/on runtime diagnostic.
+# Unified supervisor V13.339: separate unscored runtime sample leaf counts from inclusive stack summaries.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8544,6 +8544,22 @@ audit_phase(){
         fi
         grep -E '^Physical footprint|^Physical footprint \(peak\)' "$P/sample.txt" >> "$REPORT"
         awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{l=$0;sub(/^[[:space:]+!|:]*/,"",l);n=l+0;sub(/^[0-9]+[[:space:]]+/,"",l);sub(/ \+ [0-9].*/,"",l);if(n>m[l])m[l]=n}END{for(k in m)print m[k],k}' "$P/sample.txt" | sort -nr | grep -Ei 'OpenMediaPlayer|SwiftUI|AttributeGraph|VideoToolbox|libVLC|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' | head -35 >> "$REPORT"
+        # Inclusive ancestors include blocked threads; retain them for history,
+        # but also export sample's collapsed leaf counts as a separate diagnostic.
+        # Leaf counts include waits and are not CPU time or percentages.
+        awk -v phase="$name" '
+          /^[[:space:]]*Sort by top of stack/ {leaf=1;next}
+          /^[[:space:]]*Binary Images:/ {leaf=0}
+          leaf && /[[:space:]][0-9]+[[:space:]]*$/ && /\(in [^)]*\)/ {
+            line=$0; sub(/^[[:space:]]+/,"",line); sub(/[[:space:]]+$/,"",line)
+            count=$NF; sub(/[[:space:]]+[0-9]+$/,"",line)
+            if (line ~ /\//) next
+            wait=(line ~ /^(mach_msg[0-9_]*_trap|semaphore_[[:alnum:]_]*wait[[:alnum:]_]*|__psynch_cvwait|__ulock_wait[[:alnum:]_]*|kevent[[:alnum:]_]*|__workq_kernreturn|poll|select|nanosleep|__semwait_signal)[[:space:]]/)
+            if (!wait && line !~ /\(in (OpenMediaPlayer|SwiftUI(Core)?|AttributeGraph|AppKit|QuartzCore|CoreAnimation|Metal|IOGPU|CoreAudio|VideoToolbox|VLCKit|libvlc[^)]*|Accelerate|vecLib)\)/) next
+            if (++shown<=25) printf "SYSTEM_PROFILE_LEAF phase=%s samples=%s class=%s symbol=%s\n",phase,count,wait?"wait_symbol":"framework_leaf",line
+          }
+          END {if (!shown) printf "SYSTEM_PROFILE_LEAF phase=%s unavailable=no_matching_collapsed_leaves\n",phase}
+        ' "$P/sample.txt" >> "$REPORT" 2>&1
       else log "SYSTEM_PROFILE unavailable_or_state_changed phase=$name"; fi
   fi
   if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
