@@ -763,12 +763,28 @@ enum OMPSpectrumBenchmarkCounters{
     private(set) static var legacySubmitted:UInt64=0
     private(set) static var nativeBarCallbacks:UInt64=0
     private(set) static var nativeBarDraws:UInt64=0
+    private(set) static var nativeBarPathBuilds:UInt64=0
+    private(set) static var nativeBarPathCacheHits:UInt64=0
+    private(set) static var nativeBarPathBuildMs:Double=0
+    private(set) static var nativeBarFillMs:Double=0
     static func start(){
         directCallbacks=0;directSubmitted=0;legacySubmitted=0
-        nativeBarCallbacks=0;nativeBarDraws=0;enabled=true
+        nativeBarCallbacks=0;nativeBarDraws=0
+        nativeBarPathBuilds=0;nativeBarPathCacheHits=0;nativeBarPathBuildMs=0;nativeBarFillMs=0;enabled=true
     }
     static func nativeBarCallback(){if enabled{nativeBarCallbacks &+= 1}}
     static func nativeBarDraw(){if enabled{nativeBarDraws &+= 1}}
+    static func nativeBarTimingStart()->Double?{enabled ? ProcessInfo.processInfo.systemUptime:nil}
+    static func nativeBarPathBuilt(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarPathBuilds &+= 1
+        nativeBarPathBuildMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func nativeBarPathHit(){if enabled{nativeBarPathCacheHits &+= 1}}
+    static func nativeBarFilled(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarFillMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
     static func stop(){enabled=false}
     static func callback(){if enabled{directCallbacks &+= 1}}
     static func submitted(direct:Bool){
@@ -1669,14 +1685,20 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             // AppKit may redraw a damaged region even after the display link
             // has stopped requesting this settled revision. Reuse its exact
             // geometry, never an interpolating frame or another size/style.
-            if settled,let cached=settledPath,cached.key==key{path=cached.path}
-            else{
+            if settled,let cached=settledPath,cached.key==key{
+                path=cached.path
+                OMPSpectrumBenchmarkCounters.nativeBarPathHit()
+            }else{
+                let start=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
                 path=ompSpectrumInterpolatedBarPath(key.size,from:frame.from,target:frame.target,start:frame.start,time:time,style:style).cgPath
+                OMPSpectrumBenchmarkCounters.nativeBarPathBuilt(start)
                 settledPath=settled ? (key:key,path:path):nil
             }
+            let fillStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
             ctx.addPath(path)
             ctx.setFillColor(Self.barInk)
             ctx.fillPath()
+            OMPSpectrumBenchmarkCounters.nativeBarFilled(fillStart)
             redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(bounds))
             OMPSpectrumBenchmarkCounters.nativeBarDraw()
         }
