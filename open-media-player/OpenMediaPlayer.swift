@@ -1850,7 +1850,7 @@ private final class OMPMainWindowReopen{
         return true
     }
 }
-// Opt-in phase timings only during a measured video swipe. No filesystem
+// Opt-in media phase timings during measured video swipes and music loads. No filesystem
 // checks, logging, or asynchronous dispatch on the normal gesture path.
 private enum OMPVideoSwipePhases{
     private static var enabled=false
@@ -21138,7 +21138,8 @@ struct PlayerView: View {
             let originalHost=fullscreenAction ? window.contentView:nil
             let originalController=fullscreenAction ? window.contentViewController:nil
             let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
-            if videoSwipe{OMPVideoSwipePhases.begin()}
+            let musicLoad=["music_open","music_swipe_next","music_swipe_previous","music_next_button","music_previous_button"].contains(name)
+            if videoSwipe || musicLoad{OMPVideoSwipePhases.begin()}
             let settingsAction=name.hasPrefix("settings_")
             if settingsAction{OMPSettingsNativePhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
@@ -21176,7 +21177,7 @@ struct PlayerView: View {
                 row["fullscreenHostPreserved"]=hostPreserved
                 row["fullscreenWindowTitled"]=window.styleMask.contains(.titled)
             }
-            if videoSwipe{row["videoSwipePhasesMs"]=OMPVideoSwipePhases.finish()}
+            if videoSwipe || musicLoad{row[videoSwipe ? "videoSwipePhasesMs":"musicLoadPhasesMs"]=OMPVideoSwipePhases.finish()}
             if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
