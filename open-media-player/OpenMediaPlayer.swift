@@ -690,7 +690,7 @@ private enum OMPSongArt {
     static func file(_ id:String)->URL{cachedFile(named:filename(id))}
     static func manualFile(_ id:String)->URL{manualFile(named:filename(id))}
     static func fallbackFile(_ id:String)->URL{file(id).appendingPathExtension("artist.jpg")}
-    static func loadFallback(_ id:String)->NSImage?{NSImage(contentsOf:fallbackFile(id))}
+    static func loadFallback(_ id:String)->NSImage?{let url=fallbackFile(id);return pendingNSImage(url) ?? NSImage(contentsOf:url)}
     static func thumbnailURL(_ id:String)->URL?{
         let name=filename(id),cached=cachedFile(named:name)
         return [manualFile(named:name),cached,cached.appendingPathExtension("artist.jpg")].first{FileManager.default.fileExists(atPath:$0.path)}
@@ -702,7 +702,8 @@ private enum OMPSongArt {
     static func hasManual(_ id:String)->Bool{FileManager.default.fileExists(atPath:manualFile(id).path)}
     static func load(_ id:String)->NSImage?{
         let name=filename(id)
-        return NSImage(contentsOf:manualFile(named:name)) ?? NSImage(contentsOf:cachedFile(named:name))
+        let cached=cachedFile(named:name)
+        return NSImage(contentsOf:manualFile(named:name)) ?? pendingNSImage(cached) ?? NSImage(contentsOf:cached)
     }
     // Cache only a successful validation, not the NSImage itself or a miss.
     // The fingerprint includes filesystem identity so atomic replacements
@@ -740,6 +741,7 @@ private enum OMPSongArt {
         // Preserve manual-before-cached ordering and the same NSImage
         // validation on first access, changed files, and unstatable paths.
         for url in [manualFile(named:name),cachedFile(named:name)]{
+            if pendingImage(url) != nil{return true}
             if legacyArtworkProbe{
                 if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
                 continue
@@ -769,12 +771,67 @@ private enum OMPSongArt {
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try data.write(to:url,options:.atomic)
     }
+    private static let saveQueue=DispatchQueue(label:"org.openprojects.mediaplayer.songart.save",qos:.utility)
+    private final class PendingWrite:@unchecked Sendable{
+        let image:CGImage
+        init(_ image:CGImage){self.image=image}
+    }
+    private static let pendingLock=NSLock()
+    private static var pendingWrites:[URL:PendingWrite]=[:]
+    private static let pendingSlots=DispatchSemaphore(value:8)
+    private static func pendingImage(_ url:URL)->CGImage?{
+        pendingLock.lock();defer{pendingLock.unlock()}
+        return pendingWrites[url]?.image
+    }
+    private static func pendingNSImage(_ url:URL)->NSImage?{
+        pendingImage(url).map{NSImage(cgImage:$0,size:.zero)}
+    }
+    private static let legacySyncSave=UserDefaults.standard.bool(forKey:"media.artwork.legacySyncSave")
+    static func decodeImageData(_ data:Data)->CGImage?{
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+    }
+    static func decodeImageURL(_ url:URL)->CGImage?{
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+    }
+    static func loadDecoded(_ id:String)->CGImage?{
+        let name=filename(id)
+        let cached=cachedFile(named:name)
+        return decodeImageURL(manualFile(named:name)) ?? pendingImage(cached) ?? decodeImageURL(cached)
+    }
+    static func loadFallbackDecoded(_ id:String)->CGImage?{
+        let url=fallbackFile(id)
+        return pendingImage(url) ?? decodeImageURL(url)
+    }
     static func save(_ image:NSImage,_ id:String){saveCached(image,to:file(id))}
     static func saveFallback(_ image:NSImage,_ id:String){saveCached(image,to:fallbackFile(id))}
-    private static func saveCached(_ image:NSImage,to url:URL){
-        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]),data.count<=4*1024*1024 else{return}
+    private static func writeEncoded(_ data:Data,to url:URL){
+        guard data.count<=4*1024*1024 else{return}
         try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try? data.write(to:url,options:.atomic)
+    }
+    private static func saveCached(_ image:NSImage,to url:URL){
+        if !legacySyncSave,let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil),pendingSlots.wait(timeout:.now()) == .success{
+            let pending=PendingWrite(cg)
+            pendingLock.lock();pendingWrites[url]=pending;pendingLock.unlock()
+            saveQueue.async{
+                defer{
+                    pendingLock.lock()
+                    if pendingWrites[url] === pending{pendingWrites.removeValue(forKey:url)}
+                    pendingLock.unlock();pendingSlots.signal()
+                }
+                let data=NSMutableData()
+                guard let destination=CGImageDestinationCreateWithData(data as CFMutableData,UTType.jpeg.identifier as CFString,1,nil) else{return}
+                CGImageDestinationAddImage(destination,pending.image,[kCGImageDestinationLossyCompressionQuality:0.82] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else{return}
+                writeEncoded(data as Data,to:url)
+            }
+            return
+        }
+        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]) else{return}
+        // Preserve ordering if a bounded queue is full or ImageIO cannot be used.
+        saveQueue.sync{writeEncoded(data,to:url)}
     }
 }
 // Observes native wheel/trackpad input without consuming or changing events.
@@ -6792,7 +6849,12 @@ final class PlayerState: ObservableObject {
                 case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
                 case .commonKeyArtwork:
                     if item.kind == .music,self.cover != nil{continue}
-                    if let data=try? await tag.load(.dataValue),let image=NSImage(data:data),self.current?.id==id,!Task.isCancelled{if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}}
+                    if let data=try? await tag.load(.dataValue){
+                        let cg=await Task.detached(priority:.utility){OMPSongArt.decodeImageData(data)}.value
+                        if let image=cg.map({NSImage(cgImage:$0,size:.zero)}) ?? NSImage(data:data),self.current?.id==id,!Task.isCancelled{
+                            if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}
+                        }
+                    }
                 default: break
                 }
             }
@@ -6805,8 +6867,8 @@ final class PlayerState: ObservableObject {
             if self.trackTitle != title{self.trackTitle=title}
             if self.cover==nil {
                 let url=item.url,isMusic=item.kind == .music
-                // Directory enumeration and file reads may block on slow
-                // volumes. Keep NSImage creation/publication on the main actor,
+                // Directory enumeration, file reads and image decoding may block on
+                // slow volumes or large covers. Keep only NSImage wrapping on MainActor,
                 // and never apply results to a track selected in the meantime.
                 let candidates=await Task.detached(priority:.userInitiated){
                     let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first
@@ -6816,10 +6878,14 @@ final class PlayerState: ObservableObject {
                 guard !Task.isCancelled,self.current?.id==id else{return}
                 for candidate in candidates{
                     guard self.cover==nil else{break}
-                    let bytes=await Task.detached(priority:.userInitiated){try? Data(contentsOf:candidate)}.value
+                    let decoded=await Task.detached(priority:.userInitiated){()->(CGImage?,Data?) in
+                        guard let bytes=try? Data(contentsOf:candidate) else{return (nil,nil)}
+                        if let cg=OMPSongArt.decodeImageData(bytes){return (cg,nil)}
+                        return (nil,bytes)
+                    }.value
                     guard !Task.isCancelled,self.current?.id==id else{return}
                     guard self.cover==nil else{break}
-                    if let bytes,let image=NSImage(data:bytes){
+                    if let image=decoded.0.map({NSImage(cgImage:$0,size:.zero)}) ?? decoded.1.flatMap({NSImage(data:$0)}){
                         if isMusic{self.rememberArtwork(image,item)}else{self.cover=image}
                         break
                     }
@@ -7268,47 +7334,54 @@ final class PlayerState: ObservableObject {
     @MainActor private func prepareMusicNeighbor(_ item:MediaEntry) async{
         let id=item.id
         guard warmMusicInfo[id]==nil,current?.id != id,!Task.isCancelled else{return}
-        let asset=AVURLAsset(url:item.url)
-        let tags=(try? await asset.load(.commonMetadata)) ?? []
-        var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
-        // Resolve exact saved artwork once and reuse its object identity during playback.
-        var art=OMPSongArt.load(id)
-        let hadExactArtwork=art != nil
-        for tag in tags{
-            guard !Task.isCancelled else{return}
-            switch tag.commonKey{
-            case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
-            case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
-            case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
-            case .commonKeyArtwork:
-                if art==nil,let data=try? await tag.load(.dataValue){art=NSImage(data:data)}
-            default:break
-            }
-        }
-        title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist);album=EnrichmentTools.repairMetadata(album)
-        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
-        artist=EnrichmentTools.preferredArtist(artist)
-        // Neighbor preparation must not enumerate folders or read sidecar
-        // bytes on the presentation actor while the current song is playing.
-        // Keep the full image data and the existing artwork/lyric priority.
-        let needsArt=art==nil,needsLyrics=selectedLyrics[id]==nil
         let url=item.url
         let revision=artworkRevision(id)
-        let (sideArtwork,localLyrics)=await Task.detached(priority:.utility){()->(Data?,String?) in
-            let artwork:Data?
-            if needsArt,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first{
-                artwork=try? Data(contentsOf:side)
-            }else{artwork=nil}
+        let needsLyrics=selectedLyrics[id]==nil
+        let preparation=Task.detached(priority:.utility){()->(title:String?,artist:String,album:String,cg:CGImage?,rawArt:Data?,hadExact:Bool,fallbackCG:CGImage?,localLyrics:String?) in
+            let asset=AVURLAsset(url:url)
+            let tags=(try? await asset.load(.commonMetadata)) ?? []
+            var title:String?=nil,artist="",album=""
+            // Resolve exact saved artwork once and pre-decode pixels off MainActor.
+            var cg=OMPSongArt.loadDecoded(id)
+            let hadExact=cg != nil
+            var rawArt:Data?=nil
+            for tag in tags{
+                guard !Task.isCancelled else{return (title,artist,album,nil,nil,hadExact,nil,nil)}
+                switch tag.commonKey{
+                case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
+                case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyArtwork:
+                    if cg==nil,rawArt==nil,let data=try? await tag.load(.dataValue){
+                        if let decoded=OMPSongArt.decodeImageData(data){cg=decoded}
+                        else{rawArt=data}
+                    }
+                default:break
+                }
+            }
+            if cg==nil,rawArt==nil,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first,
+               let bytes=try? Data(contentsOf:side){
+                if let decoded=OMPSongArt.decodeImageData(bytes){cg=decoded}
+                else{rawArt=bytes}
+            }
+            let fallbackCG=(cg==nil && rawArt==nil) ? OMPSongArt.loadFallbackDecoded(id):nil
             let text:String?
             if needsLyrics,let local=EnrichmentTools.sidecars(url,extensions:["lrc"]).first{
                 text=try? String(contentsOf:local,encoding:.utf8)
             }else{text=nil}
-            return (artwork,text)
-        }.value
+            return (title,artist,album,cg,rawArt,hadExact,fallbackCG,text)
+        }
+        let prepared=await withTaskCancellationHandler{await preparation.value} onCancel:{preparation.cancel()}
         guard !Task.isCancelled,current?.id != id,artworkRevision(id)==revision else{return}
-        if art==nil,let sideArtwork{art=NSImage(data:sideArtwork)}
-        if let art,!hadExactArtwork,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
-        art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
+        var title=EnrichmentTools.repairMetadata(prepared.title ?? EnrichmentTools.cleanTitle(item.url))
+        var artist=EnrichmentTools.repairMetadata(prepared.artist)
+        let album=EnrichmentTools.repairMetadata(prepared.album)
+        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
+        artist=EnrichmentTools.preferredArtist(artist)
+        var art:NSImage?=prepared.cg.map{NSImage(cgImage:$0,size:.zero)} ?? prepared.rawArt.flatMap{NSImage(data:$0)}
+        if let art,!prepared.hadExact,!OMPSongArt.hasLoadableArtwork(id),!OMPSongArt.hasManual(id){rememberArtwork(art,item)}
+        art=art ?? prepared.fallbackCG.map{NSImage(cgImage:$0,size:.zero)} ?? OMPMediaThumbnail.cached(id)
+        let localLyrics=prepared.localLyrics
         var timed:[TimedLyric]=[],plain=""
         // A manual lyric selection made during the worker read still wins.
         if let selected=selectedLyrics[id]{
@@ -10114,6 +10187,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
     var vertical=true
     var horizontal=false
     final class Probe:NSView{
+        private static let legacyManagedReconfigure=UserDefaults.standard.bool(forKey:"media.scroll.legacyManagedReconfigure")
         var nativeControl=false
         var managed=false
         var vertical=true
@@ -10126,7 +10200,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
             super.layout()
             // Geometry notifications and overlay resizing maintain the thumb.
             // Explicit representable updates and reparenting still configure.
-            if managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
                enclosingScrollView === scroll,
                OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
             configureSoon()
@@ -10156,6 +10230,9 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
         }
         func configureSoon(){
             guard window != nil,!pending else{return}
+            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+               enclosingScrollView === scroll,
+               OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
             if !managed,let scroll=configured,scroll.window===window,
                (!scroll.hasVerticalScroller || scroll.verticalScroller is OMPThinScroller),
                (!scroll.hasHorizontalScroller || scroll.horizontalScroller is OMPThinScroller),
@@ -11821,6 +11898,7 @@ private struct OMPViewportGrid<Tile:View>:View{
 // The original native scroll view, scroll memory, tile actions and menus stay intact.
 @available(macOS 13.0,*)
 private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
+private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
 @available(macOS 13.0,*)
 private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rows:[OMPLibraryGridRow]
@@ -11850,6 +11928,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var queued=false
         private var dirty=true
         private var lastRange:Range<Int>?
+        private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
             let nextPitch=max(1,value.tileHeight+value.gap)
@@ -11880,7 +11959,14 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             if window==nil{detach()}else{schedule()}
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
-        override func layout(){super.layout();schedule()}
+        override func layout(){
+            super.layout()
+            let size=bounds.size
+            if ompLegacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
+                lastSurfaceSize=size
+                schedule()
+            }
+        }
         private func installTrimObserverIfNeeded(){
             guard trimObserver==nil else{return}
             trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
@@ -11906,7 +11992,17 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }
         }
         private func refresh(){
-            guard window != nil,let scroll=enclosingScrollView,let makeRow,rowCount>0,bounds.width>0,bounds.height>0 else{return}
+            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+            if rowCount<=0{
+                if !active.isEmpty{
+                    for host in active.values{
+                        host.removeFromSuperview()
+                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
+                    active.removeAll();lastRange=nil;dirty=false
+                }
+                return
+            }
             let native=scroll.contentView
             if clip !== native{
                 detach();clip=native;native.postsBoundsChangedNotifications=true
@@ -19232,25 +19328,26 @@ struct PlayerView: View {
         // Count and empty-state checks share a single snapshot. User actions
         // still resolve the current rows on demand, not the previous render.
         let rows=managementRows
+        let strings=I18n.viewTranslations(uiLanguage)
         return VStack(alignment:.leading,spacing:10){
             HStack{
-                Text(I18n.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
+                Text(strings.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
                 Spacer()
                 if state.importingStream{ProgressView().controlSize(.small)}
-                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(I18n.text("New playlist"),systemImage:"plus")}}
-                Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(strings.text("New playlist"),systemImage:"plus")}}
+                Button{showStreamSources=true}label:{Label(strings.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
                 if isIPTVManager{
                     Menu{
-                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
-                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
-                        Button(I18n.text("Add URL")){beginListEditor("channel")}
-                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                        Button(strings.text("Import M3U file")){state.chooseStreamFiles()}
+                        Button(strings.text("Import playlist URL")){beginListEditor("url")}
+                        Button(strings.text("Add URL")){beginListEditor("channel")}
+                    }label:{Label(strings.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
                 }
             }
             OMPScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:8){
                     Menu{
-                        Button(I18n.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
+                        Button(strings.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
                         if !isIPTVManager{
                             ForEach(state.savedPlaylists){list in Button(list.name){savedListID=list.id;sourceID="";channelGroup=""}}
                         }
@@ -19259,25 +19356,25 @@ struct PlayerView: View {
                                 Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
                             }
                         }
-                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? strings.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
                     if isIPTVManager{
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
-                        }label:{Label(iptvFolder.isEmpty ? I18n.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
+                        }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
                         .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker}
                     }
                     if !isIPTVManager || iptvAdvanced{
-                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(I18n.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
-                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(I18n.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
+                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
+                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(strings.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
                     Button{
                         if let source=selectedSource{state.removeStreamSource(source);sourceID=""}else{confirmListDelete=true}
                     }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
                     Divider().frame(height:22)
-                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
-                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
+                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(strings.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
+                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(strings.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
                     // IPTV sources remain separate from personal media collections.
                     }
-                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(I18n.text("Options"))}
+                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(strings.text("Options"))}
                 }
             }
             if isIPTVManager && !iptvFolder.isEmpty{
@@ -19290,14 +19387,14 @@ struct PlayerView: View {
             }
             HStack{
                 let groups=managementBaseGroups.map(\.id)
-                Picker(I18n.text("Channel group"),selection:$channelGroup){
-                    Text(I18n.text("All groups")).tag("")
+                Picker(strings.text("Channel group"),selection:$channelGroup){
+                    Text(strings.text("All groups")).tag("")
                     ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
                 }.labelsHidden().frame(width:160)
-                Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
+                Button{channelFavorites.toggle()}label:{Label(strings.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
                 Spacer()
-                Text(I18n.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
-                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
+                Text(strings.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
+                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(strings.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
             }
             if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
             if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
@@ -19305,16 +19402,16 @@ struct PlayerView: View {
             if rows.isEmpty{
                 VStack(spacing:12){
                     Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
-                    Text(I18n.text("No media found")).foregroundStyle(.secondary)
+                    Text(strings.text("No media found")).foregroundStyle(.secondary)
                     if isIPTVManager && (!sourceID.isEmpty || !iptvFolder.isEmpty || !channelGroup.isEmpty || channelFavorites || !query.isEmpty){
-                        Button(I18n.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
+                        Button(strings.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
                     }
-                    Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
-                    if !isIPTVManager{Button(I18n.text("New playlist")){beginListEditor("new")}}
-                    if isIPTVManager{Button(I18n.text("Add URL")){beginListEditor("channel")}}
+                    Button(strings.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
+                    if !isIPTVManager{Button(strings.text("New playlist")){beginListEditor("new")}}
+                    if isIPTVManager{Button(strings.text("Add URL")){beginListEditor("channel")}}
                     let found=fileFacts.libraryPlaylists(revision:state.libraryRevision){state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}}
                     if !found.isEmpty{
-                        Menu(I18n.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
+                        Menu(strings.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }else{
@@ -19680,16 +19777,17 @@ struct PlayerView: View {
         if target.level != level{target.level=level}
     }
     private var loginAndWindowOptions:some View{
-        VStack(alignment:.leading,spacing:0){
+        let strings=I18n.viewTranslations(uiLanguage)
+        return VStack(alignment:.leading,spacing:0){
             OMPLoginItemStatusHost(status:loginItemStatusQuery){snapshot in
                 VStack(alignment:.leading,spacing:0){
-            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem))
+            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem),strings:strings)
                 .disabled(!installed)
             if !installed{
-                Text(I18n.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(strings.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if snapshot.approval{
-                settingsAction{Button(I18n.text("Approve in Login Items")){
+                settingsAction{Button(strings.text("Approve in Login Items")){
                     if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
                 }}.padding(.bottom,8)
             }
@@ -19697,7 +19795,7 @@ struct PlayerView: View {
                 }
             }
             Divider()
-            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
+            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop,strings:strings)
         }
     }
     @OMPState private var settingsPageSelection=OMPSettingsPageSelection()
@@ -19870,38 +19968,41 @@ struct PlayerView: View {
         }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsSubtitlesPage:some View{
-        Text(I18n.text("Subtitles")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        let locale=Locale(identifier:uiLanguage)
+        Text(strings.text("Subtitles")).font(.title2.bold())
         VStack(alignment:.leading,spacing:8){
-            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
+            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles,strings:strings)
             Divider()
-            settingsControl("Language"){
-                Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
-                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
+            settingsControl("Language",strings:strings){
+                Picker(strings.text("Language"),selection:$state.subtitleLanguage){
+                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(locale.localizedString(forIdentifier:code) ?? code).tag(code)}
                 }.labelsHidden().pickerStyle(.menu)
             }
-            Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
+        DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
             VStack(alignment:.leading,spacing:8){
-                settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
-                settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
-                settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
+                settingsControl("OpenSubtitles access token (if required)",strings:strings){SecureField("",text:$state.subtitleToken).accessibilityLabel(strings.text("OpenSubtitles access token (if required)"))}
+                settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
+                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
             }.textFieldStyle(.roundedBorder).padding(.top,8)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsMetadataPage:some View{
-        Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("Artwork & lyrics")).font(.title2.bold())
         VStack(alignment:.leading,spacing:8){
-            settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
-            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
-            Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            settingsToggle("Automatically look up media online",value:$state.onlineMetadata,strings:strings)
+            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata,strings:strings)
+            Text(strings.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Divider()
-            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
-            DisclosureGroup(I18n.text("Advanced providers")){
-                settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-                Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+            DisclosureGroup(strings.text("Advanced providers")){
+                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
