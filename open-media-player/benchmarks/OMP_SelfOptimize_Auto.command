@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.343: align spectrum A/B legs to verified native music positions.
+# Unified supervisor V13.344: diagnose the actual scored music fixture and failed playback segment.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8632,26 +8632,47 @@ audit_phase(){
 spectrum_ab_clock_ok(){
   awk -v n="$1" -v a="$2" -v r="$3" -v lo="$4" -v hi="$5" 'function abs(x){return x<0?-x:x} BEGIN{num="^[0-9]+([.][0-9]+)?$";exit !(n~num && a~num && n>=lo && n<=hi && abs(n-a)<=1 && (r=="" || (r~num && abs(n-r)<=1)))}'
 }
+spectrum_ab_scored_segment(){
+  /usr/bin/perl -MJSON::PP -e '
+    use strict;use warnings;
+    sub rd{local $/;open my $f,"<",$_[0] or die $!;decode_json(<$f>)}
+    sub num{defined($_[0]) && !ref($_[0]) && $_[0]=~/^\d+(?:\.\d+)?$/}
+    my($a,$b)=map{rd($_)}@ARGV;
+    for my $x ($a,$b){
+      die "unverified scored music state" unless $x->{selected} eq "music" && $x->{kind} eq "music" && $x->{matched} && $x->{playing} && $x->{visible} && !$x->{hidden} && !$x->{minimized} && JSON::PP::is_bool($x->{musicSeekPending}) && !$x->{musicSeekPending};
+      die "unverified scored music clock" unless num($x->{musicNativeElapsed}) && num($x->{elapsed}) && abs($x->{musicNativeElapsed}-$x->{elapsed})<=1;
+    }
+    my($s,$e)=map{$_->{musicNativeElapsed}}($a,$b);
+    die "unusable scored segment" unless $s>=3 && $e-$s>=8 && $e-$s<=16;
+    printf "%.3f %.3f %.3f\n",$s-3,$s,$e;
+  ' "$1" "$2"
+}
 audit_spectrum_ab(){
+  local phase="$1" segment seek_s scored_start scored_end
   local leg suppress start_clock start_uptime start_recovery start_draws start_metal start_analysis count avg delta renderer first_renderer=
   local P="$DIR/system-spectrum-ab" valid=1 start_native end_native first_start= first_end=
   local reason=state_or_counter_unverified
   mkdir -p "$P"
-  log 'SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on_rewind_v2 same_selected_source=1 same_segment_requested=1 seek_s=2 endpoint_tolerance_s=1'
-  if ! select_media music || ! request show || ! audit_ready music true visible ||
+  if ! segment=$(spectrum_ab_scored_segment "$DIR/system-$phase/before.json" "$DIR/system-$phase/after.json" 2>/dev/null); then
+    log "SYSTEM_SPECTRUM_AB unavailable=scored_segment phase=$phase"; return 1
+  fi
+  read -r seek_s scored_start scored_end <<< "$segment"
+  log "SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on_scored_segment_v3 scored_phase=$phase same_scored_source_requested=1 seek_s=$seek_s scored_start_native_s=$scored_start scored_end_native_s=$scored_end endpoint_tolerance_s=1"
+  if ! request benchmark_spectrum_reopen_music || [ "$(json result)" != ok ] || ! request show || ! audit_ready music true visible ||
      [ "$(json spectrumEnabled)" != true ] || [ "$(json spectrumStyle)" != 1 ]; then
     log 'SYSTEM_SPECTRUM_AB unavailable=setup'; return 1
   fi
   for leg in on1 off on2; do
     suppress=false; [ "$leg" != off ] || suppress=true
     if ! request "benchmark_spectrum_$leg" || [ "$(json result)" != ok ]; then valid=0; break; fi
-    if ! request benchmark_spectrum_rewind || [ "$(json result)" != ok ]; then valid=0; reason=rewind_unverified; break; fi
+    if ! request "benchmark_spectrum_rewind_at_$seek_s" || [ "$(json result)" != ok ]; then valid=0; reason=rewind_unverified; break; fi
     sleep 3
     if ! request status || ! audit_state_ok music true visible || ! runtime_source_long_enough music 15 ||
        [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ]; then valid=0; break; fi
     start_clock=$(json elapsed); start_uptime=$(json spectrumSampleUptime); start_recovery=$(json recoveryCount)
     start_native=$(json musicNativeElapsed)
-    if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$start_native" "$start_clock" "$first_start" 4 8; then
+    if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$start_native" "$start_clock" "$scored_start" 0 1000000000 ||
+       ! spectrum_ab_clock_ok "$start_native" "$start_clock" "$first_start" 0 1000000000; then
       valid=0; reason=segment_start_unverified; break
     fi
     start_draws=$(json spectrumNativeBarDraws); start_metal=$(json spectrumMetalDirectSubmitted); start_analysis=$(json spectrumAnalysisCount)
@@ -8662,7 +8683,8 @@ audit_spectrum_ab(){
        [ "$(json spectrumStyle)" != 1 ] || [ -z "$start_recovery" ] || [ "$(json recoveryCount)" != "$start_recovery" ]; then valid=0; break; fi
     if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v j="$start_metal" -v k="$(json spectrumMetalDirectSubmitted)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v off="$suppress" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||f!~r||g!~r||j!~r||k!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f||k<j)exit 1;if(off=="true"?(e!=d||k!=j||g!=f):((e>d)==(k>j)||g<=f))exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d metal_submissions=%d analysis=%d renderer=%s",c,w,e-d,k-j,g-f,(off=="true"?"off":(k>j?"metal":"native"))}'); then valid=0; break; fi
     end_native=$(json musicNativeElapsed)
-    if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$end_native" "$(json elapsed)" "$first_end" 12 24; then
+    if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$end_native" "$(json elapsed)" "$scored_end" 0 1000000000 ||
+       ! spectrum_ab_clock_ok "$end_native" "$(json elapsed)" "$first_end" 0 1000000000; then
       valid=0; reason=segment_end_unverified; break
     fi
     renderer=${delta##*renderer=}
@@ -8670,7 +8692,7 @@ audit_spectrum_ab(){
     if [ "$leg" = on2 ] && [ "$renderer" != "$first_renderer" ]; then valid=0; break; fi
     log "SYSTEM_SPECTRUM_AB_LEG leg=$leg avg_cpu=$avg n=$count $delta unscored=1 start_elapsed_s=$start_clock end_elapsed_s=$(json elapsed) start_native_s=$start_native end_native_s=$end_native"
   done
-  if [ "$valid" = 1 ]; then log 'SYSTEM_SPECTRUM_AB complete=1 same_segment=1 endpoint_tolerance_s=1'; else log "SYSTEM_SPECTRUM_AB complete=0 same_segment=0 reason=$reason"; fi
+  if [ "$valid" = 1 ]; then log "SYSTEM_SPECTRUM_AB complete=1 same_segment=1 same_scored_source=1 scored_phase=$phase endpoint_tolerance_s=1"; else log "SYSTEM_SPECTRUM_AB complete=0 same_segment=0 reason=$reason scored_phase=$phase"; fi
   [ "$valid" = 1 ]
 }
 audit_transition(){
@@ -8724,7 +8746,10 @@ if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   # Independent diagnostic after every scored phase and recovery cycle.
   if [ "${OMP_SPECTRUM_AB:-1}" = 1 ] && [ "$IPC_FAILED" = 0 ] &&
      awk -F '\t' '$1~/^music_(visible_playing|resumed)$/ && $2=="PENDING"{found=1}END{exit !found}' "$SYSTEM_RESULTS"; then
-    audit_spectrum_ab || true
+    # Prioritize the recurring resume miss; retain the visible phase when it alone misses.
+    spectrum_ab_phase=music_visible_playing
+    if awk -F '\t' '$1=="music_resumed" && $2=="PENDING"{found=1}END{exit !found}' "$SYSTEM_RESULTS"; then spectrum_ab_phase=music_resumed; fi
+    audit_spectrum_ab "$spectrum_ab_phase" || true
     request benchmark_spectrum_on2 || true
     request stop || true
   fi

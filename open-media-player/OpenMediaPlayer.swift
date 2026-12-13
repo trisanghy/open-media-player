@@ -21885,6 +21885,7 @@ struct PlayerView: View {
         var selected:MediaEntry?
         var selectedKind=""
         var nextCandidate:[String:Int]=[:]
+        var benchmarkScoredMusic:MediaEntry?
         var benchmarkVideo:MediaEntry?
         var benchmarkCandidateCount=0
         let pipSwitchFiles=["pip-switch-landscape.mp4","pip-switch-portrait.mp4"].map{directory.appendingPathComponent($0)}
@@ -21931,6 +21932,7 @@ struct PlayerView: View {
                         nextCandidate[command]=index+1
                         let item=choices[index]
                         if command=="video"{benchmarkVideo=item}
+                        if command=="music"{benchmarkScoredMusic=item}
                         selected=item;selectedKind=command
                         NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                         NSApp.activate(ignoringOtherApps:true)
@@ -22056,6 +22058,19 @@ struct PlayerView: View {
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
                 // Only the local benchmark can rewind a verified selected music fixture.
                 // The runner checks the native clock after settling, not the optimistic UI seek.
+                case "benchmark_spectrum_reopen_music":
+                    if let item=benchmarkScoredMusic,item.kind == .music,item.url.isFileURL,
+                       state.isVisibleInLibrary(item),FileManager.default.fileExists(atPath:item.url.path),!state.casting{
+                        selected=item;selectedKind="music"
+                        state.select(item,context:[item]);revealExternalMedia()
+                    }else{result="spectrum_ab_scored_source_unavailable"}
+                case let rewind where rewind.hasPrefix("benchmark_spectrum_rewind_at_"):
+                    if let target=Double(rewind.dropFirst("benchmark_spectrum_rewind_at_".count)),target.isFinite,target>=0,
+                       let selected,selected.id==benchmarkScoredMusic?.id,state.current?.id==selected.id,
+                       selected.kind == .music,selected.url.isFileURL,state.player.isPlaying,state.canSeek,!state.casting,
+                       !musicFullscreen,state.duration>=target+20{
+                        state.seek(target)
+                    }else{result="spectrum_ab_seek_unverified"}
                 case "benchmark_spectrum_rewind":
                     if let selected,state.current?.id==selected.id,selected.kind == .music,
                        selected.url.isFileURL,state.player.isPlaying,state.canSeek,!state.casting,
