@@ -15370,6 +15370,13 @@ struct PlayerView: View {
         let dimensions=state.photo?.size ?? size
         return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
     }
+    // Use the same fitted geometry as the native video pinch/pan path.
+    private func videoWidthFitSize(_ size:CGSize)->(Double,Double)?{
+        let dimensions=state.videoHost?.currentGestureVideoSize() ?? state.player.videoSize
+        guard dimensions.width.isFinite,dimensions.height.isFinite,dimensions.width>0,dimensions.height>0,
+              size.width.isFinite,size.height.isFinite,size.width>0,size.height>0 else{return nil}
+        return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
+    }
     private func mouseMediaID(photo:Bool)->String?{
         guard !browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,
               !showEditMedia,!showEditMetadata,!showLyricTypography,!showIPTVFolders,!showRecommendationsPanel,
@@ -16239,11 +16246,18 @@ struct PlayerView: View {
     }
     private func swipePlayerFullscreen(_ enter:Bool,_ size:CGSize){
         guard canSwipePlayerFullscreen else{return}
-        // A second upward gesture in the single-photo fullscreen canvas
+        // A second upward gesture in a fullscreen photo or local video
         // uses the same bounded transform as pinch/pan. Do not claim vertical
         // gestures once zoomed: the existing region policy gives them to pan.
-        if enter,photoFullscreen,!state.slideshowRunning,state.photo != nil{
-            let fitted=photoFittedSize(size)
+        let photoWidthFit=photoFullscreen && !state.slideshowRunning && state.photo != nil
+        let videoWidthFit=videoFullscreen && state.current?.kind == .video
+        if enter && (photoWidthFit || videoWidthFit){
+            let fitted:(Double,Double)
+            if photoWidthFit{fitted=photoFittedSize(size)}
+            else{
+                guard let videoFit=videoWidthFitSize(size) else{return}
+                fitted=videoFit
+            }
             var next=mediaViewport
             next.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
             guard next != mediaViewport else{return}
@@ -20483,6 +20497,7 @@ struct PlayerView: View {
         }
         var rows:[[String:Any]]=[]
         var photoWidthFitChecks:[[String:Any]]=[]
+        var videoWidthFitChecks:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
         var cachedSetupFailures:[String]=[]
@@ -20937,22 +20952,34 @@ struct PlayerView: View {
             }
             // New functionality is separately reported; preserve the 118
             // scored actions and their measurement windows exactly.
-            if kind == .photos && !state.slideshowRunning{
+            if (kind == .photos && !state.slideshowRunning) || kind == .video{
+                func recordWidthFit(_ result:[String:Any]){
+                    if kind == .photos{photoWidthFitChecks.append(result)}
+                    else{videoWidthFitChecks.append(result)}
+                }
                 for device in ["trackpad","touch"]{
                     guard await restoreGestureStart() else{
-                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"restore_not_ready"]);continue
+                        recordWidthFit(["device":device,"status":"SKIP","reason":"restore_not_ready"]);continue
                     }
                     resetMediaViewport()
                     toggleFullscreen()
-                    guard await wait({photoFullscreen && window.screen.map{sameFrame(window.frame,$0.frame)}==true},limit:3) else{
-                        photoWidthFitChecks.append(["device":device,"status":"FAIL_STATE","reason":"fullscreen_not_ready"]);continue
+                    guard await wait({(kind == .photos ? photoFullscreen:videoFullscreen) && window.screen.map{sameFrame(window.frame,$0.frame)}==true},limit:3) else{
+                        recordWidthFit(["device":device,"status":"FAIL_STATE","reason":"fullscreen_not_ready"]);continue
                     }
                     try? await Task.sleep(nanoseconds:550_000_000)
                     guard focused(),let root=window.contentView,let probe=fullscreenProbe(root),let c=probe.gestureCoordinator else{
-                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"probe_not_ready"]);continue
+                        recordWidthFit(["device":device,"status":"SKIP","reason":"probe_not_ready"]);continue
                     }
                     let size=probe.bounds.size,p=CGPoint(x:probe.bounds.midX,y:probe.bounds.midY)
-                    let fitted=photoFittedSize(size)
+                    let fitted:(Double,Double)
+                    if kind == .photos{fitted=photoFittedSize(size)}
+                    else{
+                        guard let videoFit=videoWidthFitSize(size) else{
+                            recordWidthFit(["device":device,"status":"SKIP","reason":"video_geometry_unavailable"])
+                            _=await restoreGestureStart();continue
+                        }
+                        fitted=videoFit
+                    }
                     var expected=mediaViewport
                     expected.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
                     var consumed=false
@@ -20963,9 +20990,9 @@ struct PlayerView: View {
                     }else{consumed=c.normalizedDirectSwipe(dx:0,dy:90,p:p)}
                     try? await Task.sleep(nanoseconds:300_000_000)
                     let zoom=mediaViewport.zoom
-                    let matched=consumed && photoFullscreen && state.current?.id==originalID && abs(zoom-expected.zoom)<0.0001
+                    let matched=consumed && (kind == .photos ? photoFullscreen:videoFullscreen) && sameGestureMedia() && abs(zoom-expected.zoom)<0.0001
                     let panRegionReleased=zoom<=1 || !c.regionAllows(p)
-                    photoWidthFitChecks.append(["device":device,"status":matched && panRegionReleased ? "PASS":"FAIL_STATE","zoom":zoom,"expectedZoom":expected.zoom,"panRegionReleased":panRegionReleased,"alreadyFitsWidth":expected.zoom<=1])
+                    recordWidthFit(["device":device,"status":matched && panRegionReleased ? "PASS":"FAIL_STATE","zoom":zoom,"expectedZoom":expected.zoom,"panRegionReleased":panRegionReleased,"alreadyFitsWidth":expected.zoom<=1])
                     resetMediaViewport()
                     _=await restoreGestureStart()
                 }
@@ -21171,7 +21198,7 @@ struct PlayerView: View {
                 "videoFullscreenGesturePolicy":"paused-local-video-v1",
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
-                "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
+                "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"videoWidthFitChecks":videoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]
     }
     @MainActor private func runLocalBenchmark() async{
