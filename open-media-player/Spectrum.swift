@@ -605,16 +605,7 @@ struct OMPSpectrumView:View,Equatable{
                     }
                 }
             case 0,1,2:
-                // Bars are disjoint and share identical ink; one fill preserves
-                // their geometry/opacity while avoiding 64 separate draw commands.
-                var bars=Path()
-                for (i,v) in levels.enumerated(){
-                    let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
-                    let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
-                    if style==0{bars.addRect(r)}
-                    else{bars.addPath(Path(roundedRect:r,cornerRadius:min(bw/2,3)))}
-                }
-                ctx.fill(bars,with:.color(ink))
+                ctx.fill(ompSpectrumBarPath(size,levels:levels,style:style),with:.color(ink))
             default:
                 for (i,v) in levels.enumerated(){
                     let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
@@ -634,7 +625,11 @@ struct OMPSpectrumView:View,Equatable{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
                 .mask{Self.edgeMask(style)}
         }else if #available(macOS 14.0,*){
-            if style==24,let gpu=OMPMistMetalResources.shared{
+            if (0...2).contains(style),!UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarCanvas"){
+                // Keep the display-link cadence, but avoid publishing a
+                // SwiftUI clock and rebuilding its display list every frame.
+                OMPSpectrumNativeBars(store:frameStore,style:style,refreshRate:refreshRate)
+            }else if style==24,let gpu=OMPMistMetalResources.shared{
                 // Prefer the direct drawable path: MTKView's synchronous
                 // acquisition showed repeated nextDrawable waits after resume.
                 // Retain MTKView for fallback and controlled A/B comparisons.
@@ -1579,6 +1574,86 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
 private final class OMPSpectrumDisplayClock:ObservableObject{
     @Published var time=Date().timeIntervalSinceReferenceDate
 }
+private func ompSpectrumBarPath(_ size:CGSize,levels:[Double],style:Int)->Path{
+    let w=size.width,h=size.height,n=levels.count
+    guard w>0,h>0,n>1 else{return Path()}
+    let dx=w/CGFloat(n),mid=h/2
+    var bars=Path()
+    for (i,v) in levels.enumerated(){
+        let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
+        let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
+        if style==0{bars.addRect(r)}
+        else{bars.addPath(Path(roundedRect:r,cornerRadius:min(bw/2,3)))}
+    }
+    return bars
+}
+@available(macOS 14.0,*)
+private struct OMPSpectrumNativeBars:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let style:Int
+    let refreshRate:Int
+    final class Host:NSView{
+        var store:OMPSpectrumFrameStore?
+        var style=0
+        var moved:(()->Void)?
+        override var isFlipped:Bool{true}
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();moved?()}
+        override func setFrameSize(_ newSize:NSSize){
+            super.setFrameSize(newSize);needsDisplay=true
+        }
+        override func draw(_ dirtyRect:NSRect){
+            guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
+            ctx.clear(dirtyRect)
+            let levels=store.frames.values(at:CFAbsoluteTimeGetCurrent())
+            ctx.addPath(ompSpectrumBarPath(bounds.size,levels:levels,style:style).cgPath)
+            ctx.setFillColor(CGColor(gray:1,alpha:0.78))
+            ctx.fillPath()
+        }
+    }
+    final class Coordinator:NSObject{
+        weak var host:Host?
+        var requestedRate=60
+        var appliedRate=0
+        var link:CADisplayLink?
+        @objc func tick(_ sender:CADisplayLink){host?.needsDisplay=true}
+        func refresh(){
+            guard let host,host.window != nil else{stop();return}
+            if link==nil{
+                link=host.displayLink(target:self,selector:#selector(tick(_:)))
+                appliedRate=0
+            }
+            guard let link else{return}
+            if appliedRate != requestedRate{
+                let maximum=Float(max(1,min(120,requestedRate)))
+                link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
+                if appliedRate==0{link.add(to:.main,forMode:.common)}
+                appliedRate=requestedRate
+            }
+        }
+        func stop(){link?.invalidate();link=nil;appliedRate=0}
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->Host{
+        let view=Host(frame:.zero)
+        view.wantsLayer=true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        let c=context.coordinator
+        c.host=view;c.requestedRate=refreshRate
+        view.store=store;view.style=style
+        view.moved={[weak c] in c?.refresh()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        view.store=store;view.style=style;view.needsDisplay=true
+        let c=context.coordinator
+        c.requestedRate=refreshRate;c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        view.moved=nil;coordinator.stop();view.store=nil
+    }
+}
+
 @available(macOS 14.0,*)
 private struct OMPSpectrumDisplayCanvas:View{
     let store:OMPSpectrumFrameStore
