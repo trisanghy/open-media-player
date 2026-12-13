@@ -22140,6 +22140,7 @@ struct PlayerView: View {
                     "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
                     "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
                     "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
+                    "spectrumBarMetalSettledSkips":OMPSpectrumBenchmarkCounters.barMetalSettledSkips,
                     "spectrumNativeBarCallbacks":OMPSpectrumBenchmarkCounters.nativeBarCallbacks,
                     "spectrumNativeBarDraws":OMPSpectrumBenchmarkCounters.nativeBarDraws,
                     "spectrumNativeBarPathBuilds":OMPSpectrumBenchmarkCounters.nativeBarPathBuilds,

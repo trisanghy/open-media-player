@@ -783,6 +783,7 @@ enum OMPSpectrumBenchmarkCounters{
     private(set) static var directCallbacks:UInt64=0
     private(set) static var directSubmitted:UInt64=0
     private(set) static var legacySubmitted:UInt64=0
+    private(set) static var barMetalSettledSkips:UInt64=0
     private(set) static var nativeBarCallbacks:UInt64=0
     private(set) static var nativeBarDraws:UInt64=0
     private(set) static var nativeBarPathBuilds:UInt64=0
@@ -791,7 +792,7 @@ enum OMPSpectrumBenchmarkCounters{
     private(set) static var nativeBarFillMs:Double=0
     static func start(){
         generation &+= 1;analysisCount=0;analysisAwaitMs=0;retargetMs=0;nativeBarDrawMs=0
-        directCallbacks=0;directSubmitted=0;legacySubmitted=0
+        directCallbacks=0;directSubmitted=0;legacySubmitted=0;barMetalSettledSkips=0
         nativeBarCallbacks=0;nativeBarDraws=0
         nativeBarPathBuilds=0;nativeBarPathCacheHits=0;nativeBarPathBuildMs=0;nativeBarFillMs=0;enabled=true
     }
@@ -826,6 +827,7 @@ enum OMPSpectrumBenchmarkCounters{
     }
     static func stop(){enabled=false}
     static func callback(){if enabled{directCallbacks &+= 1}}
+    static func barMetalSettledSkip(){if enabled{barMetalSettledSkips &+= 1}}
     static func submitted(direct:Bool){
         guard enabled else{return}
         if direct{directSubmitted &+= 1}else{legacySubmitted &+= 1}
@@ -1899,6 +1901,21 @@ private struct OMPBarShaderParams{
     var style:Float
     var count:Float
 }
+private struct OMPBarSettledSubmissionGate{
+    struct Key:Equatable{
+        let store:ObjectIdentifier
+        let revision:UInt64
+        let style:Int
+        let size:CGSize
+    }
+    private var last:Key?
+    func shouldSkip(_ key:Key?,renderEveryTick:Bool)->Bool{
+        guard !renderEveryTick,let key else{return false}
+        return last==key
+    }
+    mutating func didSubmit(_ key:Key?){last=key}
+    mutating func invalidate(){last=nil}
+}
 @available(macOS 14.0,*)
 private struct OMPBarDirectMetalView:NSViewRepresentable{
     let store:OMPSpectrumFrameStore
@@ -1968,6 +1985,9 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
         private var uploadRevision:UInt64=0
         private var settledRevision:UInt64?
         private var settledStore:ObjectIdentifier?
+        private var submissionGate=OMPBarSettledSubmissionGate()
+        private let renderEveryTick=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalRenderEveryTick")
+        func invalidateSettledSubmission(){submissionGate.invalidate()}
         private weak var observedWindow:NSWindow?
         private var presentationVisible=false
         private var presentationSize=CGSize.zero
@@ -2004,12 +2024,21 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             return !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
         }
         private func updatePresentation(){
-            presentationVisible=visible
-            presentationSize=host?.bounds.size ?? .zero
+            let nextVisible=visible
+            let nextSize=host?.bounds.size ?? .zero
+            if presentationVisible != nextVisible || presentationSize != nextSize{
+                invalidateSettledSubmission()
+            }
+            presentationVisible=nextVisible
+            presentationSize=nextSize
         }
-        @objc private func presentationChanged(_ notification:Notification){updatePresentation()}
+        @objc private func presentationChanged(_ notification:Notification){
+            invalidateSettledSubmission()
+            updatePresentation()
+        }
         private func observeWindow(_ window:NSWindow){
             guard observedWindow !== window else{return}
+            invalidateSettledSubmission()
             let center=NotificationCenter.default
             center.removeObserver(self)
             observedWindow=window
@@ -2032,6 +2061,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 let preferOneFrame=defaults.bool(forKey:"media.spectrum.mistPreferOneFrameLatency") &&
                     !defaults.bool(forKey:"media.spectrum.mistLegacyFrameLatency")
                 next.preferredFrameLatency=preferOneFrame ? 1 : 2
+                invalidateSettledSubmission()
                 link=next;appliedRate=0;submitted=false
             }
             guard let link,appliedRate != requestedRate else{return}
@@ -2051,6 +2081,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             }
         }
         func stop(){
+            invalidateSettledSubmission()
             link?.invalidate();link=nil;appliedRate=0;generation=UUID()
             NotificationCenter.default.removeObserver(self)
             observedWindow=nil;presentationVisible=false;presentationSize = .zero
@@ -2064,6 +2095,22 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             if render(size:presentationSize,update:update){submitted=true}
         }
         private func render(size:CGSize,update:CAMetalDisplayLink.Update)->Bool{
+            let now=CFAbsoluteTimeGetCurrent()
+            let frames=store.frames
+            let rev=store.revision
+            let valid=frames.from.count==64 && frames.target.count==64
+            guard valid else{return false}
+            let t=min(1,max(0,(now-frames.start)/0.065))
+            let identity=ObjectIdentifier(store)
+            // Keep the display-link cadence and every interpolated frame. Only
+            // omit a duplicate, already-submitted, fully settled bar image.
+            // The time-independent bar shader has no per-frame phase input.
+            let key:OMPBarSettledSubmissionGate.Key?=t==1 ?
+                .init(store:identity,revision:rev,style:style,size:size):nil
+            if submissionGate.shouldSkip(key,renderEveryTick:renderEveryTick || !pollCompletedFrames){
+                OMPSpectrumBenchmarkCounters.barMetalSettledSkip()
+                return false
+            }
             guard let pipeline=resources.barPipeline else{return false}
             let polling=pollCompletedFrames
             let commandSlot:Int?
@@ -2079,14 +2126,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             defer{if !committed && !polling{uniformSlot?.available.signal();inFlight.signal()}}
             let drawable=update.drawable
             guard let command=resources.queue.makeCommandBuffer() else{return false}
-            let now=CFAbsoluteTimeGetCurrent()
-            let frames=store.frames
-            let rev=store.revision
-            let valid=frames.from.count==64 && frames.target.count==64
-            guard valid else{return false}
             if valid{
-                let t=min(1,max(0,(now-frames.start)/0.065))
-                let identity=ObjectIdentifier(store)
                 if !(t==1 && settledRevision==rev && settledStore==identity){
                     settledRevision=nil
                     uploadRevision &+= 1
@@ -2152,6 +2192,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             }
             committed=true;command.commit()
             drawable.present()
+            submissionGate.didSubmit(key)
             // GPU submission is not a CoreGraphics draw or proof of displayed FPS.
             OMPSpectrumBenchmarkCounters.submitted(direct:true)
             return true
@@ -2161,13 +2202,14 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
     func makeNSView(context:Context)->Host{
         let view=Host(device:resources.device)
         let c=context.coordinator
-        c.host=view;view.changed={[weak c] in c?.refresh()}
+        c.host=view;view.changed={[weak c] in c?.invalidateSettledSubmission();c?.refresh()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
         let c=context.coordinator
         c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback
-        view.syncSize();c.refresh()
+        if view.syncSize(){c.invalidateSettledSubmission()}
+        c.refresh()
     }
     static func dismantleNSView(_ view:Host,coordinator:Coordinator){
         coordinator.stop();view.changed=nil
