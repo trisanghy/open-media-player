@@ -2014,14 +2014,23 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 parent.resources.device.makeBuffer(length:512,options:.storageModeShared).map{UniformSlot($0)}
             }
         }
+        // Reclaim terminal successful commands once per callback. An error must
+        // reach the fallback, never be reclaimed as a free uniform slot.
+        private func reclaimCompletedCommands()->Bool{
+            for i in pendingCommands.indices{
+                guard let pending=pendingCommands[i] else{continue}
+                switch pending.status{
+                case .completed:pendingCommands[i]=nil
+                case .error:return false
+                default:break
+                }
+            }
+            return true
+        }
         private func availableCommandSlot()->Int?{
             for offset in 0..<pendingCommands.count{
                 let i=(nextCommandSlot+offset)%pendingCommands.count
-                if let pending=pendingCommands[i]{
-                    let status=pending.status
-                    guard status == .completed || status == .error else{continue}
-                    pendingCommands[i]=nil
-                }
+                guard pendingCommands[i]==nil else{continue}
                 nextCommandSlot=(i+1)%pendingCommands.count
                 return i
             }
@@ -2105,7 +2114,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             OMPSpectrumBenchmarkCounters.callback()
             if legacyVisibilityPolling{updatePresentation()}
             guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
-            if pendingCommands.contains(where:{$0?.status == .error}){stop();fallback();return}
+            guard reclaimCompletedCommands() else{stop();fallback();return}
             if render(size:presentationSize,update:update){submitted=true}
         }
         private func render(size:CGSize,update:CAMetalDisplayLink.Update)->Bool{
@@ -2129,7 +2138,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 // asynchronous Metal error still reaches the fallback check.
                 if submissionGate.shouldPause(key,renderEveryTick:everyTick,
                     continuousLink:continuousSettledLink || legacyVisibilityPolling,
-                    commandsCompleted:pendingCommands.allSatisfy{$0 == nil || $0?.status == .completed}){
+                    commandsCompleted:pendingCommands.allSatisfy{$0 == nil}){
                     link?.isPaused=true
                 }
                 return false
