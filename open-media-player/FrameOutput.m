@@ -379,12 +379,13 @@ static void Display(void *opaque,void *picture) {
     return YES;
 }
 - (void)detachPlayer:(NSObject *)player {
-    if (!self.attached) return;
-    void *mp=PlayerPointer(player);
-    SetCallbacks callbacks=(SetCallbacks)VLCFunction("libvlc_video_set_callbacks");
-    SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
-    @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
-    if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
+    if (self.attached) {
+        void *mp=PlayerPointer(player);
+        SetCallbacks callbacks=(SetCallbacks)VLCFunction("libvlc_video_set_callbacks");
+        SetFormatCallbacks formats=(SetFormatCallbacks)VLCFunction("libvlc_video_set_format_callbacks");
+        @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
+        if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
+    }
     self.latestFrame=nil; self.videoLayer.contents=nil;
 }
 @end

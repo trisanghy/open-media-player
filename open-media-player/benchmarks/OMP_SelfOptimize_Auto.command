@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.333: separate measured source and score provenance; report actual spectrum submission rates.
+# Unified supervisor V13.334: integrate reviewed AG/Codex candidate, ACK parsing and owned-process recovery.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -1619,42 +1619,65 @@ omp_ack2_probe(){
   js=$(cat <<'OMP_ACK2_JS'
 ((marker)=>{
   const clean=s=>(s||'').replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').replace(/\u00a0/g,' ').trim();
+  const flat=s=>clean(s).replace(/\s+/g,' ');
   const lines=s=>clean(s).split(/\r?\n/).map(clean).filter(Boolean);
   const a='OMP_ACK: '+marker,z='OMP_ACK_DONE: '+marker;
-  const raw=[...document.querySelectorAll('main [data-message-author-role],main [data-turn],main [data-testid="user-message"],main [data-testid="assistant-message"]')];
-  const role=e=>e.getAttribute('data-message-author-role')||e.getAttribute('data-turn')||(e.getAttribute('data-testid')==='user-message'?'user':e.getAttribute('data-testid')==='assistant-message'?'assistant':'');
-  const typed=raw.map(e=>({e,r:role(e)})).filter(x=>/^(user|assistant)$/.test(x.r)&&!x.e.closest('form,[contenteditable=true],nav,aside,[role=dialog]'));
+  const chromeLine=l=>/^(You (said|say)|Bạn (đã nói|nói)|ChatGPT (said|says|đã nói|nói)|ChatGPT|Assistant|User)[:.]?$/i.test(l)||/^(Thought for(?:\s|:|$).*|Reasoned for(?:\s|:|$).*|Đã suy nghĩ(?:\s|:|$).*|Copy( code)?|Sao chép( mã)?|Regenerate|Thử lại|Edit|Chỉnh sửa|Sources|Nguồn|Share|Chia sẻ)$/i.test(l)||/^(ChatGPT (can make mistakes|có thể mắc lỗi|có thể phạm sai lầm)(?:[\s.,:!]|$)|Latest response\s*$|Phản hồi mới nhất\s*$)/i.test(l);
+  const excluded=e=>!!e.closest('form,[contenteditable=true],nav,aside,[role=dialog],[aria-hidden="true"],#prompt-textarea');
+  const raw=[...document.querySelectorAll('main [data-message-author-role],[role="main"] [data-message-author-role],main [data-turn],[role="main"] [data-turn],main [data-testid="user-message"],[role="main"] [data-testid="user-message"],main [data-testid="assistant-message"],[role="main"] [data-testid="assistant-message"],main [data-testid^="conversation-turn-"],[role="main"] [data-testid^="conversation-turn-"]')];
+  const role=e=>{
+    const explicit=e.getAttribute('data-message-author-role')||e.getAttribute('data-turn');
+    if(explicit==='user'||explicit==='assistant')return explicit;
+    const tid=e.getAttribute('data-testid');
+    if(tid==='user-message'||tid==='conversation-turn-user')return 'user';
+    if(tid==='assistant-message'||tid==='conversation-turn-assistant')return 'assistant';
+    if(e.querySelector('[data-message-author-role],[data-turn="user"],[data-turn="assistant"],[data-testid="user-message"],[data-testid="assistant-message"]'))return '';
+    const heading=flat(e.querySelector('h2,h3,h4,h5,h6,[role=heading]')?.textContent).toLowerCase();
+    if(/^(you (said|say)|bạn (đã nói|nói)|user)[:.]?$/.test(heading))return 'user';
+    if(/^(chatgpt (said|says|đã nói|nói)|chatgpt|assistant)[:.]?$/.test(heading))return 'assistant';
+    return '';
+  };
+  const typed=raw.map(e=>({e,r:role(e)})).filter(x=>/^(user|assistant)$/.test(x.r)&&!excluded(x.e));
   const turns=typed.filter(x=>!typed.some(y=>x!==y&&x.r===y.r&&x.e.contains(y.e)));
-  const prompt=t=>t.includes(marker+' - Analyze this OMP Self Optimize benchmark')||t.startsWith(marker+'\n===== OMP MULTIMEDIA BENCHMARK');
+  const prompt=t=>{
+    const s=flat(t);
+    return s.includes(marker+' - Analyze this OMP Self Optimize benchmark')||
+      s.includes(marker+' - Analyze this OMP Self Optimize FULL UI benchmark')||
+      s.includes(marker+' - ONE-TIME DELIVERY TEST ONLY')||
+      s.includes(marker+' ===== OMP MULTIMEDIA BENCHMARK');
+  };
   let paired=false,ack=false,done=false;
   for(const {e,r} of turns){
-    if(r==='user'){paired=prompt(clean(e.innerText||e.textContent));continue;}
+    if(r==='user'){paired=prompt(e.innerText??e.textContent);continue;}
     if(!paired)continue;
-    const clone=e.cloneNode(true);clone.querySelectorAll('pre,code,blockquote,button,svg').forEach(n=>n.remove());
-    const ls=lines(e.innerText||clone.textContent);
-    const paras=[...e.querySelectorAll('p,[role=paragraph]')].filter(p=>!p.closest('pre,code,blockquote')).flatMap(p=>lines(p.innerText||p.textContent));
+    const clone=e.cloneNode(true);
+    clone.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());
+    const ls=lines(clone.innerText??clone.textContent).filter(l=>!chromeLine(l));
+    const paras=[...clone.querySelectorAll('p,[role=paragraph]')].flatMap(p=>lines(p.innerText??p.textContent)).filter(l=>!chromeLine(l));
     const first=paras[0]||ls[0],last=paras.at(-1)||ls.at(-1);
     if(first===a)ack=true;
     if(ack&&last===z)done=true;
   }
   if(!turns.length){
-    // Plain mirrors may include localized page chrome after the final paragraph.
-    // Require the exact report prompt and an independent ACK, and stop at
-    // the next identifiable user turn. Never treat the inline instruction as ACK.
-    const main=document.querySelector('main');
-    const ls=lines(main?.innerText||'');
+    // Plain mirrors may include composer drafts, code blocks, or localized page
+    // chrome. Strip form/chrome nodes first and match the exact marker turn.
+    const main=document.querySelector('main,[role="main"]');
+    const clone=main?main.cloneNode(true):null;
+    if(clone)clone.querySelectorAll('form,[contenteditable=true],nav,aside,[role=dialog],[aria-hidden="true"],button,pre,code,blockquote').forEach(n=>n.remove());
+    const ls=lines(clone?(clone.innerText??clone.textContent):'');
     const userHeading=l=>/^(You (said|say)|Bạn (đã nói|nói)|User)[:.]?$/i.test(l);
     const assistantHeading=l=>/^(ChatGPT (said|says|đã nói|nói)|ChatGPT|Assistant)[:.]?$/i.test(l);
-    const footer=l=>/^(ChatGPT (can make mistakes\b|có thể mắc lỗi\b|có thể phạm sai lầm\b)|Latest response\s*$|Phản hồi mới nhất\s*$)/i.test(l);
     let inReport=false,inAssistant=false,compact=false,answer=[],sectionAck=false;
     const finish=()=>{
       if(!inReport||!inAssistant)return;
-      const tail=answer.filter(l=>!footer(l));
+      const tail=answer.filter(l=>!chromeLine(l));
       if(tail[0]===a){ack=true;sectionAck=true;}
       if(sectionAck&&tail.at(-1)===z)done=true;
     };
-    for(const l of ls){
-      if(l.startsWith(marker+' - Analyze this OMP Self Optimize benchmark')){
+    for(let idx=0;idx<ls.length;idx++){
+      const l=ls[idx];
+      const wrappedHeader=l===marker&&/^===== OMP MULTIMEDIA BENCHMARK\b/.test(ls[idx+1]||'');
+      if(wrappedHeader||l.startsWith(marker+' - Analyze this OMP Self Optimize')||l.startsWith(marker+' - ONE-TIME DELIVERY TEST ONLY')){
         finish();inReport=true;paired=true;inAssistant=false;sectionAck=false;answer=[];
         compact=l.includes('OMP_ACK_PROTOCOL=2')&&l.includes(a)&&l.includes(z);
         continue;
@@ -1662,7 +1685,7 @@ omp_ack2_probe(){
       if(userHeading(l)){finish();inReport=false;inAssistant=false;sectionAck=false;answer=[];continue;}
       if(!inReport)continue;
       if(assistantHeading(l)){finish();inAssistant=true;answer=[];continue;}
-      if(footer(l)){finish();inAssistant=false;answer=[];continue;}
+      if(chromeLine(l)){continue;}
       if(!inAssistant&&compact&&l===a){inAssistant=true;answer=[];}
       if(inAssistant)answer.push(l);
     }
@@ -2348,19 +2371,29 @@ owned_benchmark_identity(){
   printf '%s\n' "$born"
 }
 stop_owned_benchmark(){
-  local target="$1" original current i
+  local target="$1" original current i others
   kill -0 "$target" 2>/dev/null || return 0
   original=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: benchmark identity unverified'; return 1; }
-  # Ask normally first, then allow five seconds to finish.
-  bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$target" 2>/dev/null || return 0
-    sleep .5
-  done
+  # Ask normally via AppleScript only when no other preview instance shares the bundle ID.
+  others=$(/usr/bin/pgrep -u "$(id -u)" -x 'Open Media Player' 2>/dev/null | grep -vx "$target" || true)
+  if [ -z "$others" ]; then
+    bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$target" 2>/dev/null || return 0
+      sleep .5
+    done
+  fi
   current=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: identity changed'; return 1; }
   [ "$current" = "$original" ] || { log 'OMP_FORCE_QUIT refused: PID reused'; return 1; }
   bounded 6 /usr/bin/sample "$target" 2 10 -file "$DIR/force-quit-sample.txt" > "$DIR/force-quit-sample-status.txt" 2>&1 || true
   kill -0 "$target" 2>/dev/null || return 0
+  current=$(owned_benchmark_identity "$target") || return 1
+  [ "$current" = "$original" ] || return 1
+  kill -TERM "$target" 2>/dev/null || true
+  for i in 1 2 3 4 5 6; do
+    kill -0 "$target" 2>/dev/null || { log 'OMP_FORCE_QUIT exited after SIGTERM'; return 0; }
+    sleep .5
+  done
   current=$(owned_benchmark_identity "$target") || return 1
   [ "$current" = "$original" ] || return 1
   log 'OMP_FORCE_QUIT requested: owned benchmark unresponsive; result INVALID'
@@ -5021,24 +5054,25 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const s=getSelection();if(!s)return false;s.removeAllRanges();s.addRange(r);
     return document.execCommand('insertText',false,text);
   };
-  const nativePoint=target=>{
+  const nativePoint=(target,allowCalibrated=true)=>{
     if(!document.hasFocus()||window.devicePixelRatio<=0)return done('NATIVE_VIEWPORT_UNSAFE');
-    // Chrome screenshot calibration: window x=0,y=32,w=768,h=928;
-    // compose x=0.30*w,y=0.943*h; send x=0.909*w,y=0.943*h.
-    // Validate a browser hit at that screen-relative coordinate before clicking.
+    const vv=window.visualViewport;
+    const scale=vv&&vv.scale>0?vv.scale:1;
     const full=Math.abs(window.outerHeight-window.innerHeight)<=2&&Math.abs(window.outerWidth-window.innerWidth)<=2;
-    const dx=window.outerWidth-window.innerWidth,dy=window.outerHeight-window.innerHeight;
-    if(dx<0||dx>4||dy<0||dy>220)return done('NATIVE_VIEWPORT_UNSAFE');
-    const ox=window.screenX+dx/2,oy=window.screenY+dy;
+    const dx=window.outerWidth-window.innerWidth*scale,dy=window.outerHeight-window.innerHeight*scale;
+    if(dx<-4||dx>12||dy<-4||dy>240)return done('NATIVE_VIEWPORT_UNSAFE');
+    const ox=window.screenX+Math.max(0,dx)/2,oy=window.screenY+Math.max(0,dy);
     const r=target.getBoundingClientRect();
-    const cx=window.screenX+window.outerWidth*(target===e?0.30:0.909),cy=window.screenY+window.outerHeight*0.943;
     const hit=(x,y)=>x>=0&&y>=0&&x<window.innerWidth&&y<window.innerHeight&&target.contains(document.elementFromPoint(x,y));
-    if(!full&&hit(cx-ox,cy-oy))return done('NATIVE_POINT_'+Math.round(cx)+'_'+Math.round(cy));
-    // Layout can grow with text; use the live button center in the same
-    // verified viewport if the calibrated point is no longer on target.
+    // Calibrated fast-path applies ONLY for the primary composer / send button at 1x zoom.
+    if(!full&&allowCalibrated&&Math.abs(scale-1)<0.01&&(target===e||target===button)){
+      const cx=window.screenX+window.outerWidth*(target===e?0.30:0.909),cy=window.screenY+window.outerHeight*0.943;
+      if(hit(cx-ox,cy-oy))return done('NATIVE_POINT_'+Math.round(cx)+'_'+Math.round(cy));
+    }
     const x=r.left+r.width/2,y=r.top+r.height/2;
     if(r.width<8||r.height<8||!hit(x,y))return done('NATIVE_TARGET_OBSCURED');
-    const sx=Math.round(ox+x),sy=Math.round(oy+y);
+    const vx=vv?(x-vv.offsetLeft)*scale:x,vy=vv?(y-vv.offsetTop)*scale:y;
+    const sx=Math.round(ox+vx),sy=Math.round(oy+vy);
     if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy))return done('NATIVE_TARGET_INVALID');
     return done('NATIVE_POINT_'+sx+'_'+sy);
   };
@@ -5064,7 +5098,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     const found=[...new Set(roots.flatMap(r=>[...r.querySelectorAll('button')].filter(attach)))];
     if(found.length!==1)return done('PICKER_BUTTON_COUNT_'+found.length);
     if(found[0].getAttribute('aria-expanded')==='true')return done('PICKER_MENU_OPEN');
-    return nativePoint(found[0]);
+    return nativePoint(found[0],false);
   }
   // Independent mouse targeting: this branch checks only the actual enabled
   // send button, not file names, payload serialization or transaction state.
@@ -7066,19 +7100,29 @@ owned_benchmark_identity(){
   printf '%s\n' "$born"
 }
 stop_owned_benchmark(){
-  local target="$1" original current i
+  local target="$1" original current i others
   kill -0 "$target" 2>/dev/null || return 0
   original=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: benchmark identity unverified'; return 1; }
-  # Ask normally first, then allow five seconds to finish.
-  bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$target" 2>/dev/null || return 0
-    sleep .5
-  done
+  # Ask normally via AppleScript only when no other preview instance shares the bundle ID.
+  others=$(/usr/bin/pgrep -u "$(id -u)" -x 'Open Media Player' 2>/dev/null | grep -vx "$target" || true)
+  if [ -z "$others" ]; then
+    bounded 8 /usr/bin/osascript -e 'tell application id "org.openprojects.mediaplayer.preview" to quit' >> "$REPORT" 2>&1 || true
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$target" 2>/dev/null || return 0
+      sleep .5
+    done
+  fi
   current=$(owned_benchmark_identity "$target") || { log 'OMP_FORCE_QUIT refused: identity changed'; return 1; }
   [ "$current" = "$original" ] || { log 'OMP_FORCE_QUIT refused: PID reused'; return 1; }
   bounded 6 /usr/bin/sample "$target" 2 10 -file "$DIR/force-quit-sample.txt" > "$DIR/force-quit-sample-status.txt" 2>&1 || true
   kill -0 "$target" 2>/dev/null || return 0
+  current=$(owned_benchmark_identity "$target") || return 1
+  [ "$current" = "$original" ] || return 1
+  kill -TERM "$target" 2>/dev/null || true
+  for i in 1 2 3 4 5 6; do
+    kill -0 "$target" 2>/dev/null || { log 'OMP_FORCE_QUIT exited after SIGTERM'; return 0; }
+    sleep .5
+  done
   current=$(owned_benchmark_identity "$target") || return 1
   [ "$current" = "$original" ] || return 1
   log 'OMP_FORCE_QUIT requested: owned benchmark unresponsive; result INVALID'
