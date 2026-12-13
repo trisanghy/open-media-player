@@ -498,8 +498,6 @@ struct OMPSpectrumView:View,Equatable{
         lhs.reduceMotion==rhs.reduceMotion && lhs.recordRim==rhs.recordRim &&
         lhs.refreshRate==rhs.refreshRate && lhs.songID==rhs.songID && lhs.active==rhs.active
     }
-    // Keep the old AppKit invalidation path as a launch-time control.
-    static let isolatedNativeBarRaster = !UserDefaults.standard.bool(forKey:"media.spectrumLegacyNativeBarRaster")
     static let names=["Classic bars","Rounded bars","Mirror bars","Dot matrix","Segmented bars","Smooth wave","Twin waves","Frequency line","Filled wave","Radial spokes","Radial dots","Pulse ring","Orbit rings","Starburst","Skyline","Peak dots","Diagonal bars","Semicircle","Layered wave","Ribbon","Liquid glow","Crystal peaks","Ribbon mesh","Starlight dots","Soft mist","Mint flow","Studio glow bars"]
     static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
     static func isRadial(_ style:Int)->Bool{[9,10,11,12,13,17].contains(style)}
@@ -1671,46 +1669,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
     let store:OMPSpectrumFrameStore
     let style:Int
     let refreshRate:Int
-    final class RasterLayer:CALayer{
-        var render:((CGContext,CGRect)->Void)?
-        override func draw(in ctx:CGContext){
-            // Synchronous layer drawing is owned by the main run loop.
-            guard Thread.isMainThread,let render else{return}
-            ctx.saveGState()
-            if ctx.ctm.d>0{
-                ctx.translateBy(x:0,y:bounds.height)
-                ctx.scaleBy(x:1,y:-1)
-            }
-            render(ctx,bounds)
-            ctx.restoreGState()
-        }
-    }
     final class Host:NSView{
-        private var raster:RasterLayer?
-        func installIsolatedRaster(){
-            guard OMPSpectrumView.isolatedNativeBarRaster,let parent=layer,raster==nil else{return}
-            let child=RasterLayer()
-            child.drawsAsynchronously=false
-            child.isOpaque=false
-            child.actions=["contents":NSNull()]
-            child.render={[weak self] ctx,rect in self?.renderBars(ctx,rect,size:rect.size)}
-            raster=child
-            CATransaction.begin();CATransaction.setDisableActions(true)
-            parent.addSublayer(child)
-            CATransaction.commit()
-            syncRasterGeometry()
-        }
-        private func syncRasterGeometry(){
-            guard let raster,let parent=layer else{return}
-            let scale=window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
-            CATransaction.begin();CATransaction.setDisableActions(true)
-            raster.frame=parent.bounds
-            raster.contentsScale=scale
-            CATransaction.commit()
-        }
-        private func scheduleRaster(){
-            if let raster{raster.setNeedsDisplay()}else{needsDisplay=true}
-        }
         var store:OMPSpectrumFrameStore?
         var style=0
         var moved:(()->Void)?
@@ -1725,10 +1684,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         private static let barInk=CGColor(gray:1,alpha:0.78)
         override var isFlipped:Bool{true}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
-        func invalidateBars(){settledPath=nil;redrawState.invalidate();syncRasterGeometry();scheduleRaster();wakeDisplayLink?()}
-        override func viewDidChangeBackingProperties(){
-            super.viewDidChangeBackingProperties();invalidateBars()
-        }
+        func invalidateBars(){settledPath=nil;redrawState.invalidate();needsDisplay=true;wakeDisplayLink?()}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow();invalidateBars();moved?()
         }
@@ -1744,20 +1700,16 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             // and geometry is unnecessary until a new analysis revision.
             let settled=(time-store.frames.start)/0.065>=1
             guard redrawState.needsRedraw(revision:store.revision,settled:settled) else{return false}
-            scheduleRaster();return true
+            needsDisplay=true;return true
         }
         override func draw(_ dirtyRect:NSRect){
-            guard raster==nil,let ctx=NSGraphicsContext.current?.cgContext else{return}
-            renderBars(ctx,dirtyRect,size:bounds.size)
-        }
-        private func renderBars(_ ctx:CGContext,_ dirtyRect:CGRect,size:CGSize){
-            guard let store,size.width>0,size.height>0 else{return}
+            guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
             let drawStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
             ctx.clear(dirtyRect)
             let time=CFAbsoluteTimeGetCurrent()
             let frame=store.frames
             let settled=(time-frame.start)/0.065>=1
-            let key=SettledPathKey(revision:store.revision,size:size,style:style)
+            let key=SettledPathKey(revision:store.revision,size:bounds.size,style:style)
             let path:CGPath
             // AppKit may redraw a damaged region even after the display link
             // has stopped requesting this settled revision. Reuse its exact
@@ -1776,7 +1728,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             ctx.setFillColor(Self.barInk)
             ctx.fillPath()
             OMPSpectrumBenchmarkCounters.nativeBarFilled(fillStart)
-            redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(CGRect(origin:.zero,size:size)))
+            redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(bounds))
             OMPSpectrumBenchmarkCounters.nativeBarDraw(drawStart)
         }
     }
@@ -1828,8 +1780,6 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         let c=context.coordinator
         c.host=view;c.requestedRate=refreshRate
         view.store=store;view.style=style
-        // Animate only the private raster layer, not the AppKit host view.
-        view.installIsolatedRaster()
         view.moved={[weak c] in c?.refresh()}
         view.wakeDisplayLink={[weak c] in c?.wake()}
         return view
