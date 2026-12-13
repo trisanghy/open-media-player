@@ -22054,6 +22054,14 @@ struct PlayerView: View {
                         state.requestActiveStreamPause()
                     }else if state.player.isPlaying{state.toggle()}
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
+                // Only the local benchmark can rewind a verified selected music fixture.
+                // The runner checks the native clock after settling, not the optimistic UI seek.
+                case "benchmark_spectrum_rewind":
+                    if let selected,state.current?.id==selected.id,selected.kind == .music,
+                       selected.url.isFileURL,state.player.isPlaying,state.canSeek,!state.casting,
+                       !musicFullscreen,state.duration>=22 {
+                        state.seek(2)
+                    }else{result="spectrum_ab_seek_unverified"}
                 case "benchmark_spectrum_on1","benchmark_spectrum_on2":restoreSpectrum()
                 case "benchmark_spectrum_off":
                     if state.current?.kind == .music && state.player.isPlaying && !musicFullscreen && musicPrefs.spectrumEnabled{
@@ -22156,6 +22164,8 @@ struct PlayerView: View {
                     "spectrumRequestedHz":spectrumRefreshRate,
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
                     "benchmarkSpectrumSuppressed":musicPrefs.benchmarkSpectrumSuppressed,
+                    "musicNativeElapsed":state.current?.kind == .music ? max(0,Double(state.player.time.intValue)/1000):0,
+                    "musicSeekPending":state.seekTarget != nil,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
