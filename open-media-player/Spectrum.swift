@@ -1629,9 +1629,16 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         var style=0
         var moved:(()->Void)?
         private var redrawState=OMPSpectrumBarRedrawState()
+        private struct SettledPathKey:Equatable{
+            let revision:UInt64
+            let size:CGSize
+            let style:Int
+        }
+        private var settledPath:(key:SettledPathKey,path:CGPath)?
+        private static let barInk=CGColor(gray:1,alpha:0.78)
         override var isFlipped:Bool{true}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
-        func invalidateBars(){redrawState.invalidate();needsDisplay=true}
+        func invalidateBars(){settledPath=nil;redrawState.invalidate();needsDisplay=true}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow();invalidateBars();moved?()
         }
@@ -1653,10 +1660,21 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             ctx.clear(dirtyRect)
             let time=CFAbsoluteTimeGetCurrent()
             let frame=store.frames
-            ctx.addPath(ompSpectrumInterpolatedBarPath(bounds.size,from:frame.from,target:frame.target,start:frame.start,time:time,style:style).cgPath)
-            ctx.setFillColor(CGColor(gray:1,alpha:0.78))
+            let settled=(time-frame.start)/0.065>=1
+            let key=SettledPathKey(revision:store.revision,size:bounds.size,style:style)
+            let path:CGPath
+            // AppKit may redraw a damaged region even after the display link
+            // has stopped requesting this settled revision. Reuse its exact
+            // geometry, never an interpolating frame or another size/style.
+            if settled,let cached=settledPath,cached.key==key{path=cached.path}
+            else{
+                path=ompSpectrumInterpolatedBarPath(key.size,from:frame.from,target:frame.target,start:frame.start,time:time,style:style).cgPath
+                settledPath=settled ? (key:key,path:path):nil
+            }
+            ctx.addPath(path)
+            ctx.setFillColor(Self.barInk)
             ctx.fillPath()
-            redrawState.didDraw(revision:store.revision,settled:(time-store.frames.start)/0.065>=1,fullBounds:dirtyRect.contains(bounds))
+            redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(bounds))
             OMPSpectrumBenchmarkCounters.nativeBarDraw()
         }
     }
