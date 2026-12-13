@@ -21015,6 +21015,7 @@ struct PlayerView: View {
         var rows:[[String:Any]]=[]
         var photoWidthFitChecks:[[String:Any]]=[]
         var videoWidthFitChecks:[[String:Any]]=[]
+        var videoPausedGeometrySetup:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
         var cachedSetupFailures:[String]=[]
@@ -21669,11 +21670,23 @@ struct PlayerView: View {
                 // The button fullscreen tests above retain normal playback.
                 // The following geometry-only suite needs the same media ID
                 // and decoded frame throughout; setup is outside scoring.
-                state.prepareBenchmarkPausedVideo(first)
-                revealExternalMedia()
-                let stable=await wait({state.current?.id==first.id && state.duration>0 &&
-                    state.player.state == .paused && !state.player.isPlaying &&
-                    (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                // A single transient reopen failure must not discard all
+                // eight independent gesture measurements. Retry only this
+                // unscored fixture, never the measured actions or focus loss.
+                var stable=false
+                for attempt in 1...2{
+                    guard focused() else{break}
+                    state.prepareBenchmarkPausedVideo(first)
+                    revealExternalMedia()
+                    stable=await wait({state.current?.id==first.id && state.duration>0 &&
+                        state.player.state == .paused && !state.player.isPlaying &&
+                        (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                    videoPausedGeometrySetup.append(["attempt":attempt,"ready":stable,
+                        "mediaMatched":state.current?.id==first.id,"duration":state.duration,
+                        "engineState":String(describing:state.player.state),"playing":state.player.isPlaying,
+                        "hasVideoOut":state.player.hasVideoOut,"frameCount":state.frameOutput.frameCount])
+                    if stable{break}
+                }
                 if !stable{
                     fixtureFailures.append("video_paused_geometry_not_ready")
                     for label in gestureLabels(name){skip(label,"video_paused_geometry_not_ready")}
@@ -21713,6 +21726,7 @@ struct PlayerView: View {
         return ["fullValid":valid,"fullReason":reason,"fullFocusFailure":firstFocusFailure,
                 "fullCachedSetupFailures":cachedSetupFailures,"fullFixtureFailures":fixtureFailures,
                 "videoFullscreenGesturePolicy":"paused-local-video-v1",
+                "fullVideoPausedGeometrySetup":videoPausedGeometrySetup,
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"videoWidthFitChecks":videoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
