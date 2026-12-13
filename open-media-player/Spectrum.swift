@@ -1587,18 +1587,19 @@ private func ompSpectrumBarPath(_ size:CGSize,count n:Int,style:Int,levelAt:(Int
     let w=size.width,h=size.height
     guard w>0,h>0,n>1 else{return Path()}
     let dx=w/CGFloat(n),mid=h/2,bw=dx*0.6,radius=min(bw/2,3)
+    let cornerSize=CGSize(width:radius,height:radius)
     var bars=Path()
     for i in 0..<n{
         let x=dx*CGFloat(i)+dx*0.2,bh=max(1,CGFloat(levelAt(i))*h*0.88)
         let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
         if style==0{bars.addRect(r)}
-        else{bars.addPath(Path(roundedRect:r,cornerRadius:radius))}
+        else{bars.addRoundedRect(in:r,cornerSize:cornerSize,style:.continuous)}
     }
     return bars
 }
 // The native bar renderer consumes interpolated values directly instead of
-// allocating a temporary band array on every draw. Keep the original Path
-// constructors (including continuous corner geometry) for visual parity.
+// allocating a temporary band array on every draw. Keep the original
+// continuous corner geometry while appending directly to the aggregate Path.
 private func ompSpectrumInterpolatedBarPath(_ size:CGSize,from:[Double],target:[Double],start:Double,time:Double,style:Int)->Path{
     let t=min(1,max(0,(time-start)/0.065))
     let eased=t*t*(3-2*t)
