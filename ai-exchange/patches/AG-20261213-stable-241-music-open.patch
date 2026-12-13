@@ -1,0 +1,180 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 16e99e6..7351da0 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -769,13 +769,44 @@ private enum OMPSongArt {
+         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+         try data.write(to:url,options:.atomic)
+     }
++    private static let saveQueue=DispatchQueue(label:"org.openprojects.mediaplayer.songart.save",qos:.utility)
++    private static let legacySyncSave=UserDefaults.standard.bool(forKey:"media.artwork.legacySyncSave")
++    static func decodeImageData(_ data:Data)->CGImage?{
++        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
++        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
++    }
++    static func decodeImageURL(_ url:URL)->CGImage?{
++        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
++        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
++    }
++    static func loadDecoded(_ id:String)->CGImage?{
++        let name=filename(id)
++        return decodeImageURL(manualFile(named:name)) ?? decodeImageURL(cachedFile(named:name))
++    }
++    static func loadFallbackDecoded(_ id:String)->CGImage?{
++        decodeImageURL(fallbackFile(id))
++    }
+     static func save(_ image:NSImage,_ id:String){saveCached(image,to:file(id))}
+     static func saveFallback(_ image:NSImage,_ id:String){saveCached(image,to:fallbackFile(id))}
+-    private static func saveCached(_ image:NSImage,to url:URL){
+-        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]),data.count<=4*1024*1024 else{return}
++    private static func writeEncoded(_ data:Data,to url:URL){
++        guard data.count<=4*1024*1024 else{return}
+         try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+         try? data.write(to:url,options:.atomic)
+     }
++    private static func saveCached(_ image:NSImage,to url:URL){
++        if !legacySyncSave,let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil){
++            saveQueue.async{
++                let data=NSMutableData()
++                guard let destination=CGImageDestinationCreateWithData(data as CFMutableData,UTType.jpeg.identifier as CFString,1,nil) else{return}
++                CGImageDestinationAddImage(destination,cg,[kCGImageDestinationLossyCompressionQuality:0.82] as CFDictionary)
++                guard CGImageDestinationFinalize(destination) else{return}
++                writeEncoded(data as Data,to:url)
++            }
++            return
++        }
++        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]) else{return}
++        writeEncoded(data,to:url)
++    }
+ }
+ // Observes native wheel/trackpad input without consuming or changing events.
+ private enum OMPScrollActivity {
+@@ -6792,7 +6823,12 @@ final class PlayerState: ObservableObject {
+                 case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+                 case .commonKeyArtwork:
+                     if item.kind == .music,self.cover != nil{continue}
+-                    if let data=try? await tag.load(.dataValue),let image=NSImage(data:data),self.current?.id==id,!Task.isCancelled{if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}}
++                    if let data=try? await tag.load(.dataValue){
++                        let cg=await Task.detached(priority:.utility){OMPSongArt.decodeImageData(data)}.value
++                        if let image=cg.map({NSImage(cgImage:$0,size:.zero)}) ?? NSImage(data:data),self.current?.id==id,!Task.isCancelled{
++                            if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}
++                        }
++                    }
+                 default: break
+                 }
+             }
+@@ -6805,8 +6841,8 @@ final class PlayerState: ObservableObject {
+             if self.trackTitle != title{self.trackTitle=title}
+             if self.cover==nil {
+                 let url=item.url,isMusic=item.kind == .music
+-                // Directory enumeration and file reads may block on slow
+-                // volumes. Keep NSImage creation/publication on the main actor,
++                // Directory enumeration, file reads and image decoding may block on
++                // slow volumes or large covers. Keep only NSImage wrapping on MainActor,
+                 // and never apply results to a track selected in the meantime.
+                 let candidates=await Task.detached(priority:.userInitiated){
+                     let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first
+@@ -6816,10 +6852,14 @@ final class PlayerState: ObservableObject {
+                 guard !Task.isCancelled,self.current?.id==id else{return}
+                 for candidate in candidates{
+                     guard self.cover==nil else{break}
+-                    let bytes=await Task.detached(priority:.userInitiated){try? Data(contentsOf:candidate)}.value
++                    let decoded=await Task.detached(priority:.userInitiated){()->(CGImage?,Data?) in
++                        guard let bytes=try? Data(contentsOf:candidate) else{return (nil,nil)}
++                        if let cg=OMPSongArt.decodeImageData(bytes){return (cg,nil)}
++                        return (nil,bytes)
++                    }.value
+                     guard !Task.isCancelled,self.current?.id==id else{return}
+                     guard self.cover==nil else{break}
+-                    if let bytes,let image=NSImage(data:bytes){
++                    if let image=decoded.0.map({NSImage(cgImage:$0,size:.zero)}) ?? decoded.1.flatMap({NSImage(data:$0)}){
+                         if isMusic{self.rememberArtwork(image,item)}else{self.cover=image}
+                         break
+                     }
+@@ -7268,47 +7308,53 @@ final class PlayerState: ObservableObject {
+     @MainActor private func prepareMusicNeighbor(_ item:MediaEntry) async{
+         let id=item.id
+         guard warmMusicInfo[id]==nil,current?.id != id,!Task.isCancelled else{return}
+-        let asset=AVURLAsset(url:item.url)
+-        let tags=(try? await asset.load(.commonMetadata)) ?? []
+-        var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
+-        // Resolve exact saved artwork once and reuse its object identity during playback.
+-        var art=OMPSongArt.load(id)
+-        let hadExactArtwork=art != nil
+-        for tag in tags{
+-            guard !Task.isCancelled else{return}
+-            switch tag.commonKey{
+-            case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
+-            case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
+-            case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+-            case .commonKeyArtwork:
+-                if art==nil,let data=try? await tag.load(.dataValue){art=NSImage(data:data)}
+-            default:break
+-            }
+-        }
+-        title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist);album=EnrichmentTools.repairMetadata(album)
+-        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
+-        artist=EnrichmentTools.preferredArtist(artist)
+-        // Neighbor preparation must not enumerate folders or read sidecar
+-        // bytes on the presentation actor while the current song is playing.
+-        // Keep the full image data and the existing artwork/lyric priority.
+-        let needsArt=art==nil,needsLyrics=selectedLyrics[id]==nil
+         let url=item.url
+         let revision=artworkRevision(id)
+-        let (sideArtwork,localLyrics)=await Task.detached(priority:.utility){()->(Data?,String?) in
+-            let artwork:Data?
+-            if needsArt,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first{
+-                artwork=try? Data(contentsOf:side)
+-            }else{artwork=nil}
++        let needsLyrics=selectedLyrics[id]==nil
++        let prepared=await Task.detached(priority:.utility){()->(title:String?,artist:String,album:String,cg:CGImage?,rawArt:Data?,hadExact:Bool,fallbackCG:CGImage?,localLyrics:String?) in
++            let asset=AVURLAsset(url:url)
++            let tags=(try? await asset.load(.commonMetadata)) ?? []
++            var title:String?=nil,artist="",album=""
++            // Resolve exact saved artwork once and pre-decode pixels off MainActor.
++            var cg=OMPSongArt.loadDecoded(id)
++            let hadExact=cg != nil
++            var rawArt:Data?=nil
++            for tag in tags{
++                guard !Task.isCancelled else{return (title,artist,album,nil,nil,hadExact,nil,nil)}
++                switch tag.commonKey{
++                case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
++                case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
++                case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
++                case .commonKeyArtwork:
++                    if cg==nil,rawArt==nil,let data=try? await tag.load(.dataValue){
++                        if let decoded=OMPSongArt.decodeImageData(data){cg=decoded}
++                        else{rawArt=data}
++                    }
++                default:break
++                }
++            }
++            if cg==nil,rawArt==nil,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first,
++               let bytes=try? Data(contentsOf:side){
++                if let decoded=OMPSongArt.decodeImageData(bytes){cg=decoded}
++                else{rawArt=bytes}
++            }
++            let fallbackCG=(cg==nil && rawArt==nil) ? OMPSongArt.loadFallbackDecoded(id):nil
+             let text:String?
+             if needsLyrics,let local=EnrichmentTools.sidecars(url,extensions:["lrc"]).first{
+                 text=try? String(contentsOf:local,encoding:.utf8)
+             }else{text=nil}
+-            return (artwork,text)
++            return (title,artist,album,cg,rawArt,hadExact,fallbackCG,text)
+         }.value
+         guard !Task.isCancelled,current?.id != id,artworkRevision(id)==revision else{return}
+-        if art==nil,let sideArtwork{art=NSImage(data:sideArtwork)}
+-        if let art,!hadExactArtwork,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
+-        art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
++        var title=EnrichmentTools.repairMetadata(prepared.title ?? EnrichmentTools.cleanTitle(item.url))
++        var artist=EnrichmentTools.repairMetadata(prepared.artist)
++        let album=EnrichmentTools.repairMetadata(prepared.album)
++        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
++        artist=EnrichmentTools.preferredArtist(artist)
++        var art:NSImage?=prepared.cg.map{NSImage(cgImage:$0,size:.zero)} ?? prepared.rawArt.flatMap{NSImage(data:$0)}
++        if let art,!prepared.hadExact,!FileManager.default.fileExists(atPath:OMPSongArt.file(id).path),!OMPSongArt.hasManual(id){rememberArtwork(art,item)}
++        art=art ?? prepared.fallbackCG.map{NSImage(cgImage:$0,size:.zero)} ?? OMPMediaThumbnail.cached(id)
++        let localLyrics=prepared.localLyrics
+         var timed:[TimedLyric]=[],plain=""
+         // A manual lyric selection made during the worker read still wins.
+         if let selected=selectedLyrics[id]{

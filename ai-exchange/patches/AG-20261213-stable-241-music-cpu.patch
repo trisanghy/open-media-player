@@ -1,0 +1,462 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 16e99e6..562a9cc 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -22069,8 +22069,8 @@ struct PlayerView: View {
+         .task{await activateStartupTransport()}
+         .task{await activateStartupHeader()}
+         .task{
+-            if #available(macOS 14.0,*),spectrumEnabled,spectrumStyle==24{
+-                OMPSpectrumMetalPrewarm.warmAsync()
++            if #available(macOS 14.0,*),spectrumEnabled,(spectrumStyle==24 || (0...2).contains(spectrumStyle)){
++                OMPSpectrumMetalPrewarm.warmAsync(bars:(0...2).contains(spectrumStyle))
+             }
+             guard !startupLibraryRegionsReady else{return}
+             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
+diff --git a/open-media-player/Spectrum.swift b/open-media-player/Spectrum.swift
+index 55a6910..2f5a5db 100644
+--- a/open-media-player/Spectrum.swift
++++ b/open-media-player/Spectrum.swift
+@@ -487,6 +487,7 @@ struct OMPSpectrumView:View,Equatable{
+     // Ordinary parent body updates must not allocate a new PCM reader/buffers.
+     @StateObject private var frameStore=OMPSpectrumFrameStore()
+     @OMPState private var mistLegacyFallback=false
++    @OMPState private var barLegacyFallback=false
+     init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil){
+         self.state=state;self.style=style;self.reduceMotion=reduceMotion
+         self.recordRim=recordRim;self.refreshRate=refreshRate
+@@ -626,9 +627,16 @@ struct OMPSpectrumView:View,Equatable{
+                 .mask{Self.edgeMask(style)}
+         }else if #available(macOS 14.0,*){
+             if (0...2).contains(style),!UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarCanvas"){
+-                // Keep the display-link cadence, but avoid publishing a
+-                // SwiftUI clock and rebuilding its display list every frame.
+-                OMPSpectrumNativeBars(store:frameStore,style:style,refreshRate:refreshRate)
++                if !barLegacyFallback,!UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarMetal"),
++                   let gpu=OMPMistMetalResources.shared,gpu.barPipeline != nil{
++                    OMPBarDirectMetalView(store:frameStore,style:style,refreshRate:refreshRate,resources:gpu){
++                        barLegacyFallback=true
++                    }
++                }else{
++                    // Keep the display-link cadence, but avoid publishing a
++                    // SwiftUI clock and rebuilding its display list every frame.
++                    OMPSpectrumNativeBars(store:frameStore,style:style,refreshRate:refreshRate)
++                }
+             }else if style==24,let gpu=OMPMistMetalResources.shared{
+                 // Prefer the direct drawable path: MTKView's synchronous
+                 // acquisition showed repeated nextDrawable waits after resume.
+@@ -780,7 +788,7 @@ enum OMPSpectrumBenchmarkCounters{
+ // on each display tick. Other presets and unsupported hardware use Canvas.
+ @available(macOS 14.0,*)
+ enum OMPSpectrumMetalPrewarm{
+-    static func warmAsync(){OMPMistMetalResources.warmAsync()}
++    static func warmAsync(bars:Bool=false){OMPMistMetalResources.warmAsync(bars:bars)}
+ }
+ @available(macOS 14.0,*)
+ private final class OMPMistMetalResources:@unchecked Sendable{
+@@ -789,6 +797,7 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+         var cached:OMPMistMetalResources?
+         var attempted=false
+         var warmQueued=false
++        var warmBarQueued=false
+     }
+     private static let cacheState=CacheState()
+     private static let legacySyncShaderInit=UserDefaults.standard.bool(forKey:"media.spectrum.legacySyncShaderInit")
+@@ -801,15 +810,20 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+         catch{NSLog("OMP spectrum Metal unavailable: %@",String(describing:error))}
+         return state.cached
+     }
+-    static func warmAsync(){
++    static func warmAsync(bars:Bool=false){
+         guard !legacySyncShaderInit else{return}
+         let state=cacheState
+         state.lock.lock()
+-        let skip=state.attempted || state.warmQueued
+-        if !skip{state.warmQueued=true}
++        let queueMist = !(state.attempted || state.warmQueued)
++        let queueBars = bars && !state.warmBarQueued
++        if queueMist{state.warmQueued=true}
++        if queueBars{state.warmBarQueued=true}
+         state.lock.unlock()
+-        guard !skip else{return}
+-        DispatchQueue.global(qos:.utility).async{_ = OMPMistMetalResources.shared}
++        guard queueMist || queueBars else{return}
++        DispatchQueue.global(qos:.utility).async{
++            guard let res=OMPMistMetalResources.shared else{return}
++            if queueBars{_ = res.barPipeline}
++        }
+     }
+     let device:MTLDevice
+     let queue:MTLCommandQueue
+@@ -818,6 +832,25 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+     private var legacyPrepared=false
+     private var legacyPipelineStorage:MTLRenderPipelineState?
+     private var legacyGeometryStorage:MTLComputePipelineState?
++    private let barLock=NSLock()
++    private var barPrepared=false
++    private var barPipelineStorage:MTLRenderPipelineState?
++    var barPipeline:MTLRenderPipelineState?{
++        prepareBarIfNeeded()
++        return barPipelineStorage
++    }
++    private func prepareBarIfNeeded(){
++        barLock.lock();defer{barLock.unlock()}
++        guard !barPrepared else{return}
++        barPrepared=true
++        guard let library=try? device.makeLibrary(source:Self.commonShader+Self.barShader,options:nil),
++              let vertex=library.makeFunction(name:"ompBarVertex"),
++              let fragment=library.makeFunction(name:"ompBarFragment") else{return}
++        let descriptor=MTLRenderPipelineDescriptor()
++        descriptor.vertexFunction=vertex;descriptor.fragmentFunction=fragment
++        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
++        barPipelineStorage=try? device.makeRenderPipelineState(descriptor:descriptor)
++    }
+     var pipeline:MTLRenderPipelineState?{
+         prepareLegacyIfNeeded()
+         return legacyPipelineStorage
+@@ -1089,6 +1122,59 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+         return result*fade;
+     }
+     """
++    private static let barShader="""
++    struct OMPBarVertex {
++        float4 position [[position]];
++        float2 localPx;
++        float2 halfSize [[flat]];
++        float radius [[flat]];
++    };
++    struct OMPBarParams {
++        float2 size;
++        float style;
++        float count;
++    };
++    vertex OMPBarVertex ompBarVertex(uint corner [[vertex_id]],
++                                     uint instance [[instance_id]],
++                                     constant float *levels [[buffer(0)]],
++                                     constant OMPBarParams &params [[buffer(1)]]) {
++        OMPBarVertex out;
++        float n=max(2.0f,params.count);
++        float w=max(1.0f,params.size.x),h=max(1.0f,params.size.y);
++        float dx=w/n,bw=dx*0.6f;
++        float level=max(0.0f,levels[min(instance,63u)]);
++        float bh=max(1.0f,level*h*0.88f);
++        float x=dx*float(instance)+dx*0.2f;
++        float y=params.style>1.5f ? (h*0.5f-bh*0.5f):(h-bh);
++        float rad=params.style<0.5f ? 0.0f:min(bw*0.5f,3.0f);
++        float pad=1.0f;
++        float2 origin=float2(x,y);
++        float2 extent=float2(bw,bh);
++        float2 cornerUV=float2(float(corner & 1u),float((corner >> 1u) & 1u));
++        float2 posPx=origin-pad+cornerUV*(extent+pad*2.0f);
++        float2 ndc=float2((posPx.x/w)*2.0f-1.0f,1.0f-(posPx.y/h)*2.0f);
++        out.position=float4(ndc,0.0f,1.0f);
++        out.localPx=posPx-(origin+extent*0.5f);
++        out.halfSize=extent*0.5f;
++        out.radius=rad;
++        return out;
++    }
++    fragment float4 ompBarFragment(OMPBarVertex in [[stage_in]]) {
++        float2 halfBox=max(in.halfSize,float2(0.5f));
++        float rad=min(in.radius,min(halfBox.x,halfBox.y));
++        float dist;
++        if(rad>0.0f){
++            float2 q=abs(in.localPx)-(halfBox-rad);
++            dist=length(max(q,0.0f))+min(max(q.x,q.y),0.0f)-rad;
++        }else{
++            float2 q=abs(in.localPx)-halfBox;
++            dist=length(max(q,0.0f))+min(max(q.x,q.y),0.0f);
++        }
++        float aa=max(0.5f,0.75f*fwidth(dist));
++        float cov=1.0f-smoothstep(-aa,aa,dist);
++        return float4(0.78f,0.78f,0.78f,0.78f)*cov;
++    }
++    """
+ }
+ 
+ @available(macOS 14.0,*)
+@@ -1729,6 +1815,285 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
+     }
+ }
+ 
++@available(macOS 14.0,*)
++private struct OMPBarShaderParams{
++    var size:SIMD2<Float>
++    var style:Float
++    var count:Float
++}
++@available(macOS 14.0,*)
++private struct OMPBarDirectMetalView:NSViewRepresentable{
++    let store:OMPSpectrumFrameStore
++    let style:Int
++    let refreshRate:Int
++    let resources:OMPMistMetalResources
++    let fallback:()->Void
++    final class Host:NSView{
++        let metal=CAMetalLayer()
++        var changed:(()->Void)?
++        init(device:MTLDevice){
++            super.init(frame:.zero)
++            metal.device=device;metal.pixelFormat = .bgra8Unorm
++            metal.isOpaque=false;metal.backgroundColor=NSColor.clear.cgColor
++            metal.framebufferOnly=true
++            layer=metal;wantsLayer=true
++        }
++        required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
++        override var isOpaque:Bool{false}
++        override func hitTest(_ point:NSPoint)->NSView?{nil}
++        private var hadInvalidGeometry=false
++        override func layout(){
++            super.layout()
++            if syncSize(){changed?()}
++        }
++        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
++        override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
++        @discardableResult func syncSize()->Bool{
++            guard bounds.width>0,bounds.height>0 else{hadInvalidGeometry=true;return true}
++            let pixels=convertToBacking(bounds).size
++            guard pixels.width>=1,pixels.height>=1 else{hadInvalidGeometry=true;return true}
++            let recovered=hadInvalidGeometry
++            hadInvalidGeometry=false
++            let scale=window?.backingScaleFactor ?? 1
++            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return recovered}
++            CATransaction.begin();CATransaction.setDisableActions(true)
++            if metal.frame != bounds{metal.frame=bounds}
++            if metal.contentsScale != scale{metal.contentsScale=scale}
++            if metal.drawableSize != pixels{metal.drawableSize=pixels}
++            CATransaction.commit()
++            return true
++        }
++    }
++    final class Coordinator:NSObject,CAMetalDisplayLinkDelegate{
++        private final class UniformSlot{
++            let buffer:MTLBuffer
++            let available=DispatchSemaphore(value:1)
++            var levelsRevision:UInt64?
++            init(_ buffer:MTLBuffer){self.buffer=buffer}
++        }
++        let resources:OMPMistMetalResources
++        var store:OMPSpectrumFrameStore
++        var style:Int
++        var requestedRate:Int
++        var fallback:()->Void
++        weak var host:Host?
++        var link:CAMetalDisplayLink?
++        private var appliedRate=0
++        private var submitted=false
++        private var generation=UUID()
++        private let inFlight=DispatchSemaphore(value:2)
++        private let pollCompletedFrames = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyCompletionHandlers")
++        private var pendingCommands:[MTLCommandBuffer?]=[nil,nil]
++        private var nextCommandSlot=0
++        private let uniformSlots:[UniformSlot]
++        private var uploadLevels=[Float](repeating:0,count:64)
++        private var uploadRevision:UInt64=0
++        private var settledRevision:UInt64?
++        private var settledStore:ObjectIdentifier?
++        private weak var observedWindow:NSWindow?
++        private var presentationVisible=false
++        private var presentationSize=CGSize.zero
++        private let legacyVisibilityPolling=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyVisibilityPolling")
++        private let renderPass:MTLRenderPassDescriptor={
++            let pass=MTLRenderPassDescriptor()
++            pass.colorAttachments[0].loadAction = .clear
++            pass.colorAttachments[0].storeAction = .store
++            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
++            return pass
++        }()
++        init(_ parent:OMPBarDirectMetalView){
++            resources=parent.resources;store=parent.store;style=parent.style
++            requestedRate=parent.refreshRate;fallback=parent.fallback
++            uniformSlots=(0..<2).compactMap{_ in
++                parent.resources.device.makeBuffer(length:512,options:.storageModeShared).map{UniformSlot($0)}
++            }
++        }
++        private func availableCommandSlot()->Int?{
++            for offset in 0..<pendingCommands.count{
++                let i=(nextCommandSlot+offset)%pendingCommands.count
++                if let pending=pendingCommands[i]{
++                    let status=pending.status
++                    guard status == .completed || status == .error else{continue}
++                    pendingCommands[i]=nil
++                }
++                nextCommandSlot=(i+1)%pendingCommands.count
++                return i
++            }
++            return nil
++        }
++        private var visible:Bool{
++            guard let host,let window=host.window else{return false}
++            return !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
++        }
++        private func updatePresentation(){
++            presentationVisible=visible
++            presentationSize=host?.bounds.size ?? .zero
++        }
++        @objc private func presentationChanged(_ notification:Notification){updatePresentation()}
++        private func observeWindow(_ window:NSWindow){
++            guard observedWindow !== window else{return}
++            let center=NotificationCenter.default
++            center.removeObserver(self)
++            observedWindow=window
++            for name in [NSWindow.didChangeOcclusionStateNotification,NSWindow.didMiniaturizeNotification,NSWindow.didDeminiaturizeNotification,NSWindow.didResizeNotification]{
++                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:window)
++            }
++            for name in [NSApplication.didHideNotification,NSApplication.didUnhideNotification]{
++                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:NSApp)
++            }
++        }
++        func refresh(){
++            guard let host,let window=host.window else{stop();return}
++            observeWindow(window)
++            updatePresentation()
++            guard host.bounds.width>0,host.bounds.height>0 else{return}
++            if link==nil{
++                let next=CAMetalDisplayLink(metalLayer:host.metal)
++                next.delegate=self
++                let defaults=UserDefaults.standard
++                let preferOneFrame=defaults.bool(forKey:"media.spectrum.mistPreferOneFrameLatency") &&
++                    !defaults.bool(forKey:"media.spectrum.mistLegacyFrameLatency")
++                next.preferredFrameLatency=preferOneFrame ? 1 : 2
++                link=next;appliedRate=0;submitted=false
++            }
++            guard let link,appliedRate != requestedRate else{return}
++            let maximum=Float(max(1,min(120,requestedRate)))
++            link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
++            if appliedRate==0{
++                link.add(to:.main,forMode:.common)
++                generation=UUID();checkStartup(generation)
++            }
++            appliedRate=requestedRate
++        }
++        private func checkStartup(_ token:UUID){
++            DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in
++                guard let self,self.generation==token,self.link != nil,!self.submitted else{return}
++                if self.visible{self.stop();self.fallback()}
++                else{self.checkStartup(token)}
++            }
++        }
++        func stop(){
++            link?.invalidate();link=nil;appliedRate=0;generation=UUID()
++            NotificationCenter.default.removeObserver(self)
++            observedWindow=nil;presentationVisible=false;presentationSize = .zero
++        }
++        func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
++            guard self.link === link else{return}
++            OMPSpectrumBenchmarkCounters.nativeBarCallback()
++            if legacyVisibilityPolling{updatePresentation()}
++            guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
++            if render(size:presentationSize,update:update){submitted=true}
++        }
++        private func render(size:CGSize,update:CAMetalDisplayLink.Update)->Bool{
++            guard let pipeline=resources.barPipeline else{return false}
++            let polling=pollCompletedFrames
++            let commandSlot:Int?
++            if polling{
++                guard let slot=availableCommandSlot() else{return false}
++                commandSlot=slot
++            }else{
++                guard inFlight.wait(timeout:.now()) == .success else{return false}
++                commandSlot=nil
++            }
++            var committed=false
++            var uniformSlot:UniformSlot?
++            defer{if !committed && !polling{uniformSlot?.available.signal();inFlight.signal()}}
++            let drawable=update.drawable
++            guard let command=resources.queue.makeCommandBuffer() else{return false}
++            let now=CFAbsoluteTimeGetCurrent()
++            let frames=store.frames
++            let rev=store.revision
++            let valid=frames.from.count==64 && frames.target.count==64
++            if valid{
++                let t=min(1,max(0,(now-frames.start)/0.065))
++                let identity=ObjectIdentifier(store)
++                if !(t==1 && settledRevision==rev && settledStore==identity){
++                    settledRevision=nil
++                    uploadRevision &+= 1
++                    let eased=t*t*(3-2*t)
++                    frames.from.withUnsafeBufferPointer{fromBuf in
++                        frames.target.withUnsafeBufferPointer{targetBuf in
++                            uploadLevels.withUnsafeMutableBufferPointer{outBuf in
++                                guard let f=fromBuf.baseAddress,let g=targetBuf.baseAddress,let o=outBuf.baseAddress else{return}
++                                for i in 0..<64{o[i]=Float(f[i]+(g[i]-f[i])*eased)}
++                            }
++                        }
++                    }
++                    if t==1{settledRevision=rev;settledStore=identity}
++                }
++            }else{
++                settledRevision=nil
++            }
++            if valid{
++                if let commandSlot,uniformSlots.indices.contains(commandSlot){uniformSlot=uniformSlots[commandSlot]}
++                else if !polling{
++                    for candidate in uniformSlots{
++                        if candidate.available.wait(timeout:.now()) == .success{uniformSlot=candidate;break}
++                    }
++                }
++            }
++            let pass=renderPass
++            pass.colorAttachments[0].texture=drawable.texture
++            defer{pass.colorAttachments[0].texture=nil}
++            guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return false}
++            if valid{
++                var params=OMPBarShaderParams(size:SIMD2<Float>(Float(size.width),Float(size.height)),style:Float(style),count:64)
++                encoder.setRenderPipelineState(pipeline)
++                if let slot=uniformSlot{
++                    let destination=slot.buffer.contents()
++                    if slot.levelsRevision != uploadRevision{
++                        uploadLevels.withUnsafeBufferPointer{buffer in
++                            if let base=buffer.baseAddress{
++                                destination.copyMemory(from:UnsafeRawPointer(base),byteCount:64*MemoryLayout<Float>.stride)
++                            }
++                        }
++                        slot.levelsRevision=uploadRevision
++                    }
++                    destination.advanced(by:256).storeBytes(of:params,as:OMPBarShaderParams.self)
++                    encoder.setVertexBuffer(slot.buffer,offset:0,index:0)
++                    encoder.setVertexBuffer(slot.buffer,offset:256,index:1)
++                }else{
++                    uploadLevels.withUnsafeBufferPointer{buffer in
++                        if let base=buffer.baseAddress{
++                            encoder.setVertexBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
++                        }
++                    }
++                    encoder.setVertexBytes(&params,length:MemoryLayout<OMPBarShaderParams>.stride,index:1)
++                }
++                encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:64)
++            }
++            encoder.endEncoding()
++            if let commandSlot{
++                pendingCommands[commandSlot]=command
++            }else{
++                let semaphore=inFlight
++                let completedSlot=uniformSlot?.available
++                command.addCompletedHandler{_ in completedSlot?.signal();semaphore.signal()}
++            }
++            committed=true;command.commit()
++            drawable.present()
++            OMPSpectrumBenchmarkCounters.nativeBarDraw()
++            OMPSpectrumBenchmarkCounters.submitted(direct:true)
++            return true
++        }
++    }
++    func makeCoordinator()->Coordinator{Coordinator(self)}
++    func makeNSView(context:Context)->Host{
++        let view=Host(frame:.zero,device:resources.device)
++        let c=context.coordinator
++        c.host=view;view.changed={[weak c] in c?.refresh()}
++        return view
++    }
++    func updateNSView(_ view:Host,context:Context){
++        let c=context.coordinator
++        c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback
++        view.syncSize();c.refresh()
++    }
++    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
++        coordinator.stop();view.changed=nil
++    }
++}
++
+ @available(macOS 14.0,*)
+ private struct OMPSpectrumDisplayCanvas:View{
+     let store:OMPSpectrumFrameStore

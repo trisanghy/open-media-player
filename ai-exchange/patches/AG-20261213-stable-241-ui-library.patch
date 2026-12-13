@@ -1,0 +1,282 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 16e99e6..724c088 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -10114,6 +10114,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
+     var vertical=true
+     var horizontal=false
+     final class Probe:NSView{
++        private static let legacyManagedReconfigure=UserDefaults.standard.bool(forKey:"media.scroll.legacyManagedReconfigure")
+         var nativeControl=false
+         var managed=false
+         var vertical=true
+@@ -10126,7 +10127,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
+             super.layout()
+             // Geometry notifications and overlay resizing maintain the thumb.
+             // Explicit representable updates and reparenting still configure.
+-            if managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
++            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+                enclosingScrollView === scroll,
+                OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
+             configureSoon()
+@@ -10156,6 +10157,9 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
+         }
+         func configureSoon(){
+             guard window != nil,!pending else{return}
++            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
++               enclosingScrollView === scroll,
++               OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
+             if !managed,let scroll=configured,scroll.window===window,
+                (!scroll.hasVerticalScroller || scroll.verticalScroller is OMPThinScroller),
+                (!scroll.hasHorizontalScroller || scroll.horizontalScroller is OMPThinScroller),
+@@ -11847,9 +11851,11 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+         private var active:[Int:NSHostingView<AnyView>]=[:]
+         private var pool:[NSHostingView<AnyView>]=[]
+         private var trimObserver:NSObjectProtocol?
++        private static let legacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
+         private var queued=false
+         private var dirty=true
+         private var lastRange:Range<Int>?
++        private var lastSurfaceSize=CGSize.zero
+         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+         func configure(_ value:OMPRecycledGrid,_ context:Context){
+             let nextPitch=max(1,value.tileHeight+value.gap)
+@@ -11880,7 +11886,14 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+             if window==nil{detach()}else{schedule()}
+         }
+         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+-        override func layout(){super.layout();schedule()}
++        override func layout(){
++            super.layout()
++            let size=bounds.size
++            if Self.legacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
++                lastSurfaceSize=size
++                schedule()
++            }
++        }
+         private func installTrimObserverIfNeeded(){
+             guard trimObserver==nil else{return}
+             trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
+@@ -11906,7 +11919,17 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+             }
+         }
+         private func refresh(){
+-            guard window != nil,let scroll=enclosingScrollView,let makeRow,rowCount>0,bounds.width>0,bounds.height>0 else{return}
++            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
++            if rowCount<=0{
++                if !active.isEmpty{
++                    for host in active.values{
++                        host.removeFromSuperview()
++                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
++                    }
++                    active.removeAll();lastRange=nil;dirty=false
++                }
++                return
++            }
+             let native=scroll.contentView
+             if clip !== native{
+                 detach();clip=native;native.postsBoundsChangedNotifications=true
+@@ -19230,25 +19253,26 @@ struct PlayerView: View {
+         // Count and empty-state checks share a single snapshot. User actions
+         // still resolve the current rows on demand, not the previous render.
+         let rows=managementRows
++        let strings=I18n.viewTranslations(uiLanguage)
+         return VStack(alignment:.leading,spacing:10){
+             HStack{
+-                Text(I18n.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
++                Text(strings.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
+                 Spacer()
+                 if state.importingStream{ProgressView().controlSize(.small)}
+-                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(I18n.text("New playlist"),systemImage:"plus")}}
+-                Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
++                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(strings.text("New playlist"),systemImage:"plus")}}
++                Button{showStreamSources=true}label:{Label(strings.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+                 if isIPTVManager{
+                     Menu{
+-                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
+-                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
+-                        Button(I18n.text("Add URL")){beginListEditor("channel")}
+-                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
++                        Button(strings.text("Import M3U file")){state.chooseStreamFiles()}
++                        Button(strings.text("Import playlist URL")){beginListEditor("url")}
++                        Button(strings.text("Add URL")){beginListEditor("channel")}
++                    }label:{Label(strings.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                 }
+             }
+             OMPScrollView(.horizontal,showsIndicators:false){
+                 HStack(spacing:8){
+                     Menu{
+-                        Button(I18n.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
++                        Button(strings.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
+                         if !isIPTVManager{
+                             ForEach(state.savedPlaylists){list in Button(list.name){savedListID=list.id;sourceID="";channelGroup=""}}
+                         }
+@@ -19257,25 +19281,25 @@ struct PlayerView: View {
+                                 Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
+                             }
+                         }
+-                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
++                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? strings.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                     if isIPTVManager{
+                         Button{
+                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
+-                        }label:{Label(iptvFolder.isEmpty ? I18n.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
++                        }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
+                         .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker}
+                     }
+                     if !isIPTVManager || iptvAdvanced{
+-                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(I18n.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
+-                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(I18n.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
++                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
++                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(strings.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
+                     Button{
+                         if let source=selectedSource{state.removeStreamSource(source);sourceID=""}else{confirmListDelete=true}
+                     }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
+                     Divider().frame(height:22)
+-                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
+-                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
++                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(strings.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
++                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(strings.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
+                     // IPTV sources remain separate from personal media collections.
+                     }
+-                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(I18n.text("Options"))}
++                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(strings.text("Options"))}
+                 }
+             }
+             if isIPTVManager && !iptvFolder.isEmpty{
+@@ -19288,14 +19312,14 @@ struct PlayerView: View {
+             }
+             HStack{
+                 let groups=managementBaseGroups.map(\.id)
+-                Picker(I18n.text("Channel group"),selection:$channelGroup){
+-                    Text(I18n.text("All groups")).tag("")
++                Picker(strings.text("Channel group"),selection:$channelGroup){
++                    Text(strings.text("All groups")).tag("")
+                     ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
+                 }.labelsHidden().frame(width:160)
+-                Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
++                Button{channelFavorites.toggle()}label:{Label(strings.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
+                 Spacer()
+-                Text(I18n.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
+-                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
++                Text(strings.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
++                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(strings.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
+             }
+             if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
+             if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+@@ -19303,16 +19327,16 @@ struct PlayerView: View {
+             if rows.isEmpty{
+                 VStack(spacing:12){
+                     Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
+-                    Text(I18n.text("No media found")).foregroundStyle(.secondary)
++                    Text(strings.text("No media found")).foregroundStyle(.secondary)
+                     if isIPTVManager && (!sourceID.isEmpty || !iptvFolder.isEmpty || !channelGroup.isEmpty || channelFavorites || !query.isEmpty){
+-                        Button(I18n.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
++                        Button(strings.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
+                     }
+-                    Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
+-                    if !isIPTVManager{Button(I18n.text("New playlist")){beginListEditor("new")}}
+-                    if isIPTVManager{Button(I18n.text("Add URL")){beginListEditor("channel")}}
++                    Button(strings.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
++                    if !isIPTVManager{Button(strings.text("New playlist")){beginListEditor("new")}}
++                    if isIPTVManager{Button(strings.text("Add URL")){beginListEditor("channel")}}
+                     let found=fileFacts.libraryPlaylists(revision:state.libraryRevision){state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}}
+                     if !found.isEmpty{
+-                        Menu(I18n.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
++                        Menu(strings.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
+                     }
+                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
+             }else{
+@@ -19678,16 +19702,17 @@ struct PlayerView: View {
+         if target.level != level{target.level=level}
+     }
+     private var loginAndWindowOptions:some View{
+-        VStack(alignment:.leading,spacing:0){
++        let strings=I18n.viewTranslations(uiLanguage)
++        return VStack(alignment:.leading,spacing:0){
+             OMPLoginItemStatusHost(status:loginItemStatusQuery){snapshot in
+                 VStack(alignment:.leading,spacing:0){
+-            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem))
++            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem),strings:strings)
+                 .disabled(!installed)
+             if !installed{
+-                Text(I18n.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
++                Text(strings.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+             }
+             if snapshot.approval{
+-                settingsAction{Button(I18n.text("Approve in Login Items")){
++                settingsAction{Button(strings.text("Approve in Login Items")){
+                     if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
+                 }}.padding(.bottom,8)
+             }
+@@ -19695,7 +19720,7 @@ struct PlayerView: View {
+                 }
+             }
+             Divider()
+-            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
++            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop,strings:strings)
+         }
+     }
+     @OMPState private var settingsPageSelection=OMPSettingsPageSelection()
+@@ -19868,38 +19893,41 @@ struct PlayerView: View {
+         }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+     }
+     @ViewBuilder private var settingsSubtitlesPage:some View{
+-        Text(I18n.text("Subtitles")).font(.title2.bold())
++        let strings=I18n.viewTranslations(uiLanguage)
++        let locale=Locale(identifier:uiLanguage)
++        Text(strings.text("Subtitles")).font(.title2.bold())
+         VStack(alignment:.leading,spacing:8){
+-            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
++            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles,strings:strings)
+             Divider()
+-            settingsControl("Language"){
+-                Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
+-                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
++            settingsControl("Language",strings:strings){
++                Picker(strings.text("Language"),selection:$state.subtitleLanguage){
++                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(locale.localizedString(forIdentifier:code) ?? code).tag(code)}
+                 }.labelsHidden().pickerStyle(.menu)
+             }
+-            Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
++            Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+-        DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
++        DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
+             VStack(alignment:.leading,spacing:8){
+-                settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
+-                settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
+-                settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
+-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
++                settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
++                settingsControl("OpenSubtitles access token (if required)",strings:strings){SecureField("",text:$state.subtitleToken).accessibilityLabel(strings.text("OpenSubtitles access token (if required)"))}
++                settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
++                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+             }.textFieldStyle(.roundedBorder).padding(.top,8)
+         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+     }
+     @ViewBuilder private var settingsMetadataPage:some View{
+-        Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
++        let strings=I18n.viewTranslations(uiLanguage)
++        Text(strings.text("Artwork & lyrics")).font(.title2.bold())
+         VStack(alignment:.leading,spacing:8){
+-            settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
+-            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
+-            Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
++            settingsToggle("Automatically look up media online",value:$state.onlineMetadata,strings:strings)
++            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata,strings:strings)
++            Text(strings.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+             Divider()
+-            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+-            DisclosureGroup(I18n.text("Advanced providers")){
+-                settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+-                Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
++            settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
++            DisclosureGroup(strings.text("Advanced providers")){
++                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
++                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
++                Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+             }
+         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+     }
