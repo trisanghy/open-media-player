@@ -604,12 +604,21 @@ struct OMPSpectrumView:View,Equatable{
                         }
                     }
                 }
+            case 0,1,2:
+                // Bars are disjoint and share identical ink; one fill preserves
+                // their geometry/opacity while avoiding 64 separate draw commands.
+                var bars=Path()
+                for (i,v) in levels.enumerated(){
+                    let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
+                    let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
+                    if style==0{bars.addRect(r)}
+                    else{bars.addPath(Path(roundedRect:r,cornerRadius:min(bw/2,3)))}
+                }
+                ctx.fill(bars,with:.color(ink))
             default:
                 for (i,v) in levels.enumerated(){
                     let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
                     switch style{
-                    case 1:rect(x,h-bh,bw,bh,true)
-                    case 2:rect(x,mid-bh/2,bw,bh,true)
                     case 3:for k in 0..<10{let alpha=min(1,max(0,v*10-Double(k)));dot(x+bw/2,h-4-CGFloat(k)*h/10,min(2,bw/2),alpha)}
                     case 4:for k in 0..<9{let alpha=min(1,max(0,v*9-Double(k)));rect(x,h-CGFloat(k+1)*h/9,bw,h/11,false,alpha)}
                     case 14:rect(x,h-bh,dx*0.86,bh,false,0.54);rect(x,h-bh,dx*0.86,1)
