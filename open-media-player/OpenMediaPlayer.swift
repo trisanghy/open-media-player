@@ -11911,10 +11911,21 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer{CATransaction.commit()}
+            // For pure scrolling, exchange outgoing and incoming rows on
+            // the same document surface without a window detach/attach cycle.
+            // Keep the original detached pool path for configuration updates
+            // and rows containing the current first responder.
+            var attachedReuse:[NSHostingView<AnyView>]=[]
+            let responder=window?.firstResponder as? NSView
             for index in Array(active.keys) where !range.contains(index){
                 if let host=active.removeValue(forKey:index){
-                    host.removeFromSuperview()
-                    if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    if !updateExisting,host.superview === self,
+                       responder !== host,responder?.isDescendant(of:host) != true{
+                        attachedReuse.append(host)
+                    }else{
+                        host.removeFromSuperview()
+                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
                 }
             }
             for index in range{
@@ -11924,10 +11935,19 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     if host.frame != target{host.frame=target}
                 }else{
                     let host:NSHostingView<AnyView>
-                    if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
+                    if let reused=attachedReuse.popLast(){host=reused;host.rootView=makeRow(index)}
+                    else if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
                     else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[]}
-                    host.frame=target;addSubview(host);active[index]=host
+                    host.frame=target
+                    if host.superview !== self{addSubview(host)}
+                    active[index]=host
                 }
+            }
+            // Shrinking the visible range still retires surplus rows and
+            // respects the original memory ceiling.
+            for host in attachedReuse{
+                host.removeFromSuperview()
+                if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
             }
         }
     }
