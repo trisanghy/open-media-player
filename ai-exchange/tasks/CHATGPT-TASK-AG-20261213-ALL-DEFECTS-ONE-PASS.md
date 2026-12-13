@@ -28,3 +28,10 @@ Status: OPEN — người nhận AG (Antigravity); chủ sở hữu yêu cầu t
 - Tự thao tác trên giao diện Mac: gửi chat lúc rảnh và lúc busy, queue/retry/cancel, nhấn từng nút tại vị trí mới kể cả resize/Retina/fullscreen, đổi media, video, RTC/RTMP/Live và Telegram nếu thiết bị/kết nối có sẵn. Chỉ dùng nội dung thử nghiệm, không gửi tin ra ngoài tới người thật.
 - Chạy benchmark và soak test thực tế ít nhất 30 phút nếu môi trường cho phép; ghi RSS baseline/peak/cuối, số lần restart/treo, queue tồn, độ trễ end-to-end và log lỗi; không xem 30 phút là bằng chứng không bao giờ rò RAM. Đối chiếu với bản cơ sở cùng điều kiện. Nếu có lỗi, sửa rồi build/chạy lại trong cùng lượt.
 - Báo cáo tên môi trường macOS/kiến trúc, commit/version đã chạy, lệnh build và mã thoát, đường dẫn log/ảnh kiểm thử, từng kết quả PASS/FAIL/BLOCKED. Nếu không truy cập được Mac thực tế, ghi BLOCKED rõ ràng, tuyệt đối không báo đã chạy. Không kết thúc bằng chỉ đọc mã hoặc build pass.
+
+
+## Bổ sung quyền thực thi tự chủ và môi trường cloud (chủ sở hữu cho phép)
+- AG được phép chủ động sử dụng môi trường cloud đã được cấp quyền, CI macOS hoặc máy Mac đã kết nối, chọn môi trường phù hợp để đọc repo/log, tải dependencies tin cậy, sửa mã, build, chạy kiểm thử và benchmark, tạo commit/push trong đúng phạm vi nhánh được phép, cập nhật báo cáo. Không hỏi lại các thao tác thông thường đã được chủ sở hữu cho phép; tự xử lý lỗi và tiếp tục.
+- Có thể thực hiện song song các kiểm thử cloud độc lập nếu không gây xung đột; giữ kiểm thử runtime macOS thật là điều kiện nghiệm thu, không đánh đồng Linux/container hoặc build CI với chạy ứng dụng Mac.
+- Quyền tự chủ chỉ trong phạm vi nhiệm vụ OMP; không truy cập dữ liệu không liên quan, không lộ credential, không sửa main/lab, không vô hiệu hóa bảo vệ hay vượt quyền nền tảng, không phát sinh chi phí ngoài hạn mức đã được cấp. Nếu thiếu quyền kỹ thuật, dùng phương án đã được cấp phép khác và ghi blocker thật nếu không thể tiếp tục.
+- Tự đọc lại file nhiệm vụ ở HEAD mailbox trước mỗi build và trước báo cáo cuối. Không đòi người dùng xác nhận lặp lại các thao tác thuộc phạm vi được cấp quyền.
