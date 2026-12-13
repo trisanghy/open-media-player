@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.341: benchmark AG Metal bar candidate with separate renderer counts.
+# Unified supervisor V13.342: attribute Metal spectrum stacks and disclose A/B media positions.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8591,7 +8591,7 @@ audit_phase(){
             count=line+0; sub(/^[0-9]+[[:space:]]+/,"",line)
             while(depth && indent[depth]>=pos)close_node()
             c=depth?context[depth]:"other"
-            if(line ~ /OMPSpectrum/)c="spectrum"
+            if(line ~ /OMPSpectrum|OMPBarDirectMetalView|OMPBarSettledSubmissionGate|OMPMistDirectMetalView|OMPMistMetalView|OMPPremiumSpectrum|ompSpectrum/)c="spectrum"
             else if(c!="spectrum" && line ~ /NSHostingView[.]layout|layoutSubtree|layoutIfNeeded|ViewGraphRootValueUpdater[.]render/)c="layout"
             else if(c=="other" && line ~ /NSAnimation|DisplayLink/)c="animation_or_display_link"
             else if(c=="other" && line ~ /\(in (QuartzCore|CoreAnimation|Metal|IOGPU)\)/)c="compositor"
@@ -8632,7 +8632,7 @@ audit_spectrum_ab(){
   local leg suppress start_clock start_uptime start_recovery start_draws start_metal start_analysis count avg delta renderer first_renderer=
   local P="$DIR/system-spectrum-ab" valid=1
   mkdir -p "$P"
-  log 'SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on same_selected_source=1'
+  log 'SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on same_selected_source=1 same_segment=0'
   if ! select_media music || ! request show || ! audit_ready music true visible ||
      [ "$(json spectrumEnabled)" != true ] || [ "$(json spectrumStyle)" != 1 ]; then
     log 'SYSTEM_SPECTRUM_AB unavailable=setup'; return 1
@@ -8654,7 +8654,7 @@ audit_spectrum_ab(){
     renderer=${delta##*renderer=}
     if [ "$leg" = on1 ]; then first_renderer=$renderer; fi
     if [ "$leg" = on2 ] && [ "$renderer" != "$first_renderer" ]; then valid=0; break; fi
-    log "SYSTEM_SPECTRUM_AB_LEG leg=$leg avg_cpu=$avg n=$count $delta unscored=1"
+    log "SYSTEM_SPECTRUM_AB_LEG leg=$leg avg_cpu=$avg n=$count $delta unscored=1 start_elapsed_s=$start_clock end_elapsed_s=$(json elapsed)"
   done
   if [ "$valid" = 1 ]; then log 'SYSTEM_SPECTRUM_AB complete=1'; else log 'SYSTEM_SPECTRUM_AB complete=0 reason=state_or_counter_unverified'; fi
   [ "$valid" = 1 ]
