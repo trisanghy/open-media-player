@@ -1,5 +1,5 @@
 diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
-index 16e99e6..724c088 100644
+index f69dc99..026551c 100644
 --- a/open-media-player/OpenMediaPlayer.swift
 +++ b/open-media-player/OpenMediaPlayer.swift
 @@ -10114,6 +10114,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
@@ -76,7 +76,7 @@ index 16e99e6..724c088 100644
              let native=scroll.contentView
              if clip !== native{
                  detach();clip=native;native.postsBoundsChangedNotifications=true
-@@ -19230,25 +19253,26 @@ struct PlayerView: View {
+@@ -19232,25 +19255,26 @@ struct PlayerView: View {
          // Count and empty-state checks share a single snapshot. User actions
          // still resolve the current rows on demand, not the previous render.
          let rows=managementRows
@@ -111,7 +111,7 @@ index 16e99e6..724c088 100644
                          if !isIPTVManager{
                              ForEach(state.savedPlaylists){list in Button(list.name){savedListID=list.id;sourceID="";channelGroup=""}}
                          }
-@@ -19257,25 +19281,25 @@ struct PlayerView: View {
+@@ -19259,25 +19283,25 @@ struct PlayerView: View {
                                  Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
                              }
                          }
@@ -144,7 +144,7 @@ index 16e99e6..724c088 100644
                  }
              }
              if isIPTVManager && !iptvFolder.isEmpty{
-@@ -19288,14 +19312,14 @@ struct PlayerView: View {
+@@ -19290,14 +19314,14 @@ struct PlayerView: View {
              }
              HStack{
                  let groups=managementBaseGroups.map(\.id)
@@ -164,7 +164,7 @@ index 16e99e6..724c088 100644
              }
              if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
              if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
-@@ -19303,16 +19327,16 @@ struct PlayerView: View {
+@@ -19305,16 +19329,16 @@ struct PlayerView: View {
              if rows.isEmpty{
                  VStack(spacing:12){
                      Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
@@ -187,7 +187,7 @@ index 16e99e6..724c088 100644
                      }
                  }.frame(maxWidth:.infinity,maxHeight:.infinity)
              }else{
-@@ -19678,16 +19702,17 @@ struct PlayerView: View {
+@@ -19680,16 +19704,17 @@ struct PlayerView: View {
          if target.level != level{target.level=level}
      }
      private var loginAndWindowOptions:some View{
@@ -209,7 +209,7 @@ index 16e99e6..724c088 100644
                      if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
                  }}.padding(.bottom,8)
              }
-@@ -19695,7 +19720,7 @@ struct PlayerView: View {
+@@ -19697,7 +19722,7 @@ struct PlayerView: View {
                  }
              }
              Divider()
@@ -218,7 +218,7 @@ index 16e99e6..724c088 100644
          }
      }
      @OMPState private var settingsPageSelection=OMPSettingsPageSelection()
-@@ -19868,38 +19893,41 @@ struct PlayerView: View {
+@@ -19870,38 +19895,41 @@ struct PlayerView: View {
          }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
      }
      @ViewBuilder private var settingsSubtitlesPage:some View{

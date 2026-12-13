@@ -1,5 +1,5 @@
 diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
-index 16e99e6..7351da0 100644
+index f69dc99..5240988 100644
 --- a/open-media-player/OpenMediaPlayer.swift
 +++ b/open-media-player/OpenMediaPlayer.swift
 @@ -769,13 +769,44 @@ private enum OMPSongArt {

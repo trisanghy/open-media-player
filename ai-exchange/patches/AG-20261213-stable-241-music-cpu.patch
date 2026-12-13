@@ -1,8 +1,8 @@
 diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
-index 16e99e6..562a9cc 100644
+index f69dc99..7181e79 100644
 --- a/open-media-player/OpenMediaPlayer.swift
 +++ b/open-media-player/OpenMediaPlayer.swift
-@@ -22069,8 +22069,8 @@ struct PlayerView: View {
+@@ -22143,8 +22143,8 @@ struct PlayerView: View {
          .task{await activateStartupTransport()}
          .task{await activateStartupHeader()}
          .task{
@@ -14,7 +14,7 @@ index 16e99e6..562a9cc 100644
              guard !startupLibraryRegionsReady else{return}
              do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
 diff --git a/open-media-player/Spectrum.swift b/open-media-player/Spectrum.swift
-index 55a6910..2f5a5db 100644
+index 7c0e059..c125a49 100644
 --- a/open-media-player/Spectrum.swift
 +++ b/open-media-player/Spectrum.swift
 @@ -487,6 +487,7 @@ struct OMPSpectrumView:View,Equatable{
@@ -45,7 +45,7 @@ index 55a6910..2f5a5db 100644
              }else if style==24,let gpu=OMPMistMetalResources.shared{
                  // Prefer the direct drawable path: MTKView's synchronous
                  // acquisition showed repeated nextDrawable waits after resume.
-@@ -780,7 +788,7 @@ enum OMPSpectrumBenchmarkCounters{
+@@ -825,7 +833,7 @@ enum OMPSpectrumBenchmarkCounters{
  // on each display tick. Other presets and unsupported hardware use Canvas.
  @available(macOS 14.0,*)
  enum OMPSpectrumMetalPrewarm{
@@ -54,7 +54,7 @@ index 55a6910..2f5a5db 100644
  }
  @available(macOS 14.0,*)
  private final class OMPMistMetalResources:@unchecked Sendable{
-@@ -789,6 +797,7 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+@@ -834,6 +842,7 @@ private final class OMPMistMetalResources:@unchecked Sendable{
          var cached:OMPMistMetalResources?
          var attempted=false
          var warmQueued=false
@@ -62,7 +62,7 @@ index 55a6910..2f5a5db 100644
      }
      private static let cacheState=CacheState()
      private static let legacySyncShaderInit=UserDefaults.standard.bool(forKey:"media.spectrum.legacySyncShaderInit")
-@@ -801,15 +810,20 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+@@ -846,15 +855,20 @@ private final class OMPMistMetalResources:@unchecked Sendable{
          catch{NSLog("OMP spectrum Metal unavailable: %@",String(describing:error))}
          return state.cached
      }
@@ -88,7 +88,7 @@ index 55a6910..2f5a5db 100644
      }
      let device:MTLDevice
      let queue:MTLCommandQueue
-@@ -818,6 +832,25 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+@@ -863,6 +877,25 @@ private final class OMPMistMetalResources:@unchecked Sendable{
      private var legacyPrepared=false
      private var legacyPipelineStorage:MTLRenderPipelineState?
      private var legacyGeometryStorage:MTLComputePipelineState?
@@ -114,7 +114,7 @@ index 55a6910..2f5a5db 100644
      var pipeline:MTLRenderPipelineState?{
          prepareLegacyIfNeeded()
          return legacyPipelineStorage
-@@ -1089,6 +1122,59 @@ private final class OMPMistMetalResources:@unchecked Sendable{
+@@ -1134,6 +1167,59 @@ private final class OMPMistMetalResources:@unchecked Sendable{
          return result*fade;
      }
      """
@@ -174,7 +174,7 @@ index 55a6910..2f5a5db 100644
  }
  
  @available(macOS 14.0,*)
-@@ -1729,6 +1815,285 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
+@@ -1798,6 +1884,286 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
      }
  }
  
@@ -349,6 +349,7 @@ index 55a6910..2f5a5db 100644
 +        }
 +        private func render(size:CGSize,update:CAMetalDisplayLink.Update)->Bool{
 +            guard let pipeline=resources.barPipeline else{return false}
++            let drawStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
 +            let polling=pollCompletedFrames
 +            let commandSlot:Int?
 +            if polling{
@@ -435,7 +436,7 @@ index 55a6910..2f5a5db 100644
 +            }
 +            committed=true;command.commit()
 +            drawable.present()
-+            OMPSpectrumBenchmarkCounters.nativeBarDraw()
++            OMPSpectrumBenchmarkCounters.nativeBarDraw(drawStart)
 +            OMPSpectrumBenchmarkCounters.submitted(direct:true)
 +            return true
 +        }
