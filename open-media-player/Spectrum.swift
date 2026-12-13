@@ -750,7 +750,8 @@ private struct OMPSpectrumFrames{
 private final class OMPSpectrumFrameStore:ObservableObject{
     // Intentionally not @Published: rendering samples the snapshot directly.
     private(set) var revision:UInt64=0
-    var frames=OMPSpectrumFrames(){didSet{revision &+= 1}}
+    let nativeBarRevisionChanges=PassthroughSubject<Void,Never>()
+    var frames=OMPSpectrumFrames(){didSet{revision &+= 1;nativeBarRevisionChanges.send(())}}
     lazy var reader=OMPSpectrumReader()
 }
 // Main-run-loop counters enabled only during the existing local benchmark.
@@ -1628,6 +1629,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         var store:OMPSpectrumFrameStore?
         var style=0
         var moved:(()->Void)?
+        var wakeDisplayLink:(()->Void)?
         private var redrawState=OMPSpectrumBarRedrawState()
         private struct SettledPathKey:Equatable{
             let revision:UInt64
@@ -1638,7 +1640,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         private static let barInk=CGColor(gray:1,alpha:0.78)
         override var isFlipped:Bool{true}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
-        func invalidateBars(){settledPath=nil;redrawState.invalidate();needsDisplay=true}
+        func invalidateBars(){settledPath=nil;redrawState.invalidate();needsDisplay=true;wakeDisplayLink?()}
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow();invalidateBars();moved?()
         }
@@ -1647,13 +1649,14 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
             super.setFrameSize(newSize)
             if changed{invalidateBars()}
         }
-        func requestDisplay(at time:Double){
-            guard let store else{return}
+        func requestDisplay(at time:Double)->Bool{
+            guard let store else{return false}
             // Keep every display tick and every interpolated frame. Once the
             // exact target has been drawn, another raster of the same data
             // and geometry is unnecessary until a new analysis revision.
             let settled=(time-store.frames.start)/0.065>=1
-            if redrawState.needsRedraw(revision:store.revision,settled:settled){needsDisplay=true}
+            guard redrawState.needsRedraw(revision:store.revision,settled:settled) else{return false}
+            needsDisplay=true;return true
         }
         override func draw(_ dirtyRect:NSRect){
             guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
@@ -1680,16 +1683,27 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
     }
     final class Coordinator:NSObject{
         weak var host:Host?
+        private weak var boundStore:OMPSpectrumFrameStore?
+        private var revisionSubscription:AnyCancellable?
+        private static let continuousLink=UserDefaults.standard.bool(forKey:"media.spectrum.legacyContinuousNativeBarLink")
         var requestedRate=60
         var appliedRate=0
         var link:CADisplayLink?
+        func wake(){if link?.isPaused==true{link?.isPaused=false}}
         @objc func tick(_ sender:CADisplayLink){
             guard let host else{return}
             OMPSpectrumBenchmarkCounters.nativeBarCallback()
-            host.requestDisplay(at:CFAbsoluteTimeGetCurrent())
+            // Only sleep after the exact target has already been fully drawn.
+            // A new analysis revision or geometry invalidation wakes the link.
+            if !host.requestDisplay(at:CFAbsoluteTimeGetCurrent()),!Self.continuousLink{sender.isPaused=true}
         }
         func refresh(){
-            guard let host,host.window != nil else{stop();return}
+            guard let host,host.window != nil,let store=host.store else{stop();return}
+            if boundStore !== store{
+                revisionSubscription?.cancel();boundStore=store
+                revisionSubscription=store.nativeBarRevisionChanges.sink{[weak self] _ in self?.wake()}
+                wake()
+            }
             if link==nil{
                 link=host.displayLink(target:self,selector:#selector(tick(_:)))
                 appliedRate=0
@@ -1702,7 +1716,10 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
                 appliedRate=requestedRate
             }
         }
-        func stop(){link?.invalidate();link=nil;appliedRate=0}
+        func stop(){
+            revisionSubscription?.cancel();revisionSubscription=nil;boundStore=nil
+            link?.invalidate();link=nil;appliedRate=0
+        }
     }
     func makeCoordinator()->Coordinator{Coordinator()}
     func makeNSView(context:Context)->Host{
@@ -1713,6 +1730,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         c.host=view;c.requestedRate=refreshRate
         view.store=store;view.style=style
         view.moved={[weak c] in c?.refresh()}
+        view.wakeDisplayLink={[weak c] in c?.wake()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
@@ -1725,7 +1743,7 @@ private struct OMPSpectrumNativeBars:NSViewRepresentable{
         c.requestedRate=refreshRate;c.refresh()
     }
     static func dismantleNSView(_ view:Host,coordinator:Coordinator){
-        view.moved=nil;coordinator.stop();view.store=nil
+        view.moved=nil;view.wakeDisplayLink=nil;coordinator.stop();view.store=nil
     }
 }
 
