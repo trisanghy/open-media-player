@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.340: verified main-thread stack context counts for unscored runtime profiles.
+# Unified supervisor V13.341: benchmark AG Metal bar candidate with separate renderer counts.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7923,7 +7923,13 @@ if [ "$baseline_load" != QUIET ]; then
 fi
 check_superseded
 memory_safety_check
-open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
+if [ "${OMP_SPECTRUM_BAR_METAL_CANDIDATE:-1}" = 1 ]; then
+  log 'SYSTEM_SPECTRUM_BAR_METAL requested=1 (candidate; visual parity pending)'
+  open -a "$APP" --args --omp-benchmark-dir "$DIR" --omp-spectrum-bar-metal-candidate || { log 'Launch failed'; finish; exit 1; }
+else
+  log 'SYSTEM_SPECTRUM_BAR_METAL requested=0 (legacy control)'
+  open -a "$APP" --args --omp-benchmark-dir "$DIR" || { log 'Launch failed'; finish; exit 1; }
+fi
 for j in $(seq 1 30); do PID="$(pgrep -x OpenMediaPlayer | head -1)"; [ -n "$PID" ] && break; sleep .5; done
 [ -n "$PID" ] || { log 'OMP did not launch'; finish; exit 1; }
 log "OMP PID=$PID"
@@ -8623,7 +8629,7 @@ audit_phase(){
   return 0
 }
 audit_spectrum_ab(){
-  local leg suppress start_clock start_uptime start_recovery start_draws start_analysis count avg delta
+  local leg suppress start_clock start_uptime start_recovery start_draws start_metal start_analysis count avg delta renderer first_renderer=
   local P="$DIR/system-spectrum-ab" valid=1
   mkdir -p "$P"
   log 'SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on same_selected_source=1'
@@ -8638,13 +8644,16 @@ audit_spectrum_ab(){
     if ! request status || ! audit_state_ok music true visible || ! runtime_source_long_enough music 15 ||
        [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ]; then valid=0; break; fi
     start_clock=$(json elapsed); start_uptime=$(json spectrumSampleUptime); start_recovery=$(json recoveryCount)
-    start_draws=$(json spectrumNativeBarDraws); start_analysis=$(json spectrumAnalysisCount)
+    start_draws=$(json spectrumNativeBarDraws); start_metal=$(json spectrumMetalDirectSubmitted); start_analysis=$(json spectrumAnalysisCount)
     if ! watchable bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$P/$leg.top" 2>&1; then valid=0; break; fi
     read -r avg count < <(awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/){s+=v;k++}}END{if(k)printf "%.3f %d\n",s/k,k;else print "- 0"}' "$P/$leg.top")
     if ! request status || ! audit_state_ok music true visible || [ "$count" != 10 ] ||
        [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ] ||
        [ "$(json spectrumStyle)" != 1 ] || [ -z "$start_recovery" ] || [ "$(json recoveryCount)" != "$start_recovery" ]; then valid=0; break; fi
-    if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v off="$suppress" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||f!~r||g!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f)exit 1;if(off=="true"?(e!=d||g!=f):(e<=d||g<=f))exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d analysis=%d",c,w,e-d,g-f}'); then valid=0; break; fi
+    if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v j="$start_metal" -v k="$(json spectrumMetalDirectSubmitted)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v off="$suppress" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||f!~r||g!~r||j!~r||k!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f||k<j)exit 1;if(off=="true"?(e!=d||k!=j||g!=f):((e>d)==(k>j)||g<=f))exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d metal_submissions=%d analysis=%d renderer=%s",c,w,e-d,k-j,g-f,(off=="true"?"off":(k>j?"metal":"native"))}'); then valid=0; break; fi
+    renderer=${delta##*renderer=}
+    if [ "$leg" = on1 ]; then first_renderer=$renderer; fi
+    if [ "$leg" = on2 ] && [ "$renderer" != "$first_renderer" ]; then valid=0; break; fi
     log "SYSTEM_SPECTRUM_AB_LEG leg=$leg avg_cpu=$avg n=$count $delta unscored=1"
   done
   if [ "$valid" = 1 ]; then log 'SYSTEM_SPECTRUM_AB complete=1'; else log 'SYSTEM_SPECTRUM_AB complete=0 reason=state_or_counter_unverified'; fi

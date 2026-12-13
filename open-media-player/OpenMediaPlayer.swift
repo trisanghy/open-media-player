@@ -22035,6 +22035,7 @@ struct PlayerView: View {
                     "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "nativeVideoOutput":state.player.hasVideoOut,
                     "renderedFrameCount":state.frameOutput.frameCount,
+                    "spectrumBarMetalCandidateEnabled":OMPSpectrumView.barMetalCandidateEnabled,
                     "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
                     "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
                     "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
@@ -22143,8 +22144,8 @@ struct PlayerView: View {
         .task{await activateStartupTransport()}
         .task{await activateStartupHeader()}
         .task{
-            if #available(macOS 14.0,*),spectrumEnabled,spectrumStyle==24{
-                OMPSpectrumMetalPrewarm.warmAsync()
+            if #available(macOS 14.0,*),spectrumEnabled,(spectrumStyle==24 || (OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))){
+                OMPSpectrumMetalPrewarm.warmAsync(bars:OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))
             }
             guard !startupLibraryRegionsReady else{return}
             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
