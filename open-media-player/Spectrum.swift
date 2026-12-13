@@ -1913,6 +1913,10 @@ private struct OMPBarSettledSubmissionGate{
         guard !renderEveryTick,let key else{return false}
         return last==key
     }
+    func shouldPause(_ key:Key?,renderEveryTick:Bool,continuousLink:Bool,commandsCompleted:Bool)->Bool{
+        guard !continuousLink,commandsCompleted else{return false}
+        return shouldSkip(key,renderEveryTick:renderEveryTick)
+    }
     mutating func didSubmit(_ key:Key?){last=key}
     mutating func invalidate(){last=nil}
 }
@@ -1987,7 +1991,11 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
         private var settledStore:ObjectIdentifier?
         private var submissionGate=OMPBarSettledSubmissionGate()
         private let renderEveryTick=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalRenderEveryTick")
-        func invalidateSettledSubmission(){submissionGate.invalidate()}
+        private let continuousSettledLink=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalContinuousLink")
+        private weak var boundStore:OMPSpectrumFrameStore?
+        private var revisionSubscription:AnyCancellable?
+        private func wakeSettledLink(){if link?.isPaused==true{link?.isPaused=false}}
+        func invalidateSettledSubmission(){submissionGate.invalidate();wakeSettledLink()}
         private weak var observedWindow:NSWindow?
         private var presentationVisible=false
         private var presentationSize=CGSize.zero
@@ -2053,6 +2061,11 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             guard let host,let window=host.window else{stop();return}
             observeWindow(window)
             updatePresentation()
+            if boundStore !== store{
+                revisionSubscription?.cancel();boundStore=store
+                revisionSubscription=store.nativeBarRevisionChanges.sink{[weak self] _ in self?.wakeSettledLink()}
+                invalidateSettledSubmission()
+            }
             guard host.bounds.width>0,host.bounds.height>0 else{return}
             if link==nil{
                 let next=CAMetalDisplayLink(metalLayer:host.metal)
@@ -2081,7 +2094,8 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             }
         }
         func stop(){
-            invalidateSettledSubmission()
+            revisionSubscription?.cancel();revisionSubscription=nil;boundStore=nil
+            submissionGate.invalidate()
             link?.invalidate();link=nil;appliedRate=0;generation=UUID()
             NotificationCenter.default.removeObserver(self)
             observedWindow=nil;presentationVisible=false;presentationSize = .zero
@@ -2107,8 +2121,17 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             // The time-independent bar shader has no per-frame phase input.
             let key:OMPBarSettledSubmissionGate.Key?=t==1 ?
                 .init(store:identity,revision:rev,style:style,size:size):nil
-            if submissionGate.shouldSkip(key,renderEveryTick:renderEveryTick || !pollCompletedFrames){
+            let everyTick=renderEveryTick || !pollCompletedFrames
+            if submissionGate.shouldSkip(key,renderEveryTick:everyTick){
                 OMPSpectrumBenchmarkCounters.barMetalSettledSkip()
+                // The same settled image has already been submitted. Keep the
+                // link awake until every command completes successfully so an
+                // asynchronous Metal error still reaches the fallback check.
+                if submissionGate.shouldPause(key,renderEveryTick:everyTick,
+                    continuousLink:continuousSettledLink || legacyVisibilityPolling,
+                    commandsCompleted:pendingCommands.allSatisfy{$0 == nil || $0?.status == .completed}){
+                    link?.isPaused=true
+                }
                 return false
             }
             guard let pipeline=resources.barPipeline else{return false}
@@ -2207,7 +2230,9 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
     }
     func updateNSView(_ view:Host,context:Context){
         let c=context.coordinator
+        let configurationChanged=c.store !== store || c.style != style || c.requestedRate != refreshRate
         c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback
+        if configurationChanged{c.invalidateSettledSubmission()}
         if view.syncSize(){c.invalidateSettledSubmission()}
         c.refresh()
     }
