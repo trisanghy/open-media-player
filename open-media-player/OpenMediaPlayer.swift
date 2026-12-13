@@ -9970,6 +9970,16 @@ private final class OMPScrollThumbOverlay:NSView{
     private var dragStart:CGFloat=0,dragValue:CGFloat=0
     override var isOpaque:Bool{false}
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    // The installed overlay observes clip/document geometry itself. A probe
+    // layout with unchanged ownership and axes need not reconfigure it.
+    static func isConfigured(_ scroll:NSScrollView,vertical:Bool,horizontal:Bool)->Bool{
+        guard vertical || horizontal,let doc=scroll.documentView else{return false}
+        return scroll.subviews.contains{view in
+            guard let overlay=view as? OMPScrollThumbOverlay else{return false}
+            return overlay.ownerScroll === scroll && overlay.observedClip === scroll.contentView &&
+                overlay.observedDocument === doc && overlay.vertical == vertical && overlay.horizontal == horizontal
+        }
+    }
     static func configure(_ scroll:NSScrollView,vertical:Bool,horizontal:Bool){
         let existing=scroll.subviews.compactMap{$0 as? OMPScrollThumbOverlay}.first
         guard vertical || horizontal else{existing?.removeFromSuperview();return}
@@ -10112,7 +10122,15 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
         private var pending=false
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();configureSoon()}
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();configureSoon()}
-        override func layout(){super.layout();configureSoon()}
+        override func layout(){
+            super.layout()
+            // Geometry notifications and overlay resizing maintain the thumb.
+            // Explicit representable updates and reparenting still configure.
+            if managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+               enclosingScrollView === scroll,
+               OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
+            configureSoon()
+        }
         private func nearbyNativeScroll()->NSScrollView?{
             guard window != nil,bounds.width>0,bounds.height>0 else{return nil}
             let target=convert(bounds,to:nil)
