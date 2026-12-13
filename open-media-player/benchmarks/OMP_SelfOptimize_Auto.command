@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.335: distinguish native Spectrum bar draw rates from Metal submissions.
+# Unified supervisor V13.336: verify runtime profile endpoints and report video track/output context.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8406,6 +8406,28 @@ audit_state_snapshot(){
   local name="$1" reason="$2"
   log "SYSTEM_STATE_DIAGNOSTIC phase=$name reason=$reason ipc_failed=$IPC_FAILED kind=$(json kind) selected=$(json selected) matched=$(json matched) playing=$(json playing) duration_s=$(json duration) elapsed_s=$(json elapsed) hidden=$(json hidden) minimized=$(json minimized) visible=$(json visible) native_output=$(json nativeVideoOutput) video_output=$(json videoOutput) audio_only=$(json audioOnlyBackground) video_track=$(json videoTrack) recovery=$(json recoveryCount)"
 }
+audit_profile_video_context(){
+  /usr/bin/perl -MJSON::PP -e '
+use strict;use warnings;
+sub rd { local $/; open my $f,"<",$_[0] or return; my $v=eval{decode_json(<$f>)}; return ref($v) eq "HASH" ? $v : undef; }
+my $phase=shift @ARGV;
+my @rows=map{rd($_)}@ARGV;
+my @keys=qw(videoTrack width height nativeVideoOutput cpuFrameOutput);
+my @labels=qw(scored_before scored_after profile_before profile_after);
+my @contexts;
+for my $row (@rows){
+    if(!defined $row){push @contexts,undef;next}
+    my @v=map{$row->{$_}}@keys;
+    if(grep{!defined($v[$_])||ref($v[$_])||$v[$_]!~/^-?\d+$/}0..2){push @contexts,undef;next}
+    if(grep{!JSON::PP::is_bool($v[$_])}3..4){push @contexts,undef;next}
+    push @contexts,join(",",map{0+$_}@v);
+}
+my $status=(@contexts!=4||grep{!defined($_)}@contexts)?"unavailable":(grep{$_ ne $contexts[0]}@contexts)?"changed":"matching_endpoints";
+printf "SYSTEM_PROFILE_VIDEO_CONTEXT phase=%s status=%s fields=track,width,height,native,cpu",$phase,$status;
+for my $i (0..3){printf " %s=%s",$labels[$i],defined($contexts[$i])?$contexts[$i]:"-"}
+print " (endpoint comparison only; not decoder or pixel proof)\n";
+' "$@" >> "$REPORT" 2>&1
+}
 audit_phase(){
   local name="$1" mode="$2" play="$3" view="$4" chunks="$5"
   local P="$DIR/system-$name" goal start_rss end_rss first_clock last_clock delta=- before_recovery after_recovery
@@ -8486,10 +8508,21 @@ audit_phase(){
   # GPU/energy/vmmap diagnostics; verify state again before attributing it.
   if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "$status" != PASS ] &&
      { [ "${OMP_RUNTIME_CPU_PROFILE:-1}" = 1 ] || [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; }; then
-      watchable bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
+      # Scoring is complete. Check both ends of the separate profile so a
+      # stream/renderer transition cannot be silently attributed to the CPU window.
+      rm -f "$P/sample.txt" "$P/profile-before.json" "$P/profile-after.json"
+      if request status && audit_state_ok "$mode" "$play" "$view" &&
+         [ "$(json recoveryCount)" = "$after_recovery" ]; then
+        cp "$DIR/response.json" "$P/profile-before.json"
+        watchable bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
+      fi
       if [ -s "$P/sample.txt" ] && request status && audit_state_ok "$mode" "$play" "$view" &&
          [ "$(json recoveryCount)" = "$after_recovery" ]; then
-        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1"
+        cp "$DIR/response.json" "$P/profile-after.json"
+        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1 endpoints_only=1"
+        if [ "$mode" = iptv ] || [ "$mode" = video ]; then
+          audit_profile_video_context "$name" "$P/before.json" "$P/after.json" "$P/profile-before.json" "$P/profile-after.json" || log "SYSTEM_PROFILE_VIDEO_CONTEXT phase=$name status=unavailable"
+        fi
         grep -E '^Physical footprint|^Physical footprint \(peak\)' "$P/sample.txt" >> "$REPORT"
         awk '/^Call graph:/{on=1;next}/^Total number in stack|^Sort by top of stack|^Binary Images:/{on=0}on&&/^[[:space:]+!|:]*[0-9]+[[:space:]]/{l=$0;sub(/^[[:space:]+!|:]*/,"",l);n=l+0;sub(/^[0-9]+[[:space:]]+/,"",l);sub(/ \+ [0-9].*/,"",l);if(n>m[l])m[l]=n}END{for(k in m)print m[k],k}' "$P/sample.txt" | sort -nr | grep -Ei 'OpenMediaPlayer|SwiftUI|AttributeGraph|VideoToolbox|libVLC|CoreAudio|CoreAnimation|Metal|DisplayLink|FFT|Timer|decode|vout' | head -35 >> "$REPORT"
       else log "SYSTEM_PROFILE unavailable_or_state_changed phase=$name"; fi
