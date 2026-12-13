@@ -1917,6 +1917,9 @@ private struct OMPBarSettledSubmissionGate{
         guard !continuousLink,commandsCompleted else{return false}
         return shouldSkip(key,renderEveryTick:renderEveryTick)
     }
+    func shouldPauseAfterSubmitting(_ key:Key?,renderEveryTick:Bool,continuousLink:Bool,otherCommandsCompleted:Bool)->Bool{
+        key != nil && !renderEveryTick && !continuousLink && otherCommandsCompleted
+    }
     mutating func didSubmit(_ key:Key?){last=key}
     mutating func invalidate(){last=nil}
 }
@@ -1992,6 +1995,8 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
         private var submissionGate=OMPBarSettledSubmissionGate()
         private let renderEveryTick=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalRenderEveryTick")
         private let continuousSettledLink=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalContinuousLink")
+        // Retain the previous next-callback pause policy for controlled A/B.
+        private let legacySettledWake=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalLegacySettledWake")
         private weak var boundStore:OMPSpectrumFrameStore?
         private var revisionSubscription:AnyCancellable?
         private func wakeSettledLink(){if link?.isPaused==true{link?.isPaused=false}}
@@ -2215,8 +2220,26 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:64)
             }
             encoder.endEncoding()
+            // The settled target has no time-dependent shader input. When older
+            // commands are drained, pause after presenting this final frame rather
+            // than requesting another drawable just to discover the duplicate.
+            // The final command's error must still reach fallback while paused.
+            let pauseAfterSubmit=polling && submissionGate.shouldPauseAfterSubmitting(key,
+                renderEveryTick:everyTick,
+                continuousLink:continuousSettledLink || legacyVisibilityPolling || legacySettledWake,
+                otherCommandsCompleted:pendingCommands.allSatisfy{$0 == nil})
             if let commandSlot{
                 pendingCommands[commandSlot]=command
+                if pauseAfterSubmit{
+                    let token=generation
+                    command.addCompletedHandler{[weak self] completed in
+                        guard completed.status == .error else{return}
+                        DispatchQueue.main.async{[weak self] in
+                            guard let self,self.generation==token,self.link != nil else{return}
+                            self.stop();self.fallback()
+                        }
+                    }
+                }
             }else{
                 let semaphore=inFlight
                 let completedSlot=uniformSlot?.available
@@ -2225,6 +2248,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             committed=true;command.commit()
             drawable.present()
             submissionGate.didSubmit(key)
+            if pauseAfterSubmit{link?.isPaused=true}
             // GPU submission is not a CoreGraphics draw or proof of displayed FPS.
             OMPSpectrumBenchmarkCounters.submitted(direct:true)
             return true
