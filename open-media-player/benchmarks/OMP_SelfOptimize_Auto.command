@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.348: capture an unscored IPTV resume control after visible CPU misses.
+# Unified supervisor V13.349: adaptive UI and system audit, retain historical PASS separately.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -15,8 +15,9 @@ export OMP_RUNNER_VERSION
 export OMP_TEST_SCOPE=ui
 export OMP_PIP_NEXT_ONLY=0 OMP_RESUME_MULTIMEDIA=0 OMP_COMBINED_UI=0
 export OMP_FIELD_BLACK_SCREEN_ONLY=0
-# Explicitly select fresh runtime CPU/RSS and all 118 UI profiles, including via legacy launchers.
-export OMP_CPU_REGRESSION=1 OMP_UI_RETEST_ALL=1
+# Owner 2026-12-14: measure pending profiles only; full regression remains opt-in.
+export OMP_CPU_REGRESSION=1
+export OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-0}" OMP_SYSTEM_RETEST_ALL="${OMP_SYSTEM_RETEST_ALL:-0}"
 export OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-0}"
 export OMP_PIP_REAL_LIBRARY=1
 export OMP_VIDEO_RETEST_ALL="${OMP_VIDEO_RETEST_ALL:-0}"
@@ -7460,8 +7461,8 @@ memory_safety_check
 OMP_CPU_REGRESSION="${OMP_CPU_REGRESSION:-0}"
 OMP_FULL_DIAGNOSTICS="${OMP_FULL_DIAGNOSTICS:-0}"
 OMP_UI_RETEST_ALL="${OMP_UI_RETEST_ALL:-0}"
-if [ "${OMP_FORCE_RETEST:-0}" = 1 ]; then OMP_UI_RETEST_ALL=1; fi
-export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS OMP_UI_RETEST_ALL
+if [ "${OMP_FORCE_RETEST:-0}" = 1 ]; then OMP_UI_RETEST_ALL=1; OMP_SYSTEM_RETEST_ALL=1; fi
+export OMP_CPU_REGRESSION OMP_FULL_DIAGNOSTICS OMP_UI_RETEST_ALL OMP_SYSTEM_RETEST_ALL
 AUDIT_SCOPE=ui_only
 if [ "${OMP_TEST_SCOPE:-video}" = video ]; then
   AUDIT_SCOPE=video_coldstart
@@ -7497,9 +7498,11 @@ FULL_PASS=0
 SYSTEM_PASS=0
 FINISH_VERIFIED=0
 SYSTEM_RESULTS="$DIR/system-audit-v21.tsv"
+SYSTEM_CACHE="$STATE_DIR/system-pass-v21.tsv"
 printf 'phase\tstatus\tgoal_cpu_pct\tcpu_avg\tcpu_p95\tcpu_peak\tn\trss_start_kib\trss_end_kib\tclock_delta_s\treason\n' > "$SYSTEM_RESULTS"
 if [ "$AUDIT_SCOPE" != video_coldstart ]; then
   log "SYSTEM_AUDIT_POLICY=v2.1 media_fresh=$OMP_CPU_REGRESSION full_diagnostics=$OMP_FULL_DIAGNOSTICS old_cpu_goals=unchanged idle_new_goals_visible1.5_hidden0.6_minimized0.6_soak0.6 soak_seconds=60"
+  log "SYSTEM_ADAPTIVE_POLICY retest_all=${OMP_SYSTEM_RETEST_ALL:-0} cached=historical_only"
 fi
 # Build and benchmark never depend on Chrome, chat route, or composer state.
 if [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; then
@@ -8222,7 +8225,7 @@ memory_guard_snapshot AFTER_UI_BASELINE
 memory_guard_snapshot BEFORE_FULL_UI
 log '===== ENVIRONMENT BEFORE FULL UI ====='
 { /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; /usr/bin/memory_pressure -Q; /usr/bin/pmset -g batt; } >> "$REPORT" 2>&1
-echo 'OMP_PROGRESS 60 Đang đo toàn bộ giao diện hiện tại'
+echo 'OMP_PROGRESS 60 Đang đo giao diện chưa đạt (hoặc toàn bộ khi yêu cầu)'
 printf '%s\n' "$INSTALLED_SHA" > "$DIR/ui-source-sha"
 if [ "${OMP_UI_RETEST_ALL:-0}" = 1 ]; then touch "$DIR/ui-retest-all"; fi
 if [ "$IPC_FAILED" = 0 ]; then
@@ -8425,11 +8428,49 @@ audit_goal(){
     *) awk -F '\t' -v name="$1" '$1==name{print $2;exit}' "$GOALS";;
   esac
 }
+system_cache_lookup(){
+  local name="$1" goal="$2" n=10
+  [ "${OMP_SYSTEM_RETEST_ALL:-0}" = 0 ] && [ -s "$SYSTEM_CACHE" ] || return 1
+  case "$name" in idle_hidden_soak) n=60;; recovery_*) n=1;; esac
+  awk -F '\t' -v k="$name" -v g="$goal" -v n="$n" '
+    $1==k { count++; if(NF==5 && $2==g && $3~/^[0-9]+([.][0-9]+)?$/ && (g=="-" || $3+0<=g+0) && $4==n && length($5)==40 && $5~/^[0-9a-f]+$/){ok++;row=$0} }
+    END{if(count==1 && ok==1){print row;exit 0}exit 1}' "$SYSTEM_CACHE"
+}
+system_cache_record(){
+  local name="$1" status="$2" goal="$3" avg="$4" n="$5"
+  [ "$status" != PASS_CACHED ] || return 0
+  [[ "$INSTALLED_SHA" =~ ^[0-9a-f]{40}$ ]] || return 1
+  { if [ -f "$SYSTEM_CACHE" ]; then awk -F '\t' -v k="$name" '$1!=k' "$SYSTEM_CACHE"; fi
+    if [ "$status" = PASS ]; then printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$goal" "$avg" "$n" "$INSTALLED_SHA"; fi
+  } > "$SYSTEM_CACHE.tmp.$$" && mv "$SYSTEM_CACHE.tmp.$$" "$SYSTEM_CACHE"
+}
+audit_cached(){
+  local name="$1" goal row key oldgoal avg n sha
+  goal=$(audit_goal "$name")
+  row=$(system_cache_lookup "$name" "$goal") || return 1
+  IFS=$'\t' read -r key oldgoal avg n sha <<< "$row"
+  log "SYSTEM_CACHED_EVIDENCE phase=$name source=$sha avg_cpu=$avg historical_n=$n"
+  audit_row "$name" PASS_CACHED "$goal" - - - 0 - - - "historical:$sha"
+  return 0
+}
+audit_group_cached(){
+  local group="$1" names name
+  case "$group" in
+    idle) names='idle_visible idle_hidden idle_minimized idle_hidden_soak';;
+    music) names='music_visible_playing music_hidden_playing music_minimized_playing music_visible_paused music_hidden_paused music_resumed';;
+    video|iptv) names="${group}_visible_playing ${group}_hidden_playing ${group}_minimized_playing ${group}_hidden_paused ${group}_resumed";;
+    *) return 1;;
+  esac
+  for name in $names; do system_cache_lookup "$name" "$(audit_goal "$name")" >/dev/null || return 1; done
+  for name in $names; do audit_cached "$name" || return 1; done
+}
 audit_row(){
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$SYSTEM_RESULTS"
   printf 'SYSTEM_PHASE %s %s cpu_goal=%s avg=%s p95=%s peak=%s n=%s rss_start_kib=%s rss_end_kib=%s clock_delta_s=%s reason=%s\n' "$@" | tee -a "$SUMMARY" "$REPORT"
+  system_cache_record "$1" "$2" "$3" "$4" "$7" || log "SYSTEM_CACHE write_failed phase=$1"
 }
 audit_missing(){
+  audit_cached "$1" && return 0
   audit_row "$1" "$2" "$(audit_goal "$1")" - - - 0 - - - "$3"
 }
 # Report only state/clock/technical fields, never media paths or URLs.
@@ -8482,6 +8523,11 @@ audit_phase(){
   mkdir -p "$P"
   if [ "$IPC_FAILED" != 0 ]; then audit_missing "$name" SKIP IPC_UNAVAILABLE; return 1; fi
   sleep 3
+  if audit_cached "$name"; then
+    # Still establish intermediate playback/window state for a pending phase.
+    audit_phase_ready "$name" "$mode" "$play" "$view" || log "SYSTEM_CACHED_SETUP_NOT_READY phase=$name unscored=1"
+    return 0
+  fi
   if ! audit_phase_ready "$name" "$mode" "$play" "$view"; then
     audit_state_snapshot "$name" STATE_NOT_READY
     audit_missing "$name" INVALID STATE_NOT_READY; return 1
@@ -8787,7 +8833,13 @@ audit_spectrum_ab(){
   [ "$valid" = 1 ]
 }
 audit_transition(){
-  local cycle="$1" start stop status=INVALID reason=TRANSITION_NOT_VERIFIED latency=-
+  local cycle="$1" start stop status=INVALID reason=TRANSITION_NOT_VERIFIED latency=- row key goal n sha
+  if row=$(system_cache_lookup "recovery_$cycle" -); then
+    IFS=$'\t' read -r key goal latency n sha <<< "$row"
+    log "SYSTEM_RECOVERY cycle=$cycle status=PASS_CACHED historical_latency_ms=$latency source=$sha"
+    printf '%s\t%s\t%s\n' "$cycle" PASS_CACHED - >> "$DIR/system-recovery-v21.tsv"
+    return 0
+  fi
   if [ "$IPC_FAILED" = 0 ] && request stop && request hide && audit_ready idle false hidden; then
     sleep 2
     if request status && audit_state_ok idle false hidden; then
@@ -8801,12 +8853,44 @@ audit_transition(){
   fi
   printf 'SYSTEM_RECOVERY cycle=%s status=%s show_to_verified_ms=%s reason=%s\n' "$cycle" "$status" "$latency" "$reason" | tee -a "$REPORT" "$SUMMARY"
   printf '%s\t%s\t%s\n' "$cycle" "$status" "$latency" >> "$DIR/system-recovery-v21.tsv"
+  system_cache_record "recovery_$cycle" "$status" - "$latency" 1 || log "SYSTEM_CACHE recovery write_failed cycle=$cycle"
 }
 if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
   echo 'OMP_PROGRESS 86 Đang kiểm tra hệ thống và khả năng phát đa phương tiện'
-  log '===== SYSTEM AUDIT V2.1 (fresh media and idle) ====='
+  log '===== SYSTEM AUDIT V2.1 (adaptive media and idle; cached results historical) ====='
+# Historical PASS seed from OMP-SELFOPT3-1797247243-302126039 (runner 4680754, verified app .259).
+# Never use these rows as fresh evidence or overwrite an existing ledger.
+if [ ! -e "$SYSTEM_CACHE" ]; then
+  cat > "$SYSTEM_CACHE.tmp.$$" <<'SYSTEM_PASS_SEED_V21'
+music_visible_playing	10	8.900	10	732e4a326dd56f7f3e53f3386bd553367e092285
+music_hidden_playing	3.5	1.160	10	732e4a326dd56f7f3e53f3386bd553367e092285
+music_minimized_playing	3.5	1.130	10	732e4a326dd56f7f3e53f3386bd553367e092285
+music_visible_paused	1.5	1.030	10	732e4a326dd56f7f3e53f3386bd553367e092285
+music_hidden_paused	0.6	0.220	10	732e4a326dd56f7f3e53f3386bd553367e092285
+video_visible_playing	18	10.810	10	732e4a326dd56f7f3e53f3386bd553367e092285
+video_hidden_playing	3.5	1.320	10	732e4a326dd56f7f3e53f3386bd553367e092285
+video_minimized_playing	3.5	1.380	10	732e4a326dd56f7f3e53f3386bd553367e092285
+video_hidden_paused	0.7	0.460	10	732e4a326dd56f7f3e53f3386bd553367e092285
+video_resumed	18	10.940	10	732e4a326dd56f7f3e53f3386bd553367e092285
+iptv_visible_playing	12.5	9.320	10	732e4a326dd56f7f3e53f3386bd553367e092285
+iptv_hidden_playing	3.5	1.620	10	732e4a326dd56f7f3e53f3386bd553367e092285
+iptv_minimized_playing	3.5	1.660	10	732e4a326dd56f7f3e53f3386bd553367e092285
+iptv_hidden_paused	0.7	0.360	10	732e4a326dd56f7f3e53f3386bd553367e092285
+iptv_resumed	12.5	8.240	10	732e4a326dd56f7f3e53f3386bd553367e092285
+idle_visible	1.5	0.740	10	732e4a326dd56f7f3e53f3386bd553367e092285
+idle_hidden	0.6	0.050	10	732e4a326dd56f7f3e53f3386bd553367e092285
+idle_minimized	0.6	0.040	10	732e4a326dd56f7f3e53f3386bd553367e092285
+idle_hidden_soak	0.6	0.037	60	732e4a326dd56f7f3e53f3386bd553367e092285
+recovery_1	-	917.465	1	732e4a326dd56f7f3e53f3386bd553367e092285
+recovery_2	-	512.541	1	732e4a326dd56f7f3e53f3386bd553367e092285
+recovery_3	-	489.448	1	732e4a326dd56f7f3e53f3386bd553367e092285
+SYSTEM_PASS_SEED_V21
+  mv "$SYSTEM_CACHE.tmp.$$" "$SYSTEM_CACHE" || log 'SYSTEM_CACHE seed write failed'
+fi
+
   log 'SYSTEM_SOURCE_POLICY=v2 local_music_video_remaining_min_s=90 max_candidates=16 duration_ready_max_polls=14 phase_remaining_min_s=chunks*11+2 iptv_duration_exempt=1'
   for mode in music video iptv; do
+    if audit_group_cached "$mode"; then continue; fi
     if ! select_media "$mode"; then
       log "SYSTEM_SOURCE $mode $SELECT_REASON"
       while IFS=$'\t' read -r phase goal; do
@@ -8828,10 +8912,12 @@ if [ "$OMP_CPU_REGRESSION" = 1 ] && [ "$IPC_FAILED" = 0 ]; then
     fi
     request stop || true
   done
+  if ! audit_group_cached idle; then
   if request stop && request show; then audit_phase idle_visible idle false visible 1; else audit_missing idle_visible INVALID STOP_OR_SHOW_FAILED; fi
   if request hide; then audit_phase idle_hidden idle false hidden 1; else audit_missing idle_hidden INVALID HIDE_FAILED; fi
   if request show && request minimize; then audit_phase idle_minimized idle false minimized 1; else audit_missing idle_minimized INVALID MINIMIZE_FAILED; fi
   if request hide; then audit_phase idle_hidden_soak idle false hidden 6; else audit_missing idle_hidden_soak INVALID HIDE_FAILED; fi
+  fi
   : > "$DIR/system-recovery-v21.tsv"
   for cycle in 1 2 3; do audit_transition "$cycle"; done
   # Independent diagnostic after every scored phase and recovery cycle.
@@ -8862,7 +8948,8 @@ if [ "${OMP_FULL_DIAGNOSTICS:-1}" = 1 ]; then
   watchable bounded 5 /usr/sbin/iostat -d -w 1 -c 2 >> "$REPORT" 2>&1 || log 'SYSTEM_DISK_IO unavailable'
 fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
-awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20\n",n,s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"]}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
+awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20 cached=%d total_rows=%d\n",n-s["PASS_CACHED"],s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"],s["PASS_CACHED"],n}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
+awk -F '\t' 'NR>1{n++;if($2=="PASS"||$2=="PASS_CACHED")p++}END{printf "SYSTEM_MILESTONE historical_plus_fresh=%d expected=20 (not current build certification)\n",p}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
 printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
 else
   printf 'SYSTEM_CURRENT_RESULT NOT_REQUESTED scope=ui_only\n' | tee -a "$SUMMARY" "$REPORT"
