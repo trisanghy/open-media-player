@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.350: isolate spectrum analysis from rendering in a matched diagnostic.
+# Unified supervisor V13.351: validate profile completion and improve music-resume diagnostic resolution.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8624,16 +8624,21 @@ audit_phase(){
      { [ "${OMP_RUNTIME_CPU_PROFILE:-1}" = 1 ] || [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; }; then
       # Scoring is complete. Check both ends of the separate profile so a
       # stream/renderer transition cannot be silently attributed to the CPU window.
+      local profile_sample_ok=0 profile_interval_ms=5
+      if [ "$name" = music_resumed ] && [ "$reason" = CPU_GOAL ]; then profile_interval_ms=2; fi
       rm -f "$P/sample.txt" "$P/profile-before.json" "$P/profile-after.json"
       if request status && audit_state_ok "$mode" "$play" "$view" &&
          [ "$(json recoveryCount)" = "$after_recovery" ]; then
         cp "$DIR/response.json" "$P/profile-before.json"
-        watchable bounded 8 /usr/bin/sample "$PID" 3 5 -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1 || true
+        if watchable bounded 8 /usr/bin/sample "$PID" 3 "$profile_interval_ms" -file "$P/sample.txt" > "$P/sample-status.txt" 2>&1; then profile_sample_ok=1; fi
       fi
-      if [ -s "$P/sample.txt" ] && request status && audit_state_ok "$mode" "$play" "$view" &&
+      # Do not publish a timed-out or truncated profile as verified evidence.
+      if [ "$profile_sample_ok" = 1 ] && [ -s "$P/sample.txt" ] &&
+         grep -q '^Call graph:' "$P/sample.txt" && grep -Eq '^[[:space:]]*Binary Images:' "$P/sample.txt" &&
+         request status && audit_state_ok "$mode" "$play" "$view" &&
          [ "$(json recoveryCount)" = "$after_recovery" ]; then
         cp "$DIR/response.json" "$P/profile-after.json"
-        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1 endpoints_only=1 reason=${profile_reason:-nonpass}"
+        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1 endpoints_only=1 sample_interval_ms=$profile_interval_ms sample_complete=1 reason=${profile_reason:-nonpass}"
         if [ "$mode" = iptv ] || [ "$mode" = video ]; then
           audit_profile_video_context "$name" "$P/before.json" "$P/after.json" "$P/profile-before.json" "$P/profile-after.json" || log "SYSTEM_PROFILE_VIDEO_CONTEXT phase=$name status=unavailable"
         fi
