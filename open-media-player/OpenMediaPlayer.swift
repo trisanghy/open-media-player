@@ -12407,9 +12407,16 @@ private final class OMPFileFacts {
         if baseRevision != revision{
             var seen=Set<String>(),rows=[MediaEntry](),kinds=[String:[MediaEntry]]()
             let source=build()
-            let candidates=LibraryTools.rustDedupEnabled ? OMPPlaylistTools.unique(source):source
+            let useRust=LibraryTools.rustDedupEnabled
+            let candidates=useRust ? OMPPlaylistTools.unique(source):source
+            // A cold Home roster rebuild grows both collections repeatedly.
+            // Bound the reservation so duplicate/hidden-heavy huge libraries
+            // do not retain capacity proportional to the unfiltered input.
+            let capacity=min(candidates.count,4096)
+            if !useRust{seen.reserveCapacity(capacity)}
+            rows.reserveCapacity(capacity)
             for item in candidates{
-                guard (LibraryTools.rustDedupEnabled || seen.insert(item.id).inserted),allows(item) else{continue}
+                guard (useRust || seen.insert(item.id).inserted),allows(item) else{continue}
                 rows.append(item)
                 kinds[item.kind.rawValue,default:[]].append(item)
             }
