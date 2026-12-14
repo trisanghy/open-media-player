@@ -11907,6 +11907,23 @@ private func ompRecycledRootIdentity(contextKey:String,rowID:String)->String{
 }
 // Benchmark-only attribution for the exact scroll view; no score inputs.
 @MainActor
+// Grid refresh v2 diagnostics attribute ~98.6% of synchronous refresh
+// time to the explicit CA commit. Let the existing AppKit run-loop
+// transaction batch pure-scroll changes; keep the explicit path for
+// initial/configuration refreshes and for A/B rollback.
+private let ompLegacyRecycledGridCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyRecycledGridCommit")
+private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:Bool)->Bool{
+    !dirty && hasPreviousRange && !legacy
+}
+private func ompGridTransactionEnd(deferred:Bool,begin:()->Void,commit:@escaping ()->Void,read:()->Bool,set:@escaping (Bool)->Void)->()->Void{
+    if deferred{
+        let previous=read();set(true)
+        return {set(previous)}
+    }
+    begin();set(true)
+    return commit
+}
 private final class OMPGridScrollProbe{
     private static var active:OMPGridScrollProbe?
     private let target:ObjectIdentifier
@@ -11937,7 +11954,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v2","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v3","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":"implicit_pure_scroll","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -12064,7 +12081,9 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
             let range=max(0,first-2)..<min(rowCount,end+2)
             guard dirty || range != lastRange else{return}
-            let updateExisting=dirty;dirty=false;lastRange=range
+            let updateExisting=dirty
+            let deferredCommit=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
+            dirty=false;lastRange=range
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
@@ -12084,9 +12103,14 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                         created:created,reused:reusedCount,rebound:rebound,frameWrites:frameWrites)
                 }
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer{timed("transactionCommit"){CATransaction.commit()}}
+            let finishTransaction=ompGridTransactionEnd(deferred:deferredCommit,
+                begin:{CATransaction.begin()},commit:{CATransaction.commit()},
+                read:{CATransaction.disableActions()},set:{CATransaction.setDisableActions($0)})
+            defer{
+                // An implicit scope is not a measured commit; end-to-end
+                // wake gaps still include the run-loop's eventual CA flush.
+                timed(deferredCommit ? "implicitScopeRestore":"transactionCommit"){finishTransaction()}
+            }
             // For pure scrolling, exchange outgoing and incoming rows on
             // the same document surface without a window detach/attach cycle.
             // Keep the original detached pool path for configuration updates
