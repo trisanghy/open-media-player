@@ -1922,6 +1922,20 @@ private enum OMPVideoSwipePhases{
     }
     static func finish()->[String:Double]{enabled=false;return values}
 }
+// Measure deferred video work only within its originating fullscreen audit row.
+// A late callback still executes normally but cannot contaminate a later row.
+private enum OMPFullscreenDeferredPhases{
+    private(set) static var token:UUID?
+    private static var values:[String:Double]=[:]
+    static func begin(){values.removeAll(keepingCapacity:true);token=UUID()}
+    static func measure(_ request:UUID?,_ name:String,_ work:()->Void){
+        guard let request,token==request else{work();return}
+        let start=ProcessInfo.processInfo.systemUptime
+        work()
+        if token==request{values[name,default:0]+=(ProcessInfo.processInfo.systemUptime-start)*1000}
+    }
+    static func finish()->[String:Double]{token=nil;return values}
+}
 private final class OMPPhotoWindowSnapshot{
     // Only populated by opt-in local benchmarking; no file I/O or logging
     // inside the native window transaction. Keep measured work synchronous.
@@ -15683,15 +15697,21 @@ struct PlayerView: View {
         snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
         refreshNotchInset()
         NSCursor.setHiddenUntilMouseMoves(true)
+        let phaseToken=OMPFullscreenDeferredPhases.token
         DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
             guard videoFullscreen,videoFullscreenRequest==request,videoFullscreenWindow === window else{return}
             if let screen=window.screen,
                abs(window.frame.width-screen.frame.width)>1 || abs(window.frame.height-screen.frame.height)>1 ||
                abs(window.frame.minX-screen.frame.minX)>1 || abs(window.frame.minY-screen.frame.minY)>1{
-                snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+                OMPFullscreenDeferredPhases.measure(phaseToken,"enterFrameCorrection"){
+                    snapshot.fillScreen(borderless:true,hideSystemChrome:true)
+                }
             }
-            refreshNotchInset()
-            if let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}
+            OMPFullscreenDeferredPhases.measure(phaseToken,"enterNotch"){refreshNotchInset()}
+            if let host=state.videoHost{
+                OMPFullscreenDeferredPhases.measure(phaseToken,"enterSizing"){host.invalidateSizing()}
+                OMPFullscreenDeferredPhases.measure(phaseToken,"enterReconnect"){state.reconnectVideoSurface(host)}
+            }
             NSLog("OMP fullscreen window=%@ content=%@ screen=%@ titled=%@",NSStringFromRect(window.frame),NSStringFromRect(window.contentView?.bounds ?? .zero),NSStringFromRect(window.screen?.frame ?? .zero),String(window.styleMask.contains(.titled)))
         }
     }
@@ -15709,7 +15729,13 @@ struct PlayerView: View {
         ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
         notchTop=0
         applyAlwaysOnTop()
-        DispatchQueue.main.async{if let host=state.videoHost{host.invalidateSizing();state.reconnectVideoSurface(host)}}
+        let phaseToken=OMPFullscreenDeferredPhases.token
+        DispatchQueue.main.async{
+            if let host=state.videoHost{
+                OMPFullscreenDeferredPhases.measure(phaseToken,"exitSizing"){host.invalidateSizing()}
+                OMPFullscreenDeferredPhases.measure(phaseToken,"exitReconnect"){state.reconnectVideoSurface(host)}
+            }
+        }
     }
     private final class SwipeSession{
         var tracker=OMPHorizontalSwipe()
@@ -21418,7 +21444,7 @@ struct PlayerView: View {
                 return
             }
             let fullscreenAction=name.hasSuffix("_fullscreen_enter") || name.hasSuffix("_fullscreen_exit")
-            if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases()}
+            if fullscreenAction{OMPPhotoWindowSnapshot.resetBenchmarkPhases();OMPFullscreenDeferredPhases.begin()}
             let originalHost=fullscreenAction ? window.contentView:nil
             let originalController=fullscreenAction ? window.contentViewController:nil
             let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
@@ -21445,6 +21471,7 @@ struct PlayerView: View {
             }
             let valid=focused()
             if !valid{interrupted=true}
+            let deferredVideoPhases=fullscreenAction ? OMPFullscreenDeferredPhases.finish():[:]
             let isolatedHostUsed=nativePhases["isolateHost"] != nil
             let hostPreserved = !isolatedHostUsed || (window.contentView === originalHost && window.contentViewController === originalController)
             let matched=valid && check() && hostPreserved
@@ -21456,6 +21483,7 @@ struct PlayerView: View {
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
             row["firstMainGapMs"]=gaps.first ?? 0
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
+            if fullscreenAction,!deferredVideoPhases.isEmpty{row["fullscreenDeferredVideoPhasesMs"]=deferredVideoPhases}
             if fullscreenAction{
                 row["fullscreenIsolatedHostUsed"]=isolatedHostUsed
                 row["fullscreenHostPreserved"]=hostPreserved
