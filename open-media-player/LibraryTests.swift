@@ -87,6 +87,17 @@ import Foundation
     for input in ["","Đặng Thái Sơn","Straße","İstanbul","ＡＢＣ","Tiếng Việt","e\u{301}","👨‍👩‍👧","Track 001 ARTIST /Users/test/Music/Album.MP3"]{
         precondition(LibraryTools.normalized(input).utf8.elementsEqual(referenceNormalization(input).utf8))
     }
+    // Force the Swift path, even in a Rust-enabled build, to cover the
+    // streaming Character comparison and its exact one-edit boundary.
+    let typoCases:[(String,String,Int?)]=[
+        ("abcde","abdce",1),("abcde","abxde",1),("abcde","abde",1),
+        ("abcde","abxcde",1),("abcde","abcdx",1),("abcde","abxye",nil),
+        ("abcde","axcye",nil),("abcde","abxycde",nil),
+        ("猫犬鳥魚","猫鳥犬魚",1),("猫犬鳥魚","猫犬鳥鳥",1)
+    ]
+    for (haystack,needle,rank) in typoCases{
+        precondition(LibraryTools.matchRankCandidate(haystack,LibraryTools.prepareSearch(needle),useRust:false)==rank)
+    }
     // Prepared searches are reused across every candidate in the UI.
     let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
     for (query,rank) in preparedCases{

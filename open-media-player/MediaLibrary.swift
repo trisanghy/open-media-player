@@ -575,21 +575,29 @@ enum LibraryTools {
     }
     // One insertion, deletion, substitution or adjacent transposition.
     private static func oneTypo(_ lhs:String,_ rhs:String)->Bool {
-        let a=Array(lhs), b=Array(rhs)
-        guard abs(a.count-b.count)<=1 else{return false}
-        if a.count==b.count {
-            var differences:[Int]=[]
-            for i in a.indices where a[i] != b[i]{differences.append(i);if differences.count>2{return false}}
-            if differences.count<=1{return true}
-            let i=differences[0],j=differences[1]
-            return j==i+1 && a[i]==b[j] && a[j]==b[i]
+        // Compare grapheme clusters directly; avoid allocating two Character
+        // arrays and a difference-index array for every fuzzy candidate.
+        let leftCount=lhs.count,rightCount=rhs.count
+        guard abs(leftCount-rightCount)<=1 else{return false}
+        if leftCount==rightCount{
+            var a=lhs.makeIterator(),b=rhs.makeIterator()
+            while let x=a.next(),let y=b.next(){
+                if x==y{continue}
+                guard let nextX=a.next(),let nextY=b.next() else{return true}
+                if nextX != nextY && (x != nextY || y != nextX){return false}
+                while let tailX=a.next(),let tailY=b.next(){if tailX != tailY{return false}}
+                return true
+            }
+            return true
         }
-        let short=a.count<b.count ? a:b, long=a.count<b.count ? b:a
-        var i=0,j=0,skipped=false
-        while i<short.count && j<long.count{
-            if short[i]==long[j]{i+=1;j+=1}
-            else if skipped{return false}
-            else{skipped=true;j+=1}
+        var short=(leftCount<rightCount ? lhs:rhs).makeIterator()
+        var long=(leftCount<rightCount ? rhs:lhs).makeIterator()
+        var skipped=false
+        while let x=short.next(){
+            guard let y=long.next() else{return false}
+            if x==y{continue}
+            guard !skipped,let next=long.next(),x==next else{return false}
+            skipped=true
         }
         return true
     }
