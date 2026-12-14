@@ -292,6 +292,24 @@ import Foundation
     precondition(LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:false,buffering:false,running:false,position:2.84,length:2.92,stalledFor:0.6))
     precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:true,seeking:false,buffering:false,running:false,position:2.84,length:2.92,stalledFor:2))
     precondition(!LibraryTools.audioEndFallback(observed:true,handled:false,userPaused:false,seeking:true,buffering:false,running:false,position:2.84,length:2.92,stalledFor:2))
+    // V13.262 real-library report: 11 stopped clips with stale final clock samples.
+    func shortEOF(_ p:Double,_ l:Double,observed:Bool=true,handled:Bool=false,paused:Bool=false,seeking:Bool=false,terminal:Bool=true,running:Bool=false,stall:Double=0.6)->Bool {
+        LibraryTools.shortVideoEndFallback(observed:observed,handled:handled,userPaused:paused,seeking:seeking,terminalOrPaused:terminal,running:running,position:p,length:l,stalledFor:stall)
+    }
+    let shortEOFReports:[(Double,Double)] = [(1.782,2.043333),(2.128,2.425),(1.63,1.941678),(1.778,2.066667),(1.637,1.916667),(1.639,1.916667),(1.637,1.893333),(1.886,2.135),(1.64,1.823333),(1.627,1.823333),(1.531,1.8)]
+    for (p,l) in shortEOFReports { precondition(shortEOF(p,l)) }
+    precondition(!shortEOF(1.5,2))
+    precondition(!shortEOF(3.8,4))
+    precondition(!shortEOF(1.8,2,paused:true))
+    precondition(!shortEOF(1.8,2,seeking:true))
+    precondition(!shortEOF(1.8,2,terminal:false))
+    precondition(!shortEOF(1.8,2,running:true))
+    precondition(!shortEOF(1.8,2,stall:0.44))
+    precondition(!shortEOF(1.8,2,observed:false))
+    precondition(!shortEOF(1.8,2,handled:true))
+    precondition(!shortEOF(.nan,2))
+    precondition(!shortEOF(0,0))
+    precondition(!shortEOF(1.8,2,stall:.infinity))
     precondition(LibraryTools.repeatVideoNearEnd(59.85,60))
     precondition(!LibraryTools.repeatVideoNearEnd(55,60))
     precondition(!LibraryTools.repeatVideoNearEnd(0,0))

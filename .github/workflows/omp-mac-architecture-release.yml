@@ -26,19 +26,55 @@ jobs:
         with:
           ref: abddbed0d0c419b3181120d59e30f250571e601c
           path: source
+      - name: Preflight actual Apple toolchain before compiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf 'int main(void) { return 0; }\n' > "$work/test.c"
+          xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 "$work/test.c" -o "$work/test"
+          lipo "$work/test" -verify_arch arm64 x86_64
+          lipo "$work/test" -thin x86_64 -output "$work/intel"
+          test "$(lipo -archs "$work/intel")" = x86_64
+          codesign --force --sign - "$work/test"
+          codesign --verify --strict --all-architectures "$work/test"
+          "$work/test"
+          bash -n tools/open-media-player/build.sh
+          bash -n tools/open-media-player/package-dmg.sh
+          bash -n tools/installers/install-v0.10.2-mac.sh
       - name: Build both native slices from the published source
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           test "$(git -C source rev-parse HEAD)" = "$OMP_RELEASE_SHA"
+          # The only first-party code change from the published tag is the
+          # mathematically equivalent, explicitly typed Hann window compiler fix.
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path("source/open-media-player/OpenMediaPlayer.swift")
+          old="        let window = (0..<n).map { 0.5-0.5*cos(2*Double.pi*Double($0)/Double(n-1)) }"
+          new="""        let windowScale: Double = (2.0 * Double.pi) / Double(n - 1)
+                  let window: [Double] = (0..<n).map { (index: Int) -> Double in
+                      let angle: Double = windowScale * Double(index)
+                      let cosine: Double = Darwin.cos(angle)
+                      return 0.5 - (0.5 * cosine)
+                  }"""
+          text=source.read_text()
+          assert text.count(old)==1
+          updated=text.replace(old,new)
+          assert updated==Path("tools/open-media-player/OpenMediaPlayer.swift").read_text(), "Unexpected source changes since v0.10.2"
+          source.write_text(updated)
+          PY
+          git -C source diff -- open-media-player/OpenMediaPlayer.swift > "$RUNNER_TEMP/omp-intel-compiler-fix.patch"
           cp tools/open-media-player/build.sh source/open-media-player/build.sh
           cp tools/open-media-player/build-latest-mac.sh source/open-media-player/build-latest-mac.sh
           bash -n source/open-media-player/build.sh
           GITHUB_SHA="$OMP_RELEASE_SHA" OMP_BUILD_ARCH=universal OMP_SKIP_DMG=1 bash source/open-media-player/build.sh
           app="source/open-media-player/dist/Open Media Player.app"
           for bin in "$app/Contents/MacOS/OpenMediaPlayer" "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"; do
-            lipo -verify_arch arm64 x86_64 "$bin"
+            lipo "$bin" -verify_arch arm64 x86_64
             lipo -info "$bin"
           done
           codesign --verify --deep --strict --all-architectures "$app"
@@ -51,6 +87,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/omp-universal"
           bash source/open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/source/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-universal/$OMP_UNIVERSAL"
+          cp "$RUNNER_TEMP/omp-intel-compiler-fix.patch" "$RUNNER_TEMP/omp-universal/intel-compiler-fix.patch"
           cp source/open-media-player/dist/playback.json "$RUNNER_TEMP/omp-universal/universal-arm64-playback.json"
           cp source/open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-universal/universal-arm64-playback.png"
           GITHUB_SHA="$OMP_RELEASE_SHA" python3 source/open-media-player/collect-license-evidence.py --publish "source/open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-universal/license-evidence"
@@ -85,8 +122,8 @@ jobs:
           trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
           ditto "$mount/Open Media Player.app" "open-media-player/dist/Open Media Player.app"
           app="open-media-player/dist/Open Media Player.app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/OpenMediaPlayer"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit"
+          lipo "$app/Contents/MacOS/OpenMediaPlayer" -verify_arch arm64 x86_64
+          lipo "$app/Contents/Frameworks/VLCKit.framework/Versions/A/VLCKit" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --all-architectures "$app"
       - name: Test the exact Universal binary on Intel
         run: |
@@ -158,7 +195,7 @@ jobs:
           PY
           mkdir -p upload
           cp "universal/$OMP_UNIVERSAL" "intel/$OMP_INTEL" upload/
-          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence universal-arm64-playback.json universal-arm64-playback.png)
+          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence intel-compiler-fix.patch universal-arm64-playback.json universal-arm64-playback.png)
           (cd intel && zip -q -r ../upload/OMP-0.10.2-intel-evidence.zip license-evidence universal-intel-playback.json universal-intel-playback.png intel-playback.json intel-playback.png)
           gh release download v0.10.2 --pattern SHA256SUMS.txt --dir .
           python3 - <<'PY'
@@ -170,8 +207,6 @@ jobs:
               lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
           pathlib.Path("upload/SHA256SUMS.txt").write_text("\n".join(lines)+"\n")
           PY
-          gh release upload v0.10.2 "upload/$OMP_UNIVERSAL" "upload/$OMP_INTEL" upload/OMP-0.10.2-universal-evidence.zip upload/OMP-0.10.2-intel-evidence.zip --clobber
-          gh release upload v0.10.2 upload/SHA256SUMS.txt --clobber
           gh release view v0.10.2 --json body --jq .body > old-notes.md
           python3 - <<'PY'
           from pathlib import Path
@@ -180,22 +215,34 @@ jobs:
           old=old.replace("macOS Apple Silicon (M1–M series) — Terminal","macOS Apple Silicon / Intel — Terminal (auto-detect)")
           old=old.replace("f1ff7261ffca0bccf47b0592c6059095c785445b/installers/install-v0.10.2-mac.sh","75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh")
           old=re.sub(r"<!-- OMP_MAC_ARCH_BEGIN -->.*?<!-- OMP_MAC_ARCH_END -->","",old,flags=re.S)
-          extra="""<!-- OMP_MAC_ARCH_BEGIN -->
+          extra=r"""<!-- OMP_MAC_ARCH_BEGIN -->
           ## macOS — 3 lựa chọn / Three builds
 
           - **Apple Silicon (arm64):** bộ cài nhỏ nhất cho M-series; unchanged original release.
           - **Intel (x86_64):** native Intel DMG.
           - **Universal 2:** một DMG hỗ trợ cả Intel và Apple Silicon.
 
-          Universal đã chạy kiểm thử media trên cả hai kiến trúc; bản Intel riêng đã chạy kiểm thử trên Intel. Cả hai sử dụng đúng nguồn v0.10.2 và VLCKit chính thức, kiểm tra chữ ký ad-hoc và SHA-256. Các điều khoản phân phối gốc và hồ sơ bằng chứng đi kèm vẫn được giữ nguyên. Chưa notarize. Tested on GitHub-hosted macOS 15 runners; not a guarantee for every Mac model or OS release.
+          Universal đã chạy kiểm thử media trên cả hai kiến trúc; bản Intel riêng đã chạy kiểm thử trên Intel. Cả hai sử dụng nguồn v0.10.2 với bản sửa biểu thức Swift tương đương cho trình biên dịch Intel (patch đi kèm hồ sơ Universal), và VLCKit chính thức, kiểm tra chữ ký ad-hoc và SHA-256. Các điều khoản phân phối gốc và hồ sơ bằng chứng đi kèm vẫn được giữ nguyên. Chưa notarize. Tested on GitHub-hosted macOS 15 runners; not a guarantee for every Mac model or OS release.
 
           Lệnh Terminal phía trên tự chọn bản nhỏ theo máy. Muốn cài Universal 2, thêm đối số `universal` vào trình cài như sau:
 
           ```bash
-          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \\"$p\\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh" -o "$p"; /bin/bash "$p" universal'
+          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/75c59fc97a0bd39674590b40c9e12f3bcfbed996/installers/install-v0.10.2-mac.sh" -o "$p"; /bin/bash "$p" universal'
           ```
           <!-- OMP_MAC_ARCH_END -->"""
           Path("new-notes.md").write_text(old.rstrip()+"\n\n"+extra+"\n")
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shlex, subprocess
+          text=Path("new-notes.md").read_text()
+          for command in re.findall(r"```bash\n(.*?)\n```", text, re.S):
+              subprocess.run(["bash","-n"],input=command,text=True,check=True)
+              args=shlex.split(command)
+              if len(args)==3 and args[:2]==["/bin/bash","-c"]:
+                  subprocess.run(["bash","-n","-c",args[2]],check=True)
+          PY
+          gh release upload v0.10.2 "upload/$OMP_UNIVERSAL" "upload/$OMP_INTEL" upload/OMP-0.10.2-universal-evidence.zip upload/OMP-0.10.2-intel-evidence.zip --clobber
+          gh release upload v0.10.2 upload/SHA256SUMS.txt --clobber
           gh release edit v0.10.2 --notes-file new-notes.md
           gh release view v0.10.2 --json assets --jq '.assets[].name'

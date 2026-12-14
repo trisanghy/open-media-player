@@ -468,10 +468,24 @@ private struct OMPAdvancedPhotoMetadata:View{
 
 
 @MainActor private enum OMPCoverLookup {
-    static let cache=NSCache<NSString,NSImage>()
+    static let cache:NSCache<NSString,NSImage>={
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        let c=NSCache<NSString,NSImage>()
+        c.countLimit=low ? 64:128
+        c.totalCostLimit=(low ? 16:32)*1024*1024
+        return c
+    }()
     static var misses:[String:Date]=[:]
     static var nextRequest=Date.distantPast
     static var pending=0
+    static func imageCost(_ image:NSImage)->Int{
+        let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
+        if repPixels>0{return repPixels*4}
+        if let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil){return max(1,cg.width*cg.height*4)}
+        let w=max(1,Int(image.size.width*2)),h=max(1,Int(image.size.height*2))
+        return max(1024,w*h*4)
+    }
+    static func purgeCaches(){cache.removeAllObjects();misses.removeAll()}
     private static func storeLookup(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
         let a=EnrichmentTools.artistKey(artist)
         let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
@@ -554,13 +568,13 @@ private struct OMPAdvancedPhotoMetadata:View{
         if let image=cache.object(forKey:key as NSString){return image}
         // A disk hit is already persisted; re-encoding it wastes time and
         // introduces another lossy JPEG generation.
-        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString);return image}
+        if let image=OMPSongArt.load(key){cache.setObject(image,forKey:key as NSString,cost:imageCost(image));return image}
         for term in EnrichmentTools.artistQueries(artist).prefix(4) {
             guard let u=EnrichmentTools.url("https://api.deezer.com/search/artist",[("q",term),("limit","15")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]],!Task.isCancelled else{continue}
             let exact=rows.filter{EnrichmentTools.artistKey($0["name"] as? String ?? "")==a}
             guard exact.count==1,let image=await deezerImage(exact[0]["picture_medium"] as? String) else{continue}
-            cache.setObject(image,forKey:key as NSString);OMPSongArt.save(image,key);return image
+            cache.setObject(image,forKey:key as NSString,cost:imageCost(image));OMPSongArt.save(image,key);return image
         }
         // Wikimedia portrait only for an exact artist title and musician description.
         for lang in ["vi","en"] {
@@ -676,7 +690,7 @@ private enum OMPSongArt {
     static func file(_ id:String)->URL{cachedFile(named:filename(id))}
     static func manualFile(_ id:String)->URL{manualFile(named:filename(id))}
     static func fallbackFile(_ id:String)->URL{file(id).appendingPathExtension("artist.jpg")}
-    static func loadFallback(_ id:String)->NSImage?{NSImage(contentsOf:fallbackFile(id))}
+    static func loadFallback(_ id:String)->NSImage?{let url=fallbackFile(id);return pendingNSImage(url) ?? NSImage(contentsOf:url)}
     static func thumbnailURL(_ id:String)->URL?{
         let name=filename(id),cached=cachedFile(named:name)
         return [manualFile(named:name),cached,cached.appendingPathExtension("artist.jpg")].first{FileManager.default.fileExists(atPath:$0.path)}
@@ -688,7 +702,8 @@ private enum OMPSongArt {
     static func hasManual(_ id:String)->Bool{FileManager.default.fileExists(atPath:manualFile(id).path)}
     static func load(_ id:String)->NSImage?{
         let name=filename(id)
-        return NSImage(contentsOf:manualFile(named:name)) ?? NSImage(contentsOf:cachedFile(named:name))
+        let cached=cachedFile(named:name)
+        return NSImage(contentsOf:manualFile(named:name)) ?? pendingNSImage(cached) ?? NSImage(contentsOf:cached)
     }
     // Cache only a successful validation, not the NSImage itself or a miss.
     // The fingerprint includes filesystem identity so atomic replacements
@@ -726,6 +741,7 @@ private enum OMPSongArt {
         // Preserve manual-before-cached ordering and the same NSImage
         // validation on first access, changed files, and unstatable paths.
         for url in [manualFile(named:name),cachedFile(named:name)]{
+            if pendingImage(url) != nil{return true}
             if legacyArtworkProbe{
                 if manager.fileExists(atPath:url.path),NSImage(contentsOf:url) != nil{return true}
                 continue
@@ -755,12 +771,67 @@ private enum OMPSongArt {
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try data.write(to:url,options:.atomic)
     }
+    private static let saveQueue=DispatchQueue(label:"org.openprojects.mediaplayer.songart.save",qos:.utility)
+    private final class PendingWrite:@unchecked Sendable{
+        let image:CGImage
+        init(_ image:CGImage){self.image=image}
+    }
+    private static let pendingLock=NSLock()
+    private static var pendingWrites:[URL:PendingWrite]=[:]
+    private static let pendingSlots=DispatchSemaphore(value:8)
+    private static func pendingImage(_ url:URL)->CGImage?{
+        pendingLock.lock();defer{pendingLock.unlock()}
+        return pendingWrites[url]?.image
+    }
+    private static func pendingNSImage(_ url:URL)->NSImage?{
+        pendingImage(url).map{NSImage(cgImage:$0,size:.zero)}
+    }
+    private static let legacySyncSave=UserDefaults.standard.bool(forKey:"media.artwork.legacySyncSave")
+    static func decodeImageData(_ data:Data)->CGImage?{
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+    }
+    static func decodeImageURL(_ url:URL)->CGImage?{
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+    }
+    static func loadDecoded(_ id:String)->CGImage?{
+        let name=filename(id)
+        let cached=cachedFile(named:name)
+        return decodeImageURL(manualFile(named:name)) ?? pendingImage(cached) ?? decodeImageURL(cached)
+    }
+    static func loadFallbackDecoded(_ id:String)->CGImage?{
+        let url=fallbackFile(id)
+        return pendingImage(url) ?? decodeImageURL(url)
+    }
     static func save(_ image:NSImage,_ id:String){saveCached(image,to:file(id))}
     static func saveFallback(_ image:NSImage,_ id:String){saveCached(image,to:fallbackFile(id))}
-    private static func saveCached(_ image:NSImage,to url:URL){
-        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]),data.count<=4*1024*1024 else{return}
+    private static func writeEncoded(_ data:Data,to url:URL){
+        guard data.count<=4*1024*1024 else{return}
         try? FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try? data.write(to:url,options:.atomic)
+    }
+    private static func saveCached(_ image:NSImage,to url:URL){
+        if !legacySyncSave,let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil),pendingSlots.wait(timeout:.now()) == .success{
+            let pending=PendingWrite(cg)
+            pendingLock.lock();pendingWrites[url]=pending;pendingLock.unlock()
+            saveQueue.async{
+                defer{
+                    pendingLock.lock()
+                    if pendingWrites[url] === pending{pendingWrites.removeValue(forKey:url)}
+                    pendingLock.unlock();pendingSlots.signal()
+                }
+                let data=NSMutableData()
+                guard let destination=CGImageDestinationCreateWithData(data as CFMutableData,UTType.jpeg.identifier as CFString,1,nil) else{return}
+                CGImageDestinationAddImage(destination,pending.image,[kCGImageDestinationLossyCompressionQuality:0.82] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else{return}
+                writeEncoded(data as Data,to:url)
+            }
+            return
+        }
+        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.82]) else{return}
+        // Preserve ordering if a bounded queue is full or ImageIO cannot be used.
+        saveQueue.sync{writeEncoded(data,to:url)}
     }
 }
 // Observes native wheel/trackpad input without consuming or changing events.
@@ -1015,8 +1086,17 @@ private struct OMPMediaThumbnail:View,Equatable {
         lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius
     }
     private static let cache:NSCache<NSString,NSImage>={
-        let c=NSCache<NSString,NSImage>();c.countLimit=2400;c.totalCostLimit=256*1024*1024;return c
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        let c=NSCache<NSString,NSImage>()
+        c.countLimit=low ? 800:1600
+        c.totalCostLimit=(low ? 64:128)*1024*1024
+        return c
     }()
+    @MainActor static func purgeRAMCache(){
+        cache.removeAllObjects()
+        localMisses.removeAll(keepingCapacity:true)
+        coverStamps.removeAll(keepingCapacity:true)
+    }
     @MainActor private static var activeLoads=0
     @MainActor private static var pending:[String:Task<(NSImage?,Double?),Never>]=[:]
     @MainActor private static var generations:[String:UUID]=[:]
@@ -1094,7 +1174,8 @@ private struct OMPMediaThumbnail:View,Equatable {
     }
     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
     static func remember(_ image:NSImage,id:String){
-        let pixels=image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)}.max() ?? 102400
+        let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
+        let pixels=repPixels>0 ? repPixels:(image.cgImage(forProposedRect:nil,context:nil,hints:nil).map{max(1,$0.width*$0.height)} ?? max(1024,Int(max(1,image.size.width*2)*max(1,image.size.height*2))))
         cache.setObject(image,forKey:id as NSString,cost:pixels*4)
     }
     @MainActor static func rememberSongArtwork(_ image:NSImage,id:String){
@@ -1351,7 +1432,8 @@ private struct OMPMediaThumbnail:View,Equatable {
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let latest=cached(id){found=latest}
         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
-        if completedDurations.count>=30000{completedDurations.removeAll();localMisses.removeAll()}
+        if completedDurations.count>=12000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
+        if generations.count>=12000 && pending.isEmpty{generations.removeAll(keepingCapacity:true)}
         completedDurations[id]=safeLength
         if let found{
             // Saved cover sync and existing RAM hits already inserted the
@@ -1825,7 +1907,7 @@ private final class OMPMainWindowReopen{
         return true
     }
 }
-// Opt-in phase timings only during a measured video swipe. No filesystem
+// Opt-in media phase timings during measured video swipes and music loads. No filesystem
 // checks, logging, or asynchronous dispatch on the normal gesture path.
 private enum OMPVideoSwipePhases{
     private static var enabled=false
@@ -1876,18 +1958,23 @@ private final class OMPPhotoWindowSnapshot{
         buttonsHidden=[NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton].map{window.standardWindowButton($0)?.isHidden ?? false}
         presentation=NSApp.presentationOptions
     }
-    // Animate the real window, not a fake fullscreen overlay or a copied
-    // video frame. AppKit retains the same content view and playback host.
+    // Retain the same real window, content view and playback host.
+    // Avoid 0.22s animator().setFrame() resize steps that trigger repeated
+    // NSHostingView/Metal/VLC layouts on fullscreen enter and exit.
+    private static let legacyAnimatedFrame=UserDefaults.standard.bool(forKey:"media.fullscreen.legacyAnimatedFrame")
     private func transitionFrame(_ target:NSRect,in window:NSWindow,animated:Bool){
         guard window.frame != target else{return}
-        if animated && window.isVisible && !window.isMiniaturized{
+        if Self.legacyAnimatedFrame && animated && window.isVisible && !window.isMiniaturized{
             NSAnimationContext.runAnimationGroup{context in
                 context.duration=0.22
                 context.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
                 window.animator().setFrame(target,display:true)
             }
         }else{
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             window.setFrame(target,display:false,animate:false)
+            CATransaction.commit()
             window.contentView?.needsDisplay=true
         }
     }
@@ -1936,14 +2023,35 @@ private final class OMPPhotoWindowSnapshot{
         // The outer transition sets its final screen/original frame. Do
         // not force layout, redraw or a second style change here.
     }
+    // The measured style mutation runs before the fullscreen state changes.
+    // Suppress implicit animations here too, as in fillScreen and restore,
+    // without moving the native drawable or changing the transition ordering.
     func prepareBorderlessStyle(isolateContent:Bool=false){
-        guard let window else{return}
+        guard let window,window.styleMask != [.resizable] else{return}
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration=0
+        NSAnimationContext.current.allowsImplicitAnimation=false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer{
+            CATransaction.commit()
+            NSAnimationContext.endGrouping()
+        }
         changeStyle([.resizable],in:window,isolate:isolateContent)
     }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
         guard let window,let screen=window.screen ?? NSScreen.main else{return}
         let target=screen.frame
+        let frameChanged=window.frame != target
         var phaseStart=ProcessInfo.processInfo.systemUptime
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration=0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer{
+            CATransaction.commit()
+            NSAnimationContext.endGrouping()
+        }
         if borderless{
             // A hidden title is still a titled AppKit window and can retain a
             // top strip and rounded corners. Remove the titlebar itself, but
@@ -1979,16 +2087,23 @@ private final class OMPPhotoWindowSnapshot{
         transitionFrame(target,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
-        // AppKit's normal layout pass handles the changed frame; avoid a
-        // second forced synchronous SwiftUI layout in the input callback.
-        window.contentView?.needsLayout=true
+        if !frameChanged{window.contentView?.needsLayout=true}
         markPhase("layoutAndFocus", &phaseStart)
     }
     func restore(animated:Bool=false,isolateContent:Bool=false){
         var phaseStart=ProcessInfo.processInfo.systemUptime
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration=0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer{
+            CATransaction.commit()
+            NSAnimationContext.endGrouping()
+        }
         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
         guard let window else{return}
+        let frameChanged=window.frame != frame
         if window.level != level{window.level=level}
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
         markPhase("windowLevel", &phaseStart)
@@ -2006,7 +2121,7 @@ private final class OMPPhotoWindowSnapshot{
         markPhase("windowChrome", &phaseStart)
         transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
-        window.contentView?.needsLayout=true
+        if !frameChanged{window.contentView?.needsLayout=true}
         if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
         markPhase("layoutAndFocus", &phaseStart)
     }
@@ -2229,19 +2344,55 @@ private struct OMPTransportClockSlider:View{
 }
 // Native transport slider: keep fractional clock updates inside AppKit
 // instead of scheduling a SwiftUI graph transaction every tick.
-// The original SwiftUI Slider remains available for A/B comparison.
+// Isolate intrinsic-size updates so NSSlider value changes do not bubble
+// layout invalidations back up into NSHostingView.
+private final class OMPClockSliderControl:NSSlider{
+    var freezeIntrinsicSize=false
+    override func invalidateIntrinsicContentSize(){
+        if !freezeIntrinsicSize{super.invalidateIntrinsicContentSize()}
+    }
+}
+private final class OMPClockSliderContainer:NSView{
+    let slider:OMPClockSliderControl
+    let sliderHeight:CGFloat
+    init(target:AnyObject?,action:Selector?,freeze:Bool){
+        let control=OMPClockSliderControl(value:0,minValue:0,maxValue:1,target:target,action:action)
+        control.isContinuous=true
+        control.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        control.autoresizingMask=[.width,.height]
+        let height=max(20,ceil(control.fittingSize.height))
+        self.slider=control
+        self.sliderHeight=height
+        super.init(frame:.zero)
+        addSubview(control)
+        control.freezeIntrinsicSize=freeze
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+    override var intrinsicContentSize:NSSize{
+        NSSize(width:NSView.noIntrinsicMetric,height:sliderHeight)
+    }
+    override func layout(){
+        super.layout()
+        if slider.frame != bounds{slider.frame=bounds}
+    }
+}
 private struct OMPNativeMusicClockSlider:NSViewRepresentable{
+    private static let legacySliderLayout=UserDefaults.standard.bool(forKey:"media.transport.legacySliderLayout")
     let clock:OMPPlaybackClock
     let duration:Double
     let canSeek:Bool
     let accent:Color
     let seek:(Double)->Void
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var colorScheme
     final class Coordinator:NSObject{
         weak var slider:NSSlider?
         weak var clock:OMPPlaybackClock?
         var subscription:AnyCancellable?
         var seek:((Double)->Void)?
+        var lastAccent:Color?
+        var lastScheme:ColorScheme?
         func bind(_ clock:OMPPlaybackClock){
             if self.clock === clock{return}
             subscription?.cancel()
@@ -2261,29 +2412,180 @@ private struct OMPNativeMusicClockSlider:NSViewRepresentable{
         }
     }
     func makeCoordinator()->Coordinator{Coordinator()}
-    func makeNSView(context:Context)->NSSlider{
-        let slider=NSSlider(value:0,minValue:0,maxValue:1,target:context.coordinator,action:#selector(Coordinator.changed(_:)))
-        slider.isContinuous=true
-        slider.setContentHuggingPriority(.defaultLow,for:.horizontal)
-        slider.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        context.coordinator.slider=slider
-        return slider
+    func makeNSView(context:Context)->OMPClockSliderContainer{
+        let container=OMPClockSliderContainer(target:context.coordinator,action:#selector(Coordinator.changed(_:)),freeze:!Self.legacySliderLayout)
+        context.coordinator.slider=container.slider
+        return container
     }
-    func updateNSView(_ slider:NSSlider,context:Context){
+    func updateNSView(_ container:OMPClockSliderContainer,context:Context){
+        let slider=container.slider
         let c=context.coordinator
         c.seek=seek
         let maximum=max(1,duration.isFinite ? duration:1)
         if slider.maxValue != maximum{slider.maxValue=maximum}
         let active=canSeek && enabled
         if slider.isEnabled != active{slider.isEnabled=active}
-        let tint=NSColor(accent)
-        if slider.trackFillColor != tint{slider.trackFillColor=tint}
+        if c.lastAccent != accent || c.lastScheme != colorScheme{
+            let tint=NSColor(accent)
+            if slider.trackFillColor != tint{slider.trackFillColor=tint}
+            c.lastAccent=accent;c.lastScheme=colorScheme
+        }
         c.bind(clock);c.display(clock.elapsed)
     }
-    static func dismantleNSView(_ slider:NSSlider,coordinator:Coordinator){
+    @available(macOS 13.0,*)
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:OMPClockSliderContainer,context:Context)->CGSize?{
+        guard !Self.legacySliderLayout,let w=proposal.width,w.isFinite else{return nil}
+        return CGSize(width:max(1,w),height:nsView.sliderHeight)
+    }
+    static func dismantleNSView(_ container:OMPClockSliderContainer,coordinator:Coordinator){
         coordinator.subscription?.cancel();coordinator.subscription=nil
         coordinator.clock=nil;coordinator.seek=nil;coordinator.slider=nil
-        slider.target=nil;slider.action=nil
+        container.slider.target=nil;container.slider.action=nil
+    }
+}
+private final class OMPClockTextContainer:NSView{
+    let field:NSTextField
+    private var fixedSize:NSSize
+    private var minuteDigits:Int=2
+    private var currentFontSize:CGFloat=10
+    private let remaining:Bool
+    private static func font(pointSize:CGFloat)->NSFont{
+        NSFont.monospacedDigitSystemFont(ofSize:max(9,min(22,pointSize)),weight:.regular)
+    }
+    private static func measure(digits:Int,remaining:Bool,font:NSFont)->NSSize{
+        let template=(remaining ? "-":"")+String(repeating:"8",count:max(2,digits))+":88"
+        let s=NSAttributedString(string:template,attributes:[.font:font]).size()
+        return NSSize(width:ceil(s.width)+2,height:ceil(s.height))
+    }
+    init(remaining:Bool){
+        self.remaining=remaining
+        let font=Self.font(pointSize:Self.caption2BaseSize())
+        self.currentFontSize=font.pointSize
+        self.fixedSize=Self.measure(digits:2,remaining:remaining,font:font)
+        let label=NSTextField(labelWithString:remaining ? "-00:00":"00:00")
+        label.font=font
+        label.textColor = .secondaryLabelColor
+        label.alignment = remaining ? .left:.right
+        label.lineBreakMode = .byClipping
+        label.drawsBackground=false
+        label.isBezeled=false
+        label.isEditable=false
+        label.isSelectable=false
+        label.setAccessibilityElement(true)
+        label.setAccessibilityRole(.staticText)
+        label.autoresizingMask=[.width,.height]
+        self.field=label
+        super.init(frame:.zero)
+        setAccessibilityElement(false)
+        addSubview(label)
+    }
+    private static func caption2BaseSize()->CGFloat{
+        if #available(macOS 11.0,*){return NSFont.preferredFont(forTextStyle:.caption2).pointSize}
+        return 10
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+    override var intrinsicContentSize:NSSize{fixedSize}
+    override func layout(){
+        super.layout()
+        if field.frame != bounds{field.frame=bounds}
+    }
+    func updateStyle(colorScheme:ColorScheme,pointSize:CGFloat,accessibilityTitle:String){
+        let targetName:NSAppearance.Name = colorScheme == .light ? .aqua:.darkAqua
+        if appearance?.name != targetName{
+            appearance=NSAppearance(named:targetName)
+        }
+        if field.accessibilityLabel() != accessibilityTitle{
+            field.setAccessibilityLabel(accessibilityTitle)
+        }
+        let clamped=max(9,min(22,pointSize))
+        if abs(currentFontSize-clamped)>0.25{
+            currentFontSize=clamped
+            let font=Self.font(pointSize:clamped)
+            field.font=font
+            fixedSize=Self.measure(digits:minuteDigits,remaining:remaining,font:font)
+            invalidateIntrinsicContentSize()
+        }
+    }
+    func updateFormat(maxSeconds:Int){
+        let mins=max(0,maxSeconds)/60
+        let digits=mins>=10000 ? 5:(mins>=1000 ? 4:(mins>=100 ? 3:2))
+        guard minuteDigits != digits else{return}
+        minuteDigits=digits
+        fixedSize=Self.measure(digits:digits,remaining:remaining,font:Self.font(pointSize:currentFontSize))
+        invalidateIntrinsicContentSize()
+    }
+}
+private struct OMPNativeWindowedClockLabel:NSViewRepresentable{
+    let clock:OMPPlaybackClock
+    let duration:Double
+    let remaining:Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var scaledPointSize:CGFloat{
+        let base:CGFloat = {
+            if #available(macOS 11.0,*){return NSFont.preferredFont(forTextStyle:.caption2).pointSize}
+            return 10
+        }()
+        switch dynamicTypeSize{
+        case .xSmall:return base*0.85
+        case .small:return base*0.92
+        case .medium,.large:return base
+        case .xLarge:return base*1.12
+        case .xxLarge:return base*1.24
+        case .xxxLarge:return base*1.36
+        default:return base*1.50
+        }
+    }
+    final class Coordinator:NSObject{
+        weak var container:OMPClockTextContainer?
+        weak var clock:OMPPlaybackClock?
+        var subscription:AnyCancellable?
+        var duration:Double=0
+        var remaining:Bool=false
+        var lastSeconds:Int = -1
+        func bind(_ clock:OMPPlaybackClock){
+            if self.clock === clock{return}
+            subscription?.cancel()
+            self.clock=clock
+            subscription=clock.$elapsed.sink{[weak self] elapsed in
+                self?.display(elapsed)
+            }
+        }
+        func display(_ elapsed:Double){
+            guard let container else{return}
+            let shown=remaining ? max(0,duration-elapsed):elapsed
+            let seconds=Int(max(0,min(shown.isFinite ? shown:0,999999)))
+            let maxBound=Int(max(Double(seconds),duration.isFinite ? min(duration,999999):0))
+            container.updateFormat(maxSeconds:maxBound)
+            guard seconds != lastSeconds else{return}
+            lastSeconds=seconds
+            let text=(remaining ? "-":"")+String(format:"%02d:%02d",seconds/60,seconds%60)
+            if container.field.stringValue != text{
+                container.field.stringValue=text
+                container.field.setAccessibilityValue(text)
+            }
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPClockTextContainer{
+        let container=OMPClockTextContainer(remaining:remaining)
+        context.coordinator.container=container
+        return container
+    }
+    func updateNSView(_ container:OMPClockTextContainer,context:Context){
+        let c=context.coordinator
+        c.duration=duration;c.remaining=remaining
+        let label=I18n.text(remaining ? "Remaining time":"Elapsed time")
+        container.updateStyle(colorScheme:colorScheme,pointSize:scaledPointSize,accessibilityTitle:label)
+        c.bind(clock);c.display(clock.elapsed)
+    }
+    @available(macOS 13.0,*)
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:OMPClockTextContainer,context:Context)->CGSize?{
+        nsView.intrinsicContentSize
+    }
+    static func dismantleNSView(_ container:OMPClockTextContainer,coordinator:Coordinator){
+        coordinator.subscription?.cancel();coordinator.subscription=nil
+        coordinator.clock=nil;coordinator.container=nil
     }
 }
 private struct OMPTransportTimeline:View{
@@ -2293,17 +2595,26 @@ private struct OMPTransportTimeline:View{
     let accent:Color
     let spacing:CGFloat
     var nativeSlider=false
+    var nativeLabels=false
     let seek:(Double)->Void
     var body:some View{
         HStack(spacing:spacing){
-            OMPTransportClockLabel(clock:clock,duration:duration)
+            if nativeLabels{
+                OMPNativeWindowedClockLabel(clock:clock,duration:duration,remaining:false)
+            }else{
+                OMPTransportClockLabel(clock:clock,duration:duration)
+            }
             if nativeSlider{
                 OMPNativeMusicClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
                     .frame(maxWidth:.infinity)
             }else{
                 OMPTransportClockSlider(clock:clock,duration:duration,canSeek:canSeek,accent:accent,seek:seek)
             }
-            OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
+            if nativeLabels{
+                OMPNativeWindowedClockLabel(clock:clock,duration:duration,remaining:true)
+            }else{
+                OMPTransportClockLabel(clock:clock,duration:duration,remaining:true)
+            }
         }
     }
 }
@@ -2318,6 +2629,7 @@ private struct OMPWindowedTransportTimeline:View,Equatable{
     let music:Bool
     private static let legacyMusicSlider=UserDefaults.standard.bool(forKey:"media.transport.legacyMusicSlider")
     private static let legacyVideoSlider=UserDefaults.standard.bool(forKey:"media.transport.legacyVideoSlider")
+    private static let legacyClockLabels=UserDefaults.standard.bool(forKey:"media.transport.legacyClockLabels")
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.state === rhs.state && lhs.duration==rhs.duration &&
         lhs.canSeek==rhs.canSeek && lhs.accent==rhs.accent && lhs.music==rhs.music
@@ -2327,7 +2639,7 @@ private struct OMPWindowedTransportTimeline:View,Equatable{
         // already used for music. Keep the live seek action and full clock
         // precision; do not throttle ticks or modify playback.
         OMPTransportTimeline(clock:state.playbackClock,duration:duration,
-            canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music ? !Self.legacyMusicSlider : !Self.legacyVideoSlider,seek:state.seek)
+            canSeek:canSeek,accent:accent,spacing:6,nativeSlider:music ? !Self.legacyMusicSlider : !Self.legacyVideoSlider,nativeLabels:!Self.legacyClockLabels,seek:state.seek)
     }
 }
 // Keep the windowed volume slider and mute button independent of the
@@ -2493,20 +2805,50 @@ private struct OMPMetadataStatusLabel:View{
 }
 // A separate short-lived observer: a zero clock is not required, but
 // positive clock progress during continuous native output loss is.
+private struct OMPStartupNativeRefresh {
+    let generation:UUID
+    let deadline:Double
+    private var previousBufferingClock:Double?
+    init(generation:UUID,deadline:Double){self.generation=generation;self.deadline=deadline}
+    mutating func allowsPlayback(playing:Bool,buffering:Bool,running:Bool,pending:Bool,actual:Double)->Bool{
+        guard running,!pending,actual.isFinite,actual>=0 else{previousBufferingClock=nil;return false}
+        if playing{previousBufferingClock=nil;return true}
+        guard buffering else{previousBufferingClock=nil;return false}
+        let previous=previousBufferingClock
+        previousBufferingClock=actual
+        return previous.map{actual-$0>=0.1} ?? false
+    }
+    func target(now:Double,actual:Double,length:Double)->Float?{
+        guard now.isFinite,now<deadline,actual.isFinite,length.isFinite,
+              length>=8,actual>=1.5,actual<length-2 else{return nil}
+        return Float(actual/length)
+    }
+}
 private struct OMPStartupNativeLoss {
     private var sawOutput=false
     private var lossSince:Double?
     private var lossClock:Double=0
     private var samples=0
+    private var lastClock:Double?
+    // Temporary ineligibility breaks continuity, not the evidence that
+    // this same playback session has already produced native output.
+    mutating func interrupt(output:Bool=false){
+        sawOutput = sawOutput || output
+        lossSince=nil;samples=0;lastClock=nil
+    }
     mutating func observe(now:Double,clock:Double,output:Bool)->Bool{
-        guard now.isFinite,clock.isFinite,clock>=0 else{self=Self();return false}
-        if output{sawOutput=true;lossSince=nil;samples=0;return false}
-        guard sawOutput else{return false}
-        if lossSince==nil || now<(lossSince ?? now) || clock<lossClock{
+        guard now.isFinite,clock.isFinite,clock>=0 else{interrupt();return false}
+        if output{interrupt(output:true);return false}
+        if !sawOutput && clock<0.5{interrupt();return false}
+        let previousClock=lastClock
+        lastClock=clock
+        if lossSince==nil || now<(lossSince ?? now) || clock<(previousClock ?? lossClock){
             lossSince=now;lossClock=clock;samples=1;return false
         }
         samples+=1
-        return now-(lossSince ?? now)>=0.9 && samples>=4 && clock-lossClock>=0.1
+        let span=now-(lossSince ?? now)
+        let advance=clock-lossClock
+        return samples>=4 && (sawOutput ? (span>=0.9 && advance>=0.1) : (span>=1.5 && advance>=0.5))
     }
 }
 final class PlayerState: ObservableObject {
@@ -2536,7 +2878,12 @@ final class PlayerState: ObservableObject {
     fileprivate var sharedMediaViewport:OMPSharedMediaViewport{viewportState.value}
     fileprivate func setMediaViewport(_ transform:OMPViewportTransform,reference:CGSize?=nil){
         let next=OMPSharedMediaViewport(transform:transform,referenceSize:transform.isDefault ? .zero:(reference ?? sharedMediaViewport.referenceSize))
-        if next != sharedMediaViewport{viewportState.value=next}
+        if next != sharedMediaViewport{
+            viewportState.value=next
+            if !videoHostAway,let kind=current?.kind,kind == .video || kind == .streams{
+                videoHost?.setViewportTransform(next.transform)
+            }
+        }
     }
     private let displayAssertion = OMPDisplayAssertion()
     // A timer must run even when the display is allowed to sleep. Never prevent explicit sleep.
@@ -2664,7 +3011,36 @@ final class PlayerState: ObservableObject {
         if asynchronously{activityPersistence.async(execute:write)}
         else{activityPersistence.sync(execute:write)}
     }
-    func prepareForTermination() {
+    private var memoryPressureSource:DispatchSourceMemoryPressure?
+    func installMemoryPressureWatchdog(){
+        guard memoryPressureSource==nil else{return}
+        let source=DispatchSource.makeMemoryPressureSource(eventMask:[.warning,.critical],queue:.main)
+        source.setEventHandler{[weak self,weak source] in
+            guard let self,let source else{return}
+            let critical=source.data.contains(.critical)
+            Task{@MainActor [weak self] in self?.purgeInactiveImageCaches(aggressive:critical)}
+        }
+        memoryPressureSource=source
+        source.resume()
+    }
+    @MainActor func purgeInactiveImageCaches(aggressive:Bool=false){
+        photoNativeCache.removeAllObjects()
+        if aggressive || current?.kind != .photos{photoDecodeCache.removeAllObjects()}
+        OMPMediaThumbnail.purgeRAMCache()
+        OMPCoverLookup.purgeCaches()
+        OMPCoverBackdropTexture.purgeCaches()
+        NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil)
+        if aggressive{
+            let keepID=current?.id
+            warmMusicInfo=warmMusicInfo.filter{$0.key==keepID}
+            warmMusicOrder=keepID.flatMap{warmMusicInfo[$0] != nil ? [$0]:nil} ?? []
+            preparedMusicMedia=preparedMusicMedia.filter{$0.key==keepID}
+            preparedMusicURLs=preparedMusicURLs.filter{$0.key==keepID}
+        }
+    }
+    @MainActor func prepareForTermination() {
+        memoryPressureSource?.cancel();memoryPressureSource=nil
+        purgeInactiveImageCaches(aggressive:true)
         cancelSleepTimer();updateDisplayPower(forceRelease:true);saveProgress()
         OMPPlaybackSessionStore.flush()
         automaticLyricPersistence.sync{}
@@ -2677,8 +3053,35 @@ final class PlayerState: ObservableObject {
     // VLC's VideoToolbox decoder is a distinct module; avcodec-hw=none
     // on an individual media does not by itself exclude that module.
     private(set) var player: VLCMediaPlayer = PlayerState.makePlaybackPlayer()
-    private static func makePlaybackPlayer()->VLCMediaPlayer{
-        let instance=OMPLaunchFlags.smokeFile != nil
+    private var hasOpenedLocalVideo=false
+    // Diagnostic policy selection, not confirmation of the active VLC codec.
+    private var fieldStartupDecoderPolicy=0
+    // The macOS AUHAL volume setter writes VLC's global configuration under
+    // its rwlock when volume-save is enabled. A sampled Full UI timeout
+    // trapped beginPlayback in config_PutInt while an old VLC player was
+    // being destroyed. OMP already persists the actual user volume separately.
+    // Configure both shared and private VLCKit instances before their first
+    // construction, not by mutating libVLC config during playback.
+    private static func playbackVLCOptions(_ configured:[String]?)->[String]{
+        // Preserve VLCKit's macOS defaults on a clean install; an existing
+        // VLCParams array takes precedence for every unrelated option.
+        let defaults=["--play-and-pause","--no-color","--no-video-title-show","--verbose=4","--no-sout-keep","--vout=macosx","--text-renderer=freetype","--extraintf=macosx_dialog_provider","--audio-resampler=soxr"]
+        var options=(configured ?? defaults).filter{option in
+            let name=option.split(separator:"=",maxSplits:1).first
+            return name != "--volume-save" && name != "--no-volume-save"
+        }
+        options.append("--no-volume-save")
+        return options
+    }
+    private static let configureVLCVolumePersistence:Void={
+        let defaults=UserDefaults.standard
+        let existing=defaults.stringArray(forKey:"VLCParams")
+        let options=playbackVLCOptions(existing)
+        if existing != options{defaults.set(options,forKey:"VLCParams")}
+    }()
+    private static func makePlaybackPlayer(forceSoftwareDecoder:Bool=false)->VLCMediaPlayer{
+        _ = configureVLCVolumePersistence
+        let instance=(forceSoftwareDecoder || OMPLaunchFlags.smokeFile != nil)
             ? VLCMediaPlayer(options:["--codec=avcodec","--avcodec-hw=none"]):VLCMediaPlayer()
         if OMPLaunchFlags.smokeFile != nil{
             let logger=VLCConsoleLogger();logger.level = .debug;instance.libraryInstance.loggers=[logger]
@@ -2687,27 +3090,21 @@ final class PlayerState: ObservableObject {
     }
     // A stopped libVLC player can retain a vout or its old callback opaque.
     // Do not register a new frame generation against that reused native session.
-    // The process-lifetime player starts without media. Its first local-video
-    // load needs no native stop, detach or replacement. Once any reset occurs,
-    // retain the existing fresh-session policy for all subsequent loads.
-    private var initialPlaybackEngineUnused=true
-    private func resetPlaybackEngine(replace:Bool,reusePristineLocalVideo:Bool=false){
+    // Use the same fresh-session path for the first local video as for later
+    // videos: the field report describes black output only on the first open.
+    private func resetPlaybackEngine(replace:Bool,forceSoftwareDecoder:Bool=false){
         var phase=OMPVideoSwipePhases.clock()
         resetEndDetection()
         clearBackgroundVideoState()
         OMPVideoSwipePhases.mark("engineResetState",&phase)
+        videoSurfaceGeneration=UUID()
         let old=player
-        let reuseInitial=initialPlaybackEngineUnused && reusePristineLocalVideo && replace && current==nil && old.media==nil && !useFrameOutput && !casting
-        initialPlaybackEngineUnused=false
-        if !reuseInitial{
-            old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
-        }
+        old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
         OMPVideoSwipePhases.mark("engineStopDetach",&phase)
-        if replace && !reuseInitial{
-            player=Self.makePlaybackPlayer()
-            debugEvent("fresh VLC playback session")
+        if replace{
+            player=Self.makePlaybackPlayer(forceSoftwareDecoder:forceSoftwareDecoder)
+            debugEvent(forceSoftwareDecoder ? "fresh VLC software decoder session":"fresh VLC playback session")
         }
-        if reuseInitial{debugEvent("reuse pristine VLC playback session")}
         OMPVideoSwipePhases.mark("engineCreate",&phase)
         if let host=videoHost{host.sizingPlayer=player;host.invalidateSizing()}
         OMPVideoSwipePhases.mark("engineHost",&phase)
@@ -3166,6 +3563,11 @@ final class PlayerState: ObservableObject {
         return true
     }
     private var startupRestored=false
+    private var startupPausedRestoreGeneration:UUID?
+    fileprivate var startupRestoreReserved:Bool{startupRestored}
+    private static func shouldPrioritizeColdDocumentAfterRestore(firstExternal:Bool,pausedRestoreCurrent:Bool,elapsed:TimeInterval)->Bool{
+        firstExternal && pausedRestoreCurrent && elapsed>=0 && elapsed<8
+    }
     @Published private(set) var externalOpenRevision=0
     @Published private(set) var externalFolderEntries:[MediaEntry]=[]{didSet{libraryRevision &+= 1}}
     private var externalFolderScan:Task<Void,Never>?
@@ -3193,6 +3595,7 @@ final class PlayerState: ObservableObject {
         guard !files.isEmpty else{return}
         // Explicit Finder requests take precedence over pinned media, slideshow and last session.
         startupRestored=true
+        startupNativeRefresh=nil
         stopSlideshow()
         clearExternalFolder()
         guard let firstURL=files.first,MediaKind.classify(firstURL) != .playlists else{
@@ -3205,7 +3608,27 @@ final class PlayerState: ObservableObject {
         defer{if measure{benchmarkStartupPhases["external_open_sync_ms"]=(ProcessInfo.processInfo.systemUptime-openBegin)*1000}}
         externalFolderEntries=selected
         setPlaybackList(selected,for:first)
-        enqueue(selected);load(first)
+        enqueue(selected)
+        // A late Finder event must not lose the cold-video policy merely
+        // because automatic restoration briefly loaded a paused old video.
+        let prioritizeDocument=first.kind == .video && first.url.isFileURL && !casting &&
+            Self.shouldPrioritizeColdDocumentAfterRestore(firstExternal:externalOpenRevision==0,
+                pausedRestoreCurrent:startupPausedRestoreGeneration==playbackGeneration,
+                elapsed:openBegin-startupVideoPriorityCreatedAt)
+        startupPausedRestoreGeneration=nil
+        if prioritizeDocument{cancelTrackTransition();loadNow(first,coldDocumentAfterPausedRestore:true)}
+        else{load(first)}
+        if externalOpenRevision==0,first.kind == .video,first.url.isFileURL,
+           current?.id==first.id,pendingResume==nil,!useFrameOutput,!casting{
+            if Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-disable-startup-refresh"){
+                noteStartupNativeRefresh("diagnostic_disabled")
+            }else{
+                startupNativeRefresh=OMPStartupNativeRefresh(generation:playbackGeneration,deadline:openBegin+6)
+                noteStartupNativeRefresh("armed")
+            }
+        }else if externalOpenRevision != 0{noteStartupNativeRefresh("not_first_external")}
+        else if pendingResume != nil{noteStartupNativeRefresh("resume_pending")}
+        else{noteStartupNativeRefresh("ineligible_external")}
         let initialVideoScan=externalOpenRevision==0 && first.kind == .video && !legacyEagerExternalFolderScan
         externalOpenRevision &+= 1
         externalFolderScan=Task{@MainActor [weak self] in
@@ -3217,11 +3640,25 @@ final class PlayerState: ObservableObject {
             while Self.shouldWaitForExternalFolderScan(initialVideo:initialVideoScan && self?.current?.kind == .video,outputReady:self?.videoOutputReady ?? true,elapsed:ProcessInfo.processInfo.systemUptime-scanWaitBegin,cancelled:Task.isCancelled){
                 do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
             }
+            if initialVideoScan{
+                guard let self,await self.waitForStartupVideoPriority(settleDelay:0.9) else{return}
+            }
             guard !Task.isCancelled,self != nil else{return}
-            let rows=await Task.detached(priority:.utility){
-                OMPExternalOpen.siblings(files).map{MediaEntry(url:$0)}
-            }.value
-            guard !Task.isCancelled,let self,
+            let scan=Task.detached(priority:.utility){ () -> [MediaEntry] in
+                var entries:[MediaEntry]=[]
+                for url in OMPExternalOpen.siblings(files){
+                    guard !Task.isCancelled else{return []}
+                    entries.append(MediaEntry(url:url))
+                }
+                return entries
+            }
+            let rows=await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
+            guard !Task.isCancelled,
+                  let self,
                   let current=self.current,self.externalFolderEntries.contains(where:{$0.id==current.id}) else{return}
             guard !rows.isEmpty else{return}
             self.applyExternalFolder(rows,current:current)
@@ -3271,7 +3708,9 @@ final class PlayerState: ObservableObject {
         let pos=restoreLastPosition ? session.position:0
         setPlaybackList([item],for:item);explicitPlaybackList=false;enqueue([item])
         cancelTrackTransition()
+        let pausedRestore = !autoplayRestoredFile && item.kind == .video
         loadNow(item,sessionPosition:pos,pauseOnOpen:!autoplayRestoredFile)
+        if pausedRestore,current?.id==item.id{startupPausedRestoreGeneration=playbackGeneration}
         saveSession()
     }
     // The media entry remains immutable between assignments to current.
@@ -3292,6 +3731,7 @@ final class PlayerState: ObservableObject {
         saveProgress(periodic:periodic,sampledTime:nil)
     }
     private func saveProgress(periodic:Bool,sampledTime:Double?,asynchronousCheckpoint:Bool=false) {
+        flushPendingHistory()
         saveSession(periodic:periodic,sampledTime:sampledTime,asynchronousCheckpoint:asynchronousCheckpoint)
         guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
         var changed=false
@@ -3384,11 +3824,13 @@ final class PlayerState: ObservableObject {
     private var photoHistoryTimer:Timer?
     private var lastRecordedPhotoID:String?
     private let photoDecodeCache:NSCache<NSString,NSImage> = {
-        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=128*1024*1024;cache.countLimit=8;return cache
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 48:96)*1024*1024;cache.countLimit=low ? 4:6;return cache
     }()
     private let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.utility)
     private let photoNativeCache:NSCache<NSString,NSImage> = {
-        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=192*1024*1024;cache.countLimit=5;return cache
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 64:144)*1024*1024;cache.countLimit=low ? 2:4;return cache
     }()
     private var photoKeyHeld=false
     private var photoRequestedAt=0.0
@@ -3835,7 +4277,16 @@ final class PlayerState: ObservableObject {
     private var trackPhase=0
     private var trackStarted=0.0
     private var trackFromGain=1.0
-    private func applyVolume(){player.audio?.volume=startupPausePending ? 0:Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())}
+    private weak var lastAppliedAudio:AnyObject?
+    private var lastAppliedAudioVolume:Int32?
+    private func applyVolume(){
+        let target:Int32=startupPausePending ? 0:Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())
+        guard let audio=player.audio else{return}
+        if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
+        audio.volume=target
+        lastAppliedAudio=audio
+        lastAppliedAudioVolume=target
+    }
     private func cancelTrackTransition(){trackTimer?.invalidate();trackTimer=nil;pendingTrack=nil;trackPhase=0;trackGain=1;applyVolume()}
     private func finishEffectsImmediately(){
         // Complete a requested track change or seek rather than dropping it.
@@ -3871,9 +4322,15 @@ final class PlayerState: ObservableObject {
     }
     private func cancelSeekFade(){seekFadeTimer?.invalidate();seekFadeTimer=nil;fadeRequested=nil;fadePhase=0;seekGain=1;applyVolume()}
     private func commitSeek(_ target:Double){
+        if startupNativeRefresh != nil{noteStartupNativeRefresh("seek_committed")}
+        startupNativeRefresh=nil
         disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
+        if Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true{
+            let times=String(format:"uptime=%.3f clock=%.3f target=%.3f",ProcessInfo.processInfo.systemUptime,Double(player.time.intValue)/1000,target)
+            NSLog("%@","OMP_FIELD_TRACE seek "+times+" native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0)")
+        }
         seekTarget=target;seekDeadline=Date().addingTimeInterval(2)
         // A paused native video may report its old clock until playback resumes.
         // Preserve the requested target across unrelated UI actions just as for music.
@@ -3944,6 +4401,7 @@ final class PlayerState: ObservableObject {
     private var localPresentationVisible=true
     private var nextLibraryMetadataCheck=Date.distantPast
     private let legacyResumeMetadataSweep=UserDefaults.standard.bool(forKey:"media.metadata.legacyResumeSweep")
+    private let legacyPausedResumeSweep=UserDefaults.standard.bool(forKey:"media.metadata.legacyPausedResumeSweep")
     fileprivate func setLocalPresentationVisible(_ visible:Bool){
         guard localPresentationVisible != visible else{return}
         localPresentationVisible=visible
@@ -3951,7 +4409,7 @@ final class PlayerState: ObservableObject {
         if !visible{
             libraryMetadataTask?.cancel()
             warmupTask?.cancel();warmupTask=nil
-        }else if legacyResumeMetadataSweep || current?.kind != .music || !playing{
+        }else if legacyResumeMetadataSweep || current?.kind != .music || (legacyPausedResumeSweep && !playing){
             nextLibraryMetadataCheck=Date.distantPast
         }
         // While music continues playing, retain the existing sweep deadline.
@@ -4087,6 +4545,10 @@ final class PlayerState: ObservableObject {
     private var scanGeneration = UUID()
     private var startupLibraryRefreshPending=false
     private var startupLibraryExternalPending=false
+    private let startupVideoPriorityCreatedAt=ProcessInfo.processInfo.systemUptime
+    private var startupVideoPriorityGeneration:UUID?
+    private var startupVideoPriorityDeadline:Double=0
+    private var startupVideoPriorityReleasedAt:Double?
     private let legacyEagerLibraryRefresh=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRefresh")
     private var remoteTask: Task<Void,Never>?
     @Published var current: MediaEntry?{
@@ -4109,11 +4571,23 @@ final class PlayerState: ObservableObject {
     }
     @Published var duration: Double = 0
     fileprivate let volumeState=OMPVolumeState()
+    private static let volumePersistence=DispatchQueue(label:"org.openprojects.mediaplayer.volume",qos:.utility)
+    private var volumePersistWork:DispatchWorkItem?
     var volume:Double{
         get{volumeState.value}
         set{
-            if volumeState.value != newValue{volumeState.value=newValue}
-            UserDefaults.standard.set(newValue,forKey:"media.volume")
+            let changed=volumeState.value != newValue
+            if changed{
+                volumeState.value=newValue
+                volumePersistWork?.cancel()
+                let valueToSave=newValue
+                let work=DispatchWorkItem{[weak self] in
+                    self?.volumePersistWork=nil
+                    Self.volumePersistence.async{UserDefaults.standard.set(valueToSave,forKey:"media.volume")}
+                }
+                volumePersistWork=work
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.12,execute:work)
+            }
             applyVolume()
         }
     }
@@ -4142,6 +4616,54 @@ final class PlayerState: ObservableObject {
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
     @Published var debugEnabled=UserDefaults.standard.bool(forKey:"media.debugEnabled"){
         didSet{UserDefaults.standard.set(debugEnabled,forKey:"media.debugEnabled");if !debugEnabled{debugEvents.removeAll();debugLastSignature=""};debugSampleTime = .distantPast}
+    }
+    // Explicit field diagnosis, independent of benchmark IPC and screenshot capture.
+    // No media identity, no pixel reads and no playback policy change.
+    private static let fieldTraceEnabled=ProcessInfo.processInfo.arguments.contains("--omp-field-trace")
+    private var fieldTraceLast:TimeInterval = -.infinity
+    private var fieldTraceCount=0
+    private var fieldTraceEventCount=0
+    private var fieldLastVout=false
+    fileprivate func fieldTraceEvent(_ name:String,_ detail:String=""){
+        guard Self.fieldTraceEnabled,fieldTraceEventCount<80 else{return}
+        fieldTraceEventCount+=1
+        let now=ProcessInfo.processInfo.systemUptime
+        NSLog("%@","OMP_FIELD_TRACE event=\(name) uptime=\(String(format:"%.3f",now)) gen=\(playbackGeneration.uuidString.prefix(8)) cpu=\(useFrameOutput ? 1:0) vout=\(player.hasVideoOut ? 1:0) \(detail)")
+    }
+    // A queued main-thread turn is a scheduling diagnostic, not presentation.
+    fileprivate func fieldTraceChromeActivation(_ name:String){
+        guard Self.fieldTraceEnabled else{return}
+        fieldTraceEvent(name)
+        let queued=ProcessInfo.processInfo.systemUptime
+        let generation=playbackGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.playbackGeneration == generation else{return}
+            let delay=(ProcessInfo.processInfo.systemUptime-queued)*1000
+            self.fieldTraceEvent(name+"_next_turn","queue_ms=\(String(format:"%.3f",delay))")
+        }
+    }
+    private var nativeSettledGeneration:UUID?
+    private var nativeSettleQueuedGeneration:UUID?
+    private func sampleFieldTrace(actual:Double,running:Bool){
+        guard Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true,fieldTraceCount<120 else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        let vout=player.hasVideoOut
+        if vout != fieldLastVout{fieldLastVout=vout;fieldTraceEvent("vout_edge","to=\(vout ? 1:0) clock=\(String(format:"%.3f",actual))")}
+        guard now-fieldTraceLast>=0.5 else{return}
+        fieldTraceLast=now;fieldTraceCount+=1
+        let sub=nativeDrawable?.subviews.first
+        let geometry=" nat_sub=\(nativeDrawable?.subviews.count ?? -1) nat_w=\(Int(sub?.bounds.width ?? -1)) nat_h=\(Int(sub?.bounds.height ?? -1)) nat_win=\(sub?.window != nil ? 1:0) win_vis=\(nativeDrawable?.window?.occlusionState.contains(.visible) == true ? 1:0)"
+        let defaults=UserDefaults.standard
+        let transportKey="media.startup.legacyEagerTransport"
+        let eager=defaults.object(forKey:transportKey) != nil ? defaults.bool(forKey:transportKey) : !ProcessInfo.processInfo.arguments.contains("--omp-benchmark-dir")
+        let library=defaults.bool(forKey:"media.startup.legacyEagerLibraryRegions")
+        let layers=sub?.layer?.sublayers?.count ?? nativeDrawable?.layer?.sublayers?.count ?? -1
+        let hidden=(sub?.isHiddenOrHasHiddenAncestor ?? nativeDrawable?.isHiddenOrHasHiddenAncestor) == true ? 1:0
+        let layer=sub?.layer
+        // An OpenGL layer may present successfully without a contents object.
+        let layerState=" nat_layer_hidden=\(layer.map{$0.isHidden ? 1:0} ?? -1) nat_layer_opacity=\(layer?.opacity ?? -1) nat_layer_super=\(layer?.superlayer != nil ? 1:0) nat_layer_contents=\(layer?.contents != nil ? 1:0) nat_scale=\(nativeDrawable?.window?.backingScaleFactor ?? 0)"
+        let times=String(format:"uptime=%.3f clock=%.3f",now,actual)+geometry+layerState+" nat_layers=\(layers) nat_hid=\(hidden) eager_transport=\(eager ? 1:0) eager_library=\(library ? 1:0)"
+        NSLog("%@","OMP_FIELD_TRACE sample "+times+" running=\(running ? 1:0) native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0) frames=\(frameOutput.frameCount) track=\(player.currentVideoTrackIndex) visible=\(videoSurfaceVisible ? 1:0) demand=\(localVideoDemand ? 1:0) pending=\(pendingVideo ? 1:0) suspended=\(suspendedVideo != nil ? 1:0) seek=\(seekTarget != nil || pausedLocalSeek != nil ? 1:0) recovery=\(videoRecoveryAttempts) decoderpolicy=\(fieldStartupDecoderPolicy) "+frameOutput.callbackStats().replacingOccurrences(of:",",with:" "))
     }
     private var debugEvents:[String]=[]
     private var debugSampleTime=Date.distantPast
@@ -4213,9 +4735,11 @@ final class PlayerState: ObservableObject {
         NSLog("OMP video recovery attempt %d; pending=%@ state=%@ surface=%@",videoRecoveryAttempts,String(pendingVideo),String(describing:player.state),String(videoSurfaceVisible))
         cancelSeekFade();resetEndDetection();observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0
         let wasCPU=useFrameOutput
-        resetPlaybackEngine(replace:true)
+        // Select the decoder before creating the replacement player. A media
+        // option alone cannot exclude VLC's separate VideoToolbox module.
         // Switch renderer on the first recovery; retry the fallback once.
         softwareDecode = videoRecoveryAttempts==1 ? !wasCPU : wasCPU
+        resetPlaybackEngine(replace:true,forceSoftwareDecoder:softwareDecode)
         useFrameOutput=softwareDecode && frameOutput.attach(player)
         if !useFrameOutput{softwareDecode=false;player.drawable=nativeDrawable}
         player.media=makeMedia(item);videoOutputRetryPosition=position
@@ -4363,8 +4887,10 @@ final class PlayerState: ObservableObject {
     fileprivate func completePiPReturn(){
         if pipReturnPlayback==playbackGeneration{pipReturnReady=true}
     }
+    private static let legacyInitialSurfaceMove=UserDefaults.standard.bool(forKey:"media.video.legacyInitialSurfaceMove")
     private weak var connectedVideoWindow:NSWindow?
     private weak var connectedVideoParent:NSView?
+    private weak var connectedVideoPlayer:VLCMediaPlayer?
     // The main representable has already synchronized its surface and
     // sizing before this check. Reconnect only for attachment/start/recovery
     // work; unrelated library and sheet publications do not need a second
@@ -4391,11 +4917,24 @@ final class PlayerState: ObservableObject {
         if queuedReturn && (!pipReturnReady || videoHostAway || window is NSPanel){return}
         let isPiPReturn=returningFromPiP || queuedReturn
         if queuedReturn{pipReturnPlayback=nil;pipReturnReady=false}
-        let moved=afterWindowMove || isPiPReturn || connectedVideoWindow !== window || connectedVideoParent !== parent
+        let previousWindow=connectedVideoWindow
+        let previousParent=connectedVideoParent
+        let samePlayer=connectedVideoPlayer === player
+        // Only an already-bound player moving across windows/containers needs a
+        // post-move vout reset. Initial attachment (previousWindow == nil) and
+        // a freshly created player in the same window must not toggle the video ES.
+        let moved:Bool
+        if Self.legacyInitialSurfaceMove{
+            moved=afterWindowMove || isPiPReturn || previousWindow !== window || previousParent !== parent
+        }else{
+            let reparentedActivePlayer=samePlayer && ((previousWindow != nil && previousWindow !== window) || (previousParent != nil && previousParent !== parent))
+            moved=afterWindowMove || isPiPReturn || reparentedActivePlayer
+        }
+        fieldTraceEvent("surface_reconnect","moved=\(moved ? 1:0) prev_win=\(previousWindow != nil ? 1:0) prev_parent=\(previousParent != nil ? 1:0) same_player=\(samePlayer ? 1:0) after_move=\(afterWindowMove ? 1:0) pip_ret=\(isPiPReturn ? 1:0)")
         if !moved,pipTransferTeardown==videoSurfaceGeneration{return}
         if moved{finishPendingPiPTransfer()}
         if moved{debugEvent("video surface moved window="+String(window.windowNumber)+" pip="+String(videoHostInPiP))}
-        connectedVideoWindow=window;connectedVideoParent=parent
+        connectedVideoWindow=window;connectedVideoParent=parent;connectedVideoPlayer=player
         nativeDrawable=host.native
         // PiP/TV can outlive the main SwiftUI representable. Synchronize
         // the renderer selection directly, especially after next/previous.
@@ -4592,28 +5131,36 @@ final class PlayerState: ObservableObject {
             return
         }
         if moved{
-            // libVLC's macOS output can retain the former NSWindow even though
-            // the drawable NSView itself did not change.
-            player.drawable=nil;player.drawable=host.native
+            // libVLC's macOS output can retain the former NSWindow when
+            // reparented across windows. Only detach/reattach an active
+            // same-window surface if its drawable mismatched or vout is missing.
+            let windowChanged=afterWindowMove || (previousWindow != nil && previousWindow !== window)
+            let surfaceMatched=(player.drawable as? NSView) === host.native
+            if windowChanged || !surfaceMatched || !player.hasVideoOut{
+                if player.drawable != nil{player.drawable=nil}
+                player.drawable=host.native
+            }
             host.invalidateSizing()
             let generation=UUID();videoSurfaceGeneration=generation
             let playback=playbackGeneration
+            let engine=player
             DispatchQueue.main.asyncAfter(deadline:.now()+0.20){[weak self,weak host] in
                 guard let self,let host,self.videoSurfaceGeneration==generation,
-                      self.playbackGeneration==playback,self.videoHost === host,
+                      self.playbackGeneration==playback,self.player === engine,self.videoHost === host,
                       host.window === self.connectedVideoWindow,host.superview === self.connectedVideoParent,!self.useFrameOutput else{return}
-                self.player.drawable=host.native
-                // Recreate only the native video output. Keep the audio decoder,
-                // playback position, subtitles and current media untouched.
-                let track=self.player.currentVideoTrackIndex
-                if track>=0,self.player.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
+                if (engine.drawable as? NSView) !== host.native{engine.drawable=host.native}
+                // Recreate only a broken or cross-window native video output.
+                // Keep live same-window output, audio decoder, position and subtitles intact.
+                let track=engine.currentVideoTrackIndex
+                if (!engine.hasVideoOut || windowChanged),track>=0,engine.currentAudioTrackIndex>=0,engine.isPlaying,self.suspendedVideo==nil,self.localVideoDemand,
                    ProcessInfo.processInfo.systemUptime>=self.videoRestoreGraceUntil{
-                    self.player.currentVideoTrackIndex = -1
-                    self.player.currentVideoTrackIndex = track
+                    self.fieldTraceEvent("surface_es_reset","track=\(track)")
+                    engine.currentVideoTrackIndex = -1
+                    engine.currentVideoTrackIndex = track
                 }
                 host.invalidateSizing()
                 host.native.needsDisplay=true
-                if self.player.isPlaying{self.videoOutputDeadline=Date().addingTimeInterval(5)}
+                if engine.isPlaying{self.videoOutputDeadline=Date().addingTimeInterval(5)}
                 self.startVideoIfReady()
             }
         }else if (player.drawable as? NSView) !== host.native{player.drawable=host.native}
@@ -4680,8 +5227,8 @@ final class PlayerState: ObservableObject {
         disarmStartupZeroClock("recovery_requested")
         return true
     }
-    // Native vout can appear briefly then vanish while the audio clock
-    // advances. The ordinary startup deadline may already have cleared.
+    // Native vout may never appear, or vanish while the playback clock
+    // advances. The ordinary startup deadline may be too late or already cleared.
     // Observe only the first native local session; never treat PiP, Cast,
     // hidden video, track/seek transitions or a recovery session as failure.
     private var startupNativeLoss=OMPStartupNativeLoss()
@@ -4699,21 +5246,85 @@ final class PlayerState: ObservableObject {
               !userPausedPlayback,!startupPausePending,pendingResume==nil,
               seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
               videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil,
-              suspendedVideo==nil,videoRestoreRetry==nil,now>=videoRestoreGraceUntil,
-              localVideoDemand,videoSurfaceVisible else{
+              suspendedVideo==nil,videoRestoreRetry==nil,now>=videoRestoreGraceUntil else{
             disarmStartupNativeLoss();return false
         }
-        // The running/length/track state may not yet be valid during opening.
-        // Reset continuity rather than attributing buffering to output loss.
-        guard !pendingVideo,running,player.state == .playing,
-              player.currentVideoTrackIndex>=0,actual.isFinite,actual>=0,
-              length.isFinite,length>3,actual<length-1.5 else{
-            startupNativeLoss=OMPStartupNativeLoss();return false
+        // A SwiftUI drawable can temporarily detach during startup. Keep
+        // the bounded watchdog armed, but never count invisible samples.
+        guard localVideoDemand,videoSurfaceVisible else{
+            startupNativeLoss.interrupt();return false
         }
-        guard startupNativeLoss.observe(now:now,clock:actual,output:player.hasVideoOut) else{return false}
+        let nativeOutput=player.hasVideoOut
+        let selectedVideo=player.currentVideoTrackIndex>=0
+        // VLCKit may report buffering while isPlaying and its clock advances.
+        // A stationary clock cannot satisfy the observer's progress guard.
+        // Retain prior vout evidence across transient state/length changes.
+        guard !pendingVideo,running,(player.state == .playing || player.state == .buffering),
+              selectedVideo,actual.isFinite,actual>=0,
+              length.isFinite,length>3,actual<length-1.5 else{
+            startupNativeLoss.interrupt(output:running && selectedVideo && nativeOutput);return false
+        }
+        guard startupNativeLoss.observe(now:now,clock:actual,output:nativeOutput) else{return false}
         disarmStartupNativeLoss()
         recordStartupElapsed("startup_native_loss_recovery_elapsed_ms")
         return true
+    }
+    private var startupNativeRefresh:OMPStartupNativeRefresh?
+    private var startupNativeRefreshTraceStatus=""
+    private func noteStartupNativeRefresh(_ status:String){
+        guard Self.fieldTraceEnabled,status != startupNativeRefreshTraceStatus else{return}
+        startupNativeRefreshTraceStatus=status
+        NSLog("%@","OMP_FIELD_TRACE startup_refresh status="+status)
+    }
+    private func refreshStartupNativeDrawable(actual:Double,length:Double,running:Bool){
+        guard var probe=startupNativeRefresh else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now<probe.deadline else{
+            noteStartupNativeRefresh("expired");startupNativeRefresh=nil;return
+        }
+        guard probe.generation==playbackGeneration else{
+            noteStartupNativeRefresh("generation_changed");startupNativeRefresh=nil;return
+        }
+        guard let item=current,item.kind == .video,item.url.isFileURL,
+              videoRecoveryAttempts==0,!useFrameOutput,!casting,!videoHostAway,tvPresentationWindow==nil,
+              !userPausedPlayback,!startupPausePending else{
+            noteStartupNativeRefresh("session_excluded");startupNativeRefresh=nil;return
+        }
+        guard pendingResume==nil else{
+            noteStartupNativeRefresh("resume_pending");startupNativeRefresh=nil;return
+        }
+        guard seekTarget==nil,pausedLocalSeek==nil,pendingTrack==nil,castResume==nil,
+              videoOutputRetryPosition==nil,fadePhase==0,!endHandled,Date()>=audioSeekUntil else{
+            noteStartupNativeRefresh("interaction");startupNativeRefresh=nil;return
+        }
+        guard suspendedVideo==nil,videoRestoreRetry==nil else{
+            noteStartupNativeRefresh("suspended");startupNativeRefresh=nil;return
+        }
+        // VLCKit can report buffering even while its native clock advances.
+        // Allow only a measured advance between consecutive buffering samples.
+        let state=player.state
+        let playbackReady=probe.allowsPlayback(playing:state == .playing,buffering:state == .buffering,
+                                               running:running,pending:pendingVideo,actual:actual)
+        startupNativeRefresh=probe
+        guard playbackReady else{noteStartupNativeRefresh("waiting_playing");return}
+        guard player.isSeekable else{noteStartupNativeRefresh("waiting_seekable");return}
+        guard player.hasVideoOut,player.currentVideoTrackIndex>=0 else{noteStartupNativeRefresh("waiting_native");return}
+        guard localVideoDemand,videoSurfaceVisible,now>=videoRestoreGraceUntil,
+              let drawable=nativeDrawable,(player.drawable as? NSView) === drawable else{
+            noteStartupNativeRefresh("waiting_surface");return
+        }
+        guard let position=probe.target(now:now,actual:actual,length:length) else{
+            noteStartupNativeRefresh("waiting_clock");return
+        }
+        // Native vout existence does not prove that its pixels are visible.
+        // A single same-position seek uses the path that restored the field
+        // symptom without restarting the player or publishing a fake clock.
+        startupNativeRefresh=nil
+        disarmStartupNativeLoss()
+        player.position=position
+        debugEvent("Startup native video: one same-position seek refresh")
+        NSLog("OMP startup native video same-position refresh at %.3f s",actual)
+        noteStartupNativeRefresh("requested")
     }
     private var videoOutputRetryPosition: Double?
     private var outputFailureReported = false
@@ -4729,6 +5340,41 @@ final class PlayerState: ObservableObject {
     }
     fileprivate var startupCriticalVariantEligible:Bool{
         !legacyEagerSystemControls && !legacyEagerLibraryRefresh
+    }
+    // Cold local video owns the startup budget. Native output + advancing clock
+    // are readiness proxies, not proof of visible pixels. Never alter VLC's
+    // drawable, seek, pause/resume or recovery to satisfy this barrier.
+    fileprivate var startupVideoPriorityActive:Bool{
+        guard !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil else{return false}
+        let now=ProcessInfo.processInfo.systemUptime
+        if current==nil,startupLibraryExternalPending{return now-startupVideoPriorityCreatedAt<6}
+        guard startupVideoPriorityGeneration==playbackGeneration,current?.kind == .video,
+              now<startupVideoPriorityDeadline,!videoStartupFailed else{return false}
+        if videoOutputReady,!pendingVideo,pendingResume==nil,seekTarget==nil{
+            if userPausedPlayback{return false}
+            if playing,lastPlayingPosition>=0.5,now>=startupVideoPriorityDeadline-4.5{return false}
+        }
+        return true
+    }
+    // A shared release epoch spreads the deferred main-thread work over
+    // separate turns instead of waking every startup task on the same frame.
+    // The native renderer and the existing six-second fallback stay unchanged.
+    private func startupDeferredWorkReady(settleDelay:TimeInterval)->Bool{
+        if startupVideoPriorityActive{
+            startupVideoPriorityReleasedAt=nil
+            return false
+        }
+        guard !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil,
+              startupVideoPriorityGeneration==playbackGeneration,current?.kind == .video else{return true}
+        let now=ProcessInfo.processInfo.systemUptime
+        if startupVideoPriorityReleasedAt==nil{startupVideoPriorityReleasedAt=now}
+        return now-(startupVideoPriorityReleasedAt ?? now)>=settleDelay
+    }
+    @MainActor fileprivate func waitForStartupVideoPriority(settleDelay:TimeInterval=0) async -> Bool{
+        while !startupDeferredWorkReady(settleDelay:settleDelay){
+            do{try await Task.sleep(nanoseconds:50_000_000)}catch{return false}
+        }
+        return !Task.isCancelled
     }
     var debugRecoveryCount:Int{videoRecoveryAttempts}
     init() {
@@ -4753,8 +5399,10 @@ final class PlayerState: ObservableObject {
                 // Snapshot decoding, library traversal and thumbnail warming
                 // compete with initial playback. Bound the wait even when
                 // restoration or native video output never becomes ready.
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.5){[weak self] in
-                    self?.startInitialLibraryRefreshIfReady(force:true)
+                Task { @MainActor [weak self] in
+                    do{try await Task.sleep(nanoseconds:1_500_000_000)}catch{return}
+                    guard let self,await self.waitForStartupVideoPriority(settleDelay:1.2) else{return}
+                    self.startInitialLibraryRefreshIfReady(force:true)
                 }
             }
         }
@@ -4779,14 +5427,16 @@ final class PlayerState: ObservableObject {
                 // cross process boundaries. Let the first document/window
                 // establish playback before doing this non-renderer work.
                 systemControlsStartupPending=true
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
-                    guard let self,!self.systemControlsStarted else{return}
+                Task { @MainActor [weak self] in
+                    do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
+                    guard let self,await self.waitForStartupVideoPriority(settleDelay:0.5),!self.systemControlsStarted else{return}
                     self.syncSystemControls(forceStartup:true)
                 }
             }
         }
+        installMemoryPressureWatchdog()
     }
-    deinit { streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
@@ -4914,6 +5564,8 @@ final class PlayerState: ObservableObject {
         let length=reportedLength>0 ? reportedLength:lastPlayingLength
         if duration != length{duration=length}
         let running=player.isPlaying
+        nowPlayingSample=(actual,running)
+        sampleFieldTrace(actual:actual,running:running)
         let visiblePlaying=running && !startupPausePending
         if playing != visiblePlaying{playing=visiblePlaying}
         if let resume=pendingResume,running,duration>0,player.isSeekable {
@@ -4947,10 +5599,11 @@ final class PlayerState: ObservableObject {
             recoverLocalVideo(item);return
         }
         if startupNativeLossNeedsRecovery(actual:actual,length:length,running:running),let item=current{
-            debugEvent("Local video startup native output lost while clock advances; bounded recovery")
+            debugEvent("Local video startup native output absent while clock advances; bounded recovery")
             NSLog("OMP local video startup native-output-loss watchdog requested recovery")
             recoverLocalVideo(item);return
         }
+        refreshStartupNativeDrawable(actual:actual,length:reportedLength,running:running)
         if let position=castResume,running,player.isSeekable,length>0{
             castResume=nil
             if position<length-0.5{commitSeek(position)}
@@ -5055,6 +5708,13 @@ final class PlayerState: ObservableObject {
         let ended=LibraryTools.playbackEnded(observed:observedPlayback,pending:pendingVideo,handled:endHandled,ended:state == .ended && !prematureLocalEnd,stopped:state == .stopped && !prematureLocalEnd,localFinite:finiteLocal && !localMusic,lastTime:lastPlayingPosition,lastLength:lastPlayingLength)
         let stalled=audioClockStalled(actual)
         let localMediaEOF=(current?.kind == .music || current?.kind == .video) && current?.url.isFileURL == true && !casting && !pendingVideo && !startupPausePending && LibraryTools.audioEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,seeking:seekTarget != nil || pendingResume != nil || Date()<audioSeekUntil,buffering:state == .buffering || state == .opening || state == .error,running:running,position:audioClockPosition,length:length,stalledFor:stalled)
+        // VLC's coarse final clock sample can lag EOF by about one tick on short clips.
+        // Never widen the running-clock or music fallback, nor advance during user pause/seek.
+        let shortVideoEOF=localVideo && !pendingVideo && !startupPausePending &&
+            LibraryTools.shortVideoEndFallback(observed:observedPlayback,handled:endHandled,userPaused:userPausedPlayback,
+                seeking:seekTarget != nil || pausedLocalSeek != nil || pendingResume != nil || Date()<audioSeekUntil,
+                terminalOrPaused:state == .ended || state == .stopped || state == .paused,
+                running:running,position:audioClockPosition,length:length,stalledFor:stalled)
         previousState = state
         if !smokeRecorded, OMPLaunchFlags.ci,
            let output = OMPLaunchFlags.smokeReport,
@@ -5074,8 +5734,8 @@ final class PlayerState: ObservableObject {
                 try? data.write(to:URL(fileURLWithPath:output),options:.atomic)
             }
         }
-        if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF){
-            debugEvent("EOF detected source="+(ended ? "terminal-state":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
+        if !userPausedPlayback && !startupPausePending && seekTarget==nil && pendingResume==nil && Date()>=audioSeekUntil && (ended || localMediaEOF || shortVideoEOF){
+            debugEvent("EOF detected source="+(ended ? "terminal-state":shortVideoEOF ? "short-video-stalled-clock":"stalled-local-clock")+" time="+String(audioClockPosition)+" length="+String(length))
             handlePlaybackEnd()
         }else if localMusic,running,playing,state == .playing || state == .buffering,
                   !startupPausePending,!userPausedPlayback,!endHandled,!pendingVideo,
@@ -5254,6 +5914,7 @@ final class PlayerState: ObservableObject {
     }
     private func startInitialLibraryRefreshIfReady(force:Bool=false){
         guard startupLibraryRefreshPending,!OMPLaunchFlags.ci else{return}
+        if !legacyEagerLibraryRefresh && !startupDeferredWorkReady(settleDelay:1.2){return}
         let videoLike=current?.kind == .video || current?.kind == .streams
         guard Self.shouldStartInitialLibraryRefresh(force:force,restored:startupRestored,externalPending:startupLibraryExternalPending,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
         // Only record an effect when the original gate would have admitted work.
@@ -5715,6 +6376,7 @@ final class PlayerState: ObservableObject {
     func syncSystemControls(sample:(time:Double,running:Bool)?=nil,forceStartup:Bool=false){
         guard !OMPLaunchFlags.ci else{return}
         if !systemControlsStarted{
+            if !forceStartup && !legacyEagerSystemControls && !startupDeferredWorkReady(settleDelay:0.5){return}
             let videoLike=current?.kind == .video || current?.kind == .streams
             guard Self.shouldStartSystemControls(force:forceStartup,pending:systemControlsStartupPending,hasItem:current != nil,videoLike:videoLike,outputReady:videoLike && videoOutputReady) else{return}
             if !forceStartup && OMPStartupVariant.enabled("controlsClockGate") && startupColdVideoAwaitingClock{
@@ -5821,7 +6483,7 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false){
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false){
         defer{restoreRegularPollingAfterAction()}
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
@@ -5860,7 +6522,7 @@ final class PlayerState: ObservableObject {
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
             }
-        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic()}
+        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic();photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
         OMPVideoSwipePhases.mark("loadValidateAndCleanup",&phase)
@@ -5929,12 +6591,45 @@ final class PlayerState: ObservableObject {
         if trackTitle != nextTitle{trackTitle=nextTitle}
         OMPVideoSwipePhases.mark("metadataPublishTitle",&metadataPhase)
         seekTarget=nil;pausedLocalSeek=nil;playbackGeneration = UUID(); pendingVideo = false
+        if !OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil,
+           (current==nil && startupVideoPriorityGeneration==nil || coldDocumentAfterPausedRestore),
+           item.kind == .video,item.url.isFileURL,!casting,
+           ProcessInfo.processInfo.systemUptime-startupVideoPriorityCreatedAt<8{
+            startupVideoPriorityGeneration=playbackGeneration
+            startupVideoPriorityDeadline=ProcessInfo.processInfo.systemUptime+6
+            startupVideoPriorityReleasedAt=nil
+            recordStartupElapsed("startup_video_priority_armed_elapsed_ms")
+        }
+        startupNativeRefresh=nil
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
         softwareDecode = OMPLaunchFlags.smokeReport != nil
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
+        // Isolate first-open decoder initialization from the native drawable.
+        // The field recording shows corrupted startup pictures, and same-build
+        // CPU recovery restored fixture pixels. Keep native presentation and
+        // later local videos on their normal path; allow a hardware A/B control.
+        let firstLocalVideo = localVideoSession && (!hasOpenedLocalVideo || coldDocumentAfterPausedRestore)
+        if localVideoSession{hasOpenedLocalVideo=true}
+        let startupSoftwareDecoder = firstLocalVideo && !pauseOnOpen && !videoHostAway &&
+            !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport==nil &&
+            !UserDefaults.standard.bool(forKey:"media.startup.legacyStartupHardwareDecode")
+        if Self.fieldTraceEnabled{
+            fieldStartupDecoderPolicy = !localVideoSession ? 0 : !firstLocalVideo ? 2 : pauseOnOpen ? 3 : videoHostAway ? 4 : (OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil) ? 5 : startupSoftwareDecoder ? 1 : 6
+            if localVideoSession{NSLog("%@","OMP_FIELD_TRACE startup_decoder policy=\(fieldStartupDecoderPolicy)")}
+        }
+        // The matched software-decoder field A/B found a native marker gap
+        // but no gap with callbacks. Limit the workaround to the first eligible
+        // local video; subsequent media retain the normal native path.
+        let fieldArgs=ProcessInfo.processInfo.arguments
+        let fieldNative=Self.fieldTraceEnabled && (fieldArgs.contains("--omp-field-startup-native") || fieldArgs.contains("--omp-field-startup-native-settled"))
+        let fieldCPU=Self.fieldTraceEnabled && fieldArgs.contains("--omp-field-startup-cpu")
+        let legacyNative=UserDefaults.standard.bool(forKey:"media.startup.legacyStartupNativeOutput")
+        if startupSoftwareDecoder && !fieldNative && (fieldCPU || !legacyNative){
+            softwareDecode=true
+        }
         let leavingFrameSession = !casting && useFrameOutput
         // A live stream may leave native vout, demux or queued callbacks behind.
         // Do not reuse the player for an IPTV switch (or when leaving IPTV).
@@ -5943,7 +6638,12 @@ final class PlayerState: ObservableObject {
         OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
-        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,reusePristineLocalVideo:localVideoSession)
+        resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode)
+        if startupSoftwareDecoder{
+            recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
+            NSLog("OMP first local video: software decoder selected")
+        }
         OMPVideoSwipePhases.mark("loadEngineReset",&phase)
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
@@ -5966,6 +6666,9 @@ final class PlayerState: ObservableObject {
         if item.kind != .music && !casting {
             if softwareDecode{useFrameOutput=frameOutput.attach(player)}
             if !useFrameOutput{player.drawable=nativeDrawable;softwareDecode=false}
+            if startupSoftwareDecoder{
+                NSLog("%@","OMP first local video: software decoder with \(useFrameOutput ? "CPU" : "native") presentation")
+            }
         }
         OMPVideoSwipePhases.mark("loadPresentation",&phase)
         player.media = makeMedia(item)
@@ -5989,15 +6692,32 @@ final class PlayerState: ObservableObject {
                     OMPPlaybackSessionStore.save(data,position:pendingResume ?? 0,asynchronously:true)
                 }
             }
-            noteHabit(item)
-            // Compute the final history before assigning @Published arrays.
-            // Preserve ordering, deduplication and the persistent 200-item cap.
-            recordRecentItem(item)
+            scheduleRecentRecord(item)
         }
         OMPVideoSwipePhases.mark("loadStartAndHistory",&phase)
         if item.url.isFileURL && [.music,.video].contains(item.kind) { enrich(item) }
         if item.kind == .music{scheduleMusicNeighborWarmup()}
         OMPVideoSwipePhases.mark("loadScheduleEnrichment",&phase)
+    }
+    private var pendingHistoryEntries:[MediaEntry]=[]
+    private var pendingHistoryQueued=false
+    private func scheduleRecentRecord(_ item:MediaEntry){
+        pendingHistoryEntries.removeAll{$0.id==item.id}
+        pendingHistoryEntries.append(item)
+        if pendingHistoryEntries.count>16{pendingHistoryEntries.removeFirst(pendingHistoryEntries.count-16)}
+        guard !pendingHistoryQueued else{return}
+        pendingHistoryQueued=true
+        DispatchQueue.main.async{[weak self] in self?.flushPendingHistory()}
+    }
+    private func flushPendingHistory(){
+        pendingHistoryQueued=false
+        guard !pendingHistoryEntries.isEmpty else{return}
+        let entries=pendingHistoryEntries
+        pendingHistoryEntries.removeAll(keepingCapacity:true)
+        for entry in entries{
+            noteHabit(entry)
+            recordRecentItem(entry)
+        }
     }
     private func recordRecentItem(_ item:MediaEntry){
         let next=[item]+history.filter{$0.id != item.id}
@@ -6017,7 +6737,10 @@ final class PlayerState: ObservableObject {
         let media = VLCMedia(url:item.url)
         if item.kind != .music {
             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
-            if !useFrameOutput && !casting { media.addOption(":vout=macosx") }
+            if !useFrameOutput && !casting {
+                let useCAOpenGLLayer=Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-vout-caopengllayer")
+                media.addOption(useCAOpenGLLayer ? ":vout=caopengllayer":":vout=macosx")
+            }
             if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
         }
         return media
@@ -6035,7 +6758,7 @@ final class PlayerState: ObservableObject {
         startupNativeLossBegin=ProcessInfo.processInfo.systemUptime
         if current?.kind == .video && !casting { videoOutputDeadline = Date().addingTimeInterval(8) }
         if current?.kind == .streams && !casting {streamOpeningDeadline=Date().addingTimeInterval(15)}
-        armEndDetection();applyVolume()
+        armEndDetection();lastAppliedAudio=nil;lastAppliedAudioVolume=nil;applyVolume()
         if let opened=benchmarkExternalOpenStart,benchmarkStartupPhases["external_to_play_call_ms"]==nil,current?.kind == .video{
             let start=ProcessInfo.processInfo.systemUptime
             recordStartupElapsed("startup_play_call_elapsed_ms")
@@ -6063,6 +6786,26 @@ final class PlayerState: ObservableObject {
             guard (!localVideoDemand && nativeDrawable != nil) ||
                   (useFrameOutput && (videoPendingSince.map{Date().timeIntervalSince($0)>1} ?? false)) else{return}
         }
+        if !useFrameOutput && !casting && localVideoDemand && !videoHostAway && Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-startup-native-settled"), nativeSettledGeneration != playbackGeneration {
+            let generation=playbackGeneration
+            let engine=player
+            guard nativeSettleQueuedGeneration != generation,let drawable=nativeDrawable,drawable.window?.isVisible == true else{return}
+            nativeSettleQueuedGeneration=generation
+            DispatchQueue.main.async { [weak self, weak drawable] in
+                guard let self,self.nativeSettleQueuedGeneration == generation else{return}
+                defer{if self.nativeSettleQueuedGeneration == generation{self.nativeSettleQueuedGeneration=nil}}
+                guard self.playbackGeneration == generation,self.player === engine,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,self.localVideoDemand,!self.videoHostAway,let drawable,self.nativeDrawable === drawable,let window=drawable.window,window.isVisible else{return}
+                window.contentView?.layoutSubtreeIfNeeded()
+                guard self.playbackGeneration == generation,self.player === engine,self.pendingVideo,!self.userPausedPlayback,!self.useFrameOutput,!self.casting,self.localVideoDemand,!self.videoHostAway,self.nativeDrawable === drawable,drawable.window === window,window.isVisible else{return}
+                self.nativeSettledGeneration=generation
+                self.player.drawable=nil
+                self.player.drawable=drawable
+                self.fieldTraceEvent("settled_rebind")
+                self.nativeSettleQueuedGeneration=nil
+                self.startVideoIfReady()
+            }
+            return
+        }
         if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()
     }
@@ -6082,6 +6825,9 @@ final class PlayerState: ObservableObject {
         let id=item.id
         enrichmentTask=Task { @MainActor [weak self] in
             guard let self else{return}
+            if item.kind == .video && !manual{
+                guard await self.waitForStartupVideoPriority(settleDelay:1.45),self.current?.id==id else{return}
+            }
             let priorityIDs=item.kind == .music ? [id]:[]
             let workToken=UUID()
             self.reservePriorityMusicWork(priorityIDs,token:workToken)
@@ -6103,7 +6849,12 @@ final class PlayerState: ObservableObject {
                 case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
                 case .commonKeyArtwork:
                     if item.kind == .music,self.cover != nil{continue}
-                    if let data=try? await tag.load(.dataValue),let image=NSImage(data:data),self.current?.id==id,!Task.isCancelled{if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}}
+                    if let data=try? await tag.load(.dataValue){
+                        let cg=await Task.detached(priority:.utility){OMPSongArt.decodeImageData(data)}.value
+                        if let image=cg.map({NSImage(cgImage:$0,size:.zero)}) ?? NSImage(data:data),self.current?.id==id,!Task.isCancelled{
+                            if item.kind == .music{self.rememberArtwork(image,item)}else{self.cover=image}
+                        }
+                    }
                 default: break
                 }
             }
@@ -6116,8 +6867,8 @@ final class PlayerState: ObservableObject {
             if self.trackTitle != title{self.trackTitle=title}
             if self.cover==nil {
                 let url=item.url,isMusic=item.kind == .music
-                // Directory enumeration and file reads may block on slow
-                // volumes. Keep NSImage creation/publication on the main actor,
+                // Directory enumeration, file reads and image decoding may block on
+                // slow volumes or large covers. Keep only NSImage wrapping on MainActor,
                 // and never apply results to a track selected in the meantime.
                 let candidates=await Task.detached(priority:.userInitiated){
                     let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first
@@ -6127,10 +6878,14 @@ final class PlayerState: ObservableObject {
                 guard !Task.isCancelled,self.current?.id==id else{return}
                 for candidate in candidates{
                     guard self.cover==nil else{break}
-                    let bytes=await Task.detached(priority:.userInitiated){try? Data(contentsOf:candidate)}.value
+                    let decoded=await Task.detached(priority:.userInitiated){()->(CGImage?,Data?) in
+                        guard let bytes=try? Data(contentsOf:candidate) else{return (nil,nil)}
+                        if let cg=OMPSongArt.decodeImageData(bytes){return (cg,nil)}
+                        return (nil,bytes)
+                    }.value
                     guard !Task.isCancelled,self.current?.id==id else{return}
                     guard self.cover==nil else{break}
-                    if let bytes,let image=NSImage(data:bytes){
+                    if let image=decoded.0.map({NSImage(cgImage:$0,size:.zero)}) ?? decoded.1.flatMap({NSImage(data:$0)}){
                         if isMusic{self.rememberArtwork(image,item)}else{self.cover=image}
                         break
                     }
@@ -6538,7 +7293,10 @@ final class PlayerState: ObservableObject {
     private func scheduleMusicNeighborWarmup(){
         musicNeighborTask?.cancel()
         musicNeighborTask=Task { @MainActor [weak self] in
-            guard let self else{return}
+            // Give the newly started track a clean commit frame before
+            // allocating neighbor containers or decoding neighbor art.
+            try? await Task.sleep(nanoseconds:120_000_000)
+            guard !Task.isCancelled,let self else{return}
             let candidates=self.musicSwipeWarmupCandidates()
             let priorityIDs=candidates.map(\.id)
             let workToken=UUID()
@@ -6576,47 +7334,54 @@ final class PlayerState: ObservableObject {
     @MainActor private func prepareMusicNeighbor(_ item:MediaEntry) async{
         let id=item.id
         guard warmMusicInfo[id]==nil,current?.id != id,!Task.isCancelled else{return}
-        let asset=AVURLAsset(url:item.url)
-        let tags=(try? await asset.load(.commonMetadata)) ?? []
-        var title=EnrichmentTools.cleanTitle(item.url),artist="",album=""
-        // Resolve exact saved artwork once and reuse its object identity during playback.
-        var art=OMPSongArt.load(id)
-        let hadExactArtwork=art != nil
-        for tag in tags{
-            guard !Task.isCancelled else{return}
-            switch tag.commonKey{
-            case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
-            case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
-            case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
-            case .commonKeyArtwork:
-                if art==nil,let data=try? await tag.load(.dataValue){art=NSImage(data:data)}
-            default:break
-            }
-        }
-        title=EnrichmentTools.repairMetadata(title);artist=EnrichmentTools.repairMetadata(artist);album=EnrichmentTools.repairMetadata(album)
-        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
-        artist=EnrichmentTools.preferredArtist(artist)
-        // Neighbor preparation must not enumerate folders or read sidecar
-        // bytes on the presentation actor while the current song is playing.
-        // Keep the full image data and the existing artwork/lyric priority.
-        let needsArt=art==nil,needsLyrics=selectedLyrics[id]==nil
         let url=item.url
         let revision=artworkRevision(id)
-        let (sideArtwork,localLyrics)=await Task.detached(priority:.utility){()->(Data?,String?) in
-            let artwork:Data?
-            if needsArt,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first{
-                artwork=try? Data(contentsOf:side)
-            }else{artwork=nil}
+        let needsLyrics=selectedLyrics[id]==nil
+        let preparation=Task.detached(priority:.utility){()->(title:String?,artist:String,album:String,cg:CGImage?,rawArt:Data?,hadExact:Bool,fallbackCG:CGImage?,localLyrics:String?) in
+            let asset=AVURLAsset(url:url)
+            let tags=(try? await asset.load(.commonMetadata)) ?? []
+            var title:String?=nil,artist="",album=""
+            // Resolve exact saved artwork once and pre-decode pixels off MainActor.
+            var cg=OMPSongArt.loadDecoded(id)
+            let hadExact=cg != nil
+            var rawArt:Data?=nil
+            for tag in tags{
+                guard !Task.isCancelled else{return (title,artist,album,nil,nil,hadExact,nil,nil)}
+                switch tag.commonKey{
+                case .commonKeyTitle: if let v=try? await tag.load(.stringValue),!v.isEmpty{title=v}
+                case .commonKeyArtist: artist=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyAlbumName: album=(try? await tag.load(.stringValue)) ?? ""
+                case .commonKeyArtwork:
+                    if cg==nil,rawArt==nil,let data=try? await tag.load(.dataValue){
+                        if let decoded=OMPSongArt.decodeImageData(data){cg=decoded}
+                        else{rawArt=data}
+                    }
+                default:break
+                }
+            }
+            if cg==nil,rawArt==nil,let side=EnrichmentTools.sidecars(url,extensions:["jpg","jpeg","png"]).first,
+               let bytes=try? Data(contentsOf:side){
+                if let decoded=OMPSongArt.decodeImageData(bytes){cg=decoded}
+                else{rawArt=bytes}
+            }
+            let fallbackCG=(cg==nil && rawArt==nil) ? OMPSongArt.loadFallbackDecoded(id):nil
             let text:String?
             if needsLyrics,let local=EnrichmentTools.sidecars(url,extensions:["lrc"]).first{
                 text=try? String(contentsOf:local,encoding:.utf8)
             }else{text=nil}
-            return (artwork,text)
-        }.value
+            return (title,artist,album,cg,rawArt,hadExact,fallbackCG,text)
+        }
+        let prepared=await withTaskCancellationHandler{await preparation.value} onCancel:{preparation.cancel()}
         guard !Task.isCancelled,current?.id != id,artworkRevision(id)==revision else{return}
-        if art==nil,let sideArtwork{art=NSImage(data:sideArtwork)}
-        if let art,!hadExactArtwork,OMPSongArt.load(id)==nil{rememberArtwork(art,item)}
-        art=art ?? OMPSongArt.loadFallback(id) ?? OMPMediaThumbnail.cached(id)
+        var title=EnrichmentTools.repairMetadata(prepared.title ?? EnrichmentTools.cleanTitle(item.url))
+        var artist=EnrichmentTools.repairMetadata(prepared.artist)
+        let album=EnrichmentTools.repairMetadata(prepared.album)
+        if let saved=savedSong(id),saved.count==2{title=saved[0];artist=saved[1]}
+        artist=EnrichmentTools.preferredArtist(artist)
+        var art:NSImage?=prepared.cg.map{NSImage(cgImage:$0,size:.zero)} ?? prepared.rawArt.flatMap{NSImage(data:$0)}
+        if let art,!prepared.hadExact,!OMPSongArt.hasLoadableArtwork(id),!OMPSongArt.hasManual(id){rememberArtwork(art,item)}
+        art=art ?? prepared.fallbackCG.map{NSImage(cgImage:$0,size:.zero)} ?? OMPMediaThumbnail.cached(id)
+        let localLyrics=prepared.localLyrics
         var timed:[TimedLyric]=[],plain=""
         // A manual lyric selection made during the worker read still wins.
         if let selected=selectedLyrics[id]{
@@ -6752,7 +7517,7 @@ final class PlayerState: ObservableObject {
         if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
         else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
     }
-    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true) }
+    func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true);photoNativeCache.removeAllObjects();photoDecodeCache.removeAllObjects();NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil) }
 }
 
 final class PlayerSystemControls: NSObject {
@@ -7950,7 +8715,12 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
     }
     static func dismantleNSView(_ view:NSView,coordinator:Coordinator){coordinator.detach()}
 }
+private func nativeFitSizingGeometry(mode:String,native:Bool,pip:Bool,legacy:Bool,width:Int,height:Int)->(Int,Int){
+    let stableFit=native && mode=="fit" && (pip || !legacy)
+    return stableFit ? (0,0):(width,height)
+}
 final class OMPVideoHost: NSView {
+    private static let legacyNativeFitGeometry=UserDefaults.standard.bool(forKey:"media.video.legacyNativeFitGeometry")
     let native = VLCVideoView(frame:.zero)
     var sizingMode="fit"
     var nativeOutput=true
@@ -8073,19 +8843,26 @@ final class OMPVideoHost: NSView {
     }
     override func layout(){super.layout();syncVideoSurface();applySizingIfNeeded();applyViewportTransform()}
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();lastSizing=nil;viewportKey=nil;resetViewportGeometry();needsLayout=true;syncVideoSurface(forceRedraw:true)}
+    private var fieldSizingTraceCount=0
     func applySizingIfNeeded(){
         guard let player=sizingPlayer,bounds.width>0,bounds.height>0 else{return}
         // Do not invoke VLCMedia.description or allocate a formatted key
         // during repeated AppKit/SwiftUI layout. A new media/player and every
         // explicit invalidation still force sizing, as do geometry/vout changes.
-        // Native fit does not use the viewport aspect/crop dimensions.
-        // A PiP animation must not write libVLC aspect, crop and scale on
-        // each intermediate frame: that can distort rotated video and stall vout.
-        // Still apply when the player/media/vout changes or sizing is invalidated.
-        let stablePiPFit=nativeOutput && sizingMode=="fit" && superview is OMPPiPRoot
-        let key=SizingKey(mode:sizingMode,width:stablePiPFit ? 0:Int(bounds.width),height:stablePiPFit ? 0:Int(bounds.height),
+        // Native fit always sends the same aspect/crop/scale values, not
+        // viewport dimensions. Avoid repeating those libVLC writes as main
+        // window chrome mounts/resizes, just as for PiP. Keep explicit
+        // invalidations and player/media/vout/mode changes authoritative.
+        // A legacy override enables controlled A/B without another build.
+        let (sizingWidth,sizingHeight)=nativeFitSizingGeometry(mode:sizingMode,native:nativeOutput,
+            pip:superview is OMPPiPRoot,legacy:Self.legacyNativeFitGeometry,width:Int(bounds.width),height:Int(bounds.height))
+        let key=SizingKey(mode:sizingMode,width:sizingWidth,height:sizingHeight,
             native:nativeOutput,hasVideoOut:player.hasVideoOut,media:player.media.map{ObjectIdentifier($0)})
         guard key != lastSizing else{return};lastSizing=key
+        if nativeOutput && player.hasVideoOut && ProcessInfo.processInfo.arguments.contains("--omp-field-trace") && fieldSizingTraceCount<40{
+            fieldSizingTraceCount+=1
+            NSLog("%@","OMP_FIELD_TRACE event=apply_sizing_native uptime=\(String(format:"%.3f",ProcessInfo.processInfo.systemUptime)) fit=\(sizingMode == "fit" ? 1:0) w=\(Int(bounds.width)) h=\(Int(bounds.height))")
+        }
         frames.applySizing(sizingMode,player:player,width:Double(bounds.width),height:Double(bounds.height),native:nativeOutput)
     }
     let frames: OMPFrameView
@@ -8461,50 +9238,56 @@ private final class OMPPiPRoot:NSView{
     // Pinch resizes the actual window; the native/CPU drawable still fits
     // the entire video. Anchor the resize at the initial trackpad pointer.
     func handlePinch(_ event:NSEvent)->Bool{
+        applyPinch(phase:event.phase,magnification:event.magnification,mouse:NSEvent.mouseLocation)
+    }
+    fileprivate func applyPinch(phase:NSEvent.Phase,magnification:CGFloat,mouse:NSPoint)->Bool{
         guard let window,resizeStart==nil,moveStart==nil else{return false}
         swipeActive=false;swipeAxis=0;swipeDelta = .zero
-        let ended=event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        let ended=phase.contains(.ended) || phase.contains(.cancelled)
         if ended{
             guard pinchAnchor != nil else{return false}
             pinchAnchor=nil;syncGeometry();onManualResize?(window.frame.size)
             return true
         }
-        let old=window.frame,mouse=NSEvent.mouseLocation
-        if event.phase.contains(.began){pinchAnchor=nil}
+        let old=window.frame
+        if phase.contains(.began){pinchAnchor=nil}
         if pinchAnchor==nil{
             guard old.contains(mouse),old.width>0,old.height>0 else{return false}
             pinchAnchor=CGPoint(x:(mouse.x-old.minX)/old.width,y:(mouse.y-old.minY)/old.height)
         }
         guard let anchor=pinchAnchor,let screen=window.screen ?? NSScreen.main else{pinchAnchor=nil;return false}
-        let scale=1+event.magnification
+        let scale=1+magnification
         if scale.isFinite,scale>0,scale != 1{
             let target=OMPPiPGeometry.zoomFrame(old,scale:scale,aspect:resizeAspect,anchor:anchor,screen:screen.visibleFrame)
             if target != old{window.setFrame(target,display:true);syncGeometry()}
         }
         // Some discrete gesture events have no phase.
-        if event.phase.isEmpty{pinchAnchor=nil;onManualResize?(window.frame.size)}
+        if phase.isEmpty{pinchAnchor=nil;onManualResize?(window.frame.size)}
         return true
     }
     override func magnify(with event:NSEvent){
         if !handlePinch(event){super.magnify(with:event)}
     }
-    private func swipeRegion(_ point:NSPoint)->Bool{
+    fileprivate func swipeRegion(_ point:NSPoint)->Bool{
         let edge=edges(point)
         guard bounds.contains(point),edge.0==0,edge.1==0 else{return false}
         if let controls,!controls.isHidden,controls.frame.contains(point){return false}
         return true
     }
     func handleVerticalScroll(_ event:NSEvent)->Bool{
-        guard event.hasPreciseScrollingDeltas,let window else{return false}
-        if !event.momentumPhase.isEmpty{return suppressSwipeMomentum}
-        let phase=event.phase
+        guard let window else{return false}
+        let sign:CGFloat=event.isDirectionInvertedFromDevice ? -1:1
+        return applyVerticalScroll(phase:event.phase,momentum:event.momentumPhase,precise:event.hasPreciseScrollingDeltas,dx:event.scrollingDeltaX*sign,dy:event.scrollingDeltaY*sign,point:convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil))
+    }
+    fileprivate func applyVerticalScroll(phase:NSEvent.Phase,momentum:NSEvent.Phase,precise:Bool,dx:CGFloat,dy:CGFloat,point:NSPoint)->Bool{
+        guard precise,window != nil else{return false}
+        if !momentum.isEmpty{return suppressSwipeMomentum}
         if phase.contains(.mayBegin){
             swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
             return false
         }
         if phase.contains(.began){
             swipeActive=false;swipeAxis=0;swipeDelta = .zero;suppressSwipeMomentum=false
-            let point=convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)
             guard resizeStart==nil,moveStart==nil,pinchAnchor==nil,swipeRegion(point) else{return false}
             swipeActive=true
         }
@@ -8520,8 +9303,7 @@ private final class OMPPiPRoot:NSView{
             return consumed
         }
         guard phase.contains(.began) || phase.contains(.changed),swipeAxis != -1 else{return false}
-        let sign:CGFloat=event.isDirectionInvertedFromDevice ? -1:1
-        swipeDelta.x+=event.scrollingDeltaX*sign;swipeDelta.y+=event.scrollingDeltaY*sign
+        swipeDelta.x+=dx;swipeDelta.y+=dy
         if swipeAxis==0{
             if abs(swipeDelta.y)>=12,abs(swipeDelta.y)>abs(swipeDelta.x)*1.5{swipeAxis=1}
             else if abs(swipeDelta.x)>=12,abs(swipeDelta.x)>=abs(swipeDelta.y){swipeAxis = -1}
@@ -8594,6 +9376,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var returnObserver:NSObjectProtocol?
     private weak var controls:NSView?
     private var aspect:CGFloat=16.0/9.0
+    // Keep the user's intended size across interrupted or screen-clamped transitions.
+    private var preferredLongEdge:CGFloat=0
     private var lastAspectSample:TimeInterval=0
     private var previousSizing="fit"
     private let sizeKey="media.pipPreferredLongEdge"
@@ -8604,11 +9388,35 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private var ratioOrder:[String]=[]
     private var geometryMediaID:String?
     private var metadataAspect:CGFloat?
+    private var localMetadataPending=false
+    private var fallbackAspectSample:CGFloat?
     private var geometryGeneration=UUID()
     private var applyingAspect=false
     var active:Bool{panel != nil}
     // Benchmark-only fixed numeric phase durations; no media identity or paths.
     fileprivate private(set) var benchmarkClosePhasesMs:[String:Double]=[:]
+    fileprivate var benchmarkTrackTransitions=false
+    fileprivate private(set) var benchmarkResizeCount=0
+    fileprivate private(set) var benchmarkAnimationMode=""
+    fileprivate private(set) var benchmarkAnimationSamples:[[String:Double]]=[]
+    fileprivate func benchmarkWindowGeometry()->[String:Any]{
+        guard benchmarkTrackTransitions,let panel else{return [:]}
+        let f=panel.frame
+        var result:[String:Any]=["width":Double(f.width),"height":Double(f.height),"aspect":Double(aspect),"animating":aspectTimer != nil,"preferred_long_edge":Double(preferredLongEdge),"metadata_pending":localMetadataPending,"display_aspect_verified":metadataAspect != nil,"resize_count":benchmarkResizeCount]
+        if let screen=panel.screen ?? NSScreen.main{
+            let bounds=screen.visibleFrame
+            result["screen_min_x"]=Double(bounds.minX);result["screen_min_y"]=Double(bounds.minY)
+            result["screen_max_x"]=Double(bounds.maxX);result["screen_max_y"]=Double(bounds.maxY)
+        }
+        return result
+    }
+    fileprivate func benchmarkResetTransition(){
+        benchmarkResizeCount=0;benchmarkAnimationMode="";benchmarkAnimationSamples.removeAll(keepingCapacity:true)
+    }
+    fileprivate func benchmarkGeometrySample(_ frame:NSRect,_ elapsed:Double){
+        guard benchmarkTrackTransitions,benchmarkAnimationSamples.count<120 else{return}
+        benchmarkAnimationSamples.append(["t_ms":elapsed*1000,"width":Double(frame.width),"height":Double(frame.height),"x":Double(frame.origin.x),"y":Double(frame.origin.y)])
+    }
     private static func readDisplayAspect(_ url:URL) async -> CGFloat?{
         let asset=AVURLAsset(url:url)
         guard let tracks=try? await asset.loadTracks(withMediaType:.video),
@@ -8636,7 +9444,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                 if let ratio=await Self.readDisplayAspect(item.url),!Task.isCancelled,self.panel != nil{
                     self.cacheRatio(ratio,id:item.id)
                     if self.geometryMediaID==item.id,self.state?.current?.id==item.id{
-                        self.metadataAspect=ratio;self.lastAspectSample=0
+                        self.metadataAspect=ratio;self.localMetadataPending=false;self.fallbackAspectSample=nil;self.lastAspectSample=0
                     }
                 }
             }
@@ -8647,9 +9455,11 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         aspectTimer?.invalidate();aspectTimer=nil
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
-        geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0
-        guard item.kind == .video,item.url.isFileURL,let ratio=ratioCache[item.id] else{return}
-        geometryMediaID=item.id;metadataAspect=ratio
+        geometryMediaID=nil;metadataAspect=nil;lastAspectSample=0;fallbackAspectSample=nil
+        localMetadataPending=item.kind == .video && item.url.isFileURL
+        if benchmarkTrackTransitions{benchmarkResetTransition()}
+        guard localMetadataPending,let ratio=ratioCache[item.id] else{return}
+        geometryMediaID=item.id;metadataAspect=ratio;localMetadataPending=false
         // Queue the prepared geometry for the next main-run-loop turn.
         // The synchronous load must first replace the old playback engine.
         // Never resize/reconfigure the outgoing video's native drawable.
@@ -8664,32 +9474,37 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     private func updateMediaGeometry(_ state:PlayerState){
         let item=state.current
         guard item?.id != geometryMediaID else{return}
-        geometryMediaID=item?.id;metadataAspect=nil
+        geometryMediaID=item?.id;metadataAspect=nil;localMetadataPending=false;fallbackAspectSample=nil
         metadataTask?.cancel();metadataTask=nil
         geometryGeneration=UUID()
         guard let item,item.kind == .video,item.url.isFileURL else{return}
         if let ratio=ratioCache[item.id]{metadataAspect=ratio;lastAspectSample=0;return}
+        localMetadataPending=true
         let generation=geometryGeneration,url=item.url
         // Local video rotation and pixel/display dimensions can differ from
         // libVLC's coded width/height. Resolve asynchronously once per source.
         metadataTask=Task{ @MainActor [weak self] in
-            guard let ratio=await Self.readDisplayAspect(url),!Task.isCancelled,let self,
-                  self.geometryGeneration==generation,self.panel != nil,
+            let ratio=await Self.readDisplayAspect(url)
+            guard !Task.isCancelled,let self,self.geometryGeneration==generation,self.panel != nil,
                   self.state?.current?.id==item.id else{return}
-            // Publish metadata on MainActor only. The main-run-loop timer
-            // owns NSWindow frame changes, not the async AVAsset completion.
-            self.cacheRatio(ratio,id:item.id)
-            self.metadataAspect=ratio
+            // Keep the old panel frame until display metadata resolves.
+            // A failed AVFoundation read allows a measured decoder fallback;
+            // do not overwrite a successful neighbor prewarm with nil.
+            self.localMetadataPending=false;self.fallbackAspectSample=nil
+            if let ratio{self.cacheRatio(ratio,id:item.id);self.metadataAspect=ratio}
             self.lastAspectSample=0
         }
     }
     private func activeAspect(_ state:PlayerState,_ host:OMPVideoHost)->CGFloat?{
-        // Actual CPU callback dimensions are stronger evidence than a
-        // predicted asset transform. For native video retain display-oriented
-        // metadata (VLC videoSize may describe the unrotated coded raster).
+        // Display-oriented track metadata belongs to the selected source and
+        // accounts for rotation. Do not let coded CPU raster dimensions
+        // reverse a prepared portrait/landscape transition.
+        if let metadataAspect{return metadataAspect}
+        // Coded raster dimensions can be landscape for a rotated portrait.
+        // Never resize on this provisional geometry during a local switch.
+        if localMetadataPending{return nil}
         if host.sizingPlayer === state.player,state.useFrameOutput,state.frameOutput.frameCount>0,
            let frame=state.frameOutput.snapshotImage(),let ratio=OMPPiPGeometry.aspect(frame.size){return ratio}
-        if let metadataAspect{return metadataAspect}
         guard host.sizingPlayer === state.player else{return nil}
         return OMPPiPGeometry.aspect(host.currentGestureVideoSize()) ?? OMPPiPGeometry.aspect(state.player.videoSize)
     }
@@ -8715,21 +9530,38 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         guard let host,preparedRatio != nil || metadataAspect != nil ||
               (host.sizingPlayer === state.player && (state.player.hasVideoOut || (state.useFrameOutput && state.frameOutput.frameCount>0))),
               let next=preparedRatio ?? activeAspect(state,host) else{return}
+        // Unsupported local formats: require two agreeing ready-output samples.
+        if preparedRatio==nil,metadataAspect==nil,state.current?.kind == .video,state.current?.url.isFileURL == true{
+            let previous=fallbackAspectSample;fallbackAspectSample=next
+            guard let previous,abs(next-previous)<=max(0.001,previous*0.002) else{return}
+        }
         let old=panel.frame,available=screen.visibleFrame
         let aspectChanged=abs(next-aspect)>max(0.001,aspect*0.002)
-        let mismatch=abs(old.width-old.height*next)>1
+        // Ignore pixel rounding but reconcile interrupted real animations.
+        let mismatch=abs(old.width-old.height*next)>max(1,next)
         guard aspectChanged || mismatch else{return}
         applyingAspect=true
         defer{applyingAspect=false}
         aspect=next
         configureLimits(panel,screen:available)
         let limits=OMPPiPGeometry.widthLimits(aspect,screen:available)
-        let longEdge=max(old.width,old.height)
+        let longEdge=preferredLongEdge>0 ? preferredLongEdge:max(old.width,old.height)
         let width=min(limits.max,max(limits.min,longEdge*min(1,aspect)))
         let target=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:old.maxX-width,y:old.minY),screen:available)
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !aspectChanged{
+        // The stored aspect is the previous target, not necessarily the current
+        // frame after a rapid switch interrupted its animation. A real mismatch
+        // must animate from the current frame even when the target ratio repeats.
+        let reduceMotion=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if benchmarkTrackTransitions{
+            benchmarkResizeCount+=1;benchmarkAnimationSamples.removeAll(keepingCapacity:true)
+            benchmarkAnimationMode=reduceMotion ? "immediate":"animated"
+            benchmarkGeometrySample(old,0)
+        }
+        if reduceMotion{
+            let measureStart=ProcessInfo.processInfo.systemUptime
             panel.setFrame(target,display:true);root.syncGeometry()
+            benchmarkGeometrySample(panel.frame,ProcessInfo.processInfo.systemUptime-measureStart)
         }else{
             // Animate the panel only, preserving the original video aspect.
             // Do not change decoder crop/aspect to fill intermediate geometry.
@@ -8741,7 +9573,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                       self.geometryGeneration==generation,!root.isResizingVideo,!panel.inLiveResize else{
                     timer.invalidate();self?.aspectTimer=nil;return
                 }
-                let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.24))
+                let t=CGFloat(min(1,(ProcessInfo.processInfo.systemUptime-start)/0.20))
                 let eased=t*t*(3-2*t)
                 let frame=NSRect(x:old.minX+(target.minX-old.minX)*eased,
                                  y:old.minY+(target.minY-old.minY)*eased,
@@ -8749,6 +9581,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
                                  height:old.height+(target.height-old.height)*eased)
                 panel.setFrame(t>=1 ? target:frame,display:true)
                 root.syncGeometry()
+                self.benchmarkGeometrySample(panel.frame,ProcessInfo.processInfo.systemUptime-start)
                 if t>=1{timer.invalidate();self.aspectTimer=nil}
             }
             aspectTimer=timer;RunLoop.main.add(timer,forMode:.common)
@@ -8758,6 +9591,51 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     func windowDidResize(_ notification:Notification){
         guard let window=notification.object as? NSPanel,window === panel else{return}
         (window.contentView as? OMPPiPRoot)?.syncGeometry()
+    }
+    // Benchmark normalized gesture input through the same production handlers.
+    // No system input injection and no claims of physical trackpad coverage.
+    fileprivate func benchmarkPinchCycle()->[String:Any]{
+        guard OMPBenchmark.active,let panel,let root=panel.contentView as? OMPPiPRoot,
+              let host,let screen=panel.screen ?? NSScreen.main,aspectTimer==nil,!root.isResizingVideo else{return ["ready":false]}
+        let initial=panel.frame,limits=OMPPiPGeometry.widthLimits(aspect,screen:screen.visibleFrame)
+        guard abs(initial.width/initial.height-aspect)<0.015 else{return ["ready":false]}
+        let saved=UserDefaults.standard.object(forKey:sizeKey),savedLongEdge=preferredLongEdge
+        defer{
+            preferredLongEdge=savedLongEdge
+            if let saved{UserDefaults.standard.set(saved,forKey:sizeKey)}else{UserDefaults.standard.removeObject(forKey:sizeKey)}
+        }
+        let shrinkFirst=initial.width*0.8>=limits.min || initial.width>=limits.max*0.95
+        let firstScale:CGFloat=shrinkFirst ? 0.8:1.25
+        func gesture(_ scale:CGFloat)->Bool{
+            let frame=panel.frame,point=NSPoint(x:frame.midX,y:frame.midY)
+            let began=root.applyPinch(phase:.began,magnification:0,mouse:point)
+            let changed=root.applyPinch(phase:.changed,magnification:scale-1,mouse:point)
+            let ended=root.applyPinch(phase:.ended,magnification:0,mouse:point)
+            root.layoutSubtreeIfNeeded();root.syncGeometry()
+            return began && changed && ended && abs(panel.frame.width/panel.frame.height-aspect)<0.015 &&
+                abs(panel.frame.width/min(limits.max,max(limits.min,frame.width*scale))-1)<0.02 &&
+                host.frame==root.bounds && host.native.frame==host.bounds && host.frames.frame==host.bounds
+        }
+        let start=ProcessInfo.processInfo.systemUptime
+        let firstOK=gesture(firstScale),middle=panel.frame.width
+        let secondOK=gesture(initial.width/max(1,middle)),final=panel.frame.width
+        let inOK=shrinkFirst ? secondOK && final>middle+1:firstOK && middle>initial.width+1
+        let outOK=shrinkFirst ? firstOK && middle<initial.width-1:secondOK && final<middle-1
+        let restored=abs(final-initial.width)<=2
+        let drift=max(abs(panel.frame.minX-initial.minX),abs(panel.frame.minY-initial.minY))
+        return ["ready":true,"expand":inOK,"contract":outOK,"restored":restored,"origin_drift_pt":Double(drift),
+                "initial_width":Double(initial.width),"middle_width":Double(middle),"final_width":Double(final),
+                "duration_ms":(ProcessInfo.processInfo.systemUptime-start)*1000]
+    }
+    fileprivate func benchmarkVerticalSwipe(up:Bool)->Bool{
+        guard OMPBenchmark.active,let panel,let root=panel.contentView as? OMPPiPRoot,!root.isResizingVideo else{return false}
+        let b=root.bounds
+        let points=[NSPoint(x:b.midX,y:b.midY),NSPoint(x:b.midX,y:b.minY+b.height*0.75),NSPoint(x:b.midX,y:b.minY+b.height*0.25)]
+        guard let point=points.first(where:{root.swipeRegion($0)}) else{return false}
+        _=root.applyVerticalScroll(phase:.began,momentum:[],precise:true,dx:0,dy:0,point:point)
+        let changed=root.applyVerticalScroll(phase:.changed,momentum:[],precise:true,dx:0,dy:up ? 96:-96,point:point)
+        let ended=root.applyVerticalScroll(phase:.ended,momentum:[],precise:true,dx:0,dy:0,point:point)
+        return changed && ended
     }
     // Exercise real panel and drawable bounds in the existing surface smoke
     // test; this is not a simulated rendered-FPS or physical drag test.
@@ -8805,6 +9683,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let defaultWidth=min(420,available.width*0.42,available.height*0.55*aspect)
         let requested=preferred.isFinite && preferred>0 ? preferred*min(1,aspect):defaultWidth
         let width=min(limits.max,max(limits.min,requested))
+        preferredLongEdge=preferred.isFinite && preferred>0 ? preferred:width/min(1,aspect)
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
             origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
         let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
@@ -8821,7 +9700,8 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         root.layer?.cornerRadius=12;root.layer?.masksToBounds=true
         root.onManualResize={[weak self] size in
             guard let self else{return}
-            UserDefaults.standard.set(Double(max(size.width,size.height)),forKey:self.sizeKey)
+            self.preferredLongEdge=max(size.width,size.height)
+            UserDefaults.standard.set(Double(self.preferredLongEdge),forKey:self.sizeKey)
         }
         floating.acceptsMouseMovedEvents=true
         floating.contentView=root
@@ -8902,6 +9782,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         state?.pipPrepareIncoming=nil
         ratioCache.removeAll();ratioOrder.removeAll()
         metadataTask?.cancel();metadataTask=nil;metadataAspect=nil;geometryMediaID=nil;geometryGeneration=UUID()
+        localMetadataPending=false;fallbackAspectSample=nil
         if let observer=returnObserver{NotificationCenter.default.removeObserver(observer);returnObserver=nil}
         mark("cancel_tasks")
         let owner=state,video=host
@@ -9162,6 +10043,16 @@ private final class OMPScrollThumbOverlay:NSView{
     private var dragStart:CGFloat=0,dragValue:CGFloat=0
     override var isOpaque:Bool{false}
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    // The installed overlay observes clip/document geometry itself. A probe
+    // layout with unchanged ownership and axes need not reconfigure it.
+    static func isConfigured(_ scroll:NSScrollView,vertical:Bool,horizontal:Bool)->Bool{
+        guard vertical || horizontal,let doc=scroll.documentView else{return false}
+        return scroll.subviews.contains{view in
+            guard let overlay=view as? OMPScrollThumbOverlay else{return false}
+            return overlay.ownerScroll === scroll && overlay.observedClip === scroll.contentView &&
+                overlay.observedDocument === doc && overlay.vertical == vertical && overlay.horizontal == horizontal
+        }
+    }
     static func configure(_ scroll:NSScrollView,vertical:Bool,horizontal:Bool){
         let existing=scroll.subviews.compactMap{$0 as? OMPScrollThumbOverlay}.first
         guard vertical || horizontal else{existing?.removeFromSuperview();return}
@@ -9207,8 +10098,8 @@ private final class OMPScrollThumbOverlay:NSView{
         let a=clip.constrainBoundsRect(low).origin,b=clip.constrainBoundsRect(high).origin
         return vertical ? (min(a.y,b.y),max(a.y,b.y)):(min(a.x,b.x),max(a.x,b.x))
     }
-    private func position(_ clip:NSClipView,vertical:Bool)->CGFloat{
-        let (lo,hi)=limits(clip,vertical:vertical)
+    private func position(_ clip:NSClipView,vertical:Bool,resolvedLimits:(CGFloat,CGFloat)?=nil)->CGFloat{
+        let (lo,hi)=resolvedLimits ?? limits(clip,vertical:vertical)
         guard hi-lo>0.5 else{return 0}
         let pos=vertical ? clip.bounds.minY:clip.bounds.minX
         let normalized=max(0,min(1,(pos-lo)/(hi-lo)))
@@ -9221,7 +10112,10 @@ private final class OMPScrollThumbOverlay:NSView{
         let length=vertical ? track.height:track.width
         guard travel>0.5,viewport>0,length>0 else{return .zero}
         let size=min(length,max(14,length*viewport/(viewport+travel)))
-        let offset=(length-size)*position(clip,vertical:vertical)
+        // Thumb sizing already resolved both constrained bounds. Reuse that
+        // pair rather than invoking AppKit constraint resolution twice more
+        // on every clip/document geometry notification during scrolling.
+        let offset=(length-size)*position(clip,vertical:vertical,resolvedLimits:(lo,hi))
         return vertical ? NSRect(x:track.minX,y:track.minY+offset,width:track.width,height:size):
             NSRect(x:track.minX+offset,y:track.minY,width:size,height:track.height)
     }
@@ -9293,6 +10187,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
     var vertical=true
     var horizontal=false
     final class Probe:NSView{
+        private static let legacyManagedReconfigure=UserDefaults.standard.bool(forKey:"media.scroll.legacyManagedReconfigure")
         var nativeControl=false
         var managed=false
         var vertical=true
@@ -9301,7 +10196,15 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
         private var pending=false
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();configureSoon()}
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();configureSoon()}
-        override func layout(){super.layout();configureSoon()}
+        override func layout(){
+            super.layout()
+            // Geometry notifications and overlay resizing maintain the thumb.
+            // Explicit representable updates and reparenting still configure.
+            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+               enclosingScrollView === scroll,
+               OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
+            configureSoon()
+        }
         private func nearbyNativeScroll()->NSScrollView?{
             guard window != nil,bounds.width>0,bounds.height>0 else{return nil}
             let target=convert(bounds,to:nil)
@@ -9327,6 +10230,9 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
         }
         func configureSoon(){
             guard window != nil,!pending else{return}
+            if !Self.legacyManagedReconfigure,managed,!nativeControl,let window,let scroll=configured,scroll.window === window,
+               enclosingScrollView === scroll,
+               OMPScrollThumbOverlay.isConfigured(scroll,vertical:vertical,horizontal:horizontal){return}
             if !managed,let scroll=configured,scroll.window===window,
                (!scroll.hasVerticalScroller || scroll.verticalScroller is OMPThinScroller),
                (!scroll.hasHorizontalScroller || scroll.horizontalScroller is OMPThinScroller),
@@ -9357,6 +10263,7 @@ private struct OMPThinScrollProbe:NSViewRepresentable{
 }
 // One policy for all in-app SwiftUI scroll views, including newly added
 // settings pages. Respect explicit hidden-indicator modes (e.g. fullscreen).
+private let ompScrollLegacyHiddenIndicatorProbe=UserDefaults.standard.bool(forKey:"media.scroll.legacyHiddenIndicatorProbe")
 private struct OMPScrollView<Content:View>:View{
     let axes:Axis.Set
     let showsIndicators:Bool
@@ -9366,10 +10273,14 @@ private struct OMPScrollView<Content:View>:View{
     }
     var body:some View{
         ScrollView(axes,showsIndicators:false){
-            content.background{
-                OMPThinScrollProbe(managed:true,vertical:showsIndicators && axes.contains(.vertical),
-                    horizontal:showsIndicators && axes.contains(.horizontal))
-                    .frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
+            if showsIndicators || ompScrollLegacyHiddenIndicatorProbe{
+                content.background{
+                    OMPThinScrollProbe(managed:true,vertical:showsIndicators && axes.contains(.vertical),
+                        horizontal:showsIndicators && axes.contains(.horizontal))
+                        .frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }else{
+                content
             }
         }
     }
@@ -10986,6 +11897,9 @@ private struct OMPViewportGrid<Tile:View>:View{
 // hosting views instead of publishing a SwiftUI range for every viewport step.
 // The original native scroll view, scroll memory, tile actions and menus stay intact.
 @available(macOS 13.0,*)
+private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
+private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
+@available(macOS 13.0,*)
 private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rows:[OMPLibraryGridRow]
     let contextKey:String
@@ -11010,9 +11924,11 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private weak var clip:NSClipView?
         private var active:[Int:NSHostingView<AnyView>]=[:]
         private var pool:[NSHostingView<AnyView>]=[]
+        private var trimObserver:NSObjectProtocol?
         private var queued=false
         private var dirty=true
         private var lastRange:Range<Int>?
+        private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
             let nextPitch=max(1,value.tileHeight+value.gap)
@@ -11036,19 +11952,38 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     .environment(\.font,font).environment(\.controlSize,control)
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
             }
-            dirty=true;schedule()
+            installTrimObserverIfNeeded();dirty=true;schedule()
         }
         override func viewDidMoveToWindow(){
             super.viewDidMoveToWindow()
             if window==nil{detach()}else{schedule()}
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
-        override func layout(){super.layout();schedule()}
-        private func detach(){
-            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil
+        override func layout(){
+            super.layout()
+            let size=bounds.size
+            if ompLegacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
+                lastSurfaceSize=size
+                schedule()
+            }
         }
-        func stop(){detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()}
-        deinit{NotificationCenter.default.removeObserver(self)}
+        private func installTrimObserverIfNeeded(){
+            guard trimObserver==nil else{return}
+            trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
+                self?.pool.removeAll()
+            }
+        }
+        private func detach(){
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;pool.removeAll()
+        }
+        func stop(){
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
+            detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()
+        }
+        deinit{
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver)}
+            NotificationCenter.default.removeObserver(self)
+        }
         @objc private func clipChanged(_ notification:Notification){schedule()}
         private func schedule(){
             guard window != nil,!queued else{return};queued=true
@@ -11057,7 +11992,17 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }
         }
         private func refresh(){
-            guard window != nil,let scroll=enclosingScrollView,let makeRow,rowCount>0,bounds.width>0,bounds.height>0 else{return}
+            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+            if rowCount<=0{
+                if !active.isEmpty{
+                    for host in active.values{
+                        host.removeFromSuperview()
+                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
+                    active.removeAll();lastRange=nil;dirty=false
+                }
+                return
+            }
             let native=scroll.contentView
             if clip !== native{
                 detach();clip=native;native.postsBoundsChangedNotifications=true
@@ -11077,10 +12022,24 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let range=max(0,first-2)..<min(rowCount,end+2)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty;dirty=false;lastRange=range
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer{CATransaction.commit()}
+            // For pure scrolling, exchange outgoing and incoming rows on
+            // the same document surface without a window detach/attach cycle.
+            // Keep the original detached pool path for configuration updates
+            // and rows containing the current first responder.
+            var attachedReuse:[NSHostingView<AnyView>]=[]
+            let responder=window?.firstResponder as? NSView
             for index in Array(active.keys) where !range.contains(index){
                 if let host=active.removeValue(forKey:index){
-                    host.removeFromSuperview()
-                    if pool.count<8{pool.append(host)}
+                    if !updateExisting,host.superview === self,
+                       responder !== host,responder?.isDescendant(of:host) != true{
+                        attachedReuse.append(host)
+                    }else{
+                        host.removeFromSuperview()
+                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
                 }
             }
             for index in range{
@@ -11090,10 +12049,19 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     if host.frame != target{host.frame=target}
                 }else{
                     let host:NSHostingView<AnyView>
-                    if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
+                    if let reused=attachedReuse.popLast(){host=reused;host.rootView=makeRow(index)}
+                    else if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
                     else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[]}
-                    host.frame=target;addSubview(host);active[index]=host
+                    host.frame=target
+                    if host.superview !== self{addSubview(host)}
+                    active[index]=host
                 }
+            }
+            // Shrinking the visible range still retires surplus rows and
+            // respects the original memory ceiling.
+            for host in attachedReuse{
+                host.removeFromSuperview()
+                if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
             }
         }
     }
@@ -11259,6 +12227,26 @@ private final class OMPFileFacts {
     private var baseRevision:UInt64?
     private var baseRows:[MediaEntry]=[]
     private var baseKinds:[String:[MediaEntry]]=[:]
+    private var cachedLibraryPlaylists:(revision:UInt64,rows:[MediaEntry])?
+    func libraryPlaylists(revision:UInt64,build:()->[MediaEntry])->[MediaEntry]{
+        if let cached=cachedLibraryPlaylists,cached.revision==revision{return cached.rows}
+        let rows=build()
+        cachedLibraryPlaylists=(revision,rows)
+        return rows
+    }
+    private var directoryCacheRevision:UInt64?
+    private var directoryPaths:[String:String]=[:]
+    func directoryPath(for item:MediaEntry,revision:UInt64)->String{
+        if directoryCacheRevision != revision{
+            directoryPaths.removeAll(keepingCapacity:true)
+            directoryCacheRevision=revision
+        }
+        if let cached=directoryPaths[item.id]{return cached}
+        let path=item.url.deletingLastPathComponent().path
+        if directoryPaths.count>=8192{directoryPaths.removeAll(keepingCapacity:true)}
+        directoryPaths[item.id]=path
+        return path
+    }
     func baseLibrary(revision:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
         if baseRevision != revision{
             var seen=Set<String>(),rows=[MediaEntry](),kinds=[String:[MediaEntry]]()
@@ -11279,7 +12267,8 @@ private final class OMPFileFacts {
         visibleKey=nil;visible=[]
         clearGridViews()
         views.removeAll();viewOrder.removeAll();cachedRevision=nil
-        baseRevision=nil;baseRows=[];baseKinds=[:]
+        baseRevision=nil;baseRows=[];baseKinds=[:];cachedLibraryPlaylists=nil
+        directoryCacheRevision=nil;directoryPaths.removeAll(keepingCapacity:true)
     }
     func cachedView(_ key:OMPVisibleLibraryKey)->[MediaEntry]?{
         // Old revisions cannot match any future lookup. Retain the LRU
@@ -12393,11 +13382,12 @@ setInterval(poll,140);requestAnimationFrame(frame);
 private enum OMPCoverBackdropTexture{
     private static func makeCache()->NSCache<NSImage,NSImage>{
         let cache=NSCache<NSImage,NSImage>()
-        cache.countLimit=12;cache.totalCostLimit=1024*1024
+        cache.countLimit=6;cache.totalCostLimit=1024*1024
         return cache
     }
     private static let darkCache=makeCache()
     private static let lightCache=makeCache()
+    static func purgeCaches(){darkCache.removeAllObjects();lightCache.removeAllObjects()}
     private static let context=CIContext(options:[.useSoftwareRenderer:true,.cacheIntermediates:false])
     static func cached(_ cover:NSImage?,light:Bool)->NSImage?{
         guard let cover else{return nil}
@@ -12573,7 +13563,12 @@ private enum OMPLightLyrics {
         guard let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:AVAudioFrameCount(n*decimation)) else {
             throw NSError(domain:"OMPLightLyrics",code:2,userInfo:[NSLocalizedDescriptionKey:"Unable to allocate PCM buffer"])
         }
-        let window = (0..<n).map { 0.5-0.5*cos(2*Double.pi*Double($0)/Double(n-1)) }
+        let windowScale: Double = (2.0 * Double.pi) / Double(n - 1)
+        let window: [Double] = (0..<n).map { (index: Int) -> Double in
+            let angle: Double = windowScale * Double(index)
+            let cosine: Double = Darwin.cos(angle)
+            return 0.5 - (0.5 * cosine)
+        }
         var frames:[Frame] = []
         var previous = [Double](repeating:0,count:n/2)
         var r = [Double](repeating:0,count:n), im = r
@@ -12796,7 +13791,7 @@ private struct OMPShortcutSettings:View{
                 if recording != nil || choosing != nil{Button(tr("Cancel","Hủy")){finish()}}
             }
             if !message.isEmpty{Text(message).font(.caption).foregroundStyle(.secondary)}
-            LazyVStack(alignment:.leading,spacing:10){
+            VStack(alignment:.leading,spacing:10){
             ForEach(OMPKeyAction.allCases){action in
                 VStack(alignment:.leading,spacing:6){
                     HStack{
@@ -13215,6 +14210,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 }
             OMPSettingsNativePhases.mark("panelGuards",stage)
             stage=OMPSettingsNativePhases.clock()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             owner.addChildWindow(panel,ordered:.above)
             OMPSettingsNativePhases.mark("panelAttachWindow",stage)
             if let mountRoot{
@@ -13227,10 +14224,12 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             stage=OMPSettingsNativePhases.clock()
             panel.makeKeyAndOrderFront(nil)
+            CATransaction.commit()
             OMPSettingsNativePhases.mark("panelMakeKey",stage)
             stage=OMPSettingsNativePhases.clock()
             NSAnimationContext.runAnimationGroup{context in
-                context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18
+                // Shorten the decorative fade by 30%; native layout and key-window ordering stay unchanged.
+                context.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.126
                 panel.animator().alphaValue=1
             }
             OMPSettingsNativePhases.mark("panelFadeRequest",stage)
@@ -13261,7 +14260,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion{
                 NSAnimationContext.runAnimationGroup({context in
-                    context.duration=0.18
+                    context.duration=0.126
                     panel.animator().alphaValue=0
                 },completionHandler:finish)
             }else{finish()}
@@ -13624,6 +14623,60 @@ private struct OMPGestureGuide:View{
     }
 }
 
+@MainActor
+private final class OMPMusicPresentationPreferences:ObservableObject{
+    static let shared=OMPMusicPresentationPreferences()
+    private static let persistence=DispatchQueue(label:"org.openprojects.mediaplayer.musicPresentation",qos:.utility)
+    private let defaults=UserDefaults.standard
+    private var persistWork:DispatchWorkItem?
+    // Session-only diagnostic override; never stored in UserDefaults.
+    @Published var benchmarkSpectrumSuppressed=false
+    @Published var spectrumEnabled:Bool{
+        didSet{
+            guard spectrumEnabled != oldValue else{return}
+            schedulePersist()
+        }
+    }
+    @Published var spectrumStyle:Int{
+        didSet{
+            guard spectrumStyle != oldValue else{return}
+            schedulePersist()
+        }
+    }
+    @Published var showLyrics:Bool{
+        didSet{
+            guard showLyrics != oldValue else{return}
+            schedulePersist()
+        }
+    }
+    private init(){
+        self.spectrumEnabled=defaults.object(forKey:"media.spectrum.enabled") != nil ? defaults.bool(forKey:"media.spectrum.enabled") : true
+        self.spectrumStyle=defaults.object(forKey:"media.spectrum.style") != nil ? defaults.integer(forKey:"media.spectrum.style") : 1
+        self.showLyrics=defaults.object(forKey:"media.view.showLyrics.v1") != nil ? defaults.bool(forKey:"media.view.showLyrics.v1") : true
+    }
+    private func schedulePersist(){
+        persistWork?.cancel()
+        let enabled=spectrumEnabled,style=spectrumStyle,lyrics=showLyrics
+        let work=DispatchWorkItem{[weak self] in
+            self?.persistWork=nil
+            Self.persistence.async{
+                let store=UserDefaults.standard
+                store.set(enabled,forKey:"media.spectrum.enabled")
+                store.set(style,forKey:"media.spectrum.style")
+                store.set(lyrics,forKey:"media.view.showLyrics.v1")
+            }
+        }
+        persistWork=work
+        DispatchQueue.main.async(execute:work)
+    }
+}
+
+private struct OMPMusicPresentationReader<Content:View>:View{
+    @ObservedObject private var prefs=OMPMusicPresentationPreferences.shared
+    @ViewBuilder let content:(OMPMusicPresentationPreferences,ObservedObject<OMPMusicPresentationPreferences>.Wrapper)->Content
+    var body:some View{content(prefs,$prefs)}
+}
+
 private struct OMPPlayerDeferredRegion:View{
     private let prepared:AnyView?
     private let build:()->AnyView
@@ -13685,7 +14738,15 @@ struct PlayerView: View {
         withTransaction(tx){startupHeaderReady=true}
     }
     private static let startupVariantTiming=OMPStartupVariant.timing
-    private static let legacyEagerStartupTransport=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerTransport")
+    // Replicated field A/B: eager transport was observed ~1.4s sooner
+    // without a sampled video marker gap. Keep library work deferred and
+    // preserve explicit NO/YES launch overrides and legacy benchmark variants.
+    private static let legacyEagerStartupTransport:Bool = {
+        let defaults=UserDefaults.standard
+        let key="media.startup.legacyEagerTransport"
+        if defaults.object(forKey:key) != nil{return defaults.bool(forKey:key)}
+        return !ProcessInfo.processInfo.arguments.contains("--omp-benchmark-dir")
+    }()
     private var startupTransportActive:Bool{
         startupTransportReady || Self.legacyEagerStartupTransport || OMPLaunchFlags.ci ||
         OMPLaunchFlags.layoutReport != nil
@@ -13706,11 +14767,20 @@ struct PlayerView: View {
             }
             do{try await Task.sleep(nanoseconds:25_000_000)}catch{return}
         }
-        guard !Task.isCancelled,!startupTransportReady else{return}
+        guard await state.waitForStartupVideoPriority(),!startupTransportReady else{return}
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupTransportReady=true}
         state.recordStartupElapsed("startup_transport_activate_elapsed_ms")
+        state.fieldTraceChromeActivation("chrome_transport")
     }
+    // Ordinary launches show the lightweight navigation immediately, without
+    // mounting the library graph or computing its filtered item count.
+    // Preserve explicit full-library A/B overrides and legacy IPC benchmarks.
+    private static let startupNavigationEarly:Bool = {
+        let explicitLibraryOverride=UserDefaults.standard.object(forKey:"media.startup.legacyEagerLibraryRegions") != nil
+        let args=ProcessInfo.processInfo.arguments
+        return !explicitLibraryOverride && !args.contains("--omp-benchmark-dir")
+    }()
     private static let legacyEagerStartupLibrary=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerLibraryRegions")
     private var startupLibraryRegionsActive:Bool {
         startupLibraryRegionsReady || Self.legacyEagerStartupLibrary || OMPLaunchFlags.ci ||
@@ -13721,6 +14791,7 @@ struct PlayerView: View {
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
         withTransaction(tx){startupLibraryRegionsReady=true}
         state.recordStartupElapsed("startup_library_regions_activate_elapsed_ms")
+        state.fieldTraceChromeActivation("chrome_library")
     }
     private static let legacyEagerStartupModalHosts=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerModalHosts")
     static func shouldMountStartupModalHosts(ready:Bool,requested:Bool,legacy:Bool,ci:Bool)->Bool {
@@ -13730,7 +14801,7 @@ struct PlayerView: View {
         showAirPlayGuide || airPlayOpenFailed || defaultPrompt || showDefaultResult ||
         showLyricTypography || showSlideshow || showListEditor || confirmListDelete ||
         showEditMedia || showAdvancedPhotoMetadata || showFolders || showSubtitles ||
-        showStreamSources || showURL || (installed && !defaultPromptShown)
+        showStreamSources || showURL
     }
     private var startupModalHostsActive:Bool {
         Self.shouldMountStartupModalHosts(ready:startupModalHostsReady,requested:startupModalRequested,legacy:Self.legacyEagerStartupModalHosts,ci:OMPLaunchFlags.ci)
@@ -13767,8 +14838,14 @@ struct PlayerView: View {
     private var effectsEnabled:Bool{state.effectsEnabled}
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled || !localVisualsVisible}
     @AppStorage("media.playerShortcuts.v1") private var shortcutData=Data()
-    @AppStorage("media.spectrum.enabled") private var spectrumEnabled=true
-    @AppStorage("media.spectrum.style") private var spectrumStyle=1
+    private var spectrumEnabled:Bool{
+        get{OMPMusicPresentationPreferences.shared.spectrumEnabled}
+        nonmutating set{OMPMusicPresentationPreferences.shared.spectrumEnabled=newValue}
+    }
+    private var spectrumStyle:Int{
+        get{OMPMusicPresentationPreferences.shared.spectrumStyle}
+        nonmutating set{OMPMusicPresentationPreferences.shared.spectrumStyle=newValue}
+    }
     @OMPState private var spectrumRefreshRate=60
     private var wideSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isWide(spectrumStyle)}
     @OMPState private var showSpectrumPicker=false
@@ -14650,10 +15727,16 @@ struct PlayerView: View {
         else if item.kind == .video || item.kind == .streams{
             if state.useFrameOutput,let frame=state.frameOutput.snapshotImage(){
                 image=frame
-            }else if let host=state.videoHost,host.window != nil,host.bounds.width>0,host.bounds.height>0,
-                     let bitmap=host.bitmapImageRepForCachingDisplay(in:host.bounds){
-                host.cacheDisplay(in:host.bounds,to:bitmap)
-                let captured=NSImage(size:host.bounds.size);captured.addRepresentation(bitmap);image=captured
+            }else if let host=state.videoHost,host.window != nil,host.bounds.width>0,host.bounds.height>0{
+                let targetSize=host.bounds.size
+                let scale=min(1.0,640.0/max(1.0,max(targetSize.width,targetSize.height)))
+                let pw=max(1,Int((targetSize.width*scale).rounded()))
+                let ph=max(1,Int((targetSize.height*scale).rounded()))
+                if let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:pw,pixelsHigh:ph,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0){
+                    bitmap.size=targetSize
+                    host.cacheDisplay(in:host.bounds,to:bitmap)
+                    let captured=NSImage(size:targetSize);captured.addRepresentation(bitmap);image=captured
+                }
             }
         }
         return MediaSwipeSnapshot(item:item,title:item.kind == .music ? trackName:state.mediaDisplay(item),artist:state.artist,image:image ?? OMPMediaThumbnail.cached(item.id))
@@ -14881,6 +15964,13 @@ struct PlayerView: View {
         let dimensions=state.photo?.size ?? size
         return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:w,viewportHeight:h)
     }
+    // Use the same fitted geometry as the native video pinch/pan path.
+    private func videoWidthFitSize(_ size:CGSize)->(Double,Double)?{
+        let dimensions=state.videoHost?.currentGestureVideoSize() ?? state.player.videoSize
+        guard dimensions.width.isFinite,dimensions.height.isFinite,dimensions.width>0,dimensions.height>0,
+              size.width.isFinite,size.height.isFinite,size.width>0,size.height>0 else{return nil}
+        return OMPViewportTransform.fittedSize(width:Double(dimensions.width),height:Double(dimensions.height),viewportWidth:Double(size.width),viewportHeight:Double(size.height),mode:videoSizing)
+    }
     private func mouseMediaID(photo:Bool)->String?{
         guard !browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,
               !showEditMedia,!showEditMetadata,!showLyricTypography,!showIPTVFolders,!showRecommendationsPanel,
@@ -15074,11 +16164,9 @@ struct PlayerView: View {
         // fractional horizontal offset; do not run that reader on tab/sheet
         // layout, steady video playback or fullscreen chrome changes.
         ZStack{
-            OMPMediaViewportReader(model:state.viewportState){shared in
-                NativeVideo(state:state,sizingMode:videoSizing,viewport:shared.transform,menuProvider:makeViewedVideoMenu)
-                    .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
-                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
-            }
+            NativeVideo(state:state,sizingMode:videoSizing,viewport:state.sharedMediaViewport.transform,menuProvider:makeViewedVideoMenu)
+                .frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
+                .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             if !reduceMotion,let snapshot=swipeOutgoingMedia ?? videoDragSnapshot,swipePreviewDirection != 0{
                 GeometryReader{geo in
                     ZStack{
@@ -15750,11 +16838,18 @@ struct PlayerView: View {
     }
     private func swipePlayerFullscreen(_ enter:Bool,_ size:CGSize){
         guard canSwipePlayerFullscreen else{return}
-        // A second upward gesture in the single-photo fullscreen canvas
+        // A second upward gesture in a fullscreen photo or local video
         // uses the same bounded transform as pinch/pan. Do not claim vertical
         // gestures once zoomed: the existing region policy gives them to pan.
-        if enter,photoFullscreen,!state.slideshowRunning,state.photo != nil{
-            let fitted=photoFittedSize(size)
+        let photoWidthFit=photoFullscreen && !state.slideshowRunning && state.photo != nil
+        let videoWidthFit=videoFullscreen && state.current?.kind == .video
+        if enter && (photoWidthFit || videoWidthFit){
+            let fitted:(Double,Double)
+            if photoWidthFit{fitted=photoFittedSize(size)}
+            else{
+                guard let videoFit=videoWidthFitSize(size) else{return}
+                fitted=videoFit
+            }
             var next=mediaViewport
             next.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
             guard next != mediaViewport else{return}
@@ -15890,10 +16985,10 @@ struct PlayerView: View {
     private func adaptivePlaybackControls(width:CGFloat,scale:CGFloat,fullscreen:Bool=false,baseHeight:CGFloat?=nil)->some View{
         state.recordStartupElapsed("startup_transport_elapsed_ms")
         let height=baseHeight ?? transportBaseHeight(fullscreen)
-        return playbackControls(height:height)
-            .frame(width:max(1,width/scale),height:height)
-            .scaleEffect(scale)
-            .frame(width:width,height:height*scale)
+        let s=max(0.1,scale.isFinite ? scale:1)
+        return playbackControls(height:height,scale:s)
+            .environment(\.ompTransportButtonScale,s)
+            .frame(width:width,height:height*s)
     }
     private func musicControlOverlay(size:CGSize)->some View{
         let scale=transportScale(size,fullscreen:true)
@@ -16108,7 +17203,10 @@ struct PlayerView: View {
         }.padding(24).frame(width:460)
     }
     @OMPState private var showSubtitles = false
-    @AppStorage("media.view.showLyrics.v1") private var showLyrics = true
+    private var showLyrics:Bool{
+        get{OMPMusicPresentationPreferences.shared.showLyrics}
+        nonmutating set{OMPMusicPresentationPreferences.shared.showLyrics=newValue}
+    }
     @AppStorage("media.lyricFontSize") private var lyricFontSize=16.0
     @AppStorage("media.lyricLineSpacing") private var lyricLineSpacing=9.0
     @AppStorage("media.fullscreenLyricFontSize") private var fullscreenLyricFontSize=0.0
@@ -16280,7 +17378,8 @@ struct PlayerView: View {
             }
             if search.isEmpty || LibraryTools.rustBatchEnabled{return true}
             let name=state.mediaDisplay(item)
-            let searchText=item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path
+            let dir=fileFacts.directoryPath(for:item,revision:key.revision)
+            let searchText=item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+dir
             let rank=LibraryTools.rustIndexEnabled ? fileFacts.normalizedSearchIndex.rank(searchText,preparedSearch,useRust:LibraryTools.rustSearchEnabled):LibraryTools.matchRank(searchText,preparedSearch)
             guard let rank else{return false}
             ranks[item.id]=rank;names[item.id]=name;return true
@@ -16291,7 +17390,8 @@ struct PlayerView: View {
                 let chunk=filtered[start..<min(start+256,filtered.count)]
                 let labels=chunk.map{state.mediaDisplay($0)}
                 let texts=zip(chunk,labels).map{item,name in
-                    item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+item.url.deletingLastPathComponent().path
+                    let dir=fileFacts.directoryPath(for:item,revision:key.revision)
+                    return item.name+" "+name+" "+(item.kind == .music ? state.songArtist(item):"")+" "+(item.group ?? "")+" "+dir
                 }
                 let scores=LibraryTools.batchRanks(texts,preparedSearch)
                 for (i,item) in chunk.enumerated(){
@@ -16334,6 +17434,7 @@ struct PlayerView: View {
         if let indexed=state.indexedFacts[item.id]{return indexed.size}
         if let cached=fileFacts.sizes[item.id]{return cached}
         let size=Int64((try? item.url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
+        if fileFacts.sizes.count>=16384{fileFacts.sizes.removeAll(keepingCapacity:true)}
         fileFacts.sizes[item.id]=size;return size
     }
     private func mediaFileDate(_ item:MediaEntry)->Date {
@@ -16341,6 +17442,7 @@ struct PlayerView: View {
         if let indexed=state.indexedFacts[item.id]{return indexed.modified}
         if let cached=fileFacts.dates[item.id]{return cached}
         let date=(try? item.url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        if fileFacts.dates.count>=16384{fileFacts.dates.removeAll(keepingCapacity:true)}
         fileFacts.dates[item.id]=date;return date
     }
     private struct LibraryReturnContext{
@@ -16712,7 +17814,11 @@ struct PlayerView: View {
     private func nav(_ value:String,_ label:String,_ symbol:String,style:SidebarStyle)->some View {
         OMPSidebarNavButton(text:style.strings.text(label),symbol:symbol,selected:style.section==value,
             accent:style.accent,reduceMotion:style.reduceMotion,effectsEnabled:style.effects,
-            action:{changeSection(value)})
+            action:{
+                // User navigation is explicit demand; do not wait for the idle gate.
+                if !startupLibraryRegionsActive{activateStartupLibraryRegions()}
+                changeSection(value)
+            })
     }
     func time(_ value: Double) -> String {
         let seconds = Int(max(0,min(value.isFinite ? value : 0, 999999)))
@@ -16744,7 +17850,14 @@ struct PlayerView: View {
                         ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon,style:style)}
                     }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:.infinity)
-            Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count))).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
+            Group{
+                if startupLibraryRegionsActive{
+                    Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count)))
+                }else{
+                    // Reserve the footer without evaluating visible or reporting a false zero.
+                    Text(" ").accessibilityHidden(true)
+                }
+            }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(12)
         }.frame(width:218).frame(maxHeight:.infinity)
             // Let the blurred cover show through the navigation while music plays.
             .background(background).clipped()
@@ -17700,7 +18813,7 @@ struct PlayerView: View {
     @ViewBuilder private func clickableTransportArtwork(_ size:CGFloat)->some View{
         if state.current?.kind == .music{
             Button(action:toggleMusicCoverPlayback){
-                artwork(size).contentShape(Rectangle())
+                artwork(size).frame(width:size,height:size).contentShape(Rectangle())
             }.buttonStyle(OMPCoverPressStyle(effectsEnabled:effectsEnabled))
                 .accessibilityLabel(I18n.text("Play / Pause"))
         }else{artwork(size)}
@@ -17798,20 +18911,22 @@ struct PlayerView: View {
                 Text("\(spectrumRefreshRate) Hz").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             OMPScrollView{
-                LazyVGrid(columns:[GridItem(.flexible(),spacing:9),GridItem(.flexible(),spacing:9)],spacing:9){
-                    ForEach([1,0]+Array(2..<OMPSpectrumView.names.count),id:\.self){i in
-                        let name="\(i+1). "+I18n.text(OMPSpectrumView.names[i])
-                        VStack(spacing:6){
-                            OMPSpectrumPreview(style:i).frame(height:64).padding(.horizontal,8)
-                            Text(name).font(.caption).lineLimit(1)
-                        }.padding(8).frame(maxWidth:.infinity)
-                            .background(spectrumStyle==i ? accent.opacity(0.22):Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
-                            .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(spectrumStyle==i ? accent:Color.clear,lineWidth:1.5))
-                            .overlay(alignment:.topTrailing){if spectrumStyle==i{Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(accent).padding(6)}}
-                            .accessibilityHidden(true)
-                            .overlay{
-                                OMPSpectrumTileHitTarget(label:name,selected:spectrumStyle==i){selectSpectrumFromPicker(i)}
-                            }
+                OMPMusicPresentationReader{prefs,_ in
+                    LazyVGrid(columns:[GridItem(.flexible(),spacing:9),GridItem(.flexible(),spacing:9)],spacing:9){
+                        ForEach([1,0]+Array(2..<OMPSpectrumView.names.count),id:\.self){i in
+                            let name="\(i+1). "+I18n.text(OMPSpectrumView.names[i])
+                            VStack(spacing:6){
+                                OMPSpectrumPreview(style:i).frame(height:64).padding(.horizontal,8)
+                                Text(name).font(.caption).lineLimit(1)
+                            }.padding(8).frame(maxWidth:.infinity)
+                                .background(prefs.spectrumStyle==i ? accent.opacity(0.22):Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
+                                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(prefs.spectrumStyle==i ? accent:Color.clear,lineWidth:1.5))
+                                .overlay(alignment:.topTrailing){if prefs.spectrumStyle==i{Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(accent).padding(6)}}
+                                .accessibilityHidden(true)
+                                .overlay{
+                                    OMPSpectrumTileHitTarget(label:name,selected:prefs.spectrumStyle==i){selectSpectrumFromPicker(i)}
+                                }
+                        }
                     }
                 }.padding(2)
             }
@@ -17819,7 +18934,8 @@ struct PlayerView: View {
     }
     private func playingPanel()->some View {
         GeometryReader{geo in
-            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:spectrumEnabled,spectrumStyle:spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
+            OMPMusicPresentationReader{prefs,_ in
+            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled && !prefs.benchmarkSpectrumSuppressed,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
             OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
@@ -17856,7 +18972,7 @@ struct PlayerView: View {
                 // Use the current probe dimensions for the lyric split, not
                 // the previous window's layout during a fullscreen resize.
                 let lyricWidth=max(220,size.width*(expandedLyrics ? 0.60:0.46))
-                if showLyrics && anchor.x+size.width/2 >= size.width-(m.compact ? 8:18)-lyricWidth-16{return false}
+                if prefs.showLyrics && anchor.x+size.width/2 >= size.width-(m.compact ? 8:18)-lyricWidth-16{return false}
                 // The overlay is anchored to the bottom of this same viewport.
                 // Exclude its actual band only while visible, instead of using
                 // a global mouse-hover flag for gestures at unrelated points.
@@ -17868,6 +18984,7 @@ struct PlayerView: View {
                 }
                 return true
             },fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
+            }
         }
 
     }
@@ -18216,25 +19333,26 @@ struct PlayerView: View {
         // Count and empty-state checks share a single snapshot. User actions
         // still resolve the current rows on demand, not the previous render.
         let rows=managementRows
+        let strings=I18n.viewTranslations(uiLanguage)
         return VStack(alignment:.leading,spacing:10){
             HStack{
-                Text(I18n.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
+                Text(strings.text(isIPTVManager ? "IPTV / Streams":"Playlists")).font(.title2.bold())
                 Spacer()
                 if state.importingStream{ProgressView().controlSize(.small)}
-                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(I18n.text("New playlist"),systemImage:"plus")}}
-                Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+                if !isIPTVManager{Button{beginListEditor("new")}label:{Label(strings.text("New playlist"),systemImage:"plus")}}
+                Button{showStreamSources=true}label:{Label(strings.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
                 if isIPTVManager{
                     Menu{
-                        Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
-                        Button(I18n.text("Import playlist URL")){beginListEditor("url")}
-                        Button(I18n.text("Add URL")){beginListEditor("channel")}
-                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                        Button(strings.text("Import M3U file")){state.chooseStreamFiles()}
+                        Button(strings.text("Import playlist URL")){beginListEditor("url")}
+                        Button(strings.text("Add URL")){beginListEditor("channel")}
+                    }label:{Label(strings.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
                 }
             }
             OMPScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:8){
                     Menu{
-                        Button(I18n.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
+                        Button(strings.text(isIPTVManager ? "All channels":"All saved playlists")){savedListID=nil;sourceID="";channelGroup="";iptvFolder=""}
                         if !isIPTVManager{
                             ForEach(state.savedPlaylists){list in Button(list.name){savedListID=list.id;sourceID="";channelGroup=""}}
                         }
@@ -18243,25 +19361,25 @@ struct PlayerView: View {
                                 Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
                             }
                         }
-                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? strings.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
                     if isIPTVManager{
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
-                        }label:{Label(iptvFolder.isEmpty ? I18n.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
+                        }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
                         .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker}
                     }
                     if !isIPTVManager || iptvAdvanced{
-                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(I18n.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
-                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(I18n.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
+                    Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
+                    Button{if let source=selectedSource{state.refreshStreamSource(source)}}label:{Image(systemName:"arrow.clockwise")}.help(strings.text("Refresh source")).disabled(selectedSource==nil || state.importingStream)
                     Button{
                         if let source=selectedSource{state.removeStreamSource(source);sourceID=""}else{confirmListDelete=true}
                     }label:{Image(systemName:"trash")}.disabled((selectedSource==nil && selectedSaved==nil) || state.importingStream)
                     Divider().frame(height:22)
-                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(I18n.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
-                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(I18n.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
+                    if !isIPTVManager{Button(action:chooseSavedFiles){Label(strings.text("Add files"),systemImage:"plus")}.disabled(selectedSaved==nil)}
+                    Button{state.exportPlaylist(managementRows.map{item in var row=item;row.title=state.mediaDisplay(item);return row})}label:{Label(strings.text("Export M3U"),systemImage:"square.and.arrow.up")}.disabled(rows.isEmpty)
                     // IPTV sources remain separate from personal media collections.
                     }
-                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(I18n.text("Options"))}
+                    if isIPTVManager{Button{iptvAdvanced.toggle()}label:{Image(systemName:iptvAdvanced ? "ellipsis.circle.fill":"ellipsis.circle")}.help(strings.text("Options"))}
                 }
             }
             if isIPTVManager && !iptvFolder.isEmpty{
@@ -18274,14 +19392,14 @@ struct PlayerView: View {
             }
             HStack{
                 let groups=managementBaseGroups.map(\.id)
-                Picker(I18n.text("Channel group"),selection:$channelGroup){
-                    Text(I18n.text("All groups")).tag("")
+                Picker(strings.text("Channel group"),selection:$channelGroup){
+                    Text(strings.text("All groups")).tag("")
                     ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
                 }.labelsHidden().frame(width:160)
-                Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
+                Button{channelFavorites.toggle()}label:{Label(strings.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
                 Spacer()
-                Text(I18n.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
-                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(I18n.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
+                Text(strings.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
+                Button{if let first=managementRows.first{managePlay(first)}}label:{Label(strings.text("Play"),systemImage:"play.fill")}.disabled(rows.isEmpty)
             }
             if !isIPTVManager || iptvAdvanced{iptvFolderToolbar}
             if isIPTVManager && !state.streamImportMessage.isEmpty{Text(state.streamImportMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
@@ -18289,16 +19407,16 @@ struct PlayerView: View {
             if rows.isEmpty{
                 VStack(spacing:12){
                     Image(systemName:isIPTVManager ? "tv":"list.bullet.rectangle").font(.system(size:32)).foregroundStyle(.secondary)
-                    Text(I18n.text("No media found")).foregroundStyle(.secondary)
+                    Text(strings.text("No media found")).foregroundStyle(.secondary)
                     if isIPTVManager && (!sourceID.isEmpty || !iptvFolder.isEmpty || !channelGroup.isEmpty || channelFavorites || !query.isEmpty){
-                        Button(I18n.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
+                        Button(strings.text("Clear filters")){sourceID="";iptvFolder="";channelGroup="";channelFavorites=false;query=""}
                     }
-                    Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
-                    if !isIPTVManager{Button(I18n.text("New playlist")){beginListEditor("new")}}
-                    if isIPTVManager{Button(I18n.text("Add URL")){beginListEditor("channel")}}
-                    let found=state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}
+                    Button(strings.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
+                    if !isIPTVManager{Button(strings.text("New playlist")){beginListEditor("new")}}
+                    if isIPTVManager{Button(strings.text("Add URL")){beginListEditor("channel")}}
+                    let found=fileFacts.libraryPlaylists(revision:state.libraryRevision){state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}}
                     if !found.isEmpty{
-                        Menu(I18n.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
+                        Menu(strings.text("Import library playlist")){ForEach(found){item in Button(state.mediaDisplay(item)){state.add([item.url],playFirst:false);sourceID=item.url.absoluteString;savedListID=nil}}}
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }else{
@@ -18490,50 +19608,62 @@ struct PlayerView: View {
                     }
     }
 
-    private func playbackControls(height:CGFloat)->some View {
-        let innerHeight=max(82,height-16)
-        // The 48pt button row and 32pt slider row share the same geometry
-        // in both columns. Divide remaining space into three equal gaps:
-        // above, between, and below. Centering the stack supplies the outer two.
-        let rowGap=max(0,(innerHeight-80)/3)
-        let navigationDrop=min(10,max(0,rowGap*0.82))
-        let titleGap=4+min(4,max(0,height-106)*0.05)
-        return HStack(spacing:12){
-            HStack(spacing:9){
-                clickableTransportArtwork(48)
+    private func playbackControls(height:CGFloat,scale:CGFloat=1)->some View {
+        let s=max(0.1,scale.isFinite ? scale:1)
+        let scaledHeight=height*s
+        let innerHeight=max(82*s,scaledHeight-16*s)
+        let topRowHeight=48*s
+        let bottomRowHeight=32*s
+        // Reserve explicit vertical layout padding rather than .offset(y:) so
+        // real button frames and hit targets match visual pixels and never
+        // overlap the timeline/volume rows across resize, fullscreen or scaling.
+        let remaining=max(0,innerHeight-(topRowHeight+bottomRowHeight))
+        let rowGap=remaining/3
+        let topShift=min(10*s,max(0,remaining>2*s ? min(rowGap*0.82,remaining-2*s-rowGap):0))
+        let betweenGap=max(2*s,rowGap-topShift)
+        let titleGap=(4+min(4,max(0,height-106)*0.05))*s
+        return HStack(spacing:12*s){
+            HStack(spacing:9*s){
+                clickableTransportArtwork(48*s)
                 VStack(alignment:.leading,spacing:titleGap){
-                    Text(trackName).font(.system(size:12,weight:.semibold)).lineLimit(state.current?.kind == .streams ? 2:1).help(trackName)
+                    Text(trackName).font(.system(size:12*s,weight:.semibold)).lineLimit(state.current?.kind == .streams ? 2:1).help(trackName)
                     if state.current?.kind != .streams,!state.artist.isEmpty{
-                        Text(state.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(state.artist).font(.system(size:10*s)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 if let item=state.current{transportIcon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}}
-            }.frame(minWidth:120,idealWidth:180,maxWidth:210,alignment:.leading)
-            VStack(spacing:rowGap){
-                HStack(spacing:5){
+            }.frame(minWidth:120*s,idealWidth:180*s,maxWidth:210*s,alignment:.leading)
+            VStack(spacing:betweenGap){
+                HStack(spacing:5*s){
                     transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
                     transportIcon("backward.end.fill","Previous",action:state.previous)
-                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20,weight:.semibold)).foregroundStyle(.white).frame(width:48,height:48).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Rectangle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
+                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20*s,weight:.semibold)).foregroundStyle(.white).frame(width:48*s,height:48*s).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Circle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
                     transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
-                }.frame(height:48).offset(y:navigationDrop)
+                }.frame(height:topRowHeight).padding(.top,topShift)
                 Group{
                     if state.current?.kind == .photos{
-                        HStack(spacing:5){
+                        HStack(spacing:5*s){
                             if let song=state.photoMusic{
-                                transportIcon(state.photoMusicPlaying ? "pause.fill":"play.fill","Background music",action:state.togglePhotoMusic).frame(height:20)
+                                Button(action:state.togglePhotoMusic){
+                                    Image(systemName:state.photoMusicPlaying ? "pause.fill":"play.fill")
+                                        .font(.system(size:12*s,weight:.semibold))
+                                        .frame(width:24*s,height:20*s)
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+                                    .help(I18n.text("Background music")).accessibilityLabel(I18n.text("Background music"))
                                 Text(state.songDisplay(song)).lineLimit(1)
                                 Slider(value:Binding(get:{min(state.photoMusicElapsed,max(1,state.photoMusicDuration))},set:{state.seekPhotoMusic($0)}),in:0...max(1,state.photoMusicDuration)).tint(accent).disabled(state.photoMusicDuration<=0)
                             }else{Spacer(minLength:0)}
                             Text(photoPositionLabel).monospacedDigit()
-                        }.frame(height:20)
+                        }.frame(height:20*s)
                     }else{
                         OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent,music:state.current?.kind == .music).equatable()
                     }
-                }.font(.caption2).foregroundStyle(.secondary).frame(height:32).ompLayoutProbe("timeline")
+                }.font(.system(size:10*s)).foregroundStyle(.secondary).frame(height:bottomRowHeight).ompLayoutProbe("timeline")
             }.frame(maxWidth:.infinity)
-            VStack(spacing:rowGap){
-                HStack(spacing:2){
+            VStack(spacing:betweenGap){
+                HStack(spacing:2*s){
                     if state.current?.kind == .photos{
                         transportIcon(state.slideshowRunning ? "stop.fill":"play.rectangle",state.slideshowRunning ? "Stop slideshow":"Slideshow",action:slideshowAction)
                         photoMusicMenu
@@ -18571,7 +19701,7 @@ struct PlayerView: View {
                                 }
                                 Divider()
                                 if state.current?.kind == .music{
-                                    Toggle(I18n.text("Lyrics"),isOn:$showLyrics)
+                                    OMPMusicPresentationReader{_,binding in Toggle(I18n.text("Lyrics"),isOn:binding.showLyrics)}
                                     Toggle(I18n.text("Expand lyrics"),isOn:$expandedLyrics)
                                     HStack{
                                         Text(I18n.text("Lyrics timing"))
@@ -18589,25 +19719,25 @@ struct PlayerView: View {
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
-                }.frame(height:48).offset(y:navigationDrop)
+                }.frame(height:topRowHeight).padding(.top,topShift)
                 OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
-                    .equatable().frame(height:32)
-            }.frame(width:(state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))
-        }.padding(.horizontal,12).frame(height:innerHeight).ompLayoutProbe("transportContent")
+                    .equatable().environment(\.ompTransportButtonScale,min(s,bottomRowHeight/34)).frame(height:bottomRowHeight)
+            }.frame(width:((state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))*s)
+        }.padding(.horizontal,12*s).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background{
                 // A separate hit target BEHIND the actual buttons, menus and
                 // sliders. Never attach a simultaneous tap to the whole bar:
                 // seeking, volume and playback controls must keep their actions.
                 if (browsing || musicFullscreen) && state.current != nil{
                     Button(action:reopenNowPlayingFromTransport){
-                        RoundedRectangle(cornerRadius:14).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
-                            .contentShape(RoundedRectangle(cornerRadius:14))
+                        RoundedRectangle(cornerRadius:14*s).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
+                            .contentShape(RoundedRectangle(cornerRadius:14*s))
                     }.buttonStyle(.plain).accessibilityLabel(I18n.text("Now playing"))
                 }else{
-                    RoundedRectangle(cornerRadius:14).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
+                    RoundedRectangle(cornerRadius:14*s).fill(panel.opacity(musicBackdropActive ? 0.40:0.87))
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8)
+            .overlay(RoundedRectangle(cornerRadius:14*s).strokeBorder(Color.primary.opacity(0.075),lineWidth:1).allowsHitTesting(false)).padding(8*s)
     }
 
     @AppStorage("media.alwaysOnTop") private var alwaysOnTop=false
@@ -18652,16 +19782,17 @@ struct PlayerView: View {
         if target.level != level{target.level=level}
     }
     private var loginAndWindowOptions:some View{
-        VStack(alignment:.leading,spacing:0){
+        let strings=I18n.viewTranslations(uiLanguage)
+        return VStack(alignment:.leading,spacing:0){
             OMPLoginItemStatusHost(status:loginItemStatusQuery){snapshot in
                 VStack(alignment:.leading,spacing:0){
-            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem))
+            settingsToggle("Open at login","Launch Open Media Player after signing in to macOS.",value:Binding(get:{loginItemStatusQuery.snapshot.enabled},set:setLoginItem),strings:strings)
                 .disabled(!installed)
             if !installed{
-                Text(I18n.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(strings.text("Install the app in Applications to enable launch at login. Temporary builds are removed on exit.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if snapshot.approval{
-                settingsAction{Button(I18n.text("Approve in Login Items")){
+                settingsAction{Button(strings.text("Approve in Login Items")){
                     if #available(macOS 13.0,*){SMAppService.openSystemSettingsLoginItems()}
                 }}.padding(.bottom,8)
             }
@@ -18669,7 +19800,7 @@ struct PlayerView: View {
                 }
             }
             Divider()
-            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop)
+            settingsToggle("Always on top","Keep the player above other normal windows.",value:$alwaysOnTop,strings:strings)
         }
     }
     @OMPState private var settingsPageSelection=OMPSettingsPageSelection()
@@ -18685,14 +19816,15 @@ struct PlayerView: View {
         OMPUpdateSettings(updater:updater,accent:accent,installed:installed,beforeUpdate:{state.saveProgress()})
     }
     @OMPState private var advancedProviders=false
-    private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>)->some View{
-        let strings=I18n.viewTranslations(uiLanguage)
-        return OMPSettingsToggleRow(title:strings.text(title),detail:detail.isEmpty ? "":strings.text(detail),value:value)
+    private func settingsToggle(_ title:String,_ detail:String="",value:Binding<Bool>,strings:I18n.ViewTranslations?=nil)->some View{
+        let resolved=strings ?? I18n.viewTranslations(uiLanguage)
+        return OMPSettingsToggleRow(title:resolved.text(title),detail:detail.isEmpty ? "":resolved.text(detail),value:value)
     }
-    private func settingsControl<Control:View>(_ title:String,@ViewBuilder control:()->Control)->some View{
+    private func settingsControl<Control:View>(_ title:String,strings:I18n.ViewTranslations?=nil,@ViewBuilder control:()->Control)->some View{
         // The row shell has one concrete type across all picker/slider variants.
         // Keep controls and bindings live; avoid deep generic row types in page layout.
-        OMPSettingsControlRow(title:I18n.viewTranslations(uiLanguage).text(title),
+        let resolved=strings ?? I18n.viewTranslations(uiLanguage)
+        return OMPSettingsControlRow(title:resolved.text(title),
             control:AnyView(control().frame(maxWidth:205,alignment:.trailing)))
     }
     private func transportSizeSetting(_ label:String,value:Binding<Double>,range:ClosedRange<Double> = 0.7...2.0)->some View{
@@ -18780,56 +19912,59 @@ struct PlayerView: View {
         updateSettings
     }
     @ViewBuilder private var settingsAppearancePage:some View{
-        Text(I18n.text("Appearance")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("Appearance")).font(.title2.bold())
         VStack(alignment:.leading,spacing:8){
-            settingsControl("Theme"){
-                Picker(I18n.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(I18n.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
+            settingsControl("Theme",strings:strings){
+                Picker(strings.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(strings.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
             }
             Divider()
-            settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled)
+            settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled,strings:strings)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         transportSizeSettings
     }
     @ViewBuilder private var settingsPlaybackPage:some View{
-        Text(I18n.text("Playback")).font(.title2.bold())
-        LazyVStack(alignment:.leading,spacing:0){
-            settingsToggle("Show last media on startup",value:$state.reopenLastFile)
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("Playback")).font(.title2.bold())
+        VStack(alignment:.leading,spacing:0){
+            settingsToggle("Show last media on startup",value:$state.reopenLastFile,strings:strings)
             Divider()
-            settingsToggle("Resume last playback position",value:$state.restoreLastPosition).disabled(!state.reopenLastFile)
+            settingsToggle("Resume last playback position",value:$state.restoreLastPosition,strings:strings).disabled(!state.reopenLastFile)
             Divider()
-            settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile).disabled(!state.reopenLastFile)
+            settingsToggle("Play automatically on reopening",value:$state.autoplayRestoredFile,strings:strings).disabled(!state.reopenLastFile)
             Divider()
-            settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos)
+            settingsToggle("Resume unfinished videos","When opening a video again, continue from its saved position instead of the beginning.",value:$state.resumeUnfinishedVideos,strings:strings)
             Divider()
-            settingsToggle("Show quick playback controls",value:$state.quickControls)
+            settingsToggle("Show quick playback controls",value:$state.quickControls,strings:strings)
             Divider()
-            settingsToggle("Combine quick controls into one button","Click once to play or pause, twice for next, or three times for previous.",value:$state.combinedQuickControls).disabled(!state.quickControls)
+            settingsToggle("Combine quick controls into one button","Click once to play or pause, twice for next, or three times for previous.",value:$state.combinedQuickControls,strings:strings).disabled(!state.quickControls)
             Divider()
-            settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP)
+            settingsToggle("Auto picture in picture","Open a floating video when switching apps.",value:$autoPiP,strings:strings)
             if let pinned=state.startupVideo{
                 Divider()
                 HStack{
                     VStack(alignment:.leading,spacing:4){
-                        Text(I18n.text("Play this video at startup"))
+                        Text(strings.text("Play this video at startup"))
                         Text(pinned.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    Button(I18n.text("Remove startup video")){state.setStartupVideo(nil)}
+                    Button(strings.text("Remove startup video")){state.setStartupVideo(nil)}
                 }.padding(.vertical,8)
             }
         }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
     }
     @ViewBuilder private var settingsSlideshowPage:some View{
-        Text(I18n.text("Slideshow")).font(.title2.bold())
-        LazyVStack(alignment:.leading,spacing:10){
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("Slideshow")).font(.title2.bold())
+        VStack(alignment:.leading,spacing:10){
             slideshowStartupOptions
             Divider()
-            settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
-            settingsToggle("Loop slideshow",value:$slideshowRepeat)
-            settingsToggle("Shuffle photos",value:$slideshowRandom)
-            settingsToggle("Pair portrait photos",value:$slideshowPairPortraits)
-            Picker(I18n.text("Time per photo"),selection:$slideshowSeconds){
-                ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(I18n.text("{0} seconds",String(Int(s)))).tag(s)}
+            settingsToggle("Start in fullscreen",value:$slideshowFullscreen,strings:strings)
+            settingsToggle("Loop slideshow",value:$slideshowRepeat,strings:strings)
+            settingsToggle("Shuffle photos",value:$slideshowRandom,strings:strings)
+            settingsToggle("Pair portrait photos",value:$slideshowPairPortraits,strings:strings)
+            Picker(strings.text("Time per photo"),selection:$slideshowSeconds){
+                ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(strings.text("{0} seconds",String(Int(s)))).tag(s)}
             }
             Divider()
             slideshowEffectOptions
@@ -18838,57 +19973,61 @@ struct PlayerView: View {
         }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsSubtitlesPage:some View{
-        Text(I18n.text("Subtitles")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        let locale=Locale(identifier:uiLanguage)
+        Text(strings.text("Subtitles")).font(.title2.bold())
         VStack(alignment:.leading,spacing:8){
-            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles)
+            settingsToggle("Automatically find subtitles","Search by video filename when online lookup is enabled.",value:$state.autoFindSubtitles,strings:strings)
             Divider()
-            settingsControl("Language"){
-                Picker(I18n.text("Language"),selection:$state.subtitleLanguage){
-                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(Locale(identifier:uiLanguage).localizedString(forIdentifier:code) ?? code).tag(code)}
+            settingsControl("Language",strings:strings){
+                Picker(strings.text("Language"),selection:$state.subtitleLanguage){
+                    ForEach(["vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"],id:\.self){code in Text(locale.localizedString(forIdentifier:code) ?? code).tag(code)}
                 }.labelsHidden().pickerStyle(.menu)
             }
-            Text(I18n.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        DisclosureGroup(I18n.text("Advanced providers"),isExpanded:$advancedProviders){
+        DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
             VStack(alignment:.leading,spacing:8){
-                settingsControl("OpenSubtitles API key"){SecureField("",text:$state.subtitleKey).accessibilityLabel(I18n.text("OpenSubtitles API key"))}
-                settingsControl("OpenSubtitles access token (if required)"){SecureField("",text:$state.subtitleToken).accessibilityLabel(I18n.text("OpenSubtitles access token (if required)"))}
-                settingsControl("SubDL API key"){SecureField("",text:$state.subdlKey).accessibilityLabel(I18n.text("SubDL API key"))}
-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
+                settingsControl("OpenSubtitles access token (if required)",strings:strings){SecureField("",text:$state.subtitleToken).accessibilityLabel(strings.text("OpenSubtitles access token (if required)"))}
+                settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
+                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
             }.textFieldStyle(.roundedBorder).padding(.top,8)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsMetadataPage:some View{
-        Text(I18n.text("Artwork & lyrics")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("Artwork & lyrics")).font(.title2.bold())
         VStack(alignment:.leading,spacing:8){
-            settingsToggle("Automatically look up media online",value:$state.onlineMetadata)
-            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
-            Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            settingsToggle("Automatically look up media online",value:$state.onlineMetadata,strings:strings)
+            settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata,strings:strings)
+            Text(strings.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Divider()
-            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
-            DisclosureGroup(I18n.text("Advanced providers")){
-                settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
-                Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-                Text(I18n.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+            DisclosureGroup(strings.text("Advanced providers")){
+                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
+                Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsGeneralPage:some View{
-        Text(I18n.text("General")).font(.title2.bold())
+        let strings=I18n.viewTranslations(uiLanguage)
+        Text(strings.text("General")).font(.title2.bold())
         // This short, bounded page fits nearly entirely in the sheet. Avoid
         // lazy placement/estimated heights during native sheet attachment.
         VStack(alignment:.leading,spacing:8){
-            settingsControl("Interface language"){
-                Picker(I18n.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
+            settingsControl("Interface language",strings:strings){
+                Picker(strings.text("Interface language"),selection:$uiLanguage){ForEach(I18n.catalog.enabled,id:\.self){code in Text(I18n.catalog.languages[code] ?? code).tag(code)}}.labelsHidden().pickerStyle(.menu)
             }
             Divider()
             loginAndWindowOptions
             Divider()
-            settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh)
-            settingsToggle("Avoid display notch",value:$avoidNotch)
-            settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations)
+            settingsToggle("Auto-refresh library every minute",value:$state.autoRefresh,strings:strings)
+            settingsToggle("Avoid display notch",value:$avoidNotch,strings:strings)
+            settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations,strings:strings)
             Divider()
-            settingsAction{Button(I18n.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
+            settingsAction{Button(strings.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @OMPState private var openManagedSources:Set<String>=[]
@@ -19166,7 +20305,14 @@ struct PlayerView: View {
     }
     @MainActor private func restoreStartupContent() async {
             guard !OMPLaunchFlags.ci else{return}
+            // SwiftUI's startup task may run before the Finder open-document
+            // callback. Only automatic restoration waits; explicit opens do not.
+            if OMPLaunchFlags.layoutReport==nil,!state.startupRestoreReserved,state.current==nil{
+                do{try await Task.sleep(nanoseconds:500_000_000)}catch{return}
+            }
+            guard !Task.isCancelled else{return}
             if state.externalOpenRevision != 0{revealExternalMedia();return}
+            guard !state.startupRestoreReserved,state.current==nil else{return}
             if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
             if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
                 expandedPlayer=true;section="queue"
@@ -19201,6 +20347,7 @@ struct PlayerView: View {
             await Task.yield()
             restoringSession=false
             if installed,!defaultPromptShown,!state.slideshowRunning{
+                guard await state.waitForStartupVideoPriority(settleDelay:1.7),!defaultPromptShown,!state.slideshowRunning else{return}
                 defaultPromptShown=true;defaultPrompt=true
             }
     }
@@ -19271,6 +20418,7 @@ struct PlayerView: View {
         // Only mounted regions resolve their view values in normal operation.
         let eagerRegions=Self.legacyEagerPlayerRegions || OMPLaunchFlags.ci
         let libraryRegionsActive=startupLibraryRegionsActive
+        let sidebarNavigationActive=libraryRegionsActive || Self.startupNavigationEarly
         let sidebarContent=OMPPlayerDeferredRegion(eager:eagerRegions && showSidebar,build:{
             makePlayerSidebarRegion()
         })
@@ -19304,7 +20452,7 @@ struct PlayerView: View {
                 rowLayout{
                     if showSidebar{
                         Group{
-                            if libraryRegionsActive{sidebarContent}
+                            if sidebarNavigationActive{sidebarContent}
                             else{Color.clear.frame(width:218).frame(maxHeight:.infinity).accessibilityHidden(true)}
                         }.layoutPriority(1)
                         Divider()
@@ -19334,7 +20482,8 @@ struct PlayerView: View {
                         }
                     }.frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
                         .clipped()
-                        .animation(motionReduced ? nil:.easeInOut(duration:0.22),value:libraryVisible)
+                        // Keep opacity transition and cadence, but limit its animation window to 70%.
+                        .animation(motionReduced ? nil:.easeInOut(duration:0.154),value:libraryVisible)
                 }.frame(width:width,height:contentHeight).clipped()
                 if !musicMode{
                     Group{
@@ -19526,8 +20675,16 @@ struct PlayerView: View {
             state.recordStartupDuration("startup_"+key+"_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)
         }
         let delay=OMPStartupVariant.timing[delayKey] ?? 0
-        if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000,execute:run)}
-        else{run()}
+        if OMPLaunchFlags.ci || OMPLaunchFlags.layoutReport != nil{
+            if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000,execute:run)}else{run()}
+        }else{
+            Task { @MainActor in
+                // Allow the queued Finder document to reserve playback first.
+                do{try await Task.sleep(nanoseconds:UInt64(max(120,delay))*1_000_000)}catch{return}
+                guard await state.waitForStartupVideoPriority(settleDelay:key == "lan_restore" ? 1.05:0.65) else{return}
+                run()
+            }
+        }
     }
     // Keep the always-mounted window notification subscription separate from
     // the visual layout. Retain the same notification order and handlers.
@@ -19965,6 +21122,9 @@ struct PlayerView: View {
         }
         var rows:[[String:Any]]=[]
         var photoWidthFitChecks:[[String:Any]]=[]
+        var videoWidthFitChecks:[[String:Any]]=[]
+        var videoPausedGeometrySetup:[[String:Any]]=[]
+        var iptvSetup:[[String:Any]]=[]
         var interrupted=false
         var externalInput=false
         var cachedSetupFailures:[String]=[]
@@ -20087,7 +21247,8 @@ struct PlayerView: View {
             let originalHost=fullscreenAction ? window.contentView:nil
             let originalController=fullscreenAction ? window.contentViewController:nil
             let videoSwipe=name=="video_swipe_next" || name=="video_swipe_previous"
-            if videoSwipe{OMPVideoSwipePhases.begin()}
+            let musicLoad=["music_open","music_swipe_next","music_swipe_previous","music_next_button","music_previous_button"].contains(name)
+            if videoSwipe || musicLoad{OMPVideoSwipePhases.begin()}
             let settingsAction=name.hasPrefix("settings_")
             if settingsAction{OMPSettingsNativePhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
@@ -20125,7 +21286,7 @@ struct PlayerView: View {
                 row["fullscreenHostPreserved"]=hostPreserved
                 row["fullscreenWindowTitled"]=window.styleMask.contains(.titled)
             }
-            if videoSwipe{row["videoSwipePhasesMs"]=OMPVideoSwipePhases.finish()}
+            if videoSwipe || musicLoad{row[videoSwipe ? "videoSwipePhasesMs":"musicLoadPhasesMs"]=OMPVideoSwipePhases.finish()}
             if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
@@ -20419,22 +21580,34 @@ struct PlayerView: View {
             }
             // New functionality is separately reported; preserve the 118
             // scored actions and their measurement windows exactly.
-            if kind == .photos && !state.slideshowRunning{
+            if (kind == .photos && !state.slideshowRunning) || kind == .video{
+                func recordWidthFit(_ result:[String:Any]){
+                    if kind == .photos{photoWidthFitChecks.append(result)}
+                    else{videoWidthFitChecks.append(result)}
+                }
                 for device in ["trackpad","touch"]{
                     guard await restoreGestureStart() else{
-                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"restore_not_ready"]);continue
+                        recordWidthFit(["device":device,"status":"SKIP","reason":"restore_not_ready"]);continue
                     }
                     resetMediaViewport()
                     toggleFullscreen()
-                    guard await wait({photoFullscreen && window.screen.map{sameFrame(window.frame,$0.frame)}==true},limit:3) else{
-                        photoWidthFitChecks.append(["device":device,"status":"FAIL_STATE","reason":"fullscreen_not_ready"]);continue
+                    guard await wait({(kind == .photos ? photoFullscreen:videoFullscreen) && window.screen.map{sameFrame(window.frame,$0.frame)}==true},limit:3) else{
+                        recordWidthFit(["device":device,"status":"FAIL_STATE","reason":"fullscreen_not_ready"]);continue
                     }
                     try? await Task.sleep(nanoseconds:550_000_000)
                     guard focused(),let root=window.contentView,let probe=fullscreenProbe(root),let c=probe.gestureCoordinator else{
-                        photoWidthFitChecks.append(["device":device,"status":"SKIP","reason":"probe_not_ready"]);continue
+                        recordWidthFit(["device":device,"status":"SKIP","reason":"probe_not_ready"]);continue
                     }
                     let size=probe.bounds.size,p=CGPoint(x:probe.bounds.midX,y:probe.bounds.midY)
-                    let fitted=photoFittedSize(size)
+                    let fitted:(Double,Double)
+                    if kind == .photos{fitted=photoFittedSize(size)}
+                    else{
+                        guard let videoFit=videoWidthFitSize(size) else{
+                            recordWidthFit(["device":device,"status":"SKIP","reason":"video_geometry_unavailable"])
+                            _=await restoreGestureStart();continue
+                        }
+                        fitted=videoFit
+                    }
                     var expected=mediaViewport
                     expected.zoomToFitWidth(width:fitted.0,height:fitted.1,viewportWidth:Double(size.width),viewportHeight:Double(size.height))
                     var consumed=false
@@ -20445,9 +21618,9 @@ struct PlayerView: View {
                     }else{consumed=c.normalizedDirectSwipe(dx:0,dy:90,p:p)}
                     try? await Task.sleep(nanoseconds:300_000_000)
                     let zoom=mediaViewport.zoom
-                    let matched=consumed && photoFullscreen && state.current?.id==originalID && abs(zoom-expected.zoom)<0.0001
+                    let matched=consumed && (kind == .photos ? photoFullscreen:videoFullscreen) && sameGestureMedia() && abs(zoom-expected.zoom)<0.0001
                     let panRegionReleased=zoom<=1 || !c.regionAllows(p)
-                    photoWidthFitChecks.append(["device":device,"status":matched && panRegionReleased ? "PASS":"FAIL_STATE","zoom":zoom,"expectedZoom":expected.zoom,"panRegionReleased":panRegionReleased,"alreadyFitsWidth":expected.zoom<=1])
+                    recordWidthFit(["device":device,"status":matched && panRegionReleased ? "PASS":"FAIL_STATE","zoom":zoom,"expectedZoom":expected.zoom,"panRegionReleased":panRegionReleased,"alreadyFitsWidth":expected.zoom<=1])
                     resetMediaViewport()
                     _=await restoreGestureStart()
                 }
@@ -20607,11 +21780,23 @@ struct PlayerView: View {
                 // The button fullscreen tests above retain normal playback.
                 // The following geometry-only suite needs the same media ID
                 // and decoded frame throughout; setup is outside scoring.
-                state.prepareBenchmarkPausedVideo(first)
-                revealExternalMedia()
-                let stable=await wait({state.current?.id==first.id && state.duration>0 &&
-                    state.player.state == .paused && !state.player.isPlaying &&
-                    (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                // A single transient reopen failure must not discard all
+                // eight independent gesture measurements. Retry only this
+                // unscored fixture, never the measured actions or focus loss.
+                var stable=false
+                for attempt in 1...2{
+                    guard focused() else{break}
+                    state.prepareBenchmarkPausedVideo(first)
+                    revealExternalMedia()
+                    stable=await wait({state.current?.id==first.id && state.duration>0 &&
+                        state.player.state == .paused && !state.player.isPlaying &&
+                        (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                    videoPausedGeometrySetup.append(["attempt":attempt,"ready":stable,
+                        "mediaMatched":state.current?.id==first.id,"duration":state.duration,
+                        "engineState":String(describing:state.player.state),"playing":state.player.isPlaying,
+                        "hasVideoOut":state.player.hasVideoOut,"frameCount":state.frameOutput.frameCount])
+                    if stable{break}
+                }
                 if !stable{
                     fixtureFailures.append("video_paused_geometry_not_ready")
                     for label in gestureLabels(name){skip(label,"video_paused_geometry_not_ready")}
@@ -20622,14 +21807,40 @@ struct PlayerView: View {
             await fullscreenGestureSuite(kind,name:name)
         }
         // IPTV is deliberately a separate UI test, not a CPU/media audit.
-        // Use an already-enabled, consented source; no URLs enter the report.
+        // Use the same already-enabled, consented source for a bounded retry.
+        // Setup time stays outside scored gestures; never export source URLs.
         if focused(),let stream=state.enabledStreamSources.flatMap({$0.entries}).first(where:{state.isVisibleInLibrary($0)}){
-            state.select(stream,context:[stream]);revealExternalMedia()
-            if await wait({state.current?.id==stream.id && !browsing && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:15){
+            var ready=false
+            for attempt in 1...2{
+                guard focused() else{interrupted=true;break}
+                state.select(stream,context:[stream]);revealExternalMedia()
+                let started=ProcessInfo.processInfo.systemUptime
+                ready=await wait({state.current?.id==stream.id && !browsing && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:15)
+                let stillFocused=focused()
+                ready=ready && stillFocused
+                iptvSetup.append(["attempt":attempt,"ready":ready,"focusValid":stillFocused,
+                                  "mediaMatched":state.current?.id==stream.id,"browsing":browsing,
+                                  "playing":state.player.isPlaying,"hasVideoOut":state.player.hasVideoOut,
+                                  "frameCount":state.frameOutput.frameCount,"engineState":String(describing:state.player.state),
+                                  "waitMs":(ProcessInfo.processInfo.systemUptime-started)*1000])
+                if !stillFocused{interrupted=true;break}
+                if ready{break}
+                if attempt==1{
+                    state.stop()
+                    let resetReady=await wait({state.current==nil && !state.player.isPlaying && !state.player.hasVideoOut},limit:3)
+                    iptvSetup[iptvSetup.count-1]["resetReady"]=resetReady
+                    if !focused(){interrupted=true;break}
+                    if !resetReady{break}
+                }
+            }
+            if ready{
                 await fullscreenGestureSuite(.streams,name:"iptv")
-            }else{for label in gestureLabels("iptv"){skip(label,"stream_not_ready")}}
+            }else{for label in gestureLabels("iptv"){skip(label,interrupted ? "focus_or_input_interrupted":"stream_not_ready")}}
             state.stop()
-        }else{for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}}
+        }else{
+            if !focused(){interrupted=true}
+            for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}
+        }
         let valid = !interrupted && !externalInput && cachedSetupFailures.isEmpty && fixtureFailures.isEmpty && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
             for row in rows{
@@ -20651,22 +21862,50 @@ struct PlayerView: View {
         return ["fullValid":valid,"fullReason":reason,"fullFocusFailure":firstFocusFailure,
                 "fullCachedSetupFailures":cachedSetupFailures,"fullFixtureFailures":fixtureFailures,
                 "videoFullscreenGesturePolicy":"paused-local-video-v1",
+                "fullVideoPausedGeometrySetup":videoPausedGeometrySetup,
+                "fullIPTVSetup":iptvSetup,
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
-                "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
+                "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"videoWidthFitChecks":videoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",
                 "fullInputCoverage":"production_actions_native_scroll_normalized_gestures_not_physical_trackpad_or_touchscreen"]
     }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
         OMPSpectrumBenchmarkCounters.start()
-        defer{OMPSpectrumBenchmarkCounters.stop()}
+        let musicPrefs=OMPMusicPresentationPreferences.shared
+        var spectrumRestoreTask:Task<Void,Never>?
+        func restoreSpectrum(){
+            spectrumRestoreTask?.cancel();spectrumRestoreTask=nil
+            if musicPrefs.benchmarkSpectrumSuppressed{musicPrefs.benchmarkSpectrumSuppressed=false}
+        }
+        defer{restoreSpectrum();OMPSpectrumBenchmarkCounters.stop()}
         let request=directory.appendingPathComponent("request")
         let response=directory.appendingPathComponent("response.json")
+        // Benchmark-only: use directory notifications for atomic request
+        // replacement. Keep the old poll as a control and on setup failure.
+        let legacyIPC=ProcessInfo.processInfo.environment["OMP_BENCHMARK_IPC_LEGACY"] == "1"
+        let wake=legacyIPC ? nil:OMPBenchmarkWake(directory:directory)
+        var wakeIterator=wake?.events.makeAsyncIterator()
+        defer{wake?.stop()}
         var selected:MediaEntry?
         var selectedKind=""
         var nextCandidate:[String:Int]=[:]
+        var benchmarkScoredMusic:MediaEntry?
         var benchmarkVideo:MediaEntry?
         var benchmarkCandidateCount=0
+        let pipSwitchFiles=["pip-switch-landscape.mp4","pip-switch-portrait.mp4"].map{directory.appendingPathComponent($0)}
+        var pipSwitchFixtures=pipSwitchFiles.map{$0.resolvingSymlinksInPath().standardizedFileURL}
+        var pipLibraryCandidates:[MediaEntry]=[]
+        var pipLibraryOriginalRepeat:OMPRepeatMode?
+        var pipLibraryOriginalResume:Bool?
+        var pipSwitchPrepared=false
+        var pipSwitchOriginalShuffle:Bool?
+        defer{
+            pipController.benchmarkTrackTransitions=false
+            if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+            if let original=pipLibraryOriginalRepeat{state.repeatMode=original}
+            if let original=pipLibraryOriginalResume{state.resumeUnfinishedVideos=original}
+        }
         while !Task.isCancelled && OMPBenchmark.active{
             if let data=try? Data(contentsOf:request),data.count<=128,
                let raw=String(data:data,encoding:.utf8){
@@ -20698,11 +21937,100 @@ struct PlayerView: View {
                         nextCandidate[command]=index+1
                         let item=choices[index]
                         if command=="video"{benchmarkVideo=item}
+                        if command=="music"{benchmarkScoredMusic=item}
                         selected=item;selectedKind=command
                         NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
                         NSApp.activate(ignoringOtherApps:true)
                         state.select(item,context:[item]);revealExternalMedia()
                     }else{selected=nil;selectedKind="";result="no_media"}
+                case "video_pip_library_candidates":
+                    if pipSwitchPrepared || pipActive{result="pip_switch_not_ready"}else{
+                        var seen=Set<URL>()
+                        pipLibraryCandidates=[]
+                        for item in state.library{
+                            guard item.kind == .video, item.url.isFileURL, state.isVisibleInLibrary(item),
+                                  let values=try? item.url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isUbiquitousItemKey]),
+                                  values.isRegularFile == true, values.isSymbolicLink != true, values.isUbiquitousItem != true else{continue}
+                            if seen.insert(item.url.resolvingSymlinksInPath().standardizedFileURL).inserted{
+                                pipLibraryCandidates.append(item)
+                                if pipLibraryCandidates.count>=1000{break}
+                            }
+                        }
+                        do{
+                            let bytes=try JSONSerialization.data(withJSONObject:pipLibraryCandidates.map{$0.url.path})
+                            try bytes.write(to:directory.appendingPathComponent("pip-library-candidates.json"),options:.atomic)
+                            uiReport["benchmarkLibraryCandidateCount"]=pipLibraryCandidates.count
+                        }catch{result="library_candidates_unavailable"}
+                    }
+                case "video_pip_library_load":
+                    let selection=directory.appendingPathComponent("pip-library-selection.json")
+                    if !pipSwitchPrepared && !pipActive,
+                       let bytes=try? Data(contentsOf:selection),bytes.count<=8192,
+                       let indices=try? JSONDecoder().decode([Int].self,from:bytes),
+                       !indices.isEmpty,indices.count<=101,Set(indices).count==indices.count,
+                       indices.allSatisfy({pipLibraryCandidates.indices.contains($0)}){
+                        let pair=indices.map{pipLibraryCandidates[$0]}
+                        if pair.allSatisfy({state.isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)}){
+                            pipSwitchFixtures=pair.map{$0.url.resolvingSymlinksInPath().standardizedFileURL}
+                            pipSwitchOriginalShuffle=state.shuffle;state.shuffle=false
+                            pipLibraryOriginalRepeat=state.repeatMode;state.repeatMode = .off
+                            pipLibraryOriginalResume=state.resumeUnfinishedVideos;state.resumeUnfinishedVideos=false
+                            pipSwitchPrepared=true;pipController.benchmarkTrackTransitions=true
+                            pipController.benchmarkResetTransition()
+                            state.benchmarkPreferNativeVideo=false
+                            state.select(pair[0],context:pair);revealExternalMedia()
+                        }else{result="library_selection_unavailable"}
+                    }else{result="library_selection_invalid"}
+                case "video_pip_fixture_load":
+                    if pipSwitchPrepared || pipActive || !pipSwitchFiles.allSatisfy({url in
+                        let attrs=try? FileManager.default.attributesOfItem(atPath:url.path)
+                        return (attrs?[.type] as? FileAttributeType) == .typeRegular &&
+                            url.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL == directory.resolvingSymlinksInPath().standardizedFileURL
+                    }){
+                        result="pip_fixture_unavailable"
+                    }else{
+                        let pair=pipSwitchFixtures.map{MediaEntry(url:$0)}
+                        pipSwitchOriginalShuffle=state.shuffle;state.shuffle=false
+                        pipSwitchPrepared=true;pipController.benchmarkTrackTransitions=true
+                        pipController.benchmarkResetTransition()
+                        state.benchmarkPreferNativeVideo=false
+                        state.select(pair[0],context:pair);revealExternalMedia()
+                    }
+                case "video_pip_next","video_pip_previous":
+                    if !pipSwitchPrepared || !pipActive || !state.videoHostInPiP ||
+                        !pipSwitchFixtures.contains(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}){
+                        result="pip_switch_not_ready"
+                    }else{
+                        pipController.benchmarkResetTransition()
+                        if command=="video_pip_next"{state.next()}else{state.previous()}
+                    }
+                case "video_pip_pinch_cycle":
+                    if pipSwitchPrepared && pipActive{
+                        uiReport["benchmarkPiPPinch"]=pipController.benchmarkPinchCycle()
+                    }else{result="pip_switch_not_ready"}
+                case "video_pip_swipe_up","video_pip_swipe_down":
+                    if pipSwitchPrepared && pipActive{
+                        let up=command=="video_pip_swipe_up"
+                        if !pipController.benchmarkVerticalSwipe(up:up){result="pip_swipe_not_recognized"}
+                        else{
+                            let deadline=ProcessInfo.processInfo.systemUptime+2
+                            while pipActive && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
+                                try? await Task.sleep(nanoseconds:50_000_000)
+                            }
+                            if pipActive || state.videoHostInPiP || pipSwipeHidden != !up{result="pip_swipe_effect_unverified"}
+                        }
+                    }else{result="pip_switch_not_ready"}
+                case "video_pip_fixture_finish":
+                    if pipSwitchPrepared{
+                        pipController.benchmarkTrackTransitions=false
+                        if pipActive{pipController.close(returnToMain:true)}
+                        state.stop()
+                        if let original=pipSwitchOriginalShuffle{state.shuffle=original}
+                        if let original=pipLibraryOriginalRepeat{state.repeatMode=original}
+                        if let original=pipLibraryOriginalResume{state.resumeUnfinishedVideos=original}
+                        pipLibraryOriginalRepeat=nil;pipLibraryOriginalResume=nil
+                        pipSwitchOriginalShuffle=nil;pipSwitchPrepared=false
+                    }
                 case "video_pip_enter":
                     if state.current?.kind != .video || !state.player.isPlaying {
                         result="video_not_playing"
@@ -20733,11 +22061,45 @@ struct PlayerView: View {
                         state.requestActiveStreamPause()
                     }else if state.player.isPlaying{state.toggle()}
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
+                // Only the local benchmark can rewind a verified selected music fixture.
+                // The runner checks the native clock after settling, not the optimistic UI seek.
+                case "benchmark_spectrum_reopen_music":
+                    if let item=benchmarkScoredMusic,item.kind == .music,item.url.isFileURL,
+                       state.isVisibleInLibrary(item),FileManager.default.fileExists(atPath:item.url.path),!state.casting{
+                        selected=item;selectedKind="music"
+                        state.select(item,context:[item]);revealExternalMedia()
+                    }else{result="spectrum_ab_scored_source_unavailable"}
+                case let rewind where rewind.hasPrefix("benchmark_spectrum_rewind_at_"):
+                    if let target=Double(rewind.dropFirst("benchmark_spectrum_rewind_at_".count)),target.isFinite,target>=0,
+                       let selected,selected.id==benchmarkScoredMusic?.id,state.current?.id==selected.id,
+                       selected.kind == .music,selected.url.isFileURL,state.player.isPlaying,state.canSeek,!state.casting,
+                       !musicFullscreen,state.duration>=target+20{
+                        state.seek(target)
+                    }else{result="spectrum_ab_seek_unverified"}
+                case "benchmark_spectrum_rewind":
+                    if let selected,state.current?.id==selected.id,selected.kind == .music,
+                       selected.url.isFileURL,state.player.isPlaying,state.canSeek,!state.casting,
+                       !musicFullscreen,state.duration>=22 {
+                        state.seek(2)
+                    }else{result="spectrum_ab_seek_unverified"}
+                case "benchmark_spectrum_on1","benchmark_spectrum_on2":restoreSpectrum()
+                case "benchmark_spectrum_off":
+                    if state.current?.kind == .music && state.player.isPlaying && !musicFullscreen && musicPrefs.spectrumEnabled{
+                        restoreSpectrum()
+                        musicPrefs.benchmarkSpectrumSuppressed=true
+                        // Fail safe if the runner loses IPC or is interrupted.
+                        spectrumRestoreTask=Task { @MainActor in
+                            do{try await Task.sleep(nanoseconds:30_000_000_000)}catch{return}
+                            guard !Task.isCancelled else{return}
+                            musicPrefs.benchmarkSpectrumSuppressed=false
+                        }
+                    }else{result="spectrum_ab_state_unverified"}
                 case "status":break
                 case "ui_benchmark":uiReport=await benchmarkUI()
                 case "ui_full_benchmark":uiReport=await benchmarkFullUI()
-                case "stop":state.stop()
+                case "stop":restoreSpectrum();state.stop()
                 case "finish_music":
+                    restoreSpectrum()
                     state.benchmarkPreferNativeVideo=false
                     let previous=state.current?.id
                     let songs=OMPPlaylistTools.unique(state.library+state.items+state.history+state.savedHistory)
@@ -20754,6 +22116,7 @@ struct PlayerView: View {
                         if !state.player.isPlaying{result="music_not_playing"}
                     }else{result="no_local_music"}
                 case "finish","finish_hidden":
+                    restoreSpectrum()
                     state.benchmarkPreferNativeVideo=false
                     if command=="finish_hidden"{
                         NSApp.hide(nil)
@@ -20801,13 +22164,28 @@ struct PlayerView: View {
                     "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "nativeVideoOutput":state.player.hasVideoOut,
                     "renderedFrameCount":state.frameOutput.frameCount,
+                    "spectrumBarMetalCandidateEnabled":OMPSpectrumView.barMetalCandidateEnabled,
                     "spectrumMetalCallbacks":OMPSpectrumBenchmarkCounters.directCallbacks,
                     "spectrumMetalDirectSubmitted":OMPSpectrumBenchmarkCounters.directSubmitted,
                     "spectrumMetalLegacySubmitted":OMPSpectrumBenchmarkCounters.legacySubmitted,
+                    "spectrumBarMetalSettledSkips":OMPSpectrumBenchmarkCounters.barMetalSettledSkips,
+                    "spectrumNativeBarCallbacks":OMPSpectrumBenchmarkCounters.nativeBarCallbacks,
+                    "spectrumNativeBarDraws":OMPSpectrumBenchmarkCounters.nativeBarDraws,
+                    "spectrumNativeBarPathBuilds":OMPSpectrumBenchmarkCounters.nativeBarPathBuilds,
+                    "spectrumNativeBarPathCacheHits":OMPSpectrumBenchmarkCounters.nativeBarPathCacheHits,
+                    "spectrumNativeBarPathBuildMs":OMPSpectrumBenchmarkCounters.nativeBarPathBuildMs,
+                    "spectrumNativeBarFillMs":OMPSpectrumBenchmarkCounters.nativeBarFillMs,
+                    "spectrumNativeBarDrawMs":OMPSpectrumBenchmarkCounters.nativeBarDrawMs,
+                    "spectrumAnalysisCount":OMPSpectrumBenchmarkCounters.analysisCount,
+                    "spectrumAnalysisAwaitMs":OMPSpectrumBenchmarkCounters.analysisAwaitMs,
+                    "spectrumRetargetMs":OMPSpectrumBenchmarkCounters.retargetMs,
                     "castDiscoveryPollCount":state.castDiscoveryPollCount,
                     "castDiscoveryScanning":state.castScanning,
                     "spectrumRequestedHz":spectrumRefreshRate,
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
+                    "benchmarkSpectrumSuppressed":musicPrefs.benchmarkSpectrumSuppressed,
+                    "musicNativeElapsed":state.current?.kind == .music ? max(0,Double(state.player.time.intValue)/1000):0,
+                    "musicSeekPending":state.seekTarget != nil,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,
                     "cpuFrameOutput":state.useFrameOutput,"width":Int(size.width),"height":Int(size.height),
                     "audioOnlyBackground":state.backgroundVideoAudioOnly,
@@ -20819,6 +22197,13 @@ struct PlayerView: View {
                     "extension":state.current?.url.isFileURL == true ? state.current?.url.pathExtension ?? "":"",
                     "pip":state.videoHostInPiP,"cast":state.casting,"tv":state.videoHostOnTV
                 ]
+                if pipSwitchPrepared{
+                    payload["benchmarkPiPSwipeHidden"]=pipSwipeHidden
+                    payload["benchmarkPiPPlaylistIndex"]=pipSwitchFixtures.firstIndex(where:{$0==state.current?.url.resolvingSymlinksInPath().standardizedFileURL}) ?? -1
+                    payload["benchmarkPiPWindowGeometry"]=pipController.benchmarkWindowGeometry()
+                    payload["benchmarkPiPAnimationMode"]=pipController.benchmarkAnimationMode
+                    payload["benchmarkPiPAnimationSamples"]=pipController.benchmarkAnimationSamples
+                }
                 payload.merge(uiReport){_,new in new}
                 // Only the private synthetic benchmark requests fixture identity.
                 // Never return the filename or path; only the match boolean.
@@ -20826,7 +22211,7 @@ struct PlayerView: View {
                     payload["benchmarkSyntheticSourceMatches"]=state.externalOpenRevision != 0 && state.current?.url.resolvingSymlinksInPath().standardizedFileURL == expected
                 }
                 payload["benchmarkStartupPhasesMs"]=state.benchmarkStartupPhases
-                payload["benchmarkIPCPolicy"]="poll-50ms-v2"
+                payload["benchmarkIPCPolicy"]=wake == nil ? "poll-50ms-v2":"directory-event-fallback-1s-v1"
                 if command=="video_pip_exit",let closeMs=pipExitCloseMs,let waitMs=pipExitWaitMs{
                     var phases=pipExitDidClose ? pipController.benchmarkClosePhasesMs:[:]
                     phases["close_total"]=closeMs;phases["verify_wait"]=waitMs
@@ -20842,9 +22227,11 @@ struct PlayerView: View {
                     return
                 }
             }
-            // Benchmark-only cadence: avoid adding up to 500ms of artificial
-            // command dispatch latency. Normal playback never enters this loop.
-            try? await Task.sleep(nanoseconds:50_000_000)
+            // Buffered directory events cover a request arriving between the
+            // read and this await. The 1s safety timer handles lost notifications
+            // or directory removal. No artificial 20Hz polling while idle.
+            if wake != nil{_ = await wakeIterator?.next()}
+            else{try? await Task.sleep(nanoseconds:50_000_000)}
         }
     }
     // Keep inactive native sheet modifiers off the complete player graph.
@@ -20870,7 +22257,9 @@ struct PlayerView: View {
                 // Give the initial AppKit window/document event a chance to
                 // complete before mounting the secondary navigation graphs.
                 let delay=Self.startupVariantTiming["libraryDelayMs"] ?? 250
-                DispatchQueue.main.asyncAfter(deadline:.now()+Double(delay)/1000){
+                Task { @MainActor in
+                    do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
+                    guard await state.waitForStartupVideoPriority(settleDelay:0.25) else{return}
                     activateStartupLibraryRegions()
                 }
             }else{
@@ -20887,9 +22276,12 @@ struct PlayerView: View {
         .task{await activateStartupTransport()}
         .task{await activateStartupHeader()}
         .task{
+            if #available(macOS 14.0,*),spectrumEnabled,(spectrumStyle==24 || (OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))){
+                OMPSpectrumMetalPrewarm.warmAsync(bars:OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))
+            }
             guard !startupLibraryRegionsReady else{return}
             do{try await Task.sleep(nanoseconds:1_000_000_000)}catch{return}
-            guard !Task.isCancelled else{return}
+            guard await state.waitForStartupVideoPriority(settleDelay:0.25) else{return}
             activateStartupLibraryRegions()
         }
         .onChange(of:startupLibraryRegionsActive){active in
@@ -20901,8 +22293,9 @@ struct PlayerView: View {
             // Keep the inactive graph off the initial window and decoder path.
             let delay=Self.startupVariantTiming["modalDelayMs"] ?? 1200
             do{try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)}catch{return}
-            guard !Task.isCancelled else{return}
-            startupModalHostsReady=true
+            guard await state.waitForStartupVideoPriority(settleDelay:0.75) else{return}
+            var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            withTransaction(tx){startupModalHostsReady=true}
         }
         .background(alignment:.topLeading){
             if startupModalHostsActive{secondaryPresentationAnchor}
@@ -20915,6 +22308,30 @@ struct PlayerView: View {
                 .environment(\.locale,Locale(identifier:uiLanguage)).environment(\.colorScheme,themeScheme))
         }))
     }
+}
+// A directory watcher is required because the runner atomically replaces
+// the request file. A watcher on the request inode would miss replacements.
+// All callbacks only signal a bounded buffer; media/UI work stays on MainActor.
+private final class OMPBenchmarkWake {
+    let events:AsyncStream<Void>
+    private let source:DispatchSourceFileSystemObject
+    private let fallback:DispatchSourceTimer
+    private let continuation:AsyncStream<Void>.Continuation
+    init?(directory:URL){
+        let fd=open(directory.path,O_EVTONLY | O_CLOEXEC)
+        guard fd>=0 else{return nil}
+        let pair=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        events=pair.stream;continuation=pair.continuation
+        let queue=DispatchQueue(label:"org.openprojects.mediaplayer.benchmark.wake",qos:.utility)
+        source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.rename,.delete,.revoke],queue:queue)
+        fallback=DispatchSource.makeTimerSource(queue:queue)
+        source.setEventHandler{_ = pair.continuation.yield(())}
+        source.setCancelHandler{_ = close(fd)}
+        fallback.schedule(deadline:.now()+1,repeating:1,leeway:.milliseconds(100))
+        fallback.setEventHandler{_ = pair.continuation.yield(())}
+        source.resume();fallback.resume()
+    }
+    func stop(){source.cancel();fallback.cancel();continuation.finish()}
 }
 // Local opt-in benchmark IPC. No listener, URL, token or remote commands.
 // Only a launch argument plus an existing private temporary directory enables it.

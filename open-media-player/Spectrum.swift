@@ -17,6 +17,16 @@ private final class OMPSpectrumFrequencyBasis{
     let values:[Double]
     init(_ values:[Double]){self.values=values}
 }
+private final class OMPSpectrumFloatFrequencyBasis{
+    let values:[Float]
+    init(_ values:[Float]){self.values=values}
+}
+// Only previously converted samples of the current PCM block are reusable.
+private func ompMonoMissingRange(_ requested:Range<Int>, cached:Range<Int>)->Range<Int>{
+    if cached.lowerBound<=requested.lowerBound && cached.upperBound>=requested.upperBound{return requested.upperBound..<requested.upperBound}
+    if cached.contains(requested.lowerBound){return cached.upperBound..<requested.upperBound}
+    return requested
+}
 actor OMPSpectrumReader{
     private static let basisCache:NSCache<NSNumber,OMPSpectrumFrequencyBasis>={
         let cache=NSCache<NSNumber,OMPSpectrumFrequencyBasis>()
@@ -28,6 +38,12 @@ actor OMPSpectrumReader{
         let cache=NSCache<NSNumber,OMPSpectrumFrequencyBasis>()
         cache.countLimit=4
         cache.totalCostLimit=2*1024*1024
+        return cache
+    }()
+    private static let floatCenteredBasisCache:NSCache<NSNumber,OMPSpectrumFloatFrequencyBasis>={
+        let cache=NSCache<NSNumber,OMPSpectrumFloatFrequencyBasis>()
+        cache.countLimit=4
+        cache.totalCostLimit=1024*1024
         return cache
     }()
     private var file:AVAudioFile?
@@ -51,32 +67,44 @@ actor OMPSpectrumReader{
     // Exact arbitrary-frequency DFT basis, cached once per sample rate.
     // The old recurrence remains available for A/B or compatibility testing.
     private let legacyGoertzel=UserDefaults.standard.bool(forKey:"media.spectrumLegacyGoertzel")
+    private let legacyDoubleAnalysis=UserDefaults.standard.bool(forKey:"media.spectrum.legacyDoubleAnalysis")
     private var frequencyBasis:[Double]=[]
-    // Same row-major cosine/sine basis; batch all 64 dot products into
+    private var floatFrequencyBasis:[Float]=[]
+    // Restore 32 logarithmic analysis bands by default; retain 16 for
+    // controlled A/B testing. The older explicit 32-band override wins.
+    // This launch-time choice also fixes the dimensions of the basis caches.
+    private static let analysisBandCount = UserDefaults.standard.bool(forKey:"media.spectrumLegacy32Bands") ? 32 : (UserDefaults.standard.bool(forKey:"media.spectrumReduced16Bands") ? 16 : 32)
+    // Same row-major cosine/sine basis; batch the dot products into
     // one Accelerate operation. Keep the previous path for A/B testing.
     private let legacyDotProducts=UserDefaults.standard.bool(forKey:"media.spectrumLegacyDotProducts")
     private let legacyFullBasis=UserDefaults.standard.bool(forKey:"media.spectrumLegacyFullBasis")
-    private var dftOutput=Array(repeating:0.0,count:64)
+    private var dftOutput=Array(repeating:0.0,count:2*OMPSpectrumReader.analysisBandCount)
+    private var floatDftOutput=[Float](repeating:0,count:2*OMPSpectrumReader.analysisBandCount)
     // Scratch is actor-owned and never escapes in the returned display array.
-    private var analysisBands=Array(repeating:0.0,count:32)
+    private var analysisBands=Array(repeating:0.0,count:OMPSpectrumReader.analysisBandCount)
     private struct DisplayBin{
         let left:Int
         let right:Int
         let fraction:Double
     }
     private static let displayBins:[DisplayBin]=(0..<64).map{index in
-        let position=Double(index)*Double(32-1)/63.0
+        let last=OMPSpectrumReader.analysisBandCount-1
+        let position=Double(index)*Double(last)/63.0
         let left=Int(position)
-        return DisplayBin(left:left,right:min(31,left+1),fraction:position-Double(left))
+        return DisplayBin(left:left,right:min(last,left+1),fraction:position-Double(left))
     }
     private var pairedSamples=Array(repeating:0.0,count:2048)
     private var samples=Array(repeating:0.0,count:2048)
+    private var floatPairedSamples=[Float](repeating:0,count:2048)
+    private var floatSamples=[Float](repeating:0,count:2048)
     private var channelScratch=Array(repeating:0.0,count:2048)
-    // Reuse the exact Double downmix across overlapping Hann windows.
+    // Reuse the downmix across overlapping Hann windows (Float32 NEON L1-resident default).
     private var cachedMono=Array(repeating:0.0,count:Int(OMPSpectrumReader.readAheadFrames))
-    private var cachedMonoValid=false
+    private var cachedMonoFloat=[Float](repeating:0,count:Int(OMPSpectrumReader.readAheadFrames))
+    private var cachedMonoRange:Range<Int>=0..<0
     private static let zero=Array(repeating:0.0,count:64)
     private static let window:[Double]=(0..<2048).map{0.5-0.5*cos(2*Double.pi*Double($0)/2047)}
+    private static let floatWindow:[Float]=window.map{Float($0)}
     // Preserve the tail of the current PCM block and append sequentially
     // decoded frames. Keep exact window positions and the full read-ahead
     // capacity. Unsupported formats or failed/short reads use the old seek.
@@ -108,12 +136,15 @@ actor OMPSpectrumReader{
         }
         return true
     }
+    func releaseDecodeBuffers(){
+        file=nil;lastURL=nil;pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoRange=0..<0
+    }
     func bands(url:URL,time:Double)->[Double]{
-        let count=32,n=2048
+        let count=Self.analysisBandCount,n=2048
         let zero=Self.zero
         guard url.isFileURL,time.isFinite else{return zero}
         if lastURL != url{
-            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoValid=false
+            lastURL=url;file=try? AVAudioFile(forReading:url);pcmBuffer=nil;overlapReadBuffer=nil;cachedStart = -1;cachedFileLength=0;cachedMonoRange=0..<0
             if let file{
                 cachedFileLength=file.length
                 pcmBuffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:Self.readAheadFrames)
@@ -137,7 +168,7 @@ actor OMPSpectrumReader{
                 position>=priorEnd && position+needed<=priorEnd+capacity &&
                 file.framePosition==priorEnd
             let reusedTail=refillOverlappingPCM(file,buffer:buffer,position:position,needed:needed,priorEnd:priorEnd)
-            cachedStart = -1;cachedMonoValid=false
+            cachedStart = -1;cachedMonoRange=0..<0
             if reusedTail{
                 cachedStart=position
             }else{
@@ -164,21 +195,52 @@ actor OMPSpectrumReader{
         let length=min(n,Int(buffer.frameLength)-offset),channels=max(1,Int(buffer.format.channelCount))
         guard length>0,offset>=0 else{return zero}
         // AVAudioFile's standard processing format is planar Float32.
-        // Adjacent windows overlap; convert/downmix each decoded block once.
+        // At 100 ms analysis cadence many decoded samples are never analyzed.
+        // Convert only the requested window (at most 2048 samples), reusing
+        // the forward overlap of the previous window at faster cadences.
         // Keep Double conversion before addition and exact binary scaling.
+        let useFloatPath = !legacyDoubleAnalysis && !legacyGoertzel && !legacyFullBasis && !legacyDotProducts
         if buffer.stride==1 && (channels==1 || channels==2){
-            if !cachedMonoValid{
-                let decoded=Int(buffer.frameLength)
-                cachedMono.withUnsafeMutableBufferPointer{mono in
-                    guard let base=mono.baseAddress else{return}
-                    vDSP_vspdp(pcm[0],1,base,1,vDSP_Length(decoded))
-                    if channels==2{
-                        channelScratch.withUnsafeMutableBufferPointer{scratch in
-                            guard let right=scratch.baseAddress else{return}
-                            var half=0.5
-                            for start in stride(from:0,to:decoded,by:scratch.count){
-                                let count=vDSP_Length(min(scratch.count,decoded-start))
-                                let output=base.advanced(by:start)
+            let requested=offset..<(offset+length)
+            let missing=ompMonoMissingRange(requested,cached:cachedMonoRange)
+            if useFloatPath{
+                if !missing.isEmpty{
+                    cachedMonoFloat.withUnsafeMutableBufferPointer{mono in
+                        guard let base=mono.baseAddress else{return}
+                        let start=missing.lowerBound
+                        let count=vDSP_Length(missing.count)
+                        let output=base.advanced(by:start)
+                        if channels==1{
+                            output.update(from:pcm[0].advanced(by:start),count:missing.count)
+                        }else{
+                            var half:Float=0.5
+                            vDSP_vadd(pcm[0].advanced(by:start),1,pcm[1].advanced(by:start),1,output,1,count)
+                            vDSP_vsmul(output,1,&half,output,1,count)
+                        }
+                    }
+                }
+                cachedMonoRange=requested
+                cachedMonoFloat.withUnsafeBufferPointer{mono in
+                    floatSamples.withUnsafeMutableBufferPointer{signal in
+                        Self.floatWindow.withUnsafeBufferPointer{window in
+                            if let input=mono.baseAddress,let output=signal.baseAddress,let weights=window.baseAddress{
+                                vDSP_vmul(input.advanced(by:offset),1,weights,1,output,1,vDSP_Length(length))
+                            }
+                        }
+                    }
+                }
+            }else{
+                if !missing.isEmpty{
+                    cachedMono.withUnsafeMutableBufferPointer{mono in
+                        guard let base=mono.baseAddress else{return}
+                        let start=missing.lowerBound
+                        let count=vDSP_Length(missing.count)
+                        let output=base.advanced(by:start)
+                        vDSP_vspdp(pcm[0].advanced(by:start),1,output,1,count)
+                        if channels==2{
+                            channelScratch.withUnsafeMutableBufferPointer{scratch in
+                                guard let right=scratch.baseAddress else{return}
+                                var half=0.5
                                 vDSP_vspdp(pcm[1].advanced(by:start),1,right,1,count)
                                 vDSP_vaddD(output,1,right,1,output,1,count)
                                 vDSP_vsmulD(output,1,&half,output,1,count)
@@ -186,14 +248,14 @@ actor OMPSpectrumReader{
                         }
                     }
                 }
-                cachedMonoValid=true
-            }
-            // The Hann weights still start at zero for every analysis window.
-            cachedMono.withUnsafeBufferPointer{mono in
-                samples.withUnsafeMutableBufferPointer{signal in
-                    Self.window.withUnsafeBufferPointer{window in
-                        if let input=mono.baseAddress,let output=signal.baseAddress,let weights=window.baseAddress{
-                            vDSP_vmulD(input.advanced(by:offset),1,weights,1,output,1,vDSP_Length(length))
+                cachedMonoRange=requested
+                // The Hann weights still start at zero for every analysis window.
+                cachedMono.withUnsafeBufferPointer{mono in
+                    samples.withUnsafeMutableBufferPointer{signal in
+                        Self.window.withUnsafeBufferPointer{window in
+                            if let input=mono.baseAddress,let output=signal.baseAddress,let weights=window.baseAddress{
+                                vDSP_vmulD(input.advanced(by:offset),1,weights,1,output,1,vDSP_Length(length))
+                            }
                         }
                     }
                 }
@@ -202,16 +264,28 @@ actor OMPSpectrumReader{
             // Preserve the scalar multichannel fallback, respecting the
             // frame stride for interleaved processing formats.
             let step=buffer.stride
-            for j in 0..<length{
-                var x=0.0
-                for c in 0..<channels{x+=Double(pcm[c][(offset+j)*step])}
-                samples[j]=x/Double(channels)*Self.window[j]
+            if useFloatPath{
+                let inv=Float(1)/Float(channels)
+                for j in 0..<length{
+                    var x:Float=0
+                    for c in 0..<channels{x+=pcm[c][(offset+j)*step]}
+                    floatSamples[j]=x*inv*Self.floatWindow[j]
+                }
+            }else{
+                for j in 0..<length{
+                    var x=0.0
+                    for c in 0..<channels{x+=Double(pcm[c][(offset+j)*step])}
+                    samples[j]=x/Double(channels)*Self.window[j]
+                }
             }
         }
-        if length<n{for j in length..<n{samples[j]=0}}
+        if length<n{
+            if useFloatPath{for j in length..<n{floatSamples[j]=0}}
+            else{for j in length..<n{samples[j]=0}}
+        }
         // Same logarithmic Goertzel analysis, with immutable coefficients
         // reused at the same sample rate and no repeated PCM array allocation.
-        if coefficientRate != rate{
+        if coefficientRate != rate || (useFloatPath && floatFrequencyBasis.isEmpty) || (!useFloatPath && !legacyGoertzel && frequencyBasis.isEmpty){
             let upper=min(16000.0,rate*0.45)
             let angles=(0..<count).map{i in
                 let hz=45*pow(upper/45,Double(i)/Double(count-1))
@@ -221,6 +295,25 @@ actor OMPSpectrumReader{
                 let coefficients=angles.map{2*cos($0)}
                 coefficientGroups=stride(from:0,to:count,by:4).map{
                     SIMD4<Double>(coefficients[$0],coefficients[$0+1],coefficients[$0+2],coefficients[$0+3])
+                }
+            }else if useFloatPath{
+                let key=NSNumber(value:rate)
+                if let cached=Self.floatCenteredBasisCache.object(forKey:key){
+                    floatFrequencyBasis=cached.values
+                }else{
+                    let width=n/2
+                    var basis=[Float](repeating:0,count:2*count*width)
+                    for (band,angle) in angles.enumerated(){
+                        let realStart=band*width
+                        let imagStart=(count+band)*width
+                        for j in 0..<width{
+                            let phase=angle*(Double(j)-Double(n-1)/2)
+                            basis[realStart+j]=Float(cos(phase))
+                            basis[imagStart+j]=Float(sin(phase))
+                        }
+                    }
+                    Self.floatCenteredBasisCache.setObject(OMPSpectrumFloatFrequencyBasis(basis),forKey:key,cost:basis.count*MemoryLayout<Float>.stride)
+                    floatFrequencyBasis=basis
                 }
             }else{
                 // Center the DFT phase at the middle of the window. Mirrored
@@ -249,7 +342,7 @@ actor OMPSpectrumReader{
             }
             coefficientRate=rate
         }
-        // Analyze 32 logarithmically spaced bands, then reconstruct the 64
+        // Analyze 32 (or opt-in 16) logarithmically spaced bands, then reconstruct the 64
         // display positions by linear interpolation in log-frequency space.
         // Keep both frequency endpoints, the PCM window and analysis cadence.
         if legacyGoertzel{
@@ -273,6 +366,35 @@ actor OMPSpectrumReader{
                     let amplitude=sqrt(max(0,power[lane]))*4/Double(n)
                     analysisBands[group*4+lane]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
                 }
+            }
+        }else if useFloatPath{
+            let half=n/2
+            guard floatFrequencyBasis.count==2*count*half,floatPairedSamples.count==n,floatDftOutput.count==2*count else{return zero}
+            floatSamples.withUnsafeBufferPointer{signal in
+                floatPairedSamples.withUnsafeMutableBufferPointer{pairs in
+                    guard let input=signal.baseAddress,let output=pairs.baseAddress else{return}
+                    for j in 0..<half{
+                        let left=input[j],right=input[n-1-j]
+                        output[j]=left+right
+                        output[half+j]=left-right
+                    }
+                }
+            }
+            floatPairedSamples.withUnsafeBufferPointer{pairs in
+                floatFrequencyBasis.withUnsafeBufferPointer{basis in
+                    floatDftOutput.withUnsafeMutableBufferPointer{result in
+                        if let input=pairs.baseAddress,let kernel=basis.baseAddress,let output=result.baseAddress{
+                            vDSP_mmul(kernel,1,input,1,output,1,vDSP_Length(count),1,vDSP_Length(half))
+                            vDSP_mmul(kernel.advanced(by:count*half),1,input.advanced(by:half),1,output.advanced(by:count),1,vDSP_Length(count),1,vDSP_Length(half))
+                        }
+                    }
+                }
+            }
+            let scale=4.0/Double(n)
+            for band in 0..<count{
+                let real=Double(floatDftOutput[band]),imaginary=Double(floatDftOutput[count+band])
+                let amplitude=sqrt(real*real+imaginary*imaginary)*scale
+                analysisBands[band]=min(1,max(0,(20*log10(max(0.000001,amplitude))+65)/65))
             }
         }else if !legacyFullBasis && !legacyDotProducts{
             // Pair the already-windowed samples, including zero padding at EOF.
@@ -306,7 +428,7 @@ actor OMPSpectrumReader{
             }
         }else if !legacyDotProducts{
             // Each row is the same Double cosine or sine vector as before.
-            // A (64 x 2048) times B (2048 x 1) produces 64 scalar components.
+            // A (2*count x 2048) times B (2048 x 1) produces 2*count scalar components.
             // No bin approximation, change of window or analysis cadence.
             guard frequencyBasis.count==2*count*n,dftOutput.count==2*count else{return zero}
             samples.withUnsafeBufferPointer{signal in
@@ -341,7 +463,7 @@ actor OMPSpectrumReader{
             }
         }
         // Same 64 output positions and evaluation order. Only this immutable
-        // result crosses the actor boundary; the 32-band scratch stays local.
+        // result crosses the actor boundary; the analysis scratch stays local.
         return analysisBands.withUnsafeBufferPointer{bands in
             Self.displayBins.map{bin in
                 bands[bin.left]+(bands[bin.right]-bands[bin.left])*bin.fraction
@@ -365,6 +487,10 @@ struct OMPSpectrumView:View,Equatable{
     // Ordinary parent body updates must not allocate a new PCM reader/buffers.
     @StateObject private var frameStore=OMPSpectrumFrameStore()
     @OMPState private var mistLegacyFallback=false
+    @OMPState private var barLegacyFallback=false
+    // Candidate is explicitly selected by the benchmark; ordinary playback
+    // retains continuous-corner NSView rendering until visual parity is verified.
+    static let barMetalCandidateEnabled = !UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarMetal") && (ProcessInfo.processInfo.arguments.contains("--omp-spectrum-bar-metal-candidate") || UserDefaults.standard.bool(forKey:"media.spectrumExperimentalBarMetal"))
     init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil){
         self.state=state;self.style=style;self.reduceMotion=reduceMotion
         self.recordRim=recordRim;self.refreshRate=refreshRate
@@ -482,12 +608,12 @@ struct OMPSpectrumView:View,Equatable{
                         }
                     }
                 }
+            case 0,1,2:
+                ctx.fill(ompSpectrumBarPath(size,levels:levels,style:style),with:.color(ink))
             default:
                 for (i,v) in levels.enumerated(){
                     let x=dx*CGFloat(i)+dx*0.2,bw=dx*0.6,bh=max(1,CGFloat(v)*h*0.88)
                     switch style{
-                    case 1:rect(x,h-bh,bw,bh,true)
-                    case 2:rect(x,mid-bh/2,bw,bh,true)
                     case 3:for k in 0..<10{let alpha=min(1,max(0,v*10-Double(k)));dot(x+bw/2,h-4-CGFloat(k)*h/10,min(2,bw/2),alpha)}
                     case 4:for k in 0..<9{let alpha=min(1,max(0,v*9-Double(k)));rect(x,h-CGFloat(k+1)*h/9,bw,h/11,false,alpha)}
                     case 14:rect(x,h-bh,dx*0.86,bh,false,0.54);rect(x,h-bh,dx*0.86,1)
@@ -503,7 +629,18 @@ struct OMPSpectrumView:View,Equatable{
             Canvas{ctx,size in Self.draw(ctx,size,levels:frames.target,style:style,recordRim:recordRim)}
                 .mask{Self.edgeMask(style)}
         }else if #available(macOS 14.0,*){
-            if style==24,let gpu=OMPMistMetalResources.shared{
+            if (0...2).contains(style),!UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarCanvas"){
+                if Self.barMetalCandidateEnabled,!barLegacyFallback,
+                   let gpu=OMPMistMetalResources.shared,gpu.barPipeline != nil{
+                    OMPBarDirectMetalView(store:frameStore,style:style,refreshRate:refreshRate,resources:gpu){
+                        barLegacyFallback=true
+                    }
+                }else{
+                    // Keep the display-link cadence, but avoid publishing a
+                    // SwiftUI clock and rebuilding its display list every frame.
+                    OMPSpectrumNativeBars(store:frameStore,style:style,refreshRate:refreshRate)
+                }
+            }else if style==24,let gpu=OMPMistMetalResources.shared{
                 // Prefer the direct drawable path: MTKView's synchronous
                 // acquisition showed repeated nextDrawable waits after resume.
                 // Retain MTKView for fallback and controlled A/B comparisons.
@@ -533,34 +670,45 @@ struct OMPSpectrumView:View,Equatable{
             if active{
                 animatedCanvas
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
-                        frames=OMPSpectrumFrames();frameStore.frames=OMPSpectrumFrames()
+                        let initial=OMPSpectrumFrames()
+                        frameStore.frames=initial
+                        // Native display-link renderers consume the plain store, not
+                        // SwiftUI state. Avoid invalidating the native host when
+                        // starting or resuming analysis on that path.
+                        if reduceMotion{frames=initial}
+                        else if #available(macOS 14.0,*){}else{frames=initial}
                         let reader=frameStore.reader
                         // A/B experiment: 100 ms analysis, unchanged display refresh.
                         // Preserve both earlier sampling intervals as opt-in controls.
                         let defaults=UserDefaults.standard
                         let sampleInterval:Double=defaults.bool(forKey:"media.spectrumLegacy20msSampling") ? 0.020:(defaults.bool(forKey:"media.spectrumLegacy40msSampling") ? 0.040:0.100)
                         var lastElapsed = -1.0
-                        var anchor=Date().timeIntervalSinceReferenceDate
+                        var anchor=CFAbsoluteTimeGetCurrent()
                         while !Task.isCancelled && state.playing{
                             guard let url=state.current?.url,state.current?.kind == .music else{return}
-                            let now=Date().timeIntervalSinceReferenceDate
+                            let now=CFAbsoluteTimeGetCurrent()
                             let elapsed=state.elapsed
                             if elapsed != lastElapsed{
                                 lastElapsed=elapsed;anchor=now
                             }
                             let position=max(0,lastElapsed+min(0.20,max(0,now-anchor))*Double(state.speed))
+                            let analysisStart=OMPSpectrumBenchmarkCounters.analysisTimingStart()
                             let target=await reader.bands(url:url,time:position)
+                            OMPSpectrumBenchmarkCounters.analysisCompleted(analysisStart)
                             guard !Task.isCancelled,state.playing else{return}
-                            let stamp=Date().timeIntervalSinceReferenceDate
+                            let stamp=CFAbsoluteTimeGetCurrent()
+                            let retargetStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
                             frameStore.frames.retarget(target,at:stamp)
+                            OMPSpectrumBenchmarkCounters.retargetCompleted(retargetStart)
                             // Native display link already invalidates the canvas at
                             // the screen cadence. Avoid a second analysis-rate state publisher.
                             if reduceMotion{frames=frameStore.frames}
                             else if #available(macOS 14.0,*){}else{frames=frameStore.frames}
-                            let spent=max(0,Date().timeIntervalSinceReferenceDate-now)
+                            let spent=max(0,CFAbsoluteTimeGetCurrent()-now)
                             let delay=max(0.004,sampleInterval-spent)
                             try? await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))
                         }
+                        await reader.releaseDecodeBuffers()
                     }
             }else{
                 // Paused/idle: no FFT task, TimelineView or display link.
@@ -568,6 +716,10 @@ struct OMPSpectrumView:View,Equatable{
                     .mask{Self.edgeMask(style)}
             }
         }.accessibilityHidden(true).allowsHitTesting(false)
+            .onReceive(NotificationCenter.default.publisher(for:Notification.Name("OMPTrimRecycledViews"))){_ in
+                let reader=frameStore.reader
+                Task{await reader.releaseDecodeBuffers()}
+            }
     }
 }
 
@@ -612,21 +764,70 @@ private struct OMPSpectrumFrames{
 // The analysis task and synchronous Canvas consume this main-thread snapshot.
 private final class OMPSpectrumFrameStore:ObservableObject{
     // Intentionally not @Published: rendering samples the snapshot directly.
-    var frames=OMPSpectrumFrames()
+    private(set) var revision:UInt64=0
+    let nativeBarRevisionChanges=PassthroughSubject<Void,Never>()
+    var frames=OMPSpectrumFrames(){didSet{revision &+= 1;nativeBarRevisionChanges.send(())}}
     lazy var reader=OMPSpectrumReader()
 }
 // Main-run-loop counters enabled only during the existing local benchmark.
 // Submission counts are not proof of actual on-screen presentation.
 enum OMPSpectrumBenchmarkCounters{
     private static var enabled=false
+    private static var generation:UInt64=0
+    private(set) static var analysisCount:UInt64=0
+    // Await latency includes actor scheduling; it is not CPU time.
+    private(set) static var analysisAwaitMs:Double=0
+    private(set) static var retargetMs:Double=0
+    // Full native draw wall time includes clear and path/fill, not GPU completion.
+    private(set) static var nativeBarDrawMs:Double=0
     private(set) static var directCallbacks:UInt64=0
     private(set) static var directSubmitted:UInt64=0
     private(set) static var legacySubmitted:UInt64=0
+    private(set) static var barMetalSettledSkips:UInt64=0
+    private(set) static var nativeBarCallbacks:UInt64=0
+    private(set) static var nativeBarDraws:UInt64=0
+    private(set) static var nativeBarPathBuilds:UInt64=0
+    private(set) static var nativeBarPathCacheHits:UInt64=0
+    private(set) static var nativeBarPathBuildMs:Double=0
+    private(set) static var nativeBarFillMs:Double=0
     static func start(){
-        directCallbacks=0;directSubmitted=0;legacySubmitted=0;enabled=true
+        generation &+= 1;analysisCount=0;analysisAwaitMs=0;retargetMs=0;nativeBarDrawMs=0
+        directCallbacks=0;directSubmitted=0;legacySubmitted=0;barMetalSettledSkips=0
+        nativeBarCallbacks=0;nativeBarDraws=0
+        nativeBarPathBuilds=0;nativeBarPathCacheHits=0;nativeBarPathBuildMs=0;nativeBarFillMs=0;enabled=true
+    }
+    static func nativeBarCallback(){if enabled{nativeBarCallbacks &+= 1}}
+    static func nativeBarDraw(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarDraws &+= 1
+        nativeBarDrawMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func analysisTimingStart()->(generation:UInt64,time:Double)?{
+        enabled ? (generation,ProcessInfo.processInfo.systemUptime):nil
+    }
+    static func analysisCompleted(_ start:(generation:UInt64,time:Double)?){
+        guard enabled,let start,start.generation==generation else{return}
+        analysisCount &+= 1
+        analysisAwaitMs += max(0,ProcessInfo.processInfo.systemUptime-start.time)*1000
+    }
+    static func retargetCompleted(_ start:Double?){
+        guard enabled,let start else{return}
+        retargetMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func nativeBarTimingStart()->Double?{enabled ? ProcessInfo.processInfo.systemUptime:nil}
+    static func nativeBarPathBuilt(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarPathBuilds &+= 1
+        nativeBarPathBuildMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
+    }
+    static func nativeBarPathHit(){if enabled{nativeBarPathCacheHits &+= 1}}
+    static func nativeBarFilled(_ start:Double?){
+        guard enabled,let start else{return}
+        nativeBarFillMs += max(0,ProcessInfo.processInfo.systemUptime-start)*1000
     }
     static func stop(){enabled=false}
     static func callback(){if enabled{directCallbacks &+= 1}}
+    static func barMetalSettledSkip(){if enabled{barMetalSettledSkips &+= 1}}
     static func submitted(direct:Bool){
         guard enabled else{return}
         if direct{directSubmitted &+= 1}else{legacySubmitted &+= 1}
@@ -636,41 +837,147 @@ enum OMPSpectrumBenchmarkCounters{
 // five Bezier curves feed one GPU pass instead of rebuilding SwiftUI paths
 // on each display tick. Other presets and unsupported hardware use Canvas.
 @available(macOS 14.0,*)
-private final class OMPMistMetalResources{
-    static let shared:OMPMistMetalResources? = {
-        do{return try OMPMistMetalResources()}
-        catch{NSLog("OMP spectrum Metal unavailable: %@",String(describing:error));return nil}
-    }()
+enum OMPSpectrumMetalPrewarm{
+    static func warmAsync(bars:Bool=false){OMPMistMetalResources.warmAsync(bars:bars)}
+}
+@available(macOS 14.0,*)
+private final class OMPMistMetalResources:@unchecked Sendable{
+    private final class CacheState:@unchecked Sendable{
+        let lock=NSLock()
+        var cached:OMPMistMetalResources?
+        var attempted=false
+        var warmQueued=false
+        var warmBarQueued=false
+    }
+    private static let cacheState=CacheState()
+    private static let legacySyncShaderInit=UserDefaults.standard.bool(forKey:"media.spectrum.legacySyncShaderInit")
+    static var shared:OMPMistMetalResources?{
+        let state=cacheState
+        state.lock.lock();defer{state.lock.unlock()}
+        if state.attempted{return state.cached}
+        state.attempted=true
+        do{state.cached=try OMPMistMetalResources()}
+        catch{NSLog("OMP spectrum Metal unavailable: %@",String(describing:error))}
+        return state.cached
+    }
+    static func warmAsync(bars:Bool=false){
+        guard !legacySyncShaderInit else{return}
+        let state=cacheState
+        state.lock.lock()
+        let queueMist = !(state.attempted || state.warmQueued)
+        let queueBars = bars && !state.warmBarQueued
+        if queueMist{state.warmQueued=true}
+        if queueBars{state.warmBarQueued=true}
+        state.lock.unlock()
+        guard queueMist || queueBars else{return}
+        DispatchQueue.global(qos:.utility).async{
+            guard let res=OMPMistMetalResources.shared else{return}
+            if queueBars{_ = res.barPipeline}
+        }
+    }
     let device:MTLDevice
     let queue:MTLCommandQueue
-    let pipeline:MTLRenderPipelineState
-    let geometryPipeline:MTLComputePipelineState?
     let stripPipeline:MTLRenderPipelineState?
+    private let legacyLock=NSLock()
+    private var legacyPrepared=false
+    private var legacyPipelineStorage:MTLRenderPipelineState?
+    private var legacyGeometryStorage:MTLComputePipelineState?
+    private let barLock=NSLock()
+    private var barPrepared=false
+    private var barPipelineStorage:MTLRenderPipelineState?
+    var barPipeline:MTLRenderPipelineState?{
+        prepareBarIfNeeded()
+        return barPipelineStorage
+    }
+    private func prepareBarIfNeeded(){
+        barLock.lock();defer{barLock.unlock()}
+        guard !barPrepared else{return}
+        barPrepared=true
+        guard let library=try? device.makeLibrary(source:Self.commonShader+Self.barShader,options:nil),
+              let vertex=library.makeFunction(name:"ompBarVertex"),
+              let fragment=library.makeFunction(name:"ompBarFragment") else{return}
+        let descriptor=MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction=vertex;descriptor.fragmentFunction=fragment
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        // Composite overlapping antialias padding with premultiplied coverage.
+        if let attachment=descriptor.colorAttachments[0]{
+            attachment.isBlendingEnabled=true
+            attachment.sourceRGBBlendFactor = .one;attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            attachment.sourceAlphaBlendFactor = .one;attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        barPipelineStorage=try? device.makeRenderPipelineState(descriptor:descriptor)
+    }
+    var pipeline:MTLRenderPipelineState?{
+        prepareLegacyIfNeeded()
+        return legacyPipelineStorage
+    }
+    var geometryPipeline:MTLComputePipelineState?{
+        prepareLegacyIfNeeded()
+        return legacyGeometryStorage
+    }
+    private func prepareLegacyIfNeeded(){
+        legacyLock.lock();defer{legacyLock.unlock()}
+        guard !legacyPrepared else{return}
+        legacyPrepared=true
+        guard let library=try? device.makeLibrary(source:Self.shader,options:nil) else{return}
+        let descriptor=MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction=library.makeFunction(name:"mistVertex")
+        descriptor.fragmentFunction=library.makeFunction(name:"mistFragment")
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        legacyPipelineStorage=try? device.makeRenderPipelineState(descriptor:descriptor)
+        if let kernel=library.makeFunction(name:"mistGeometry"){
+            legacyGeometryStorage=try? device.makeComputePipelineState(function:kernel)
+        }
+    }
     private init() throws{
         guard let gpu=MTLCreateSystemDefaultDevice(),let commands=gpu.makeCommandQueue() else{
             throw NSError(domain:"OMPMistMetal",code:1)
         }
         device=gpu;queue=commands
-        let library=try gpu.makeLibrary(source:Self.shader,options:nil)
-        let descriptor=MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction=library.makeFunction(name:"mistVertex")
-        descriptor.fragmentFunction=library.makeFunction(name:"mistFragment")
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipeline=try gpu.makeRenderPipelineState(descriptor:descriptor)
-        if let kernel=library.makeFunction(name:"mistGeometry"){
-            geometryPipeline=try? gpu.makeComputePipelineState(function:kernel)
-        }else{geometryPipeline=nil}
-        // Independent compilation: a driver rejecting the experimental shader
-        // must not disable the existing compute/fragment or Canvas fallback.
-        if let stripLibrary=try? gpu.makeLibrary(source:Self.shader+Self.stripShader,options:nil),
+        if Self.legacySyncShaderInit{
+            let library=try gpu.makeLibrary(source:Self.shader,options:nil)
+            let descriptor=MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction=library.makeFunction(name:"mistVertex")
+            descriptor.fragmentFunction=library.makeFunction(name:"mistFragment")
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            legacyPipelineStorage=try gpu.makeRenderPipelineState(descriptor:descriptor)
+            if let kernel=library.makeFunction(name:"mistGeometry"){
+                legacyGeometryStorage=try? gpu.makeComputePipelineState(function:kernel)
+            }
+            legacyPrepared=true
+            if let stripLibrary=try? gpu.makeLibrary(source:Self.shader+Self.stripShader,options:nil),
+               let vertex=stripLibrary.makeFunction(name:"mistStripVertex"),
+               let fragment=stripLibrary.makeFunction(name:"mistStripFragment"){
+                let strip=MTLRenderPipelineDescriptor()
+                strip.vertexFunction=vertex;strip.fragmentFunction=fragment
+                strip.colorAttachments[0].pixelFormat = .bgra8Unorm
+                stripPipeline=try? gpu.makeRenderPipelineState(descriptor:strip)
+            }else{stripPipeline=nil}
+            return
+        }
+        // Compile only the active instanced-strip Metal library on first use;
+        // compile the legacy compute/fragment library lazily only if needed.
+        if let stripLibrary=try? gpu.makeLibrary(source:Self.commonShader+Self.stripShader,options:nil),
            let vertex=stripLibrary.makeFunction(name:"mistStripVertex"),
            let fragment=stripLibrary.makeFunction(name:"mistStripFragment"){
             let strip=MTLRenderPipelineDescriptor()
             strip.vertexFunction=vertex;strip.fragmentFunction=fragment
             strip.colorAttachments[0].pixelFormat = .bgra8Unorm
             stripPipeline=try? gpu.makeRenderPipelineState(descriptor:strip)
-        }else{stripPipeline=nil}
+        }else{
+            stripPipeline=nil
+            prepareLegacyIfNeeded()
+            guard legacyPipelineStorage != nil else{throw NSError(domain:"OMPMistMetal",code:2)}
+        }
     }
+    private static let commonShader="""
+    #include <metal_stdlib>
+    using namespace metal;
+    float4 mistOver(float4 dst,float3 rgb,float alpha){
+        return float4(rgb*alpha,alpha)+dst*(1.0-alpha);
+    }
+    """
+
     private static let shader="""
     #include <metal_stdlib>
     using namespace metal;
@@ -871,6 +1178,59 @@ private final class OMPMistMetalResources{
         return result*fade;
     }
     """
+    private static let barShader="""
+    struct OMPBarVertex {
+        float4 position [[position]];
+        float2 localPx;
+        float2 halfSize [[flat]];
+        float radius [[flat]];
+    };
+    struct OMPBarParams {
+        float2 size;
+        float style;
+        float count;
+    };
+    vertex OMPBarVertex ompBarVertex(uint corner [[vertex_id]],
+                                     uint instance [[instance_id]],
+                                     constant float *levels [[buffer(0)]],
+                                     constant OMPBarParams &params [[buffer(1)]]) {
+        OMPBarVertex out;
+        float n=max(2.0f,params.count);
+        float w=max(1.0f,params.size.x),h=max(1.0f,params.size.y);
+        float dx=w/n,bw=dx*0.6f;
+        float level=max(0.0f,levels[min(instance,63u)]);
+        float bh=max(1.0f,level*h*0.88f);
+        float x=dx*float(instance)+dx*0.2f;
+        float y=params.style>1.5f ? (h*0.5f-bh*0.5f):(h-bh);
+        float rad=params.style<0.5f ? 0.0f:min(bw*0.5f,3.0f);
+        float pad=1.0f;
+        float2 origin=float2(x,y);
+        float2 extent=float2(bw,bh);
+        float2 cornerUV=float2(float(corner & 1u),float((corner >> 1u) & 1u));
+        float2 posPx=origin-pad+cornerUV*(extent+pad*2.0f);
+        float2 ndc=float2((posPx.x/w)*2.0f-1.0f,1.0f-(posPx.y/h)*2.0f);
+        out.position=float4(ndc,0.0f,1.0f);
+        out.localPx=posPx-(origin+extent*0.5f);
+        out.halfSize=extent*0.5f;
+        out.radius=rad;
+        return out;
+    }
+    fragment float4 ompBarFragment(OMPBarVertex in [[stage_in]]) {
+        float2 halfBox=max(in.halfSize,float2(0.0001f));
+        float rad=min(in.radius,min(halfBox.x,halfBox.y));
+        float dist;
+        if(rad>0.0f){
+            float2 q=abs(in.localPx)-(halfBox-rad);
+            dist=length(max(q,0.0f))+min(max(q.x,q.y),0.0f)-rad;
+        }else{
+            float2 q=abs(in.localPx)-halfBox;
+            dist=length(max(q,0.0f))+min(max(q.x,q.y),0.0f);
+        }
+        float aa=max(0.5f,0.75f*fwidth(dist));
+        float cov=1.0f-smoothstep(-aa,aa,dist);
+        return float4(0.78f,0.78f,0.78f,0.78f)*cov;
+    }
+    """
 }
 
 @available(macOS 14.0,*)
@@ -1001,7 +1361,7 @@ private struct OMPMistMetalView:NSViewRepresentable{
             var uniformSlot:UniformSlot?
             defer{if !committed && !polling{uniformSlot?.available.signal();inFlight.signal()}}
             guard let (pass,drawable)=acquire(),let command=resources.queue.makeCommandBuffer() else{return false}
-            let now=Date().timeIntervalSinceReferenceDate
+            let now=CFAbsoluteTimeGetCurrent()
             let frames=store.frames
             let phase=now.truncatingRemainder(dividingBy:600)*0.55
             // Same Double interpolation and Float conversion as values(at:).
@@ -1018,13 +1378,20 @@ private struct OMPMistMetalView:NSViewRepresentable{
                     settledStart=nil
                     uploadRevision &+= 1
                     let eased=t*t*(3-2*t)
-                    for i in 0..<64{
-                        let value=frames.from[i]+(frames.target[i]-frames.from[i])*eased
-                        sum+=value
-                        let level=Float(value*0.82)
-                        uploadLevels[i]=level
-                        mean+=level
-                        if i<12{bass+=level}
+                    frames.from.withUnsafeBufferPointer{fromBuf in
+                        frames.target.withUnsafeBufferPointer{targetBuf in
+                            uploadLevels.withUnsafeMutableBufferPointer{outBuf in
+                                guard let f=fromBuf.baseAddress,let g=targetBuf.baseAddress,let o=outBuf.baseAddress else{return}
+                                for i in 0..<64{
+                                    let value=f[i]+(g[i]-f[i])*eased
+                                    sum+=value
+                                    let level=Float(value*0.82)
+                                    o[i]=level
+                                    mean+=level
+                                    if i<12{bass+=level}
+                                }
+                            }
+                        }
                     }
                     if useSettledCache,t==1{
                         settledStart=frames.start;settledStore=identity
@@ -1104,8 +1471,10 @@ private struct OMPMistMetalView:NSViewRepresentable{
                         }
                         encoder.setVertexBytes(&parameters,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
                     }
+                }else if let fallbackPipeline=resources.pipeline{
+                    encoder.setRenderPipelineState(fallbackPipeline)
                 }else{
-                    encoder.setRenderPipelineState(resources.pipeline)
+                    encoder.endEncoding();return false
                 }
                 if strip != nil{
                     // Geometry is carried in the per-interval vertex varyings.
@@ -1197,21 +1566,35 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         }
         required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
         override var isOpaque:Bool{false}
-        override func layout(){super.layout();syncSize();changed?()}
+        private var hadInvalidGeometry=false
+        override func layout(){
+            super.layout()
+            // An unchanged layout cannot alter the drawable configuration.
+            // Visibility/window lifecycle notifications still refresh the
+            // coordinator, and updateNSView still applies preference changes.
+            if syncSize(){changed?()}
+        }
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
         override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
-        func syncSize(){
-            guard bounds.width>0,bounds.height>0 else{return}
+        @discardableResult func syncSize()->Bool{
+            // Preserve the notification for empty bounds and invalid pixels.
+            // Recovery to the old drawable size must notify as well: the
+            // coordinator may have cached zero bounds while it was hidden.
+            guard bounds.width>0,bounds.height>0 else{hadInvalidGeometry=true;return true}
             let pixels=convertToBacking(bounds).size
-            guard pixels.width>=1,pixels.height>=1 else{return}
+            guard pixels.width>=1,pixels.height>=1 else{hadInvalidGeometry=true;return true}
+            let recovered=hadInvalidGeometry
+            hadInvalidGeometry=false
             let scale=window?.backingScaleFactor ?? 1
-            // Do not open a Core Animation transaction for unchanged geometry.
-            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return}
+            // Do not open a Core Animation transaction or refresh the display
+            // coordinator on repeated valid layout with unchanged geometry.
+            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return recovered}
             CATransaction.begin();CATransaction.setDisableActions(true)
             if metal.frame != bounds{metal.frame=bounds}
             if metal.contentsScale != scale{metal.contentsScale=scale}
             if metal.drawableSize != pixels{metal.drawableSize=pixels}
             CATransaction.commit()
+            return true
         }
     }
     final class Coordinator:NSObject,CAMetalDisplayLinkDelegate{
@@ -1339,6 +1722,558 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
 private final class OMPSpectrumDisplayClock:ObservableObject{
     @Published var time=Date().timeIntervalSinceReferenceDate
 }
+private func ompSpectrumBarPath(_ size:CGSize,levels:[Double],style:Int)->Path{
+    ompSpectrumBarPath(size,count:levels.count,style:style){levels[$0]}
+}
+private func ompSpectrumBarPath(_ size:CGSize,count n:Int,style:Int,levelAt:(Int)->Double)->Path{
+    let w=size.width,h=size.height
+    guard w>0,h>0,n>1 else{return Path()}
+    let dx=w/CGFloat(n),mid=h/2,bw=dx*0.6,radius=min(bw/2,3)
+    let cornerSize=CGSize(width:radius,height:radius)
+    var bars=Path()
+    for i in 0..<n{
+        let x=dx*CGFloat(i)+dx*0.2,bh=max(1,CGFloat(levelAt(i))*h*0.88)
+        let r=CGRect(x:x,y:style==2 ? mid-bh/2:h-bh,width:bw,height:bh)
+        if style==0{bars.addRect(r)}
+        else{bars.addRoundedRect(in:r,cornerSize:cornerSize,style:.continuous)}
+    }
+    return bars
+}
+// The native bar renderer consumes interpolated values directly instead of
+// allocating a temporary band array on every draw. Keep the original
+// continuous corner geometry while appending directly to the aggregate Path.
+private func ompSpectrumInterpolatedBarPath(_ size:CGSize,from:[Double],target:[Double],start:Double,time:Double,style:Int)->Path{
+    let t=min(1,max(0,(time-start)/0.065))
+    let eased=t*t*(3-2*t)
+    return ompSpectrumBarPath(size,count:min(from.count,target.count),style:style){i in
+        from[i]+(target[i]-from[i])*eased
+    }
+}
+private struct OMPSpectrumBarRedrawState{
+    private var settledRevision:UInt64?
+    mutating func invalidate(){settledRevision=nil}
+    func needsRedraw(revision:UInt64,settled:Bool)->Bool{
+        !settled || settledRevision != revision
+    }
+    mutating func didDraw(revision:UInt64,settled:Bool,fullBounds:Bool){
+        if settled && fullBounds{settledRevision=revision}
+        else if !settled || settledRevision != revision{invalidate()}
+    }
+}
+
+@available(macOS 14.0,*)
+private struct OMPSpectrumNativeBars:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let style:Int
+    let refreshRate:Int
+    final class Host:NSView{
+        var store:OMPSpectrumFrameStore?
+        var style=0
+        var moved:(()->Void)?
+        var wakeDisplayLink:(()->Void)?
+        private var redrawState=OMPSpectrumBarRedrawState()
+        private struct SettledPathKey:Equatable{
+            let revision:UInt64
+            let size:CGSize
+            let style:Int
+        }
+        private var settledPath:(key:SettledPathKey,path:CGPath)?
+        private static let barInk=CGColor(gray:1,alpha:0.78)
+        override var isFlipped:Bool{true}
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        func invalidateBars(){settledPath=nil;redrawState.invalidate();needsDisplay=true;wakeDisplayLink?()}
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow();invalidateBars();moved?()
+        }
+        override func setFrameSize(_ newSize:NSSize){
+            let changed=frame.size != newSize
+            super.setFrameSize(newSize)
+            if changed{invalidateBars()}
+        }
+        func requestDisplay(at time:Double)->Bool{
+            guard let store else{return false}
+            // Keep every display tick and every interpolated frame. Once the
+            // exact target has been drawn, another raster of the same data
+            // and geometry is unnecessary until a new analysis revision.
+            let settled=(time-store.frames.start)/0.065>=1
+            guard redrawState.needsRedraw(revision:store.revision,settled:settled) else{return false}
+            needsDisplay=true;return true
+        }
+        override func draw(_ dirtyRect:NSRect){
+            guard let ctx=NSGraphicsContext.current?.cgContext,let store else{return}
+            let drawStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
+            ctx.clear(dirtyRect)
+            let time=CFAbsoluteTimeGetCurrent()
+            let frame=store.frames
+            let settled=(time-frame.start)/0.065>=1
+            let key=SettledPathKey(revision:store.revision,size:bounds.size,style:style)
+            let path:CGPath
+            // AppKit may redraw a damaged region even after the display link
+            // has stopped requesting this settled revision. Reuse its exact
+            // geometry, never an interpolating frame or another size/style.
+            if settled,let cached=settledPath,cached.key==key{
+                path=cached.path
+                OMPSpectrumBenchmarkCounters.nativeBarPathHit()
+            }else{
+                let start=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
+                path=ompSpectrumInterpolatedBarPath(key.size,from:frame.from,target:frame.target,start:frame.start,time:time,style:style).cgPath
+                OMPSpectrumBenchmarkCounters.nativeBarPathBuilt(start)
+                settledPath=settled ? (key:key,path:path):nil
+            }
+            let fillStart=OMPSpectrumBenchmarkCounters.nativeBarTimingStart()
+            ctx.addPath(path)
+            ctx.setFillColor(Self.barInk)
+            ctx.fillPath()
+            OMPSpectrumBenchmarkCounters.nativeBarFilled(fillStart)
+            redrawState.didDraw(revision:key.revision,settled:settled,fullBounds:dirtyRect.contains(bounds))
+            OMPSpectrumBenchmarkCounters.nativeBarDraw(drawStart)
+        }
+    }
+    final class Coordinator:NSObject{
+        weak var host:Host?
+        private weak var boundStore:OMPSpectrumFrameStore?
+        private var revisionSubscription:AnyCancellable?
+        private static let continuousLink=UserDefaults.standard.bool(forKey:"media.spectrum.legacyContinuousNativeBarLink")
+        var requestedRate=60
+        var appliedRate=0
+        var link:CADisplayLink?
+        func wake(){if link?.isPaused==true{link?.isPaused=false}}
+        @objc func tick(_ sender:CADisplayLink){
+            guard let host else{return}
+            OMPSpectrumBenchmarkCounters.nativeBarCallback()
+            // Only sleep after the exact target has already been fully drawn.
+            // A new analysis revision or geometry invalidation wakes the link.
+            if !host.requestDisplay(at:CFAbsoluteTimeGetCurrent()),!Self.continuousLink{sender.isPaused=true}
+        }
+        func refresh(){
+            guard let host,host.window != nil,let store=host.store else{stop();return}
+            if boundStore !== store{
+                revisionSubscription?.cancel();boundStore=store
+                revisionSubscription=store.nativeBarRevisionChanges.sink{[weak self] _ in self?.wake()}
+                wake()
+            }
+            if link==nil{
+                link=host.displayLink(target:self,selector:#selector(tick(_:)))
+                appliedRate=0
+            }
+            guard let link else{return}
+            if appliedRate != requestedRate{
+                let maximum=Float(max(1,min(120,requestedRate)))
+                link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
+                if appliedRate==0{link.add(to:.main,forMode:.common)}
+                appliedRate=requestedRate
+            }
+        }
+        func stop(){
+            revisionSubscription?.cancel();revisionSubscription=nil;boundStore=nil
+            link?.invalidate();link=nil;appliedRate=0
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->Host{
+        let view=Host(frame:.zero)
+        view.wantsLayer=true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        let c=context.coordinator
+        c.host=view;c.requestedRate=refreshRate
+        view.store=store;view.style=style
+        view.moved={[weak c] in c?.refresh()}
+        view.wakeDisplayLink={[weak c] in c?.wake()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        // A parent update with identical configuration must not request
+        // another rasterization on top of the existing display-link cadence.
+        let changed=view.store !== store || view.style != style
+        view.store=store;view.style=style
+        if changed{view.invalidateBars()}
+        let c=context.coordinator
+        c.requestedRate=refreshRate;c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        view.moved=nil;view.wakeDisplayLink=nil;coordinator.stop();view.store=nil
+    }
+}
+
+@available(macOS 14.0,*)
+private struct OMPBarShaderParams{
+    var size:SIMD2<Float>
+    var style:Float
+    var count:Float
+}
+private struct OMPBarSettledSubmissionGate{
+    struct Key:Equatable{
+        let store:ObjectIdentifier
+        let revision:UInt64
+        let style:Int
+        let size:CGSize
+    }
+    private var last:Key?
+    func shouldSkip(_ key:Key?,renderEveryTick:Bool)->Bool{
+        guard !renderEveryTick,let key else{return false}
+        return last==key
+    }
+    func shouldPause(_ key:Key?,renderEveryTick:Bool,continuousLink:Bool,commandsCompleted:Bool)->Bool{
+        guard !continuousLink,commandsCompleted else{return false}
+        return shouldSkip(key,renderEveryTick:renderEveryTick)
+    }
+    func shouldPauseAfterSubmitting(_ key:Key?,renderEveryTick:Bool,continuousLink:Bool,otherCommandsCompleted:Bool)->Bool{
+        key != nil && !renderEveryTick && !continuousLink && otherCommandsCompleted
+    }
+    mutating func didSubmit(_ key:Key?){last=key}
+    mutating func invalidate(){last=nil}
+}
+@available(macOS 14.0,*)
+private struct OMPBarDirectMetalView:NSViewRepresentable{
+    let store:OMPSpectrumFrameStore
+    let style:Int
+    let refreshRate:Int
+    let resources:OMPMistMetalResources
+    let fallback:()->Void
+    final class Host:NSView{
+        let metal=CAMetalLayer()
+        var changed:(()->Void)?
+        init(device:MTLDevice){
+            super.init(frame:.zero)
+            metal.device=device;metal.pixelFormat = .bgra8Unorm
+            metal.isOpaque=false;metal.backgroundColor=NSColor.clear.cgColor
+            metal.framebufferOnly=true
+            layer=metal;wantsLayer=true
+        }
+        required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+        override var isOpaque:Bool{false}
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        private var hadInvalidGeometry=false
+        override func layout(){
+            super.layout()
+            if syncSize(){changed?()}
+        }
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
+        override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
+        @discardableResult func syncSize()->Bool{
+            guard bounds.width>0,bounds.height>0 else{hadInvalidGeometry=true;return true}
+            let pixels=convertToBacking(bounds).size
+            guard pixels.width>=1,pixels.height>=1 else{hadInvalidGeometry=true;return true}
+            let recovered=hadInvalidGeometry
+            hadInvalidGeometry=false
+            let scale=window?.backingScaleFactor ?? 1
+            guard metal.frame != bounds || metal.contentsScale != scale || metal.drawableSize != pixels else{return recovered}
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            if metal.frame != bounds{metal.frame=bounds}
+            if metal.contentsScale != scale{metal.contentsScale=scale}
+            if metal.drawableSize != pixels{metal.drawableSize=pixels}
+            CATransaction.commit()
+            return true
+        }
+    }
+    final class Coordinator:NSObject,CAMetalDisplayLinkDelegate{
+        private final class UniformSlot{
+            let buffer:MTLBuffer
+            let available=DispatchSemaphore(value:1)
+            var levelsRevision:UInt64?
+            init(_ buffer:MTLBuffer){self.buffer=buffer}
+        }
+        let resources:OMPMistMetalResources
+        var store:OMPSpectrumFrameStore
+        var style:Int
+        var requestedRate:Int
+        var fallback:()->Void
+        weak var host:Host?
+        var link:CAMetalDisplayLink?
+        private var appliedRate=0
+        private var submitted=false
+        private var generation=UUID()
+        private let inFlight=DispatchSemaphore(value:2)
+        private let pollCompletedFrames = !UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyCompletionHandlers")
+        private var pendingCommands:[MTLCommandBuffer?]=[nil,nil]
+        private var nextCommandSlot=0
+        private let uniformSlots:[UniformSlot]
+        private var uploadLevels=[Float](repeating:0,count:64)
+        private var uploadRevision:UInt64=0
+        private var settledRevision:UInt64?
+        private var settledStore:ObjectIdentifier?
+        private var submissionGate=OMPBarSettledSubmissionGate()
+        private let renderEveryTick=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalRenderEveryTick")
+        private let continuousSettledLink=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalContinuousLink")
+        // Retain the previous next-callback pause policy for controlled A/B.
+        private let legacySettledWake=UserDefaults.standard.bool(forKey:"media.spectrumBarMetalLegacySettledWake")
+        private weak var boundStore:OMPSpectrumFrameStore?
+        private var revisionSubscription:AnyCancellable?
+        private func wakeSettledLink(){if link?.isPaused==true{link?.isPaused=false}}
+        func invalidateSettledSubmission(){submissionGate.invalidate();wakeSettledLink()}
+        private weak var observedWindow:NSWindow?
+        private var presentationVisible=false
+        private var presentationSize=CGSize.zero
+        private let legacyVisibilityPolling=UserDefaults.standard.bool(forKey:"media.spectrum.mistLegacyVisibilityPolling")
+        private let renderPass:MTLRenderPassDescriptor={
+            let pass=MTLRenderPassDescriptor()
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
+            return pass
+        }()
+        init(_ parent:OMPBarDirectMetalView){
+            resources=parent.resources;store=parent.store;style=parent.style
+            requestedRate=parent.refreshRate;fallback=parent.fallback
+            uniformSlots=(0..<2).compactMap{_ in
+                parent.resources.device.makeBuffer(length:512,options:.storageModeShared).map{UniformSlot($0)}
+            }
+        }
+        // Reclaim terminal successful commands once per callback. An error must
+        // reach the fallback, never be reclaimed as a free uniform slot.
+        private func reclaimCompletedCommands()->Bool{
+            for i in pendingCommands.indices{
+                guard let pending=pendingCommands[i] else{continue}
+                switch pending.status{
+                case .completed:pendingCommands[i]=nil
+                case .error:return false
+                default:break
+                }
+            }
+            return true
+        }
+        private func availableCommandSlot()->Int?{
+            for offset in 0..<pendingCommands.count{
+                let i=(nextCommandSlot+offset)%pendingCommands.count
+                guard pendingCommands[i]==nil else{continue}
+                nextCommandSlot=(i+1)%pendingCommands.count
+                return i
+            }
+            return nil
+        }
+        private var visible:Bool{
+            guard let host,let window=host.window else{return false}
+            return !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        }
+        private func updatePresentation(){
+            let nextVisible=visible
+            let nextSize=host?.bounds.size ?? .zero
+            if presentationVisible != nextVisible || presentationSize != nextSize{
+                invalidateSettledSubmission()
+            }
+            presentationVisible=nextVisible
+            presentationSize=nextSize
+        }
+        @objc private func presentationChanged(_ notification:Notification){
+            invalidateSettledSubmission()
+            updatePresentation()
+        }
+        private func observeWindow(_ window:NSWindow){
+            guard observedWindow !== window else{return}
+            invalidateSettledSubmission()
+            let center=NotificationCenter.default
+            center.removeObserver(self)
+            observedWindow=window
+            for name in [NSWindow.didChangeOcclusionStateNotification,NSWindow.didMiniaturizeNotification,NSWindow.didDeminiaturizeNotification,NSWindow.didResizeNotification]{
+                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:window)
+            }
+            for name in [NSApplication.didHideNotification,NSApplication.didUnhideNotification]{
+                center.addObserver(self,selector:#selector(presentationChanged(_:)),name:name,object:NSApp)
+            }
+        }
+        func refresh(){
+            guard let host,let window=host.window else{stop();return}
+            observeWindow(window)
+            updatePresentation()
+            if boundStore !== store{
+                revisionSubscription?.cancel();boundStore=store
+                revisionSubscription=store.nativeBarRevisionChanges.sink{[weak self] _ in self?.wakeSettledLink()}
+                invalidateSettledSubmission()
+            }
+            guard host.bounds.width>0,host.bounds.height>0 else{return}
+            if link==nil{
+                let next=CAMetalDisplayLink(metalLayer:host.metal)
+                next.delegate=self
+                let defaults=UserDefaults.standard
+                let preferOneFrame=defaults.bool(forKey:"media.spectrum.mistPreferOneFrameLatency") &&
+                    !defaults.bool(forKey:"media.spectrum.mistLegacyFrameLatency")
+                next.preferredFrameLatency=preferOneFrame ? 1 : 2
+                invalidateSettledSubmission()
+                link=next;appliedRate=0;submitted=false
+            }
+            guard let link,appliedRate != requestedRate else{return}
+            let maximum=Float(max(1,min(120,requestedRate)))
+            link.preferredFrameRateRange=CAFrameRateRange(minimum:min(60,maximum),maximum:maximum,preferred:maximum)
+            if appliedRate==0{
+                link.add(to:.main,forMode:.common)
+                generation=UUID();checkStartup(generation)
+            }
+            appliedRate=requestedRate
+        }
+        private func checkStartup(_ token:UUID){
+            DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in
+                guard let self,self.generation==token,self.link != nil,!self.submitted else{return}
+                if self.visible{self.stop();self.fallback()}
+                else{self.checkStartup(token)}
+            }
+        }
+        func stop(){
+            revisionSubscription?.cancel();revisionSubscription=nil;boundStore=nil
+            submissionGate.invalidate()
+            link?.invalidate();link=nil;appliedRate=0;generation=UUID()
+            NotificationCenter.default.removeObserver(self)
+            observedWindow=nil;presentationVisible=false;presentationSize = .zero
+        }
+        func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
+            guard self.link === link else{return}
+            OMPSpectrumBenchmarkCounters.callback()
+            if legacyVisibilityPolling{updatePresentation()}
+            guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
+            guard reclaimCompletedCommands() else{stop();fallback();return}
+            if render(size:presentationSize,update:update){submitted=true}
+        }
+        private func render(size:CGSize,update:CAMetalDisplayLink.Update)->Bool{
+            let now=CFAbsoluteTimeGetCurrent()
+            let frames=store.frames
+            let rev=store.revision
+            let valid=frames.from.count==64 && frames.target.count==64
+            guard valid else{return false}
+            let t=min(1,max(0,(now-frames.start)/0.065))
+            let identity=ObjectIdentifier(store)
+            // Keep the display-link cadence and every interpolated frame. Only
+            // omit a duplicate, already-submitted, fully settled bar image.
+            // The time-independent bar shader has no per-frame phase input.
+            let key:OMPBarSettledSubmissionGate.Key?=t==1 ?
+                .init(store:identity,revision:rev,style:style,size:size):nil
+            let everyTick=renderEveryTick || !pollCompletedFrames
+            if submissionGate.shouldSkip(key,renderEveryTick:everyTick){
+                OMPSpectrumBenchmarkCounters.barMetalSettledSkip()
+                // The same settled image has already been submitted. Keep the
+                // link awake until every command completes successfully so an
+                // asynchronous Metal error still reaches the fallback check.
+                if submissionGate.shouldPause(key,renderEveryTick:everyTick,
+                    continuousLink:continuousSettledLink || legacyVisibilityPolling,
+                    commandsCompleted:pendingCommands.allSatisfy{$0 == nil}){
+                    link?.isPaused=true
+                }
+                return false
+            }
+            guard let pipeline=resources.barPipeline else{return false}
+            let polling=pollCompletedFrames
+            let commandSlot:Int?
+            if polling{
+                guard let slot=availableCommandSlot() else{return false}
+                commandSlot=slot
+            }else{
+                guard inFlight.wait(timeout:.now()) == .success else{return false}
+                commandSlot=nil
+            }
+            var committed=false
+            var uniformSlot:UniformSlot?
+            defer{if !committed && !polling{uniformSlot?.available.signal();inFlight.signal()}}
+            let drawable=update.drawable
+            guard let command=resources.queue.makeCommandBuffer() else{return false}
+            if valid{
+                if !(t==1 && settledRevision==rev && settledStore==identity){
+                    settledRevision=nil
+                    uploadRevision &+= 1
+                    let eased=t*t*(3-2*t)
+                    frames.from.withUnsafeBufferPointer{fromBuf in
+                        frames.target.withUnsafeBufferPointer{targetBuf in
+                            uploadLevels.withUnsafeMutableBufferPointer{outBuf in
+                                guard let f=fromBuf.baseAddress,let g=targetBuf.baseAddress,let o=outBuf.baseAddress else{return}
+                                for i in 0..<64{o[i]=Float(f[i]+(g[i]-f[i])*eased)}
+                            }
+                        }
+                    }
+                    if t==1{settledRevision=rev;settledStore=identity}
+                }
+            }else{
+                settledRevision=nil
+            }
+            if valid{
+                if let commandSlot,uniformSlots.indices.contains(commandSlot){uniformSlot=uniformSlots[commandSlot]}
+                else if !polling{
+                    for candidate in uniformSlots{
+                        if candidate.available.wait(timeout:.now()) == .success{uniformSlot=candidate;break}
+                    }
+                }
+            }
+            let pass=renderPass
+            pass.colorAttachments[0].texture=drawable.texture
+            defer{pass.colorAttachments[0].texture=nil}
+            guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return false}
+            if valid{
+                var params=OMPBarShaderParams(size:SIMD2<Float>(Float(size.width),Float(size.height)),style:Float(style),count:64)
+                encoder.setRenderPipelineState(pipeline)
+                if let slot=uniformSlot{
+                    let destination=slot.buffer.contents()
+                    if slot.levelsRevision != uploadRevision{
+                        uploadLevels.withUnsafeBufferPointer{buffer in
+                            if let base=buffer.baseAddress{
+                                destination.copyMemory(from:UnsafeRawPointer(base),byteCount:64*MemoryLayout<Float>.stride)
+                            }
+                        }
+                        slot.levelsRevision=uploadRevision
+                    }
+                    destination.advanced(by:256).storeBytes(of:params,as:OMPBarShaderParams.self)
+                    encoder.setVertexBuffer(slot.buffer,offset:0,index:0)
+                    encoder.setVertexBuffer(slot.buffer,offset:256,index:1)
+                }else{
+                    uploadLevels.withUnsafeBufferPointer{buffer in
+                        if let base=buffer.baseAddress{
+                            encoder.setVertexBytes(base,length:buffer.count*MemoryLayout<Float>.stride,index:0)
+                        }
+                    }
+                    encoder.setVertexBytes(&params,length:MemoryLayout<OMPBarShaderParams>.stride,index:1)
+                }
+                encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:64)
+            }
+            encoder.endEncoding()
+            // The settled target has no time-dependent shader input. When older
+            // commands are drained, pause after presenting this final frame rather
+            // than requesting another drawable just to discover the duplicate.
+            // The final command's error must still reach fallback while paused.
+            let pauseAfterSubmit=polling && submissionGate.shouldPauseAfterSubmitting(key,
+                renderEveryTick:everyTick,
+                continuousLink:continuousSettledLink || legacyVisibilityPolling || legacySettledWake,
+                otherCommandsCompleted:pendingCommands.allSatisfy{$0 == nil})
+            if let commandSlot{
+                pendingCommands[commandSlot]=command
+                if pauseAfterSubmit{
+                    let token=generation
+                    command.addCompletedHandler{[weak self] completed in
+                        guard completed.status == .error else{return}
+                        DispatchQueue.main.async{[weak self] in
+                            guard let self,self.generation==token,self.link != nil else{return}
+                            self.stop();self.fallback()
+                        }
+                    }
+                }
+            }else{
+                let semaphore=inFlight
+                let completedSlot=uniformSlot?.available
+                command.addCompletedHandler{_ in completedSlot?.signal();semaphore.signal()}
+            }
+            committed=true;command.commit()
+            drawable.present()
+            submissionGate.didSubmit(key)
+            if pauseAfterSubmit{link?.isPaused=true}
+            // GPU submission is not a CoreGraphics draw or proof of displayed FPS.
+            OMPSpectrumBenchmarkCounters.submitted(direct:true)
+            return true
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeNSView(context:Context)->Host{
+        let view=Host(device:resources.device)
+        let c=context.coordinator
+        c.host=view;view.changed={[weak c] in c?.invalidateSettledSubmission();c?.refresh()}
+        return view
+    }
+    func updateNSView(_ view:Host,context:Context){
+        let c=context.coordinator
+        let configurationChanged=c.store !== store || c.style != style || c.requestedRate != refreshRate
+        c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback
+        if configurationChanged{c.invalidateSettledSubmission()}
+        if view.syncSize(){c.invalidateSettledSubmission()}
+        c.refresh()
+    }
+    static func dismantleNSView(_ view:Host,coordinator:Coordinator){
+        coordinator.stop();view.changed=nil
+    }
+}
+
 @available(macOS 14.0,*)
 private struct OMPSpectrumDisplayCanvas:View{
     let store:OMPSpectrumFrameStore
@@ -1371,7 +2306,7 @@ private struct OMPSpectrumDisplayBridge:NSViewRepresentable{
         var appliedRate=0
         var link:CADisplayLink?
         @objc func tick(_ sender:CADisplayLink){
-            clock?.time=Date().timeIntervalSinceReferenceDate
+            clock?.time=CFAbsoluteTimeGetCurrent()
         }
         func refresh(){
             guard let host,host.window != nil else{stop();return}
@@ -1414,6 +2349,12 @@ private struct OMPSpectrumDisplayBridge:NSViewRepresentable{
 // NSViewRepresentable's internal protocol witnesses expose this NSView type.
 final class OMPSpectrumFirstClickButton:NSButton{
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    override func hitTest(_ point:NSPoint)->NSView?{
+        guard !isHiddenOrHasHiddenAncestor,alphaValue>0.01,let superview else{return nil}
+        let local=convert(point,from:superview)
+        let targetRect=window != nil ? bounds.intersection(visibleRect):bounds
+        return isMousePoint(local,in:targetRect) ? self:nil
+    }
 }
 struct OMPSpectrumTileHitTarget:NSViewRepresentable{
     let label:String
