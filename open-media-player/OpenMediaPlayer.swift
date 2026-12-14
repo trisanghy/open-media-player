@@ -11557,9 +11557,15 @@ private struct OMPFixedGridCellLabelLayout:Layout{
         var width:CGFloat = -1
         var count=0
         var total:CGFloat=0
-        private var first:CGFloat=0
-        private var second:CGFloat=0
+        private(set) var first:CGFloat=0
+        private(set) var second:CGFloat=0
         private var overflow:[CGFloat]=[]
+        init(){}
+        init(width:CGFloat,first:CGFloat,second:CGFloat?=nil){
+            self.width=width;self.first=first
+            count=1;total=0+first
+            if let second{self.second=second;count=2;total += second}
+        }
         mutating func append(_ height:CGFloat){
             switch count{
             case 0:first=height
@@ -11585,18 +11591,19 @@ private struct OMPFixedGridCellLabelLayout:Layout{
         // and SwiftUI's updateCache/width invalidation.
         let count=subviews.count
         if Self.reuseMeasurements,cache.width==w,cache.count==max(0,count-1){return}
-        var measured=Cache()
-        measured.width=w
         let proposal=ProposedViewSize(width:w,height:nil)
         switch count{
-        case 2:measured.append(subviews[1].sizeThatFits(proposal).height)
+        case 2:
+            cache=Cache(width:w,first:subviews[1].sizeThatFits(proposal).height)
         case 3:
-            measured.append(subviews[1].sizeThatFits(proposal).height)
-            measured.append(subviews[2].sizeThatFits(proposal).height)
+            cache=Cache(width:w,first:subviews[1].sizeThatFits(proposal).height,
+                second:subviews[2].sizeThatFits(proposal).height)
         default:
+            var measured=Cache()
+            measured.width=w
             for child in subviews.dropFirst(){measured.append(child.sizeThatFits(proposal).height)}
+            cache=measured
         }
-        cache=measured
     }
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
         let w=max(1,width)
@@ -11610,6 +11617,20 @@ private struct OMPFixedGridCellLabelLayout:Layout{
         image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
             proposal:ProposedViewSize(width:w,height:thumbHeight))
         var y=bounds.minY+thumbHeight
+        // The production grid has one title and at most one detail label.
+        // Preserve the same measurement, proposal and addition order.
+        if cache.count==1 || cache.count==2{
+            y += gap
+            subviews[1].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                proposal:ProposedViewSize(width:w,height:cache.first))
+            if cache.count==2{
+                y += cache.first
+                y += gap
+                subviews[2].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                    proposal:ProposedViewSize(width:w,height:cache.second))
+            }
+            return
+        }
         // LayoutSubviews uses zero-based Int indices; avoid enumerating a slice.
         for index in 0..<cache.count{
             let h=cache.height(at:index)
