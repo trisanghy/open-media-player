@@ -16645,7 +16645,12 @@ struct PlayerView: View {
             channelSort:iptvChannelSort,folderOrder:iptvFolderOrder)
         if let cached=fileFacts.channelPresentation,cached.key==key{return cached}
         let channelSort=key.channelSort
-        let folders=sortedGroups(filteredManagementRows).map{folder in
+        // The unfiltered IPTV presentation has exactly the base groups.
+        // Share their revision/sort/order cache with the group picker and
+        // expanded-folder defaults instead of filtering and grouping twice.
+        let unfiltered=key.group.isEmpty && !key.favorites && key.query.isEmpty
+        let grouped=unfiltered ? managementBaseGroups:sortedGroups(filteredManagementRows)
+        let folders=grouped.map{folder in
             guard channelSort != "source" else{return folder}
             // Resolve display names once rather than in every sort comparison.
             let names=Dictionary(uniqueKeysWithValues:folder.entries.map{($0.id,state.mediaDisplay($0))})
