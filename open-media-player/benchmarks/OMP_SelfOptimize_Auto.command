@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.351: validate profile completion and improve music-resume diagnostic resolution.
+# Unified supervisor V13.352: report the authoritative adaptive ledger and validate UI replay profiles.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7490,8 +7490,14 @@ if [ -n "${OMP_BOOTSTRAP_ERROR_LOG:-}" ] && [ "$OMP_BOOTSTRAP_ERROR_LOG" = "$STA
   { echo '===== LAUNCHER RECOVERY ERRORS ====='; tail -40 "$OMP_BOOTSTRAP_ERROR_LOG"; } >> "$REPORT"
 fi
 if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then
-  log "V17 ledger: prior passing results are carried across commits; not proof of no regressions."
-  ledger_report | tee -a "$REPORT"
+  if [ "$AUDIT_SCOPE" = ui_and_system ]; then
+    log 'SYSTEM_LEDGER: adaptive v2.1 authoritative; legacy V17 rows omitted (different sampling policy). See SYSTEM_PHASE and SYSTEM_COVERAGE below.'
+  elif [ "$AUDIT_SCOPE" = ui_only ]; then
+    log 'SYSTEM_LEDGER: not requested; prior system results unchanged.'
+  else
+    log 'V17 ledger: prior passing results are carried across commits; not proof of no regressions.'
+    ledger_report | tee -a "$REPORT"
+  fi
 fi
 UI_PASS=0
 FULL_PASS=0
@@ -8317,20 +8323,24 @@ ui_profile_replay(){
   check_superseded
   log '===== UI DIAGNOSTIC REPLAY (UNSCORED; separate from scored baseline) ====='
   # The sampler is bounded by its own 12-second duration. Keep raw data local.
+  rm -f "$DIR/ui-replay-sample.txt" "$DIR/ui-replay-benchmark.json"
   /usr/bin/sample "$PID" 12 5 -file "$DIR/ui-replay-sample.txt" > "$DIR/ui-replay-sample-status.txt" 2>&1 &
-  local sampler=$!
+  local sampler=$! sample_ok=0 replay_ok=0
   ACTIVE_PROFILE_PID="$sampler"
   if retry_ui_focus ui_benchmark uiValid uiReason 85; then
+    replay_ok=1
     cp "$DIR/response.json" "$DIR/ui-replay-benchmark.json"
     log "UI_PROFILE_REPLAY valid=$(json uiValid) reason=$(json uiReason) (not used for PASS)"
     ui_audit_rows "$DIR/ui-replay-benchmark.json" baseline || true
   else
     log 'UI_PROFILE_REPLAY setup or IPC failed (not used for PASS)'
   fi
-  wait "$sampler" 2>/dev/null || true
+  if wait "$sampler" 2>/dev/null; then sample_ok=1; fi
   ACTIVE_PROFILE_PID=""
   check_superseded
-  if [ -s "$DIR/ui-replay-sample.txt" ]; then
+  if [ "$sample_ok" = 1 ] && [ "$replay_ok" = 1 ] && [ -s "$DIR/ui-replay-sample.txt" ] &&
+     grep -q '^Call graph:' "$DIR/ui-replay-sample.txt" &&
+     grep -Eq '^[[:space:]]*Binary Images:' "$DIR/ui-replay-sample.txt"; then
     # Restrict the uploaded excerpt to main-thread call graph; raw stacks stay local.
     log '===== UI DIAGNOSTIC MAIN THREAD CALL GRAPH (first 80 lines) ====='
     # Sample versions use different thread header formats; restrict changes of
@@ -8352,7 +8362,7 @@ ui_profile_replay(){
     fi
     log 'UI_PROFILE raw sample saved locally; replay stack is aggregate, not per-action attribution'
   else
-    log 'UI_PROFILE unavailable: sample produced no data'
+    log "UI_PROFILE unavailable: incomplete sample or invalid replay sample_ok=$sample_ok replay_ok=$replay_ok"
   fi
 }
 
