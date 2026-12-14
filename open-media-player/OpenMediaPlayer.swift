@@ -11900,6 +11900,33 @@ private struct OMPViewportGrid<Tile:View>:View{
 private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
 private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
 @available(macOS 13.0,*)
+// Benchmark-only attribution for the exact scroll view; no score inputs.
+@MainActor
+private final class OMPGridScrollProbe{
+    private static var active:OMPGridScrollProbe?
+    private let target:ObjectIdentifier
+    private var refreshes=0,dirtyRefreshes=0,created=0,reused=0,rebound=0,frameWrites=0
+    private var refreshMs=0.0,maxRefreshMs=0.0
+    private init(_ scroll:AnyObject){target=ObjectIdentifier(scroll)}
+    static func begin(_ scroll:AnyObject)->OMPGridScrollProbe{
+        let probe=OMPGridScrollProbe(scroll);active=probe;return probe
+    }
+    static func current(_ scroll:AnyObject)->OMPGridScrollProbe?{
+        guard let active,active.target==ObjectIdentifier(scroll) else{return nil}
+        return active
+    }
+    func finish(){if Self.active === self{Self.active=nil}}
+    func recordRefresh(ms:Double,dirty:Bool,created:Int,reused:Int,rebound:Int,frameWrites:Int){
+        refreshes+=1;if dirty{dirtyRefreshes+=1}
+        self.created+=created;self.reused+=reused;self.rebound+=rebound;self.frameWrites+=frameWrites
+        refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
+    }
+    func report()->[String:Any]{
+        ["policy":"recycled-grid-refresh-v1","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+         "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
+         "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
+    }
+}
 private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rows:[OMPLibraryGridRow]
     let contextKey:String
@@ -12022,6 +12049,15 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let range=max(0,first-2)..<min(rowCount,end+2)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty;dirty=false;lastRange=range
+            let probe=OMPGridScrollProbe.current(scroll)
+            let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
+            var created=0,reusedCount=0,rebound=0,frameWrites=0
+            defer{
+                if let probe,let probeStart{
+                    probe.recordRefresh(ms:(ProcessInfo.processInfo.systemUptime-probeStart)*1000,dirty:updateExisting,
+                        created:created,reused:reusedCount,rebound:rebound,frameWrites:frameWrites)
+                }
+            }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer{CATransaction.commit()}
@@ -12045,14 +12081,14 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             for index in range{
                 let target=NSRect(x:0,y:CGFloat(index)*pitch,width:rowWidth,height:rowHeight)
                 if let host=active[index]{
-                    if updateExisting{host.rootView=makeRow(index)}
-                    if host.frame != target{host.frame=target}
+                    if updateExisting{host.rootView=makeRow(index);if probe != nil{rebound+=1}}
+                    if host.frame != target{host.frame=target;if probe != nil{frameWrites+=1}}
                 }else{
                     let host:NSHostingView<AnyView>
-                    if let reused=attachedReuse.popLast(){host=reused;host.rootView=makeRow(index)}
-                    else if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index)}
-                    else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[]}
-                    host.frame=target
+                    if let reused=attachedReuse.popLast(){host=reused;host.rootView=makeRow(index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[];if probe != nil{created+=1}}
+                    host.frame=target;if probe != nil{frameWrites+=1}
                     if host.superview !== self{addSubview(host)}
                     active[index]=host
                 }
@@ -21340,6 +21376,8 @@ struct PlayerView: View {
         func fullScroll(_ scroll:NSScrollView,label:String,down:Bool,itemCount:Int) async{
             guard focused() else{interrupted=true;skip(label,"focus_or_input_interrupted");return}
             if cachedRow(label){return}
+            let gridProbe=label.contains("_grid_scroll_") ? OMPGridScrollProbe.begin(scroll):nil
+            defer{gridProbe?.finish()}
             let initial=edges(scroll)
             let start=ProcessInfo.processInfo.systemUptime
             var last=start,stableSince:Double?=nil
@@ -21377,14 +21415,16 @@ struct PlayerView: View {
             let maxGap=gaps.max() ?? 0,over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
             let handler=p95(handlers)
             let pass=matched && !gaps.isEmpty && handler<=8.33 && p95(gaps)<=16.67 && maxGap<=50 && over<=1
-            rows.append(["action":label,"input":"native_scroll_event","status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
+            var scrollRow:[String:Any]=["action":label,"input":"native_scroll_event","status":!valid ? "INVALID":(!matched ? "FAIL_STATE":(pass ? "PASS":"PENDING")),
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),"mainGapMaxMs":maxGap,
                          "gapOver33Pct":over,"samples":gaps.count,"scrollEvents":handlers.count,"scrollItemCount":itemCount,
                          "scrollDistancePx":Double(travel),"scrollStartY":Double(initial.y),"scrollEndY":Double(final.y),
                          "scrollTopY":Double(final.top),"scrollBottomY":Double(final.bottom),
                          "scrollReachedEdge":reached,"scrollDurationMs":(ProcessInfo.processInfo.systemUptime-start)*1000,
                          "scrollViewportWidth":Double(scroll.contentView.bounds.width),"scrollViewportHeight":Double(scroll.contentView.bounds.height),
-                         "scrollDensity":safeFileDensity,"scrollDensityOverride":benchmarkDensityOverride != nil])
+                         "scrollDensity":safeFileDensity,"scrollDensityOverride":benchmarkDensityOverride != nil]
+            if let gridProbe{scrollRow["gridRefreshDiagnostics"]=gridProbe.report()}
+            rows.append(scrollRow)
         }
         func fullLibraryTraversal(_ tab:String,grid:Bool) async{
             guard focused() else{interrupted=true;return}
