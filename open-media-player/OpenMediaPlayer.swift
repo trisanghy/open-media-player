@@ -1173,7 +1173,13 @@ private struct OMPMediaThumbnail:View,Equatable {
         return nil
     }
     static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
-    static func remember(_ image:NSImage,id:String){
+    static func remember(_ image:NSImage,id:String,decoded:CGImage?=nil){
+        // Images just created from a CGImage have known pixel dimensions.
+        // Avoid querying AppKit representations again on the main actor.
+        if let decoded{
+            cache.setObject(image,forKey:id as NSString,cost:max(1,decoded.width*decoded.height)*4)
+            return
+        }
         let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
         let pixels=repPixels>0 ? repPixels:(image.cgImage(forProposedRect:nil,context:nil,hints:nil).map{max(1,$0.width*$0.height)} ?? max(1024,Int(max(1,image.size.width*2)*max(1,image.size.height*2))))
         cache.setObject(image,forKey:id as NSString,cost:pixels*4)
@@ -1205,7 +1211,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         // win over a thumbnail decoded from the earlier file.
         guard !Task.isCancelled,generations[id]==generation,
               coverStamps[id]==previousStamp,cached(id) === previousImage,let cg else{return}
-        remember(NSImage(cgImage:cg,size:.zero),id:id)
+        remember(NSImage(cgImage:cg,size:.zero),id:id,decoded:cg)
         localMisses.removeValue(forKey:id)
         coverStamps[id]=stamp
     }
@@ -1440,7 +1446,9 @@ private struct OMPMediaThumbnail:View,Equatable {
             // same image. Do not enumerate representations and reinsert it
             // into NSCache just to complete the accompanying duration.
             let recoveredMiss=localMisses[id] != nil
-            if cached(id) !== found{remember(found,id:id)}
+            if cached(id) !== found{
+                remember(found,id:id,decoded:found === decodedImage ? decodedCG:nil)
+            }
             localMisses.removeValue(forKey:id)
             // A mounted cell that previously showed a placeholder can receive
             // the successful retry performed by another subscriber.
