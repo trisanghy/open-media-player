@@ -11899,7 +11899,6 @@ private struct OMPViewportGrid<Tile:View>:View{
 @available(macOS 13.0,*)
 private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
 private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
-@available(macOS 13.0,*)
 // Benchmark-only attribution for the exact scroll view; no score inputs.
 @MainActor
 private final class OMPGridScrollProbe{
@@ -11927,6 +11926,7 @@ private final class OMPGridScrollProbe{
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
 }
+@available(macOS 13.0,*)
 private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rows:[OMPLibraryGridRow]
     let contextKey:String
