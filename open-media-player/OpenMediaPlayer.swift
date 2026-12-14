@@ -12025,11 +12025,16 @@ private func ompRecycledRootIdentity(contextKey:String,rowID:String)->String{
 // Grid refresh v2 diagnostics attribute ~98.6% of synchronous refresh
 // time to the explicit CA commit. Let the existing AppKit run-loop
 // transaction batch pure-scroll changes; keep the explicit path for
-// initial/configuration refreshes and for A/B rollback.
+// initial and stationary configuration refreshes and for A/B rollback.
 private let ompLegacyRecycledGridCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "legacy" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyRecycledGridCommit")
+private let ompLegacyDirtyScrollCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "pure_scroll" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyDirtyScrollCommit")
 private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:Bool)->Bool{
     !dirty && hasPreviousRange && !legacy
+}
+private func ompGridCoalescesDirtyScroll(dirty:Bool,hasPreviousRange:Bool,rangeChanged:Bool,hasFocus:Bool,legacy:Bool)->Bool{
+    dirty && hasPreviousRange && rangeChanged && !hasFocus && !legacy
 }
 private func ompGridTransactionEnd(deferred:Bool,begin:()->Void,commit:@escaping ()->Void,read:()->Bool,set:@escaping (Bool)->Void)->()->Void{
     if deferred{
@@ -12069,7 +12074,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v4","parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":"implicit_pure_scroll","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v5","parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":"implicit_scroll_and_dirty_scroll"),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -12092,6 +12097,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var pitch:CGFloat=1
         private var rowWidth:CGFloat=1
         private var rowHeight:CGFloat=1
+        private var tileWidth:CGFloat=1
         private var contextKey=""
         private var keyboardRow:Int?
         private var pendingKeyboardRow:Int?
@@ -12114,8 +12120,9 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }else if keyboardRow != value.keyboardRow{
                 keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
             }
-            if rowCount != value.rows.count || pitch != nextPitch || rowWidth != value.rowWidth{lastRange=nil}
-            rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight
+            if rowCount != value.rows.count || pitch != nextPitch || rowWidth != value.rowWidth ||
+                rowHeight != value.tileHeight || tileWidth != value.tileWidth{lastRange=nil}
+            rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight;tileWidth=value.tileWidth
             let locale=context.environment.locale,scheme=context.environment.colorScheme
             let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
             let font=context.environment.font,control=context.environment.controlSize
@@ -12205,7 +12212,16 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let range=max(0,first-2)..<min(rowCount,end+2)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty
-            let deferredCommit=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
+            let pureScroll=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
+            let responder=window?.firstResponder as? NSView
+            // Dirty refreshes during scrolling measured up to 8.8ms in
+            // explicit commits. Coalesce only an established, moving range
+            // with no focused descendant; preserve all dirty rebinds and
+            // pool handling. Geometry/context changes invalidate lastRange.
+            let deferredCommit=pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
+                hasPreviousRange:lastRange != nil,rangeChanged:lastRange != range,
+                hasFocus:responder === self || responder?.isDescendant(of:self) == true,
+                legacy:ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
             dirty=false;lastRange=range
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
@@ -12238,9 +12254,8 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             // the same document surface without a window detach/attach cycle.
             // Keep the original detached pool path for configuration updates
             // and rows containing the current first responder.
-            if !deferredCommit{timed("clearParked"){clearParked()}}
+            if !pureScroll{timed("clearParked"){clearParked()}}
             var attachedReuse:[NSHostingView<AnyView>]=[]
-            let responder=window?.firstResponder as? NSView
             for index in Array(active.keys) where !range.contains(index){
                 if let host=active.removeValue(forKey:index){
                     if !updateExisting,host.superview === self,
@@ -12280,7 +12295,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 // A small hidden pool avoids repeated window attach on range
                 // oscillation. Never park focused rows or configuration work.
                 let currentResponder=window?.firstResponder as? NSView
-                if ompGridCanPark(deferred:deferredCommit,legacy:ompLegacyGridParkedPool,parked:parked.count,detached:pool.count,limit:ompRecycledGridPoolLimit),
+                if ompGridCanPark(deferred:pureScroll,legacy:ompLegacyGridParkedPool,parked:parked.count,detached:pool.count,limit:ompRecycledGridPoolLimit),
                    host.superview === self,currentResponder !== host,currentResponder?.isDescendant(of:host) != true{
                     timed("park"){host.isHidden=true};parked.append(host)
                 }else{
