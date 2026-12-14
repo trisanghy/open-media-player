@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.353: complete adaptive-only footer and explicit recovery coverage.
+# Unified supervisor V13.354: defer UI retries until input is quiet.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8110,6 +8110,34 @@ measure(){
   fi
   [ ! -f "$DIR/response.json" ] || { cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"; }
 }
+# Do not re-activate a benchmark window while the user is still interacting.
+# HID idle is only a retry scheduling hint; the app's local input monitor
+# remains authoritative. Never use this probe to accept contaminated scores.
+ui_hid_quiet(){
+  local raw
+  raw=$(bounded 3 /usr/sbin/ioreg -r -c IOHIDSystem -d 1 2>/dev/null) || return 2
+  printf '%s\n' "$raw" | awk '/"HIDIdleTime"[[:space:]]*=/ {n++;v=$NF} END{if(n!=1||v!~/^[0-9]+$/)exit 2;exit !(v>=5000000000)}'
+}
+wait_ui_input_quiet(){
+  local action="$1" attempt="$2" poll rc
+  log "UI_INPUT_QUIET_WAIT action=$action attempt=$attempt min_idle_s=5 max_polls=15"
+  for ((poll=1;poll<=15;poll++)); do
+    check_superseded
+    if ui_hid_quiet; then
+      log "UI_INPUT_QUIET_READY action=$action attempt=$attempt poll=$poll"
+      return 0
+    else
+      rc=$?
+      if [ "$rc" = 2 ]; then
+        log "UI_INPUT_QUIET_DEFER action=$action attempt=$attempt reason=idle_probe_unavailable"
+        return 1
+      fi
+    fi
+    if [ "$poll" -lt 15 ]; then sleep 2; fi
+  done
+  log "UI_INPUT_QUIET_DEFER action=$action attempt=$attempt reason=input_still_active"
+  return 1
+}
 # Retry only interrupted/invalid focus-related measurements. Never replace
 # a valid PENDING result, merge partial samples, or reinstall during retries.
 retry_ui_focus(){
@@ -8194,8 +8222,15 @@ retry_ui_focus(){
     log "UI_RETRY action=$action attempt=$attempt reason=${reason:-invalid}"
     cp "$DIR/response.json" "$DIR/$action-retry-$attempt.json"
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
-    echo "OMP_PROGRESS $stage Đang kiểm thử lại giao diện sau khi mất tiêu điểm"
-    sleep 4
+    if [ "$reason" = user_input_detected ]; then
+      echo "OMP_PROGRESS $stage Tạm dừng kiểm thử khi đang có thao tác"
+      # Keep the invalid response intact on deferral. The caller reports
+      # INVALID, not IPC failure and never writes a partial PASS.
+      wait_ui_input_quiet "$action" "$attempt" || return 0
+    else
+      echo "OMP_PROGRESS $stage Đang kiểm thử lại giao diện sau khi mất tiêu điểm"
+      sleep 4
+    fi
     [ "$(latest_head)" = "$REV" ] || return 1
   done
 }
