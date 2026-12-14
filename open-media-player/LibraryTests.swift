@@ -73,6 +73,20 @@ import Foundation
     precondition(LibraryTools.matchRank("Những bức tranh màu","nhung bc")==nil)
     precondition(!LibraryTools.matches("Những bức tranh màu","zzzz"))
     precondition(LibraryTools.matchRank("Đường về nhà","duon ve nha")==1)
+    // Compare bytes, not just canonical String equality, with the original
+    // Foundation implementation. Cover every ASCII pair and Unicode fallback.
+    func referenceNormalization(_ text:String)->String{
+        text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
+    }
+    for a in 0..<128{
+        for b in 0..<128{
+            let input=String(UnicodeScalar(a)!)+String(UnicodeScalar(b)!)
+            precondition(LibraryTools.normalized(input).utf8.elementsEqual(referenceNormalization(input).utf8))
+        }
+    }
+    for input in ["","Đặng Thái Sơn","Straße","İstanbul","ＡＢＣ","Tiếng Việt","e\u{301}","👨‍👩‍👧","Track 001 ARTIST /Users/test/Music/Album.MP3"]{
+        precondition(LibraryTools.normalized(input).utf8.elementsEqual(referenceNormalization(input).utf8))
+    }
     // Prepared searches are reused across every candidate in the UI.
     let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
     for (query,rank) in preparedCases{

@@ -567,7 +567,11 @@ enum LibraryTools {
         return entries.filter { (mixed || $0.kind == current.kind) && $0.id != current.id && seen.insert($0.id).inserted }
     }
     static func normalized(_ text:String)->String {
-        text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
+        // ASCII needs only case folding; avoid Foundation Unicode folding and
+        // the Vietnamese letter replacement on this common search path.
+        // Non-ASCII input retains the complete reference normalization.
+        if text.utf8.allSatisfy({$0<128}){return text.lowercased()}
+        return text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
     }
     // One insertion, deletion, substitution or adjacent transposition.
     private static func oneTypo(_ lhs:String,_ rhs:String)->Bool {
