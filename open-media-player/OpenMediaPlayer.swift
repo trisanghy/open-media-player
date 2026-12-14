@@ -17748,24 +17748,23 @@ struct PlayerView: View {
                 return descending ? order == .orderedDescending:order == .orderedAscending
             }.map{$0.entry}
         }else{
-            // Resolve the comparison fields once, just as the Name path does.
-            // Non-Name ties remain ascending by localized name and then ID.
-            let byRecommendation=sort=="Recommended for you",byDate=sort=="Date modified",bySize=sort=="Size"
-            let decorated:[(entry:MediaEntry,rank:Int,name:String,score:Double,date:Date,size:Int64)]=filtered.map{item in
-                (entry:item,rank:ranks[item.id] ?? 0,name:names[item.id] ?? item.name,
-                 score:byRecommendation ? (recommendation[item.id] ?? 0):0,
-                 date:byDate ? (dates[item.id] ?? .distantPast):.distantPast,
-                 size:bySize ? (sizes[item.id] ?? 0):0)
+            sorted=filtered.sorted{a,b in
+                let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
+                if ar != br{return ar<br}
+                if sort=="Recommended for you"{
+                    let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
+                    if lhs != rhs{return lhs>rhs}
+                }else if sort=="Date modified"{
+                    let lhs=dates[a.id] ?? .distantPast,rhs=dates[b.id] ?? .distantPast
+                    if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+                }else if sort=="Size"{
+                    let lhs=sizes[a.id] ?? 0,rhs=sizes[b.id] ?? 0
+                    if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+                }
+                let order=(names[a.id] ?? a.name).localizedStandardCompare(names[b.id] ?? b.name)
+                if order == .orderedSame{return a.id<b.id}
+                return descending && sort=="Name" ? order == .orderedDescending:order == .orderedAscending
             }
-            sorted=decorated.sorted{a,b in
-                if a.rank != b.rank{return a.rank<b.rank}
-                if byRecommendation,a.score != b.score{return a.score>b.score}
-                if byDate,a.date != b.date{return descending ? a.date>b.date:a.date<b.date}
-                if bySize,a.size != b.size{return descending ? a.size>b.size:a.size<b.size}
-                let order=a.name.localizedStandardCompare(b.name)
-                if order == .orderedSame{return a.entry.id<b.entry.id}
-                return order == .orderedAscending
-            }.map{$0.entry}
         }
         OMPLibraryRegionPhases.record("roster:sort",(ProcessInfo.processInfo.systemUptime-sortStarted)*1000)
         fileFacts.visibleKey=key;fileFacts.visible=sorted;fileFacts.rememberView(key,sorted)
