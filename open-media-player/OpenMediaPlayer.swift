@@ -1962,6 +1962,17 @@ private final class OMPPhotoWindowSnapshot{
     // Avoid 0.22s animator().setFrame() resize steps that trigger repeated
     // NSHostingView/Metal/VLC layouts on fullscreen enter and exit.
     private static let legacyAnimatedFrame=UserDefaults.standard.bool(forKey:"media.fullscreen.legacyAnimatedFrame")
+    // Both callers already own a disabled-actions CA transaction.
+    // Keep a rollback switch for native visual/performance A/B.
+    private static let legacyNestedFrameTransaction=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_FRAME_TRANSACTION"] == "legacy" ||
+        UserDefaults.standard.bool(forKey:"media.fullscreen.legacyNestedFrameTransaction")
+    private func finishWindowTransaction(){
+        var start=ProcessInfo.processInfo.systemUptime
+        CATransaction.commit()
+        markPhase("outerTransactionCommit",&start)
+        NSAnimationContext.endGrouping()
+        markPhase("animationGroupEnd",&start)
+    }
     private func transitionFrame(_ target:NSRect,in window:NSWindow,animated:Bool){
         guard window.frame != target else{return}
         if Self.legacyAnimatedFrame && animated && window.isVisible && !window.isMiniaturized{
@@ -1971,11 +1982,16 @@ private final class OMPPhotoWindowSnapshot{
                 window.animator().setFrame(target,display:true)
             }
         }else{
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+            // Do not flush a nested transaction during resize. The caller
+            // still commits its outer transaction before returning.
+            let legacy=Self.legacyNestedFrameTransaction
+            if legacy{CATransaction.begin();CATransaction.setDisableActions(true)}
+            var start=ProcessInfo.processInfo.systemUptime
             window.setFrame(target,display:false,animate:false)
-            CATransaction.commit()
+            markPhase("frameSet",&start)
+            if legacy{CATransaction.commit();markPhase("nestedFrameCommit",&start)}
             window.contentView?.needsDisplay=true
+            markPhase("frameNeedsDisplay",&start)
         }
     }
     // .109 measurements showed that changing style after publishing the
@@ -2033,10 +2049,7 @@ private final class OMPPhotoWindowSnapshot{
         NSAnimationContext.current.allowsImplicitAnimation=false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer{
-            CATransaction.commit()
-            NSAnimationContext.endGrouping()
-        }
+        defer{finishWindowTransaction()}
         changeStyle([.resizable],in:window,isolate:isolateContent)
     }
     func fillScreen(borderless:Bool=false,hideSystemChrome:Bool=false,animated:Bool=false){
@@ -2048,10 +2061,7 @@ private final class OMPPhotoWindowSnapshot{
         NSAnimationContext.current.duration=0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer{
-            CATransaction.commit()
-            NSAnimationContext.endGrouping()
-        }
+        defer{finishWindowTransaction()}
         if borderless{
             // A hidden title is still a titled AppKit window and can retain a
             // top strip and rounded corners. Remove the titlebar itself, but
@@ -2096,10 +2106,7 @@ private final class OMPPhotoWindowSnapshot{
         NSAnimationContext.current.duration=0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer{
-            CATransaction.commit()
-            NSAnimationContext.endGrouping()
-        }
+        defer{finishWindowTransaction()}
         if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
         guard let window else{return}
