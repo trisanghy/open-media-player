@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.356: retain app-specific frames from unscored UI replay.
+# Unified supervisor V13.357: distinguish UI preparation and scored IPC memory boundaries.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8208,7 +8208,20 @@ retry_ui_focus(){
       fi
       log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
     fi
+    # Capture process memory at actual IPC boundaries, after focus and pause
+    # preparation. Stage 85 is unscored profiling and must stay separate.
+    local process_phase=""
+    case "$stage:$action" in
+      50:ui_benchmark) process_phase=BASELINE;;
+      60:ui_full_benchmark) process_phase=FULL;;
+    esac
+    if [ -n "$process_phase" ]; then
+      ui_app_process_snapshot "UI_APP_PROCESS_${process_phase}_BEFORE_REQUEST_${attempt}"
+    fi
     request "$action" || return 1
+    if [ -n "$process_phase" ]; then
+      ui_app_process_snapshot "UI_APP_PROCESS_${process_phase}_AFTER_REQUEST_${attempt}"
+    fi
     [ "$(json "$valid_key")" != true ] || return 0
     reason=$(json "$reason_key")
     case "$reason" in
