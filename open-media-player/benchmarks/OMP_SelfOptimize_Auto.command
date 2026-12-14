@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.346: recover occluded system-phase preflight once before scoring.
+# Unified supervisor V13.347: attribute verified worker-thread stack contexts for CPU misses.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8629,6 +8629,54 @@ audit_phase(){
               printf "SYSTEM_PROFILE_MAIN_CONTEXT phase=%s unavailable=tree_unverified\n",phase
             }else{
               printf "SYSTEM_PROFILE_MAIN_CONTEXT phase=%s samples=%d wait_symbol=%d spectrum=%d layout=%d animation_or_display_link=%d compositor=%d other=%d (stack context not CPU time)\n",phase,roots,totals["wait_symbol"],totals["spectrum"],totals["layout"],totals["animation_or_display_link"],totals["compositor"],totals["other"]
+            }
+          }
+        ' "$P/sample.txt" >> "$REPORT" 2>&1
+        # Separate worker residual counts from main-thread context. Aggregate only;
+        # reject inconsistent thread totals and never treat non-wait symbols as CPU time.
+        awk -v phase="$name" '
+          function close_node(    k,r,c) {
+            k=depth; r=n[k]-children[k]
+            if(r<0){bad=1;r=0}
+            c=waiting[k]?"wait_symbol":context[k]
+            totals[c]+=r; accounted+=r
+            if(k>1)children[k-1]+=n[k];else roots+=n[k]
+            delete n[k];delete children[k];delete context[k];delete waiting[k];delete indent[k];depth--
+          }
+          function finish_thread(){
+            if(worker){
+              while(depth)close_node()
+              if(expected<=0 || roots!=expected || accounted!=roots)bad=1
+              total+=roots;worker=0
+            }
+            roots=accounted=0
+          }
+          /Call graph:/ {graph=1;next}
+          /^[[:space:]]*(Total number in stack|Sort by top of stack|Binary Images:)/ {if(graph){finish_thread();graph=0;ended=1}}
+          graph && /^[[:space:]]*([0-9]+[[:space:]]+)?(Thread_[^[:space:]:]+|Thread[[:space:]]+[0-9]+)([[:space:]:]|$)/ {
+            finish_thread()
+            worker=($0 !~ /com[.]apple[.]main-thread|DispatchQueue_1([[:space:]:]|$)|[Mm]ain [Tt]hread/)
+            if(worker){headers++;expected=$1+0}
+            next
+          }
+          graph && worker && /^[[:space:]+!|:]+[0-9]+[[:space:]]/ {
+            line=$0; sub(/^[[:space:]+!|:]*/,"",line); pos=length($0)-length(line)
+            count=line+0; sub(/^[0-9]+[[:space:]]+/,"",line)
+            while(depth && indent[depth]>=pos)close_node()
+            c=depth?context[depth]:"other"
+            if(line ~ /OMPSpectrum|OMPBarDirectMetalView|OMPMistDirectMetalView|OMPMistMetalView|OMPPremiumSpectrum|ompSpectrum/)c="spectrum"
+            else if(c!="spectrum" && line ~ /\(in (Metal|IOGPU|AGXMetal[^)]*|QuartzCore|CoreAnimation)\)/)c="metal_or_compositor"
+            else if(c=="other" && line ~ /\(in (CoreAudio|AVFAudio|AudioToolbox|VideoToolbox|VLCKit|libvlc[^)]*|Accelerate|vecLib)\)/)c="media_or_dsp"
+            else if(c=="other" && line ~ /\(in (SwiftUI(Core)?|AttributeGraph|AppKit)\)/)c="ui_framework"
+            depth++;indent[depth]=pos;n[depth]=count;children[depth]=0;context[depth]=c
+            waiting[depth]=(line ~ /^(mach_msg[0-9_]*_trap|semaphore_[[:alnum:]_]*wait[[:alnum:]_]*|__psynch_cvwait|__ulock_wait[[:alnum:]_]*|kevent[[:alnum:]_]*|__workq_kernreturn|poll|select|nanosleep|__semwait_signal)[[:space:]]/)
+          }
+          END {
+            finish_thread()
+            if(!ended || !headers || !total || bad){
+              printf "SYSTEM_PROFILE_WORKER_CONTEXT phase=%s unavailable=tree_unverified\n",phase
+            }else{
+              printf "SYSTEM_PROFILE_WORKER_CONTEXT phase=%s headers=%d samples=%d wait_symbol=%d spectrum=%d metal_or_compositor=%d media_or_dsp=%d ui_framework=%d other=%d (stack context not CPU time)\n",phase,headers,total,totals["wait_symbol"],totals["spectrum"],totals["metal_or_compositor"],totals["media_or_dsp"],totals["ui_framework"],totals["other"]
             }
           }
         ' "$P/sample.txt" >> "$REPORT" 2>&1
