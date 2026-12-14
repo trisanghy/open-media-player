@@ -11564,34 +11564,42 @@ private struct OMPFixedGridCellLabelLayout:Layout{
     }
     func makeCache(subviews:Subviews)->Cache{Cache()}
     func updateCache(_ cache:inout Cache,subviews:Subviews){cache=Cache()}
-    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache)->Cache{
-        // The grid has one title and optionally one detail. Keep these heights
-        // inline; only unexpected additional labels need an array allocation.
-        // Preserve SwiftUI invalidation and independent width checking.
-        if Self.reuseMeasurements,cache.width==w,cache.count==max(0,subviews.count-1){return cache}
+    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache){
+        // Keep the common title/detail path inline, without copying the
+        // measured cache or iterating a slice. Retain arbitrary extra labels
+        // and SwiftUI's updateCache/width invalidation.
+        let count=subviews.count
+        if Self.reuseMeasurements,cache.width==w,cache.count==max(0,count-1){return}
         var measured=Cache()
         measured.width=w
         let proposal=ProposedViewSize(width:w,height:nil)
-        for child in subviews.dropFirst(){measured.append(child.sizeThatFits(proposal).height)}
+        switch count{
+        case 2:measured.append(subviews[1].sizeThatFits(proposal).height)
+        case 3:
+            measured.append(subviews[1].sizeThatFits(proposal).height)
+            measured.append(subviews[2].sizeThatFits(proposal).height)
+        default:
+            for child in subviews.dropFirst(){measured.append(child.sizeThatFits(proposal).height)}
+        }
         cache=measured
-        return measured
     }
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
         let w=max(1,width)
-        let heights=measureText(subviews,width:w,cache:&cache)
-        return CGSize(width:w,height:thumbHeight+heights.total+CGFloat(heights.count)*gap)
+        measureText(subviews,width:w,cache:&cache)
+        return CGSize(width:w,height:thumbHeight+cache.total+CGFloat(cache.count)*gap)
     }
     func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
         guard let image=subviews.first else{return}
         let w=max(1,width)
-        let heights=measureText(subviews,width:w,cache:&cache)
+        measureText(subviews,width:w,cache:&cache)
         image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
             proposal:ProposedViewSize(width:w,height:thumbHeight))
         var y=bounds.minY+thumbHeight
-        for (index,child) in subviews.dropFirst().enumerated(){
-            let h=heights.height(at:index)
+        // LayoutSubviews uses zero-based Int indices; avoid enumerating a slice.
+        for index in 0..<cache.count{
+            let h=cache.height(at:index)
             y += gap
-            child.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+            subviews[index+1].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
                 proposal:ProposedViewSize(width:w,height:h))
             y += h
         }
