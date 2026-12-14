@@ -6474,10 +6474,10 @@ final class PlayerState: ObservableObject {
     // Benchmark-only preparation: hold one decoded local video frame
     // for geometry gestures. Never let an 8-second clip auto-advance
     // while a sequence of independent fullscreen gestures is measured.
-    fileprivate func prepareBenchmarkPausedVideo(_ item:MediaEntry){
+    fileprivate func prepareBenchmarkPausedVideo(_ item:MediaEntry,pauseOnOpen:Bool){
         guard OMPBenchmark.active,item.kind == .video,item.url.isFileURL else{return}
         cancelTrackTransition()
-        loadNow(item,restartFromBeginning:true,pauseOnOpen:true)
+        loadNow(item,restartFromBeginning:true,pauseOnOpen:pauseOnOpen)
     }
     private func restartFromBeginning(_ item:MediaEntry){
         cancelTrackTransition()
@@ -21779,14 +21779,37 @@ struct PlayerView: View {
                 // eight independent gesture measurements. Retry only this
                 // unscored fixture, never the measured actions or focus loss.
                 var stable=false
+                func pausedFixtureReady()->Bool{
+                    state.current?.id==first.id && state.duration>0 &&
+                    state.player.state == .paused && !state.player.isPlaying &&
+                    (state.player.hasVideoOut || state.frameOutput.frameCount>=2)
+                }
                 for attempt in 1...2{
                     guard focused() else{break}
-                    state.prepareBenchmarkPausedVideo(first)
+                    let automaticPause=attempt==1
+                    state.prepareBenchmarkPausedVideo(first,pauseOnOpen:automaticPause)
                     revealExternalMedia()
-                    stable=await wait({state.current?.id==first.id && state.duration>0 &&
-                        state.player.state == .paused && !state.player.isPlaying &&
-                        (state.player.hasVideoOut || state.frameOutput.frameCount>=2)},limit:8)
+                    var explicitPauseRequested=false
+                    if automaticPause{
+                        stable=await wait({pausedFixtureReady()},limit:8)
+                    }else{
+                        // The first attempt can leave the native engine playing
+                        // despite pauseOnOpen. Use the ordinary playback/pause
+                        // path on retry, only once the same video has output.
+                        let ready=await wait({state.current?.id==first.id && state.duration>0 &&
+                            (state.player.hasVideoOut || state.frameOutput.frameCount>=2) &&
+                            (state.player.isPlaying || state.player.state == .paused)},limit:4)
+                        if ready && focused(){
+                            if state.player.isPlaying && state.player.state != .paused{
+                                explicitPauseRequested=true;state.toggle()
+                            }
+                            stable=await wait({pausedFixtureReady()},limit:4)
+                        }else{stable=false}
+                    }
+                    stable=stable && focused()
                     videoPausedGeometrySetup.append(["attempt":attempt,"ready":stable,
+                        "pausePolicy":automaticPause ? "pause_on_open":"explicit_pause_after_output",
+                        "explicitPauseRequested":explicitPauseRequested,
                         "mediaMatched":state.current?.id==first.id,"duration":state.duration,
                         "engineState":String(describing:state.player.state),"playing":state.player.isPlaying,
                         "hasVideoOut":state.player.hasVideoOut,"frameCount":state.frameOutput.frameCount])
