@@ -1117,14 +1117,19 @@ private struct OMPMediaThumbnail:View,Equatable {
         let token=UUID()
         let (stream,continuation)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
         slotWaiters.append(SlotWaiter(token:token,id:id,background:background,continuation:continuation))
+        var notified=false
         defer{
-            slotWaiters.removeAll{$0.token==token}
+            // Every explicit yield follows removal from slotWaiters. Only
+            // a cancelled/unfinished wait needs to search the queue again.
+            if !notified,let index=slotWaiters.firstIndex(where:{$0.token==token}){
+                slotWaiters.remove(at:index)
+            }
             continuation.finish()
             // A selected subscriber can disappear during a lazy scroll.
             // Hand its available slot on rather than strand other waiters.
             if Task.isCancelled{notifyLoadSlotReleased()}
         }
-        for await _ in stream{break}
+        for await _ in stream{notified=true;break}
     }
     @MainActor private static func notifySharedLoadStarted(_ id:String){
         // Starting a load consumes a slot, it never frees one. Only wake
@@ -1145,6 +1150,8 @@ private struct OMPMediaThumbnail:View,Equatable {
         // Multiple cells may subscribe to the same media ID. Resolve its
         // readiness only once per synchronous release pass, including misses.
         var readiness:[String:Bool]=[:]
+        let free=max(0,4-activeLoads)
+        var foreground:[SlotWaiter]=[]
         slotWaiters.removeAll{waiter in
             let resolved:Bool
             if let known=readiness[waiter.id]{resolved=known}
@@ -1153,13 +1160,13 @@ private struct OMPMediaThumbnail:View,Equatable {
                 readiness[waiter.id]=resolved
             }
             if resolved{ready.append(waiter);return true}
+            // Reserve foreground slots during the same stable compaction.
+            // Keep their yields after all resolved IDs, as before.
+            if foreground.count<free,!waiter.background{foreground.append(waiter);return true}
             return false
         }
-        let free=max(0,4-activeLoads)
-        var admitted=0
-        while admitted<free,let index=slotWaiters.firstIndex(where:{!$0.background}){
-            ready.append(slotWaiters.remove(at:index));admitted+=1
-        }
+        let admitted=foreground.count
+        ready.append(contentsOf:foreground)
         if admitted<free,backgroundLoads==0,activeLoads+admitted<2,
            let index=slotWaiters.firstIndex(where:{$0.background}){
             ready.append(slotWaiters.remove(at:index))
