@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.344: diagnose the actual scored music fixture and failed playback segment.
+# Unified supervisor V13.345: bounded UI window recovery before retrying scored actions.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8131,9 +8131,20 @@ retry_ui_focus(){
         if [ "$(json visible)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
           ready=1; break
         fi
+        # A single show can be acknowledged before the window is actually
+        # ordered on screen. Retry only while status still proves it unready.
+        case "$poll" in
+          3|5)
+            log "UI_RECOVERY_RESHOW action=$action attempt=$attempt poll=$poll"
+            request show || return 1;;
+        esac
         sleep 1
       done
       log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
+      if [ "$ready" = 0 ] && [ "$attempt" -lt 3 ]; then
+        log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
+        continue
+      fi
       # Retain the app's own validity check as the final authority.
     fi
     if [ "$action" = ui_benchmark ]; then
