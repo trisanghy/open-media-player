@@ -11676,16 +11676,34 @@ private struct OMPLibraryListCell:View{
     let toggleFavorite:()->Void
     let menu:()->AnyView
     @OMPState private var hovered=false
-    var body:some View{
-        HStack(spacing:6){
-            OMPLibraryOpenButton(label:label,width:nil,height:nil,padding:0,effectsEnabled:effectsEnabled,open:open)
-            if hovered || favorite{
-                Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
-                    .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(favoriteTitle).accessibilityLabel(favoriteTitle)
-            }else{
-                Color.clear.frame(width:40,height:40).allowsHitTesting(false).accessibilityHidden(true)
+    private static let legacyStack=ProcessInfo.processInfo.environment["OMP_LIST_ROW_LAYOUT"] == "stack" ||
+        UserDefaults.standard.bool(forKey:"media.library.useLegacyListRowStack")
+    private var favoriteButton:some View{
+        Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
+            .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(favoriteTitle).accessibilityLabel(favoriteTitle)
+    }
+    @ViewBuilder private var rowContent:some View{
+        let primary=OMPLibraryOpenButton(label:label,width:nil,height:nil,padding:0,effectsEnabled:effectsEnabled,open:open)
+        let side=OMPWindowIconLabel.side
+        let gap:CGFloat=6
+        if Self.legacyStack{
+            HStack(spacing:gap){
+                primary
+                if hovered || favorite{favoriteButton}
+                else{Color.clear.frame(width:side,height:side).allowsHitTesting(false).accessibilityHidden(true)}
             }
-        }.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
+        }else{
+            // Reserve the fixed favorite slot outside the open button's hit
+            // target. The overlay does not participate in row sizing and
+            // a hidden favorite needs no placeholder.
+            primary.padding(.trailing,side+gap).frame(minHeight:side)
+                .overlay(alignment:.trailing){
+                    if hovered || favorite{favoriteButton}
+                }
+        }
+    }
+    var body:some View{
+        rowContent.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
             .contextMenu{menu()}
             .onHover{inside in
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
@@ -13997,10 +14015,11 @@ private struct OMPTransportArtwork:View,Equatable{
 }
 // Stable presentation-only labels: keep live Button actions in PlayerView.
 private struct OMPWindowIconLabel:View,Equatable{
+    static let side:CGFloat=40
     let symbol:String
     var body:some View{
         Image(systemName:symbol).font(.system(size:17,weight:.medium))
-            .frame(width:40,height:40).contentShape(Rectangle())
+            .frame(width:Self.side,height:Self.side).contentShape(Rectangle())
     }
 }
 private struct OMPLibraryFilterLabel:View,Equatable{
