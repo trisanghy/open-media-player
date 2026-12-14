@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.354: defer UI retries until input is quiet.
+# Unified supervisor V13.355: capture phase-boundary OMP process memory.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8234,6 +8234,19 @@ retry_ui_focus(){
     [ "$(latest_head)" = "$REV" ] || return 1
   done
 }
+ui_app_process_snapshot(){
+  local phase="$1" pid="${PID:-}"
+  {
+    printf 'UI_APP_PROCESS_IDENTITY phase=%s pid=%s\n' "$phase" "${pid:-unknown}"
+    printf '%s rss_kib vsz_kib cpu_pct\n' "$phase"
+    if [ -n "$pid" ] && /bin/ps -p "$pid" -o rss=,vsz=,%cpu=; then
+      :
+    else
+      printf 'UI_APP_PROCESS_UNAVAILABLE phase=%s\n' "$phase"
+    fi
+  } >> "$REPORT" 2>&1
+}
+ui_app_process_snapshot UI_APP_PROCESS_BEFORE_BASELINE
 memory_guard_snapshot BEFORE_UI_BASELINE
 echo 'OMP_PROGRESS 50 Đang đo giao diện làm mốc so sánh'
 # Audit policy v2: fresh measurement is the default, legacy milestones remain historical.
@@ -8262,6 +8275,7 @@ if [ "$IPC_FAILED" = 0 ]; then
     log 'UI setup or IPC failed'; echo 'UI INVALID SETUP_OR_IPC' >> "$SUMMARY"
   fi
 fi
+ui_app_process_snapshot UI_APP_PROCESS_AFTER_BASELINE
 memory_guard_snapshot AFTER_UI_BASELINE
 memory_guard_snapshot BEFORE_FULL_UI
 log '===== ENVIRONMENT BEFORE FULL UI ====='
@@ -8269,6 +8283,7 @@ log '===== ENVIRONMENT BEFORE FULL UI ====='
 echo 'OMP_PROGRESS 60 Đang đo giao diện chưa đạt (hoặc toàn bộ khi yêu cầu)'
 printf '%s\n' "$INSTALLED_SHA" > "$DIR/ui-source-sha"
 if [ "${OMP_UI_RETEST_ALL:-0}" = 1 ]; then touch "$DIR/ui-retest-all"; fi
+ui_app_process_snapshot UI_APP_PROCESS_BEFORE_FULL
 if [ "$IPC_FAILED" = 0 ]; then
   if retry_ui_focus ui_full_benchmark fullValid fullReason 60; then
     log '===== FULL UI BENCHMARK ====='
@@ -8407,9 +8422,7 @@ if ! ui_audit_rows "$DIR/ui-full-benchmark.json" full; then FULL_PASS=0; fi
 log "UI_CURRENT_RESULT baseline=$UI_PASS full=$FULL_PASS (fresh current build only)"
 printf 'UI_CURRENT_RESULT baseline=%s full=%s policy=v2.4 (fresh only)\n' "$UI_PASS" "$FULL_PASS" >> "$SUMMARY"
 # App RSS/VSZ in KiB; system swap is not app memory.
-if [ -n "$PID" ]; then
-  { echo 'UI_APP_PROCESS_AFTER rss_kib vsz_kib cpu_pct'; /bin/ps -p "$PID" -o rss=,vsz=,%cpu=; } >> "$REPORT" 2>&1
-fi
+ui_app_process_snapshot UI_APP_PROCESS_AFTER
 # Collect competing process load outside the timed measurement windows.
 echo 'OMP_PROGRESS 85 Đang kiểm tra kết quả'
 memory_guard_snapshot AFTER_FULL_UI
