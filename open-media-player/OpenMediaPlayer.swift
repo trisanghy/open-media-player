@@ -16883,7 +16883,14 @@ struct PlayerView: View {
     @OMPState private var musicFullscreenSnapshot:OMPPhotoWindowSnapshot?
     @OMPState private var musicFullscreenRequest=UUID()
     @OMPState private var musicFullscreenFallback=false
-    @OMPState private var musicControlsVisible=false
+    // Enter fullscreen without constructing the invisible transport. After
+    // its first reveal, retain the live controls across idle fades so sliders,
+    // popovers and their subscriptions keep the same identity.
+    private enum MusicTransportPhase{case dormant,visible,hidden}
+    @OMPState private var musicTransportPhase:MusicTransportPhase = .dormant
+    private var musicControlsVisible:Bool{musicTransportPhase == .visible}
+    private static let eagerMusicTransport=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_MUSIC_TRANSPORT"] == "eager" ||
+        UserDefaults.standard.bool(forKey:"media.fullscreen.eagerMusicTransport")
     @OMPState private var musicControlsHover=false
     @OMPState private var musicArtworkHover=false
     @OMPState private var musicLyricsHover=false
@@ -16930,7 +16937,7 @@ struct PlayerView: View {
         let carried=native ? nil:(snapshot ?? OMPPhotoWindowSnapshot(window))
         if kind == .music{
             seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window
-            musicFullscreenSnapshot=carried;musicFullscreenFallback = !native;musicControlsVisible=false
+            musicFullscreenSnapshot=carried;musicFullscreenFallback = !native;musicTransportPhase = .dormant
             showingTrackList=false;musicControlsIdle.mouse=NSEvent.mouseLocation
             musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
         }else if kind == .photos{
@@ -17013,7 +17020,7 @@ struct PlayerView: View {
         musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
         if !musicControlsVisible{
             NSCursor.setHiddenUntilMouseMoves(false)
-            musicControlsVisible=true
+            musicTransportPhase = .visible
         }
     }
     private func hideMusicCursorIfNeeded(){
@@ -17035,7 +17042,7 @@ struct PlayerView: View {
         if !expandedPlayer{expandedPlayer=true}
         if showingTrackList{showingTrackList=false}
         seedFullscreenLyricTypography();musicFullscreen=true;musicFullscreenWindow=window
-        if musicControlsVisible{musicControlsVisible=false}
+        if musicTransportPhase != .dormant{musicTransportPhase = .dormant}
         if musicControlsHover{musicControlsHover=false}
         if musicArtworkHover{musicArtworkHover=false}
         if musicLyricsHover{musicLyricsHover=false}
@@ -17058,7 +17065,7 @@ struct PlayerView: View {
     }
     private func resetMusicFullscreenState(){
         NSCursor.setHiddenUntilMouseMoves(false)
-        musicFullscreen=false;musicControlsVisible=false;musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
+        musicFullscreen=false;musicTransportPhase = .dormant;musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
         musicFullscreenRequest=UUID()
         showSleepTimer=false;showCastPicker=false;showTransportOptions=false
         musicFullscreenWindow=nil;musicFullscreenSnapshot=nil;musicFullscreenFallback=false
@@ -17112,7 +17119,17 @@ struct PlayerView: View {
     private func musicControlOverlay(size:CGSize)->some View{
         let scale=transportScale(size,fullscreen:true)
         let width=max(1,min(size.width-36*scale,1120*scale))
-        return adaptivePlaybackControls(width:width,scale:scale,fullscreen:true)
+        let height=transportBaseHeight(true)
+        // The sized container owns the mouse task and the original fade,
+        // even before the first wake. Keep any active popover's anchor.
+        let mount=musicTransportPhase != .dormant || Self.eagerMusicTransport ||
+            showSleepTimer || showCastPicker || showTransportOptions
+        return ZStack{
+            if mount{
+                adaptivePlaybackControls(width:width,scale:scale,fullscreen:true,baseHeight:height)
+                    .transition(.identity)
+            }
+        }.frame(width:width,height:height*scale)
             .padding(.horizontal,18*scale).padding(.bottom,16*scale)
             .opacity(musicControlsVisible ? 1:0)
             .offset(y:musicControlsVisible ? 0:14)
@@ -17137,7 +17154,7 @@ struct PlayerView: View {
                     }
                     if musicControlsHover || musicArtworkHover || musicLyricsHover || showSleepTimer || showCastPicker || showTransportOptions || showLyricTypography || showEditMetadata || showingTrackList || showSpectrumPicker{wakeMusicControls()}
                     else if musicControlsVisible && ProcessInfo.processInfo.systemUptime-musicControlsIdle.last>=2.5{
-                        musicControlsVisible=false
+                        musicTransportPhase = .hidden
                         if musicControlsHover{musicControlsHover=false}
                         hideMusicCursorIfNeeded()
                     }
