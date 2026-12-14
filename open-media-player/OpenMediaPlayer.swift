@@ -21473,7 +21473,8 @@ struct PlayerView: View {
             if !valid{interrupted=true}
             let deferredVideoPhases=fullscreenAction ? OMPFullscreenDeferredPhases.finish():[:]
             let isolatedHostUsed=nativePhases["isolateHost"] != nil
-            let hostPreserved = !isolatedHostUsed || (window.contentView === originalHost && window.contentViewController === originalController)
+            // Verify actual host identity on every fullscreen path, not only isolated style.
+            let hostPreserved = !fullscreenAction || (window.contentView === originalHost && window.contentViewController === originalController)
             let matched=valid && check() && hostPreserved
             let maxGap=gaps.max() ?? 0
             let over=Double(gaps.filter{$0>33.333}.count)*100/Double(max(1,gaps.count))
