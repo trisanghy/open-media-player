@@ -17633,22 +17633,37 @@ struct PlayerView: View {
         if search.isEmpty{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
         let dates=sort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
         let sizes=sort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
-        let sorted=filtered.sorted{a,b in
-            let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
-            if ar != br{return ar<br}
-            if sort=="Recommended for you"{
-                let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
-                if lhs != rhs{return lhs>rhs}
-            }else if sort=="Date modified"{
-                let lhs=dates[a.id] ?? .distantPast,rhs=dates[b.id] ?? .distantPast
-                if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
-            }else if sort=="Size"{
-                let lhs=sizes[a.id] ?? 0,rhs=sizes[b.id] ?? 0
-                if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+        let sorted:[MediaEntry]
+        if sort=="Name"{
+            // The sidebar count can initiate a complete visible-roster rebuild.
+            // Resolve rank/title once per row rather than hashing IDs on every
+            // sort comparison. Keep live title resolution and the exact order.
+            sorted=filtered.map{item in
+                (entry:item,rank:ranks[item.id] ?? 0,name:names[item.id] ?? item.name)
+            }.sorted{a,b in
+                if a.rank != b.rank{return a.rank<b.rank}
+                let order=a.name.localizedStandardCompare(b.name)
+                if order == .orderedSame{return a.entry.id<b.entry.id}
+                return descending ? order == .orderedDescending:order == .orderedAscending
+            }.map{$0.entry}
+        }else{
+            sorted=filtered.sorted{a,b in
+                let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
+                if ar != br{return ar<br}
+                if sort=="Recommended for you"{
+                    let lhs=recommendation[a.id] ?? 0,rhs=recommendation[b.id] ?? 0
+                    if lhs != rhs{return lhs>rhs}
+                }else if sort=="Date modified"{
+                    let lhs=dates[a.id] ?? .distantPast,rhs=dates[b.id] ?? .distantPast
+                    if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+                }else if sort=="Size"{
+                    let lhs=sizes[a.id] ?? 0,rhs=sizes[b.id] ?? 0
+                    if lhs != rhs{return descending ? lhs>rhs:lhs<rhs}
+                }
+                let order=(names[a.id] ?? a.name).localizedStandardCompare(names[b.id] ?? b.name)
+                if order == .orderedSame{return a.id<b.id}
+                return descending && sort=="Name" ? order == .orderedDescending:order == .orderedAscending
             }
-            let order=(names[a.id] ?? a.name).localizedStandardCompare(names[b.id] ?? b.name)
-            if order == .orderedSame{return a.id<b.id}
-            return descending && sort=="Name" ? order == .orderedDescending:order == .orderedAscending
         }
         fileFacts.visibleKey=key;fileFacts.visible=sorted;fileFacts.rememberView(key,sorted)
         state.debugEvent("library filter section="+section+" rows="+String(sorted.count)+" ms="+String(Int((ProcessInfo.processInfo.systemUptime-started)*1000)))
