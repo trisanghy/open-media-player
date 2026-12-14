@@ -17625,12 +17625,16 @@ struct PlayerView: View {
             }
             filtered=matches
         }
+        // Nested diagnostic phases: included in sidebar/library construction,
+        // not additional time. Only record actual uncached roster builds.
+        let sortStarted=ProcessInfo.processInfo.systemUptime
+        OMPLibraryRegionPhases.record("roster:filter",(sortStarted-started)*1000)
         // Sort preferences are invariant for this snapshot. Read once, not
         // from the SwiftUI navigation property wrapper for each comparison.
         let sort=key.sort,descending=key.descending
         let recommendation=sort=="Recommended for you" ? state.recommendationScores(filtered):[:]
         // Search already resolved each matched title; reuse it for sorting.
-        if search.isEmpty{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
+        if search.isEmpty && sort != "Name"{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
         let dates=sort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
         let sizes=sort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
         let sorted:[MediaEntry]
@@ -17639,7 +17643,9 @@ struct PlayerView: View {
             // Resolve rank/title once per row rather than hashing IDs on every
             // sort comparison. Keep live title resolution and the exact order.
             sorted=filtered.map{item in
-                (entry:item,rank:ranks[item.id] ?? 0,name:names[item.id] ?? item.name)
+                // Without a query there are no ranks, and the decorated row
+                // can resolve the title directly instead of building a second map.
+                (entry:item,rank:search.isEmpty ? 0:(ranks[item.id] ?? 0),name:search.isEmpty ? state.mediaDisplay(item):(names[item.id] ?? item.name))
             }.sorted{a,b in
                 if a.rank != b.rank{return a.rank<b.rank}
                 let order=a.name.localizedStandardCompare(b.name)
@@ -17665,6 +17671,7 @@ struct PlayerView: View {
                 return descending && sort=="Name" ? order == .orderedDescending:order == .orderedAscending
             }
         }
+        OMPLibraryRegionPhases.record("roster:sort",(ProcessInfo.processInfo.systemUptime-sortStarted)*1000)
         fileFacts.visibleKey=key;fileFacts.visible=sorted;fileFacts.rememberView(key,sorted)
         state.debugEvent("library filter section="+section+" rows="+String(sorted.count)+" ms="+String(Int((ProcessInfo.processInfo.systemUptime-started)*1000)))
         return sorted
