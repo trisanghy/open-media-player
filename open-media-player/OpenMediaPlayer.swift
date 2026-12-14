@@ -11909,6 +11909,11 @@ private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"m
 // A recycled host is a stable shell. ForEach still owns MediaEntry identity.
 private let ompLegacyRecycledRootIdentity=ProcessInfo.processInfo.environment["OMP_GRID_ROW_IDENTITY"] == "legacy" ||
     UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledRootIdentity")
+private let ompLegacyGridParkedPool=ProcessInfo.processInfo.environment["OMP_GRID_PARKED_POOL"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyGridParkedPool")
+private func ompGridCanPark(deferred:Bool,legacy:Bool,parked:Int,detached:Int,limit:Int)->Bool{
+    deferred && !legacy && parked<2 && parked+detached<limit
+}
 private func ompRecycledRootIdentity(contextKey:String,rowID:String)->String{
     ompLegacyRecycledRootIdentity ? rowID:contextKey
 }
@@ -11961,7 +11966,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v3","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":"implicit_pure_scroll","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v4","parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":"implicit_pure_scroll","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -11991,6 +11996,8 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private weak var clip:NSClipView?
         private var active:[Int:NSHostingView<AnyView>]=[:]
         private var pool:[NSHostingView<AnyView>]=[]
+        // Up to two hidden spare hosts share the existing pool budget.
+        private var parked:[NSHostingView<AnyView>]=[]
         private var trimObserver:NSObjectProtocol?
         private var queued=false
         private var dirty=true
@@ -12037,11 +12044,16 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private func installTrimObserverIfNeeded(){
             guard trimObserver==nil else{return}
             trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
-                self?.pool.removeAll()
+                self?.clearPool()
             }
         }
+        private func clearParked(){
+            for host in parked{host.removeFromSuperview()}
+            parked.removeAll()
+        }
+        private func clearPool(){clearParked();pool.removeAll()}
         private func detach(){
-            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;pool.removeAll()
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;clearPool()
         }
         func stop(){
             if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
@@ -12061,10 +12073,11 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private func refresh(){
             guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
             if rowCount<=0{
+                clearParked()
                 if !active.isEmpty{
                     for host in active.values{
                         host.removeFromSuperview()
-                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                        if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
                     }
                     active.removeAll();lastRange=nil;dirty=false
                 }
@@ -12122,6 +12135,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             // the same document surface without a window detach/attach cycle.
             // Keep the original detached pool path for configuration updates
             // and rows containing the current first responder.
+            if !deferredCommit{timed("clearParked"){clearParked()}}
             var attachedReuse:[NSHostingView<AnyView>]=[]
             let responder=window?.firstResponder as? NSView
             for index in Array(active.keys) where !range.contains(index){
@@ -12131,7 +12145,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                         attachedReuse.append(host)
                     }else{
                         timed("detach"){host.removeFromSuperview()}
-                        if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                        if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
                     }
                 }
             }
@@ -12142,7 +12156,9 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     if host.frame != target{timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}}
                 }else{
                     let host:NSHostingView<AnyView>
+                    var wasParked=false
                     if let reused=attachedReuse.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else if let reused=parked.popLast(){host=reused;wasParked=true;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
                     else if let reused=pool.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
                     else{
                         let root=timed("makeRow"){makeRow(index)}
@@ -12151,14 +12167,23 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     }
                     timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}
                     if host.superview !== self{timed("attach"){self.addSubview(host)}}
+                    if wasParked{timed("unpark"){host.isHidden=false}}
                     active[index]=host
                 }
             }
             // Shrinking the visible range still retires surplus rows and
             // respects the original memory ceiling.
             for host in attachedReuse{
-                timed("detach"){host.removeFromSuperview()}
-                if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
+                // A small hidden pool avoids repeated window attach on range
+                // oscillation. Never park focused rows or configuration work.
+                let currentResponder=window?.firstResponder as? NSView
+                if ompGridCanPark(deferred:deferredCommit,legacy:ompLegacyGridParkedPool,parked:parked.count,detached:pool.count,limit:ompRecycledGridPoolLimit),
+                   host.superview === self,currentResponder !== host,currentResponder?.isDescendant(of:host) != true{
+                    timed("park"){host.isHidden=true};parked.append(host)
+                }else{
+                    timed("detach"){host.removeFromSuperview()}
+                    if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
+                }
             }
         }
     }
