@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.352: report the authoritative adaptive ledger and validate UI replay profiles.
+# Unified supervisor V13.353: complete adaptive-only footer and explicit recovery coverage.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7317,7 +7317,7 @@ finish(){
       stop_owned_benchmark "$PID" || log 'OMP_FORCE_QUIT cleanup unverified; next launch must pass preflight'
     fi
   fi
-  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${OMP_TEST_SCOPE:-video}" = ui ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo '===== CUMULATIVE V17 RESULTS ====='; echo 'V17_HISTORICAL_ONLY: not updated by fresh SYSTEM AUDIT V2.1; use SYSTEM_COVERAGE and SYSTEM_CURRENT_RESULT above'; ledger_report; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
+  { echo '===== COMPARISON ====='; if [ "${OMP_TEST_SCOPE:-video}" = video ]; then grep -E '^(PIP_NEXT_(SUMMARY |BLOCKED )|VIDEO_(SUMMARY |RUNNER_EXIT=|BLOCKED |WARNING ))' "$SUMMARY" || true; if [ "${COMBINED_UI:-0}" = 1 ]; then grep -E '^(UI |FULL_UI |UI_AUDIT |UI_AUDIT_ROSTER |UI_SAME_ROUND_|SYSTEM_CURRENT_RESULT )' "$SUMMARY" || true; fi; else cat "$SUMMARY"; fi; if [ "${AUDIT_SCOPE:-}" = ui_and_system ] || [ "${AUDIT_SCOPE:-}" = ui_only ] || [ "${COMBINED_UI:-0}" = 1 ]; then echo 'SYSTEM_LEDGER_FOOTER: legacy V17 rows omitted; adaptive coverage above is authoritative when requested.'; fi; echo '===== FINAL SYSTEM ====='; date; pmset -g therm; sysctl vm.swapusage; } >> "$REPORT" 2>&1
   # Freeze actual round history before sealing the report; delivery retries do not recompute it.
   if [ "${OMP_TEST_SCOPE:-video}" = video ] && [ "$OMP_PIP_NEXT_ONLY" != 1 ] && [ "${OMP_FIELD_BLACK_SCREEN_ONLY:-0}" != 1 ]; then
     if python3 - "$REPORT" "$STATE_DIR/outbox" > "$DIR/trend.txt" <<'OMP_TREND_PY'
@@ -8949,7 +8949,7 @@ fi
   fi
   # Confirm exactly 16 named legacy media phases + 4 idle phases, no duplicate/skip/cache.
   if awk -F '\t' 'NR==FNR{g[$1]=1;next} FNR==1{next} {n++;if(!($1 in g)||seen[$1]++||$2!="PASS")bad=1} END{for(k in g)if(!seen[k])bad=1;exit !(n==20&&!bad)}' <(cat "$GOALS"; printf 'idle_visible\t1.5\nidle_hidden\t0.6\nidle_minimized\t0.6\nidle_hidden_soak\t0.6\n') "$SYSTEM_RESULTS" &&
-     awk -F '\t' '{if($2!="PASS"||seen[$1]++)bad=1}END{exit !(NR==3&&!bad)}' "$DIR/system-recovery-v21.tsv"; then SYSTEM_PASS=1; fi
+     awk -F '\t' '{if($1!~/^[123]$/||$2!="PASS"||seen[$1]++)bad=1}END{exit !(NR==3&&!bad)}' "$DIR/system-recovery-v21.tsv"; then SYSTEM_PASS=1; fi
 else
   if [ "$OMP_CPU_REGRESSION" = 1 ]; then
     log 'SYSTEM_AUDIT INVALID: IPC unavailable'
@@ -8967,6 +8967,19 @@ fi
 cat "$SYSTEM_RESULTS" >> "$REPORT"
 awk -F '\t' 'NR>1{n++;s[$2]++}END{printf "SYSTEM_COVERAGE measured_rows=%d pass=%d pending=%d invalid=%d skipped=%d expected=20 cached=%d total_rows=%d\n",n-s["PASS_CACHED"],s["PASS"],s["PENDING"],s["INVALID"],s["SKIP"],s["PASS_CACHED"],n}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
 awk -F '\t' 'NR>1{n++;if($2=="PASS"||$2=="PASS_CACHED")p++}END{printf "SYSTEM_MILESTONE historical_plus_fresh=%d expected=20 (not current build certification)\n",p}' "$SYSTEM_RESULTS" | tee -a "$SUMMARY" "$REPORT"
+# Recovery is an independent three-cycle roster; cached rows are historical only.
+recovery_rows="$DIR/system-recovery-v21.tsv"
+{ if [ -f "$recovery_rows" ]; then cat "$recovery_rows"; fi; } |
+  awk -F '\t' '{
+    if($1!~/^[123]$/ || seen[$1]++){bad++;next}
+    if($2=="PASS")p++
+    else if($2=="PASS_CACHED")c++
+    else if($2=="INVALID")i++
+    else bad++
+  }END{
+    for(k=1;k<=3;k++)if(!seen[k])missing++
+    printf "SYSTEM_RECOVERY_COVERAGE fresh_pass=%d cached=%d invalid=%d missing=%d malformed_or_duplicate=%d expected=3 historical_plus_fresh=%d\n",p,c,i,missing,bad,p+c
+  }' | tee -a "$SUMMARY" "$REPORT"
 printf 'SYSTEM_CURRENT_RESULT pass=%s expected_media_idle=20 expected_recovery=3 policy=v2.1\n' "$SYSTEM_PASS" | tee -a "$SUMMARY" "$REPORT"
 else
   printf 'SYSTEM_CURRENT_RESULT NOT_REQUESTED scope=ui_only\n' | tee -a "$SUMMARY" "$REPORT"
