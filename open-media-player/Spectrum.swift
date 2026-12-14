@@ -1979,6 +1979,9 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             init(_ buffer:MTLBuffer){self.buffer=buffer}
         }
         let resources:OMPMistMetalResources
+        // The bar pipeline is prepared once and never replaced. Capture it for
+        // this coordinator rather than taking barLock on each display callback.
+        private let preparedBarPipeline:MTLRenderPipelineState?
         var store:OMPSpectrumFrameStore
         var style:Int
         var requestedRate:Int
@@ -2019,6 +2022,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
         }()
         init(_ parent:OMPBarDirectMetalView){
             resources=parent.resources;store=parent.store;style=parent.style
+            preparedBarPipeline=parent.resources.barPipeline
             requestedRate=parent.refreshRate;fallback=parent.fallback
             uniformSlots=(0..<2).compactMap{_ in
                 parent.resources.device.makeBuffer(length:512,options:.storageModeShared).map{UniformSlot($0)}
@@ -2153,7 +2157,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 }
                 return false
             }
-            guard let pipeline=resources.barPipeline else{return false}
+            guard let pipeline=preparedBarPipeline else{return false}
             let polling=pollCompletedFrames
             let commandSlot:Int?
             if polling{
