@@ -15194,13 +15194,23 @@ struct PlayerView: View {
     }
     @OMPState private var videoFullscreen=false
     @OMPState private var ownsVideoFullscreen=false
-    @OMPState private var fullscreenControls=true
+    // Music and video use independent lifetimes. An idle fade keeps an
+    // already mounted transport alive until the fullscreen session ends.
+    private enum FullscreenTransportPhase{case dormant,visible,hidden}
+    @OMPState private var videoTransportPhase:FullscreenTransportPhase = .dormant
+    private var fullscreenControls:Bool{videoTransportPhase == .visible}
+    private static let eagerVideoTransport=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_VIDEO_TRANSPORT"] == "eager" ||
+        UserDefaults.standard.bool(forKey:"media.fullscreen.eagerVideoTransport")
     @OMPState private var fullscreenHover=false
     @OMPState private var fullscreenIdle=OMPFullscreenIdle()
+    private func resetVideoTransport(){
+        if videoTransportPhase != .dormant{videoTransportPhase = .dormant}
+        if fullscreenHover{fullscreenHover=false}
+    }
     private func wakeFullscreen(){
         guard videoFullscreen else{return}
         fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
-        if !fullscreenControls{fullscreenControls=true}
+        if !fullscreenControls{videoTransportPhase = .visible}
     }
     @StateObject private var tvOutput=OMPTVOutput()
     @OMPState private var externalDisplayIDs:[CGDirectDisplayID]=[]
@@ -15528,7 +15538,7 @@ struct PlayerView: View {
                 .environment(\.colorScheme,themeScheme)
         }
     }
-    private var fullscreenToolbar:some View{
+    private var fullscreenToolbarContent:some View{
         let buttonScale=fullscreenToolbarScale(photo:false)
         return VStack(spacing:7+max(0,transportHeightPreference(true)-1)*18){
             OMPTransportTimeline(clock:state.playbackClock,duration:state.duration,canSeek:state.canSeek,accent:accent,spacing:8,seek:{wakeFullscreen();state.seek($0)})
@@ -15557,6 +15567,16 @@ struct PlayerView: View {
         }.environment(\.ompTransportButtonScale,buttonScale).padding(.horizontal,12).padding(.vertical,12+max(0,transportHeightPreference(true)-1)*18)
         .background(Color.black.opacity(0.78),in:RoundedRectangle(cornerRadius:14))
         .padding(.horizontal,24).padding(.bottom,20)
+    }
+    private var fullscreenToolbar:some View{
+        // The mouse task lives on videoPanel, outside this gate. Avoid
+        // building the hidden timeline and sliders during the window resize,
+        // but always provide anchors for active fullscreen popovers.
+        let mount=videoTransportPhase != .dormant || Self.eagerVideoTransport ||
+            showVideoSizing || showTransportCC || showCastPicker || showSleepTimer
+        return ZStack(alignment:.bottom){
+            if mount{fullscreenToolbarContent.transition(.identity)}
+        }
         .opacity(fullscreenControls ? 1:0)
         .allowsHitTesting(fullscreenControls)
         .accessibilityHidden(!fullscreenControls)
@@ -15629,8 +15649,7 @@ struct PlayerView: View {
         if showTransportOptions{showTransportOptions=false}
         if !expandedPlayer{expandedPlayer=true}
         videoFullscreen=true
-        if fullscreenControls{fullscreenControls=false}
-        if fullscreenHover{fullscreenHover=false}
+        resetVideoTransport()
         fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         fullscreenIdle.mouse=NSEvent.mouseLocation
         videoFullscreenWindow=window;videoFullscreenFallback=false
@@ -15665,7 +15684,7 @@ struct PlayerView: View {
             if videoFullscreenFallback{videoFullscreenSnapshot?.restore(animated:!reduceMotion)}
             else if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         }
-        showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;fullscreenHover=false
+        showVideoSizing=false;showTransportCC=false;showTransportOptions=false;videoFullscreen=false;resetVideoTransport()
         ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
         notchTop=0
         applyAlwaysOnTop()
@@ -16343,7 +16362,7 @@ struct PlayerView: View {
                 if point != fullscreenIdle.mouse{fullscreenIdle.mouse=point;wakeFullscreen()}
                 if fullscreenHover || showSubtitles || showVideoSizing || showTransportCC || showCastPicker || showSleepTimer{wakeFullscreen()}
                 else if fullscreenControls && ProcessInfo.processInfo.systemUptime-fullscreenIdle.last>=2.5{
-                    fullscreenControls=false
+                    videoTransportPhase = .hidden
                     if videoFullscreenWindow?.isKeyWindow == true{NSCursor.setHiddenUntilMouseMoves(true)}
                 }
                 try? await Task.sleep(nanoseconds:100_000_000)
@@ -16886,8 +16905,7 @@ struct PlayerView: View {
     // Enter fullscreen without constructing the invisible transport. After
     // its first reveal, retain the live controls across idle fades so sliders,
     // popovers and their subscriptions keep the same identity.
-    private enum MusicTransportPhase{case dormant,visible,hidden}
-    @OMPState private var musicTransportPhase:MusicTransportPhase = .dormant
+    @OMPState private var musicTransportPhase:FullscreenTransportPhase = .dormant
     private var musicControlsVisible:Bool{musicTransportPhase == .visible}
     private static let eagerMusicTransport=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_MUSIC_TRANSPORT"] == "eager" ||
         UserDefaults.standard.bool(forKey:"media.fullscreen.eagerMusicTransport")
@@ -16929,7 +16947,7 @@ struct PlayerView: View {
             ownsPhotoWindowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil
         }
         if videoFullscreen{
-            videoFullscreen=false;fullscreenHover=false;videoFullscreenRequest=UUID()
+            videoFullscreen=false;resetVideoTransport();videoFullscreenRequest=UUID()
             ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil
             showVideoSizing=false;showTransportCC=false
         }
@@ -16945,7 +16963,7 @@ struct PlayerView: View {
             ownsPhotoWindowFullscreen=true;photoControlsVisible=false;photoControlsHover=false
         }else if isVideo{
             videoFullscreen=true;videoFullscreenWindow=window;videoFullscreenSnapshot=carried
-            ownsVideoFullscreen=true;videoFullscreenFallback = !native;fullscreenControls=false;fullscreenHover=false
+            ownsVideoFullscreen=true;videoFullscreenFallback = !native;resetVideoTransport()
             fullscreenIdle.mouse=NSEvent.mouseLocation;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         }
         carried?.fillScreen(borderless:true,hideSystemChrome:true)
@@ -20912,7 +20930,7 @@ struct PlayerView: View {
         return AnyView(mediaEvents
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)){notification in
             if videoFullscreen,let window=notification.object as? NSWindow,window === videoFullscreenWindow{
-                videoFullscreen=false;ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
+                videoFullscreen=false;resetVideoTransport();ownsVideoFullscreen=false;videoFullscreenFallback=false;videoFullscreenWindow=nil;videoFullscreenSnapshot=nil;videoFullscreenRequest=UUID();showVideoSizing=false
             }
             if photoFullscreen,let window=notification.object as? NSWindow,window === photoFullscreenWindow{if mediaViewport.zoom>1{resetMediaViewport()};photoFullscreen=false;photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false);ownsPhotoWindowFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil;photoFullscreenRequest=UUID()}
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
