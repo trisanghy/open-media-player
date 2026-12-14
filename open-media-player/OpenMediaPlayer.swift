@@ -11676,7 +11676,9 @@ private struct OMPLibraryListCell:View{
     let toggleFavorite:()->Void
     let menu:()->AnyView
     @OMPState private var hovered=false
-    private static let legacyStack=ProcessInfo.processInfo.environment["OMP_LIST_ROW_LAYOUT"] == "stack" ||
+    // .272 fresh list traversals regressed versus .271; retain the measured
+    // stack baseline by default and keep the overlay as an explicit A/B candidate.
+    private static let legacyStack=ProcessInfo.processInfo.environment["OMP_LIST_ROW_LAYOUT"] != "overlay" ||
         UserDefaults.standard.bool(forKey:"media.library.useLegacyListRowStack")
     private var favoriteButton:some View{
         Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
