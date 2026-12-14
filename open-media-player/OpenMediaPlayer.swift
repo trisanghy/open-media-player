@@ -11899,6 +11899,12 @@ private struct OMPViewportGrid<Tile:View>:View{
 @available(macOS 13.0,*)
 private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
 private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
+// A recycled host is a stable shell. ForEach still owns MediaEntry identity.
+private let ompLegacyRecycledRootIdentity=ProcessInfo.processInfo.environment["OMP_GRID_ROW_IDENTITY"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledRootIdentity")
+private func ompRecycledRootIdentity(contextKey:String,rowID:String)->String{
+    ompLegacyRecycledRootIdentity ? rowID:contextKey
+}
 // Benchmark-only attribution for the exact scroll view; no score inputs.
 @MainActor
 private final class OMPGridScrollProbe{
@@ -11921,7 +11927,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v1","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v1","rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -11974,7 +11980,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 return AnyView(OMPFixedLibraryGridRowLayout(tileWidth:value.tileWidth,tileHeight:value.tileHeight,rowWidth:value.rowWidth,spacing:value.gap){
                     ForEach(row.entries){item in value.tile(item)}
                 }.frame(width:value.rowWidth,height:value.tileHeight,alignment:.topLeading)
-                    .id(row.id).environment(\.locale,locale).environment(\.colorScheme,scheme)
+                    .id(ompRecycledRootIdentity(contextKey:value.contextKey,rowID:row.id)).environment(\.locale,locale).environment(\.colorScheme,scheme)
                     .environment(\.layoutDirection,direction).environment(\.isEnabled,enabled)
                     .environment(\.font,font).environment(\.controlSize,control)
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
