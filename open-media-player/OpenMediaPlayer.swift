@@ -12460,7 +12460,20 @@ private final class OMPFileFacts {
         }
         return filter=="all" ? baseRows:(baseKinds[filter] ?? [])
     }
+    // Recent/favorites have a distinct source and deduplication order.
+    // Keep one filtered snapshot per section, independent of display sorting.
+    private var specialRows:[String:(revision:UInt64,history:UInt64,filter:String,rows:[MediaEntry])]=[:]
+    func specialLibrary(section:String,revision:UInt64,history:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
+        if let cached=specialRows[section],cached.revision==revision,cached.history==history,cached.filter==filter{return cached.rows}
+        var seen=Set<String>()
+        let rows=build().filter{item in
+            seen.insert(item.id).inserted && (filter=="all" || item.kind.rawValue==filter) && allows(item)
+        }
+        specialRows[section]=(revision,history,filter,rows)
+        return rows
+    }
     func invalidateViews(){
+        specialRows.removeAll()
         channelBase=nil;channelBaseGroups=nil
         channelPresentation=nil;channelListKey=nil;channelList=[];channelListOpen=[]
         visibleKey=nil;visible=[]
@@ -17599,6 +17612,14 @@ struct PlayerView: View {
             build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
             allows:{state.isVisibleInLibrary($0)})
     }
+    private func unconstrainedSpecialLibrary(_ selectedSection:String)->[MediaEntry]{
+        fileFacts.specialLibrary(section:selectedSection,revision:state.libraryRevision,
+            history:selectedSection=="recent" ? state.historyRevision:0,filter:mediaFilter,
+            build:{
+                if selectedSection=="recent"{return state.history}
+                return (state.library+state.items).filter{state.favorites.contains($0.id)}
+            },allows:{state.isVisibleInLibrary($0)})
+    }
     private var visible: [MediaEntry] {
         let recommended=mediaSort=="Recommended for you"
         // Only queue membership, live song metadata and personalized ranking
@@ -17617,6 +17638,9 @@ struct PlayerView: View {
         let basePrepared:Bool
         switch section {
         case "queue" where state.current != nil:entries=state.nowPlayingEntries;basePrepared=false
+        case "recent" where query.isEmpty && folderFilter.isEmpty,
+             "favorites" where query.isEmpty && folderFilter.isEmpty:
+            entries=unconstrainedSpecialLibrary(section);basePrepared=true
         case "recent":entries=state.history;basePrepared=false
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
@@ -18143,6 +18167,8 @@ struct PlayerView: View {
         switch section{
         case "home","music","video","photos":
             return visibleBaseLibrary(revision:state.libraryRevision,filter:mediaFilter).count
+        case "recent","favorites":
+            return unconstrainedSpecialLibrary(section).count
         default:return visible.count
         }
     }
