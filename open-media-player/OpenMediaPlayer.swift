@@ -14831,6 +14831,25 @@ private struct OMPMusicPresentationReader<Content:View>:View{
     var body:some View{content(prefs,$prefs)}
 }
 
+// Action-scoped synchronous view construction only; not AppKit layout or FPS.
+private enum OMPLibraryRegionPhases{
+    private static var active=false
+    private static var totals:[String:Double]=[:]
+    private static var counts:[String:Int]=[:]
+    private static var maxima:[String:Double]=[:]
+    static func begin(){totals.removeAll(keepingCapacity:true);counts.removeAll(keepingCapacity:true);maxima.removeAll(keepingCapacity:true);active=true}
+    static func record(_ key:String,_ ms:Double){
+        guard active else{return}
+        totals[key,default:0]+=ms
+        counts[key,default:0]+=1
+        maxima[key]=max(maxima[key] ?? 0,ms)
+    }
+    static func finish()->[String:Any]{
+        active=false
+        return ["totalMs":totals,"count":counts,"maxMs":maxima]
+    }
+}
+
 private struct OMPPlayerDeferredRegion:View{
     private let prepared:AnyView?
     private let build:()->AnyView
@@ -20571,12 +20590,20 @@ struct PlayerView: View {
     private static let legacyEagerPlayerRegions=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerPlayerRegions")
     private func makePlayerSidebarRegion()->AnyView{
         let begin=ProcessInfo.processInfo.systemUptime
-        defer{state.recordStartupDuration("startup_sidebar_region_build_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)}
+        defer{
+            let ms=(ProcessInfo.processInfo.systemUptime-begin)*1000
+            state.recordStartupDuration("startup_sidebar_region_build_ms",ms)
+            OMPLibraryRegionPhases.record("sidebar",ms)
+        }
         return AnyView(librarySidebar)
     }
     private func makePlayerLibraryRegion(_ selectedSection:String)->AnyView{
         let begin=ProcessInfo.processInfo.systemUptime
-        defer{state.recordStartupDuration("startup_library_region_build_ms",(ProcessInfo.processInfo.systemUptime-begin)*1000)}
+        defer{
+            let ms=(ProcessInfo.processInfo.systemUptime-begin)*1000
+            state.recordStartupDuration("startup_library_region_build_ms",ms)
+            OMPLibraryRegionPhases.record("library:"+selectedSection,ms)
+        }
         if selectedSection=="playlists"{return AnyView(collectionManager)}
         if selectedSection=="streams"{return AnyView(listManager)}
         if OMPFixedLibraryHost.enabled{
@@ -21259,6 +21286,7 @@ struct PlayerView: View {
             }
             let settingsAction=step=="settings_open" || step=="settings_close"
             if settingsAction{OMPSettingsNativePhases.begin()}
+            else{OMPLibraryRegionPhases.begin()}
             let started=ProcessInfo.processInfo.systemUptime
             if step=="settings_open"{showMetadata=true}
             else if step=="settings_close"{showMetadata=false}
@@ -21286,6 +21314,7 @@ struct PlayerView: View {
                 row["settingsEngine"]=window.ompSettingsPanel != nil ? "child_panel":(window.attachedSheet != nil ? "sheet":"closed")
                 row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()
             }
+            if !settingsAction{row["libraryRegionPhases"]=OMPLibraryRegionPhases.finish()}
             row["libraryHostVisible"]=hostVisible
             row["firstMainGapMs"]=gaps.first ?? 0
             rows.append(row)
@@ -21457,6 +21486,8 @@ struct PlayerView: View {
             if videoSwipe || musicLoad{OMPVideoSwipePhases.begin()}
             let settingsAction=name.hasPrefix("settings_")
             if settingsAction{OMPSettingsNativePhases.begin()}
+            let libraryAction=name.hasPrefix("tab_") || ["sidebar_toggle","sidebar_restore","list_mode","grid_mode","search","search_clear"].contains(name)
+            if libraryAction{OMPLibraryRegionPhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
             action()
             let handler=(ProcessInfo.processInfo.systemUptime-start)*1000
@@ -21497,6 +21528,7 @@ struct PlayerView: View {
             }
             if videoSwipe || musicLoad{row[videoSwipe ? "videoSwipePhasesMs":"musicLoadPhasesMs"]=OMPVideoSwipePhases.finish()}
             if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}
+            if libraryAction{row["libraryRegionPhases"]=OMPLibraryRegionPhases.finish()}
             if !tickHandlers.isEmpty{
                 row["gestureTickP95Ms"]=p95(tickHandlers)
                 row["gestureTickMaxMs"]=tickHandlers.max() ?? 0
