@@ -11912,6 +11912,16 @@ private final class OMPGridScrollProbe{
     private let target:ObjectIdentifier
     private var refreshes=0,dirtyRefreshes=0,created=0,reused=0,rebound=0,frameWrites=0
     private var refreshMs=0.0,maxRefreshMs=0.0
+    private var phaseMs:[String:Double]=[:],phaseMaxMs:[String:Double]=[:],phaseCounts:[String:Int]=[:]
+    func measure<T>(_ phase:String,_ work:()->T)->T{
+        let start=ProcessInfo.processInfo.systemUptime
+        defer{
+            let ms=(ProcessInfo.processInfo.systemUptime-start)*1000
+            phaseMs[phase,default:0]+=ms;phaseMaxMs[phase]=max(phaseMaxMs[phase] ?? 0,ms)
+            phaseCounts[phase,default:0]+=1
+        }
+        return work()
+    }
     private init(_ scroll:AnyObject){target=ObjectIdentifier(scroll)}
     static func begin(_ scroll:AnyObject)->OMPGridScrollProbe{
         let probe=OMPGridScrollProbe(scroll);active=probe;return probe
@@ -11927,7 +11937,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v1","rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v2","phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -12057,6 +12067,16 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let updateExisting=dirty;dirty=false;lastRange=range
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
+            // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
+            // is still reflected in the existing gap metric.
+            func timed<T>(_ phase:String,_ work:()->T)->T{
+                guard let probe else{return work()}
+                return probe.measure(phase,work)
+            }
+            func bindRow(_ host:NSHostingView<AnyView>,_ index:Int){
+                let root=timed("makeRow"){makeRow(index)}
+                timed("rootAssign"){host.rootView=root}
+            }
             var created=0,reusedCount=0,rebound=0,frameWrites=0
             defer{
                 if let probe,let probeStart{
@@ -12066,7 +12086,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            defer{CATransaction.commit()}
+            defer{timed("transactionCommit"){CATransaction.commit()}}
             // For pure scrolling, exchange outgoing and incoming rows on
             // the same document surface without a window detach/attach cycle.
             // Keep the original detached pool path for configuration updates
@@ -12079,7 +12099,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                        responder !== host,responder?.isDescendant(of:host) != true{
                         attachedReuse.append(host)
                     }else{
-                        host.removeFromSuperview()
+                        timed("detach"){host.removeFromSuperview()}
                         if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
                     }
                 }
@@ -12087,22 +12107,26 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             for index in range{
                 let target=NSRect(x:0,y:CGFloat(index)*pitch,width:rowWidth,height:rowHeight)
                 if let host=active[index]{
-                    if updateExisting{host.rootView=makeRow(index);if probe != nil{rebound+=1}}
-                    if host.frame != target{host.frame=target;if probe != nil{frameWrites+=1}}
+                    if updateExisting{bindRow(host,index);if probe != nil{rebound+=1}}
+                    if host.frame != target{timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}}
                 }else{
                     let host:NSHostingView<AnyView>
-                    if let reused=attachedReuse.popLast(){host=reused;host.rootView=makeRow(index);if probe != nil{reusedCount+=1;rebound+=1}}
-                    else if let reused=pool.popLast(){host=reused;host.rootView=makeRow(index);if probe != nil{reusedCount+=1;rebound+=1}}
-                    else{host=NSHostingView(rootView:makeRow(index));host.sizingOptions=[];if probe != nil{created+=1}}
-                    host.frame=target;if probe != nil{frameWrites+=1}
-                    if host.superview !== self{addSubview(host)}
+                    if let reused=attachedReuse.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else if let reused=pool.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else{
+                        let root=timed("makeRow"){makeRow(index)}
+                        host=timed("hostCreate"){let view=NSHostingView(rootView:root);view.sizingOptions=[];return view}
+                        if probe != nil{created+=1}
+                    }
+                    timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}
+                    if host.superview !== self{timed("attach"){self.addSubview(host)}}
                     active[index]=host
                 }
             }
             // Shrinking the visible range still retires surplus rows and
             // respects the original memory ceiling.
             for host in attachedReuse{
-                host.removeFromSuperview()
+                timed("detach"){host.removeFromSuperview()}
                 if pool.count<ompRecycledGridPoolLimit{pool.append(host)}
             }
         }
