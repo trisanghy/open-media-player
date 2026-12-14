@@ -12252,16 +12252,19 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     func sizeThatFits(_ proposal:ProposedViewSize,nsView:Surface,context:Context)->CGSize?{CGSize(width:rowWidth,height:total)}
 }
 private enum OMPLibraryGridEngine{
+    // The launch-only override is invariant; avoid rebuilding the process
+    // environment dictionary during repeated SwiftUI grid evaluations.
+    private static let requestedEngine=ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"]
     static var recycledEnabled:Bool{
-        viewportEnabled && ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "viewport" &&
+        viewportEnabled && requestedEngine != "viewport" &&
         !UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledGrid")
     }
     static var viewportEnabled:Bool{
-        nativeFixed && ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "columns" &&
+        nativeFixed && requestedEngine != "columns" &&
         !UserDefaults.standard.bool(forKey:"media.library.useLegacyViewportGrid") &&
         !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
     }
-    static let nativeFixed=ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"] != "rows"
+    static let nativeFixed=requestedEngine != "rows"
         && !UserDefaults.standard.bool(forKey:"media.library.useLegacyGridRows")
 }
 private enum OMPPlayerShellEngine{
