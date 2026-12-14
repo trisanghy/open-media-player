@@ -14278,7 +14278,9 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             parent=owner
             if usePanel{
                 openPanel(modal,owner:owner,model:model,mountRoot:attachEmpty ? root:nil)
+                let openPhase=OMPSettingsNativePhases.clock()
                 onOpen?()
+                OMPSettingsNativePhases.mark("panelOnOpen",openPhase)
                 return
             }
             let attachPhase=OMPSettingsNativePhases.clock()
@@ -14377,7 +14379,11 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             stage=OMPSettingsNativePhases.clock()
             panel.makeKeyAndOrderFront(nil)
+            OMPSettingsNativePhases.mark("panelKeyOrder",stage)
+            let commitPhase=OMPSettingsNativePhases.clock()
             CATransaction.commit()
+            OMPSettingsNativePhases.mark("panelTransactionCommit",commitPhase)
+            // Retain the historical aggregate; these two phases are nested.
             OMPSettingsNativePhases.mark("panelMakeKey",stage)
             stage=OMPSettingsNativePhases.clock()
             NSAnimationContext.runAnimationGroup{context in
