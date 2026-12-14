@@ -17591,16 +17591,21 @@ struct PlayerView: View {
                     return rows
                 }
             }
+            let baseStarted=ProcessInfo.processInfo.systemUptime
             entries=fileFacts.baseLibrary(revision:state.libraryRevision,filter:mediaFilter,
                 build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
                 allows:{state.isVisibleInLibrary($0)})
+            OMPLibraryRegionPhases.record("roster:base",(ProcessInfo.processInfo.systemUptime-baseStarted)*1000)
             basePrepared=true
         }
         let filter=mediaFilter,search=query
         let preparedSearch=LibraryTools.prepareSearch(search)
         let folderPrefix=folderFilter.isEmpty ? nil:(folderFilter.hasSuffix("/") ? folderFilter:folderFilter+"/")
         var seen=Set<String>(), ranks=[String:Int](), names=[String:String]()
-        var filtered=entries.filter{item in
+        // The base snapshot already applies deduplication, kind and visibility.
+        // With no folder or search constraint the predicate accepts every
+        // row, so keep the existing array rather than allocate a full copy.
+        var filtered=basePrepared && folderPrefix==nil && search.isEmpty ? entries : entries.filter{item in
             if !basePrepared{
                 guard seen.insert(item.id).inserted && (filter=="all" || item.kind.rawValue==filter) && state.isVisibleInLibrary(item) else{return false}
             }
@@ -17632,7 +17637,8 @@ struct PlayerView: View {
             filtered=matches
         }
         // Nested diagnostic phases: included in sidebar/library construction,
-        // not additional time. Only record actual uncached roster builds.
+        // not additional time. roster:base is itself part of roster:filter.
+        // Only record actual uncached visible-roster builds.
         let sortStarted=ProcessInfo.processInfo.systemUptime
         OMPLibraryRegionPhases.record("roster:filter",(sortStarted-started)*1000)
         // Sort preferences are invariant for this snapshot. Read once, not
