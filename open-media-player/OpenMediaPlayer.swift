@@ -14601,15 +14601,27 @@ private enum OMPSettingsLayoutEngine{
 }
 @available(macOS 13.0,*)
 private struct OMPSettingsFixedLayout:Layout{
-    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+    private static let reuseHeaderMeasurement=ProcessInfo.processInfo.environment["OMP_SETTINGS_HEADER_MEASURE_CACHE"] != "0"
+    struct Cache{
+        var width:CGFloat?
+        var headerHeight:CGFloat=0
+    }
+    func makeCache(subviews:Subviews)->Cache{Cache()}
+    func updateCache(_ cache:inout Cache,subviews:Subviews){cache=Cache()}
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
         CGSize(width:760,height:500)
     }
-    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
         // Five explicit slots, no ideal-size probes of either scroll tree.
         guard subviews.count==5 else{return}
         let w=max(0,bounds.width),h=max(0,bounds.height)
-        let measured=subviews[0].sizeThatFits(ProposedViewSize(width:w,height:nil)).height
-        let header=min(h,measured.isFinite ? max(0,measured):60)
+        // The header's natural height depends on width, not the body height.
+        // SwiftUI invalidates this cache when the subviews change.
+        if !Self.reuseHeaderMeasurement || cache.width != w{
+            let measured=subviews[0].sizeThatFits(ProposedViewSize(width:w,height:nil)).height
+            cache.width=w;cache.headerHeight=measured.isFinite ? max(0,measured):60
+        }
+        let header=min(h,cache.headerHeight)
         let line=min(1,max(0,h-header))
         let body=max(0,h-header-line)
         let sidebar=min(206,w),verticalLine=min(1,max(0,w-sidebar))
