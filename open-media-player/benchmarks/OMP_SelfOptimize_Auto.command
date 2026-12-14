@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.355: capture phase-boundary OMP process memory.
+# Unified supervisor V13.356: retain app-specific frames from unscored UI replay.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8395,20 +8395,40 @@ ui_profile_replay(){
     log '===== UI DIAGNOSTIC MAIN THREAD CALL GRAPH (first 80 lines) ====='
     # Sample versions use different thread header formats; restrict changes of
     # thread to actual headers, not nested stack symbols containing Thread_.
-    local excerpt="$DIR/ui-replay-main-thread.txt"
-    awk '
+    local excerpt="$DIR/ui-replay-main-thread.txt" app_frames="$DIR/ui-replay-app-frames.txt"
+    rm -f "$app_frames"
+    awk -v app_frames="$app_frames" '
       /Call graph:/ {graph=1;next}
       /^[[:space:]]*(Total number in stack|Sort by top of stack|Binary Images:)/ {graph=0;main=0}
       graph && /^[[:space:]]*([0-9]+[[:space:]]+)?(Thread_[0-9]+|Thread[[:space:]]+[0-9]+)([[:space:]:]|$)/ {
         main=($0 ~ /com[.]apple[.]main-thread|DispatchQueue_1([[:space:]:]|$)|[Mm]ain [Tt]hread/)
       }
       graph && main && count<80 {print;count++}
+      graph && main && /\(in OpenMediaPlayer\)/ {
+        line=$0
+        sub(/^[[:space:]+!|:.-]+/,"",line)
+        if (line !~ /^[0-9]+[[:space:]]+/) next
+        n=line+0
+        sub(/^[0-9]+[[:space:]]+/,"",line)
+        sub(/[[:space:]]+\(in OpenMediaPlayer\).*/,"",line)
+        if (line=="main" || line=="" || line=="???") next
+        if (!(line in counts) || n>counts[line]) counts[line]=n
+      }
+      END {for (symbol in counts) printf "%d\t%s\n",counts[symbol],symbol > app_frames}
     ' "$DIR/ui-replay-sample.txt" > "$excerpt"
     if [ -s "$excerpt" ]; then
       # Avoid sharing local absolute paths embedded in stack symbol names.
       sed -E 's@/Users/[^[:space:]()]+@[REDACTED_PATH]@g' "$excerpt" >> "$REPORT"
     else
       log 'UI_PROFILE main-thread header not recognized; no stack excerpt exported'
+    fi
+    # The first 80 lines can end in framework layout before any app frame.
+    # Report max inclusive branch count per symbol, never sum overlapping stacks.
+    if [ -s "$app_frames" ]; then
+      log '===== UI DIAGNOSTIC APP FRAMES (max branch samples per symbol; aggregate; top 40) ====='
+      LC_ALL=C sort -nr "$app_frames" | awk 'NR<=40' | sed -E 's@/Users/[^[:space:]()]+@[REDACTED_PATH]@g' >> "$REPORT"
+    else
+      log 'UI_PROFILE_APP_FRAMES none recognized in main-thread call graph'
     fi
     log 'UI_PROFILE raw sample saved locally; replay stack is aggregate, not per-action attribution'
   else
