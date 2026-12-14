@@ -12338,6 +12338,7 @@ private struct OMPMusicLayoutMetrics {
     let controlsVisible:Bool
     let controlScale:CGFloat
     let transportBase:CGFloat
+    var benchmarkRenderSuppressed:Bool=false
     var radial:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
     var wide:Bool{fullscreen && spectrumEnabled && !radial}
     var smallSpectrum:Bool{!fullscreen && spectrumEnabled}
@@ -12381,7 +12382,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
         let m=metrics
         ZStack(alignment:.bottom){
             if m.wide{
-                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
+                OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing),benchmarkRenderSuppressed:m.benchmarkRenderSuppressed).equatable()
                     .frame(width:m.size.width,height:m.visualHeight*1.32)
                     .padding(.bottom,m.spectrumBottom)
                     .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
@@ -12390,7 +12391,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
             HStack(spacing:16){
                 artwork().frame(maxWidth:.infinity,maxHeight:.infinity).clipped().padding(.bottom,m.musicInset)
                 if !m.showCard && m.smallSpectrum{
-                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
+                    OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing),benchmarkRenderSuppressed:m.benchmarkRenderSuppressed).equatable()
                         .frame(width:max(100,m.size.width*0.32),height:m.compact ? 38:64)
                          .transition(reduceMotion ? .identity:.opacity)
                 }
@@ -12398,7 +12399,7 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                     VStack(spacing:8){
                         lyrics().frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
                         if m.smallSpectrum{
-                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing)).equatable()
+                            OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing),benchmarkRenderSuppressed:m.benchmarkRenderSuppressed).equatable()
                                 .frame(height:m.compact ? 34:64).padding(.horizontal,12).padding(.bottom,4)
                         }
                     }.frame(width:m.lyricWidth).frame(maxHeight:.infinity).clipped()
@@ -14626,6 +14627,7 @@ private final class OMPMusicPresentationPreferences:ObservableObject{
     private var persistWork:DispatchWorkItem?
     // Session-only diagnostic override; never stored in UserDefaults.
     @Published var benchmarkSpectrumSuppressed=false
+    @Published var benchmarkSpectrumRenderSuppressed=false
     @Published var spectrumEnabled:Bool{
         didSet{
             guard spectrumEnabled != oldValue else{return}
@@ -18930,7 +18932,7 @@ struct PlayerView: View {
     private func playingPanel()->some View {
         GeometryReader{geo in
             OMPMusicPresentationReader{prefs,_ in
-            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled && !prefs.benchmarkSpectrumSuppressed,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen))
+            let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled && !prefs.benchmarkSpectrumSuppressed,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen),benchmarkRenderSuppressed:prefs.benchmarkSpectrumRenderSuppressed)
             OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
                     swipePage(musicSize:m.artSize,musicCompact:m.compact){
@@ -21895,6 +21897,7 @@ struct PlayerView: View {
         func restoreSpectrum(){
             spectrumRestoreTask?.cancel();spectrumRestoreTask=nil
             if musicPrefs.benchmarkSpectrumSuppressed{musicPrefs.benchmarkSpectrumSuppressed=false}
+            if musicPrefs.benchmarkSpectrumRenderSuppressed{musicPrefs.benchmarkSpectrumRenderSuppressed=false}
         }
         defer{restoreSpectrum();OMPSpectrumBenchmarkCounters.stop()}
         let request=directory.appendingPathComponent("request")
@@ -22101,15 +22104,17 @@ struct PlayerView: View {
                         state.seek(2)
                     }else{result="spectrum_ab_seek_unverified"}
                 case "benchmark_spectrum_on1","benchmark_spectrum_on2":restoreSpectrum()
-                case "benchmark_spectrum_off":
+                case "benchmark_spectrum_off","benchmark_spectrum_analysis_only":
                     if state.current?.kind == .music && state.player.isPlaying && !musicFullscreen && musicPrefs.spectrumEnabled{
                         restoreSpectrum()
-                        musicPrefs.benchmarkSpectrumSuppressed=true
+                        musicPrefs.benchmarkSpectrumSuppressed=command=="benchmark_spectrum_off"
+                        musicPrefs.benchmarkSpectrumRenderSuppressed=command=="benchmark_spectrum_analysis_only"
                         // Fail safe if the runner loses IPC or is interrupted.
                         spectrumRestoreTask=Task { @MainActor in
                             do{try await Task.sleep(nanoseconds:30_000_000_000)}catch{return}
                             guard !Task.isCancelled else{return}
                             musicPrefs.benchmarkSpectrumSuppressed=false
+                            musicPrefs.benchmarkSpectrumRenderSuppressed=false
                         }
                     }else{result="spectrum_ab_state_unverified"}
                 case "status":break
@@ -22202,6 +22207,7 @@ struct PlayerView: View {
                     "spectrumRequestedHz":spectrumRefreshRate,
                     "spectrumEnabled":spectrumEnabled,"spectrumStyle":spectrumStyle,
                     "benchmarkSpectrumSuppressed":musicPrefs.benchmarkSpectrumSuppressed,
+                    "benchmarkSpectrumRenderSuppressed":musicPrefs.benchmarkSpectrumRenderSuppressed,
                     "musicNativeElapsed":state.current?.kind == .music ? max(0,Double(state.player.time.intValue)/1000):0,
                     "musicSeekPending":state.seekTarget != nil,
                     "spectrumSampleUptime":ProcessInfo.processInfo.systemUptime,

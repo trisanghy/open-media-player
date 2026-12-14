@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.349: adaptive UI and system audit, retain historical PASS separately.
+# Unified supervisor V13.350: isolate spectrum analysis from rendering in a matched diagnostic.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8786,7 +8786,7 @@ spectrum_ab_scored_segment(){
 }
 audit_spectrum_ab(){
   local phase="$1" segment seek_s scored_start scored_end
-  local leg suppress start_clock start_uptime start_recovery start_draws start_metal start_analysis count avg delta renderer first_renderer=
+  local leg suppress render_suppress start_clock start_uptime start_recovery start_draws start_metal start_analysis start_callbacks start_legacy count avg delta renderer first_renderer=
   local P="$DIR/system-spectrum-ab" valid=1 start_native end_native first_start= first_end=
   local reason=state_or_counter_unverified
   mkdir -p "$P"
@@ -8794,18 +8794,19 @@ audit_spectrum_ab(){
     log "SYSTEM_SPECTRUM_AB unavailable=scored_segment phase=$phase"; return 1
   fi
   read -r seek_s scored_start scored_end <<< "$segment"
-  log "SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_on_scored_segment_v3 scored_phase=$phase same_scored_source_requested=1 seek_s=$seek_s scored_start_native_s=$scored_start scored_end_native_s=$scored_end endpoint_tolerance_s=1"
+  log "SYSTEM_SPECTRUM_AB unscored=1 policy=on_off_analysis_on_scored_segment_v4 scored_phase=$phase same_scored_source_requested=1 seek_s=$seek_s scored_start_native_s=$scored_start scored_end_native_s=$scored_end endpoint_tolerance_s=1"
   if ! request benchmark_spectrum_reopen_music || [ "$(json result)" != ok ] || ! request show || ! audit_ready music true visible ||
      [ "$(json spectrumEnabled)" != true ] || [ "$(json spectrumStyle)" != 1 ]; then
     log 'SYSTEM_SPECTRUM_AB unavailable=setup'; return 1
   fi
-  for leg in on1 off on2; do
+  for leg in on1 off analysis_only on2; do
     suppress=false; [ "$leg" != off ] || suppress=true
+    render_suppress=false; [ "$leg" != analysis_only ] || render_suppress=true
     if ! request "benchmark_spectrum_$leg" || [ "$(json result)" != ok ]; then valid=0; break; fi
     if ! request "benchmark_spectrum_rewind_at_$seek_s" || [ "$(json result)" != ok ]; then valid=0; reason=rewind_unverified; break; fi
     sleep 3
     if ! request status || ! audit_state_ok music true visible || ! runtime_source_long_enough music 15 ||
-       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ]; then valid=0; break; fi
+       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json benchmarkSpectrumRenderSuppressed)" != "$render_suppress" ] || [ "$(json spectrumEnabled)" != true ]; then valid=0; break; fi
     start_clock=$(json elapsed); start_uptime=$(json spectrumSampleUptime); start_recovery=$(json recoveryCount)
     start_native=$(json musicNativeElapsed)
     if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$start_native" "$start_clock" "$scored_start" 0 1000000000 ||
@@ -8813,12 +8814,13 @@ audit_spectrum_ab(){
       valid=0; reason=segment_start_unverified; break
     fi
     start_draws=$(json spectrumNativeBarDraws); start_metal=$(json spectrumMetalDirectSubmitted); start_analysis=$(json spectrumAnalysisCount)
+    start_callbacks=$(json spectrumMetalCallbacks); start_legacy=$(json spectrumMetalLegacySubmitted)
     if ! watchable bounded 18 /usr/bin/top -l 11 -s 1 -pid "$PID" -stats pid,cpu,mem,threads,time,command > "$P/$leg.top" 2>&1; then valid=0; break; fi
     read -r avg count < <(awk -v pid="$PID" '$1==pid && ++n>1{v=$2;gsub(/%/,"",v);if(v~/^[0-9.]+$/){s+=v;k++}}END{if(k)printf "%.3f %d\n",s/k,k;else print "- 0"}' "$P/$leg.top")
     if ! request status || ! audit_state_ok music true visible || [ "$count" != 10 ] ||
-       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json spectrumEnabled)" != true ] ||
+       [ "$(json benchmarkSpectrumSuppressed)" != "$suppress" ] || [ "$(json benchmarkSpectrumRenderSuppressed)" != "$render_suppress" ] || [ "$(json spectrumEnabled)" != true ] ||
        [ "$(json spectrumStyle)" != 1 ] || [ -z "$start_recovery" ] || [ "$(json recoveryCount)" != "$start_recovery" ]; then valid=0; break; fi
-    if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v j="$start_metal" -v k="$(json spectrumMetalDirectSubmitted)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v off="$suppress" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||f!~r||g!~r||j!~r||k!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f||k<j)exit 1;if(off=="true"?(e!=d||k!=j||g!=f):((e>d)==(k>j)||g<=f))exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d metal_submissions=%d analysis=%d renderer=%s",c,w,e-d,k-j,g-f,(off=="true"?"off":(k>j?"metal":"native"))}'); then valid=0; break; fi
+    if ! delta=$(awk -v a="$start_clock" -v b="$(json elapsed)" -v t="$start_uptime" -v u="$(json spectrumSampleUptime)" -v d="$start_draws" -v e="$(json spectrumNativeBarDraws)" -v j="$start_metal" -v k="$(json spectrumMetalDirectSubmitted)" -v f="$start_analysis" -v g="$(json spectrumAnalysisCount)" -v x="$start_callbacks" -v y="$(json spectrumMetalCallbacks)" -v l="$start_legacy" -v m="$(json spectrumMetalLegacySubmitted)" -v mode="$leg" 'BEGIN{r="^[0-9]+([.][0-9]+)?$";if(a!~r||b!~r||t!~r||u!~r||d!~r||e!~r||j!~r||k!~r||f!~r||g!~r||x!~r||y!~r||l!~r||m!~r)exit 1;w=u-t;c=b-a;if(w<8||c<w*0.5||c>w*1.5||e<d||g<f||k<j||y<x||m<l)exit 1;if(mode=="off"||mode=="analysis_only"){if(e!=d||k!=j||y!=x||m!=l||(mode=="off"?g!=f:g<=f))exit 1}else if(mode=="on1"||mode=="on2"){if((e>d)==(k>j)||g<=f||m!=l)exit 1}else exit 1;printf "elapsed_s=%.3f uptime_s=%.3f draws=%d metal_submissions=%d analysis=%d metal_callbacks=%d legacy_submissions=%d renderer=%s",c,w,e-d,k-j,g-f,y-x,m-l,(mode=="off"||mode=="analysis_only"?"off":(k>j?"metal":"native"))}'); then valid=0; break; fi
     end_native=$(json musicNativeElapsed)
     if [ "$(json musicSeekPending)" != false ] || ! spectrum_ab_clock_ok "$end_native" "$(json elapsed)" "$scored_end" 0 1000000000 ||
        ! spectrum_ab_clock_ok "$end_native" "$(json elapsed)" "$first_end" 0 1000000000; then
