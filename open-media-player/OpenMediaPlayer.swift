@@ -11540,22 +11540,46 @@ private struct OMPFixedGridCellLabelLayout:Layout{
     private static let reuseMeasurements=ProcessInfo.processInfo.environment["OMP_CELL_MEASURE_CACHE"] != "0"
     struct Cache{
         var width:CGFloat = -1
-        var heights:[CGFloat]=[]
+        var count=0
+        var total:CGFloat=0
+        private var first:CGFloat=0
+        private var second:CGFloat=0
+        private var overflow:[CGFloat]=[]
+        mutating func append(_ height:CGFloat){
+            switch count{
+            case 0:first=height
+            case 1:second=height
+            default:overflow.append(height)
+            }
+            count += 1
+            total += height
+        }
+        func height(at index:Int)->CGFloat{
+            switch index{
+            case 0:return first
+            case 1:return second
+            default:return overflow[index-2]
+            }
+        }
     }
     func makeCache(subviews:Subviews)->Cache{Cache()}
     func updateCache(_ cache:inout Cache,subviews:Subviews){cache=Cache()}
-    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache)->[CGFloat]{
-        // One proposal per cell. SwiftUI invalidates on subview/layout
-        // changes; width is checked independently for window/density changes.
-        if Self.reuseMeasurements,cache.width==w,cache.heights.count==max(0,subviews.count-1){return cache.heights}
-        let heights=subviews.dropFirst().map{$0.sizeThatFits(ProposedViewSize(width:w,height:nil)).height}
-        cache.width=w;cache.heights=heights
-        return heights
+    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache)->Cache{
+        // The grid has one title and optionally one detail. Keep these heights
+        // inline; only unexpected additional labels need an array allocation.
+        // Preserve SwiftUI invalidation and independent width checking.
+        if Self.reuseMeasurements,cache.width==w,cache.count==max(0,subviews.count-1){return cache}
+        var measured=Cache()
+        measured.width=w
+        let proposal=ProposedViewSize(width:w,height:nil)
+        for child in subviews.dropFirst(){measured.append(child.sizeThatFits(proposal).height)}
+        cache=measured
+        return measured
     }
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
         let w=max(1,width)
         let heights=measureText(subviews,width:w,cache:&cache)
-        return CGSize(width:w,height:thumbHeight+heights.reduce(0,+)+CGFloat(heights.count)*gap)
+        return CGSize(width:w,height:thumbHeight+heights.total+CGFloat(heights.count)*gap)
     }
     func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
         guard let image=subviews.first else{return}
@@ -11564,7 +11588,8 @@ private struct OMPFixedGridCellLabelLayout:Layout{
         image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
             proposal:ProposedViewSize(width:w,height:thumbHeight))
         var y=bounds.minY+thumbHeight
-        for (child,h) in zip(subviews.dropFirst(),heights){
+        for (index,child) in subviews.dropFirst().enumerated(){
+            let h=heights.height(at:index)
             y += gap
             child.place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
                 proposal:ProposedViewSize(width:w,height:h))
