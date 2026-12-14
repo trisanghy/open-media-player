@@ -17585,6 +17585,12 @@ struct PlayerView: View {
     private func libraryCardFill(selected:Bool=false)->LinearGradient{
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
+    // Share the exact deduplicated, visibility-filtered base with the sidebar.
+    private func visibleBaseLibrary(revision:UInt64,filter:String)->[MediaEntry]{
+        fileFacts.baseLibrary(revision:revision,filter:filter,
+            build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
+            allows:{state.isVisibleInLibrary($0)})
+    }
     private var visible: [MediaEntry] {
         let recommended=mediaSort=="Recommended for you"
         // Only queue membership, live song metadata and personalized ranking
@@ -17627,9 +17633,7 @@ struct PlayerView: View {
                 }
             }
             let baseStarted=ProcessInfo.processInfo.systemUptime
-            entries=fileFacts.baseLibrary(revision:state.libraryRevision,filter:mediaFilter,
-                build:{state.library+state.items+state.enabledStreamSources.flatMap{$0.entries}},
-                allows:{state.isVisibleInLibrary($0)})
+            entries=visibleBaseLibrary(revision:key.revision,filter:key.mediaFilter)
             OMPLibraryRegionPhases.record("roster:base",(ProcessInfo.processInfo.systemUptime-baseStarted)*1000)
             basePrepared=true
         }
@@ -18123,6 +18127,17 @@ struct PlayerView: View {
         return Button(action: action) { OMPWindowIconLabel(symbol:name).equatable() }
             .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(title).accessibilityLabel(title)
     }
+    private var sidebarVisibleCount:Int{
+        // Sorting cannot change membership on these unconstrained base tabs.
+        // Do not resolve every title or sort the roster just to show a count.
+        // Other sections, search and folder constraints retain the exact path.
+        guard query.isEmpty,folderFilter.isEmpty else{return visible.count}
+        switch section{
+        case "home","music","video","photos":
+            return visibleBaseLibrary(revision:state.libraryRevision,filter:mediaFilter).count
+        default:return visible.count
+        }
+    }
     private var librarySidebar: some View {
         let _=state.recordStartupElapsed("startup_sidebar_elapsed_ms")
         // Snapshot preferences and palette once, outside the scroll content
@@ -18146,7 +18161,7 @@ struct PlayerView: View {
             }.frame(maxHeight:.infinity)
             Group{
                 if startupLibraryRegionsActive{
-                    Text(style.strings.text("{0} items · {1} scanned",String(visible.count),String(state.library.count)))
+                    Text(style.strings.text("{0} items · {1} scanned",String(sidebarVisibleCount),String(state.library.count)))
                 }else{
                     // Reserve the footer without evaluating visible or reporting a false zero.
                     Text(" ").accessibilityHidden(true)
