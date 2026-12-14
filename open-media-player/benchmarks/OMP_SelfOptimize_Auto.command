@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.345: bounded UI window recovery before retrying scored actions.
+# Unified supervisor V13.346: recover occluded system-phase preflight once before scoring.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8404,6 +8404,20 @@ audit_ready(){
   done
   return 1
 }
+audit_phase_ready(){
+  local name="$1" mode="$2" play="$3" view="$4"
+  audit_ready "$mode" "$play" "$view" && return 0
+  # Recover only an explicitly unoccluded-window request that did not take
+  # effect. Never interrupt a scored sample or retry a valid CPU result.
+  [ "$IPC_FAILED" = 0 ] && [ "$view" = visible ] || return 1
+  [ "$(json result)" = ok ] && [ "$(json playing)" = "$play" ] &&
+    [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ] &&
+    [ "$(json visible)" = false ] || return 1
+  check_superseded
+  log "SYSTEM_PHASE_RESHOW phase=$name reason=window_occluded unscored=1"
+  request show || return 1
+  audit_ready "$mode" "$play" "$view"
+}
 audit_goal(){
   case "$1" in
     idle_visible) echo 1.5;;
@@ -8453,7 +8467,7 @@ audit_phase(){
   mkdir -p "$P"
   if [ "$IPC_FAILED" != 0 ]; then audit_missing "$name" SKIP IPC_UNAVAILABLE; return 1; fi
   sleep 3
-  if ! audit_ready "$mode" "$play" "$view"; then
+  if ! audit_phase_ready "$name" "$mode" "$play" "$view"; then
     audit_state_snapshot "$name" STATE_NOT_READY
     audit_missing "$name" INVALID STATE_NOT_READY; return 1
   fi
