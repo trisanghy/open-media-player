@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.347: attribute verified worker-thread stack contexts for CPU misses.
+# Unified supervisor V13.348: capture an unscored IPTV resume control after visible CPU misses.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8459,6 +8459,21 @@ for my $i (0..3){printf " %s=%s",$labels[$i],defined($contexts[$i])?$contexts[$i
 print " (endpoint comparison only; not decoder or pixel proof)\n";
 ' "$@" >> "$REPORT" 2>&1
 }
+audit_profile_reason(){
+  local name="$1" status="$2" reason="$3"
+  if [ "$status" = PENDING ] && [ "$reason" = CPU_GOAL ]; then
+    printf '%s\n' cpu_goal
+    return 0
+  fi
+  # A passing IPTV resume is a useful control only when the initial visible
+  # phase missed its CPU goal. Both samples remain separate from scoring.
+  if [ "$name" = iptv_resumed ] && [ "$status" = PASS ] &&
+     awk -F '\t' '$1=="iptv_visible_playing" {n++;if($2=="PENDING" && $11=="CPU_GOAL")miss++} END{exit !(n==1 && miss==1)}' "$SYSTEM_RESULTS"; then
+    printf '%s\n' iptv_resume_control
+    return 0
+  fi
+  return 1
+}
 audit_phase(){
   local name="$1" mode="$2" play="$3" view="$4" chunks="$5"
   local P="$DIR/system-$name" goal start_rss end_rss first_clock last_clock delta=- before_recovery after_recovery
@@ -8554,9 +8569,12 @@ audit_phase(){
     END{printf "SYSTEM_TOP_METRICS mem_peak_kib=%s thread_peak=%s idlew_avg=%s idlew_peak=%s (top samples incl warmup)\n",nm?sprintf("%.0f",peak):"-",nt?th:"-",nw?sprintf("%.2f",w/nw):"-",nw?wp:"-"}' "$P"/top-*.txt >> "$REPORT" 2>&1
   # Diagnostic probes after scoring. Do not use these samples to alter the result.
   check_superseded
-  # Capture an unscored CPU hotspot sample for valid misses even without full
-  # GPU/energy/vmmap diagnostics; verify state again before attributing it.
-  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] && [ "$status" != PASS ] &&
+  # Preserve the existing non-pass profiles; include a passing IPTV resume
+  # only as a comparison against a fresh visible CPU miss in this round.
+  local profile_reason
+  profile_reason=$(audit_profile_reason "$name" "$status" "$reason") || profile_reason=
+  if [ "$IPC_FAILED" = 0 ] && [ "$valid" = 1 ] &&
+     { [ "$status" != PASS ] || [ -n "$profile_reason" ]; } &&
      { [ "${OMP_RUNTIME_CPU_PROFILE:-1}" = 1 ] || [ "${OMP_FULL_DIAGNOSTICS:-0}" = 1 ]; }; then
       # Scoring is complete. Check both ends of the separate profile so a
       # stream/renderer transition cannot be silently attributed to the CPU window.
@@ -8569,7 +8587,7 @@ audit_phase(){
       if [ -s "$P/sample.txt" ] && request status && audit_state_ok "$mode" "$play" "$view" &&
          [ "$(json recoveryCount)" = "$after_recovery" ]; then
         cp "$DIR/response.json" "$P/profile-after.json"
-        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1 endpoints_only=1"
+        log "SYSTEM_PROFILE phase=$name unscored=1 state_verified=1 endpoints_only=1 reason=${profile_reason:-nonpass}"
         if [ "$mode" = iptv ] || [ "$mode" = video ]; then
           audit_profile_video_context "$name" "$P/before.json" "$P/after.json" "$P/profile-before.json" "$P/profile-after.json" || log "SYSTEM_PROFILE_VIDEO_CONTEXT phase=$name status=unavailable"
         fi
