@@ -12036,6 +12036,14 @@ private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:B
 private func ompGridCoalescesDirtyScroll(dirty:Bool,hasPreviousRange:Bool,rangeChanged:Bool,hasFocus:Bool,legacy:Bool)->Bool{
     dirty && hasPreviousRange && rangeChanged && !hasFocus && !legacy
 }
+// Diagnostics only: explain the dirty-scroll gate without changing it.
+private func ompGridDirtyCommitReason(hasPreviousRange:Bool,rangeChanged:Bool,hasFocus:Bool,legacy:Bool)->String{
+    if legacy{return "explicit_rollback"}
+    if !hasPreviousRange{return "explicit_no_previous_range"}
+    if !rangeChanged{return "explicit_stationary_range"}
+    if hasFocus{return "explicit_focused"}
+    return "implicit_dirty_scroll"
+}
 private func ompGridTransactionEnd(deferred:Bool,begin:()->Void,commit:@escaping ()->Void,read:()->Bool,set:@escaping (Bool)->Void)->()->Void{
     if deferred{
         let previous=read();set(true)
@@ -12049,6 +12057,8 @@ private final class OMPGridScrollProbe{
     private let target:ObjectIdentifier
     private var refreshes=0,dirtyRefreshes=0,created=0,reused=0,rebound=0,frameWrites=0
     private var refreshMs=0.0,maxRefreshMs=0.0
+    private var dirtyTransactionCounts:[String:Int]=[:]
+    private var dirtyRefreshMaxMs:[String:Double]=[:]
     private var phaseMs:[String:Double]=[:],phaseMaxMs:[String:Double]=[:],phaseCounts:[String:Int]=[:]
     func measure<T>(_ phase:String,_ work:()->T)->T{
         let start=ProcessInfo.processInfo.systemUptime
@@ -12068,13 +12078,17 @@ private final class OMPGridScrollProbe{
         return active
     }
     func finish(){if Self.active === self{Self.active=nil}}
-    func recordRefresh(ms:Double,dirty:Bool,created:Int,reused:Int,rebound:Int,frameWrites:Int){
+    func recordRefresh(ms:Double,dirty:Bool,dirtyReason:String?,created:Int,reused:Int,rebound:Int,frameWrites:Int){
         refreshes+=1;if dirty{dirtyRefreshes+=1}
+        if let dirtyReason{
+            dirtyTransactionCounts[dirtyReason,default:0]+=1
+            dirtyRefreshMaxMs[dirtyReason]=max(dirtyRefreshMaxMs[dirtyReason] ?? 0,ms)
+        }
         self.created+=created;self.reused+=reused;self.rebound+=rebound;self.frameWrites+=frameWrites
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v5","parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":"implicit_scroll_and_dirty_scroll"),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v6","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":"implicit_scroll_and_dirty_scroll"),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -12218,13 +12232,18 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             // explicit commits. Coalesce only an established, moving range
             // with no focused descendant; preserve all dirty rebinds and
             // pool handling. Geometry/context changes invalidate lastRange.
+            let hadPreviousRange=lastRange != nil,rangeChanged=lastRange != range
+            let hasDirtyFocus=updateExisting && (responder === self || responder?.isDescendant(of:self) == true)
+            let dirtyRollback=updateExisting && (ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
             let deferredCommit=pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
-                hasPreviousRange:lastRange != nil,rangeChanged:lastRange != range,
-                hasFocus:responder === self || responder?.isDescendant(of:self) == true,
-                legacy:ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
+                hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback)
             dirty=false;lastRange=range
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
+            let dirtyReason=probe != nil && updateExisting ? ompGridDirtyCommitReason(
+                hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback):nil
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
             // is still reflected in the existing gap metric.
             func timed<T>(_ phase:String,_ work:()->T)->T{
@@ -12239,7 +12258,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             defer{
                 if let probe,let probeStart{
                     probe.recordRefresh(ms:(ProcessInfo.processInfo.systemUptime-probeStart)*1000,dirty:updateExisting,
-                        created:created,reused:reusedCount,rebound:rebound,frameWrites:frameWrites)
+                        dirtyReason:dirtyReason,created:created,reused:reusedCount,rebound:rebound,frameWrites:frameWrites)
                 }
             }
             let finishTransaction=ompGridTransactionEnd(deferred:deferredCommit,
