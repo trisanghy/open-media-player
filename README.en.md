@@ -17,19 +17,19 @@ Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one
 ## Actual application screenshots
 
 <!-- VERIFIED_SCREENSHOTS_BEGIN -->
-**Actual application screenshots — 0.10.2** · Source: `0b65335e` · [Test results](https://github.com/trisanghy/open-media-player/actions/runs/47627176081)
+**Actual application screenshots — 0.10.2.259** · Source: `79baa87c` · [Test results](https://github.com/trisanghy/open-media-player/actions/runs/49225492092)
 
 | Mac library | Mac video |
 |---|---|
-| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-real.png" width="480" alt="Mac library"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/playback-real.png" width="480" alt="Mac video"> |
+| <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/home-real.png" width="480" alt="Mac library"> | <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/playback-real.png" width="480" alt="Mac video"> |
 | **Mac music** | **Mac photos** |
-| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-real.png" width="480" alt="Mac music"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/external-open-real.png" width="480" alt="Mac photos"> |
+| <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/music-real.png" width="480" alt="Mac music"> | <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/external-open-real.png" width="480" alt="Mac photos"> |
 | **Mac settings** | **Mac compact window** |
-| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/settings-real.png" width="480" alt="Mac settings"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-small-real.png" width="480" alt="Mac compact window"> |
+| <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/settings-real.png" width="480" alt="Mac settings"> | <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/home-small-real.png" width="480" alt="Mac compact window"> |
 | **Windows library** | **Windows music** |
-| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/home-win.png" width="480" alt="Windows library"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-win.png" width="480" alt="Windows music"> |
+| <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/home-win.png" width="480" alt="Windows library"> | <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/music-win.png" width="480" alt="Windows music"> |
 | **Windows fullscreen music** | **Windows photos** |
-| <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/music-fullscreen-win.png" width="480" alt="Windows fullscreen music"> | <img src="open-media-player/previews/0b65335ee56e12904ff64d3d296db43489c88fd0/gallery/photo-win.png" width="480" alt="Windows photos"> |
+| <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/music-fullscreen-win.png" width="480" alt="Windows fullscreen music"> | <img src="open-media-player/previews/79baa87c2fe99c8325165cd6bec6b117e4af8f6a/gallery/photo-win.png" width="480" alt="Windows photos"> |
 <!-- VERIFIED_SCREENSHOTS_END -->
 
 ## What makes Open Media Player different

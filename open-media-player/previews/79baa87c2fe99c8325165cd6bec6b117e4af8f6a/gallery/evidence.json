@@ -1,0 +1,26 @@
+{
+  "source": "79baa87c2fe99c8325165cd6bec6b117e4af8f6a",
+  "version": "0.10.2.259",
+  "run": "49225492092",
+  "screenshots": {
+    "external-open-real.png": "6a706bf065bd19106968653bbb6138cc0961c0f9244a72311340f26238625e70",
+    "home-real.png": "11d0051cf5e77c9f0e72224ae76d4254034053e7a364877645af4d81eecc08eb",
+    "home-small-real.png": "f3108b45342dc51827eca8d5a7d776e37b47ce2deb6085cb8988efdc8ee00a9e",
+    "home-win.png": "fc64eea3413d5eeab29fda1972bec9114bfb15539dc921e0c13200d8cd495c43",
+    "lyrics-editor-win.png": "85bb774b5fcced25c53e9b68caa734eceff967fd46f2fb686a353e6e82a0ea14",
+    "mac-light-minimal-music-player.png": "2cc0d351eaf14403d78bb0db5c297ec8e84fb4e66ada4b625dada4159042f9fe",
+    "mac-light-minimal-settings-appearance.png": "407fd408994b7939a20ee2795eba39abb3671d11ec96269ec9efdca7f040662a",
+    "mac-pure-black-settings-appearance.png": "0bd286126195595628f4e955864e8d3b2549475f6840afd9f79804fd45dea8ee",
+    "music-fullscreen-win.png": "feb6da921609b2dca9a9fdfe10710068da5102708b2cb83f864b62b54a1e2352",
+    "music-real.png": "6e5797485e7c9b65c73b4071a9d230d3df011b10651fbecfb807d3e8b107c037",
+    "music-win.png": "033712d3e6c4154d3682b6b041714a267d3be44d8ddc1b8a4ab9b55ebe4cbcc4",
+    "photo-win.png": "d84aed0d906acf82163ddeff94d3526319c0fbf7b42b2bb7d87a59bfccec75d7",
+    "playback-real.png": "e1171f6ace0954771a7aa85e8ce84b533300fafd0d1ab53ead465f5924610869",
+    "playback-return-real.png": "09bf341c4b957f80f18faf73ba08508f5ebd9a55c9ff3499b0e19024d8061729",
+    "settings-real.png": "a7f334112fffbe8aecbdd4afdf60dffd22bc2868f0758fe3e7715fada3e8939f",
+    "transport-modes-win.png": "f92538081abfa45736a182afdc1171f71cb3bdb21bb04a7a2a851a09498c465d",
+    "win-light-minimal-music-player.png": "0280902836f48a7fb893d0767d2ad1fa002b90aa62ee99f228fd95787b602fa6",
+    "win-light-minimal-settings.png": "6c1b6a37e1be095f249cc3a0433b0661aeadc37d256c26854072916cac9048e9",
+    "win-pure-black-settings.png": "12707ad970a9d8f26fa522a738ddf4991dabc20a399bba2f8c352808a506eca3"
+  }
+}
