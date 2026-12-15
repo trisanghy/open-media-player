@@ -1,0 +1,45 @@
+name: ASO2 bootstrap verified release
+on:
+  push:
+    branches: [tools/aso2]
+    paths: ['.github/workflows/aso2-bootstrap.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/tools/aso2'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: aso2-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish previously verified 1.0.1 DMGs
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          run=49457489280
+          sha=780e6acb35489042213db5727d25d21c9b8fb7de
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha==$sha and .head_branch=="tools/aso2" and .conclusion=="success"' >/dev/null
+          mkdir release
+          for entry in '16840926551 arm64 68da57783d17be06b0f57187ff224bf4c421c214fa5103fbd0f5585fb63b14d0' '16841250947 x86_64 f8ef44e2706ffdee175805821376b47c32a5fe0c3a4f28480fde2fffde03e18f'; do
+            read -r id arch digest <<<"$entry"
+            gh api "repos/$repo/actions/artifacts/$id/zip" > "$arch.zip"
+            printf '%s  %s\n' "$digest" "$arch.zip" | sha256sum -c -
+            unzip -q "$arch.zip" -d "$arch"
+            (cd "$arch" && sha256sum -c SHA256SUMS)
+            cp "$arch/ASO2-1.0.1-$arch.dmg" release/
+          done
+          cd release
+          sha256sum *.dmg > SHA256SUMS
+          tag=aso2-v1.0.1
+          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+            echo 'Release already exists; not replacing published artifacts.'
+            exit 0
+          fi
+          gh release create "$tag" -R "$repo" --target "$sha" --draft --latest=false --title "ASO2 1.0.1" --notes "Verified ARM64 and Intel DMGs from successful CI run $run; source $sha." *.dmg SHA256SUMS
+          gh release edit "$tag" -R "$repo" --draft=false --latest=false
