@@ -1,5 +1,6 @@
 """ASO2 file sharing: local folder opt-in, paired owner, no traversal or overwrite."""
 import contextlib, json, os, pathlib, re, secrets, stat, tempfile, threading, time, urllib.request
+from collections import deque
 MAX=20*1024*1024
 DIR=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
 def parts(path):
@@ -18,12 +19,26 @@ def document_message(u,owner,name):
     doc=m.get('document');caption=m.get('caption','')
     if not isinstance(doc,dict) or not isinstance(caption,str):return None
     match=re.fullmatch(r'/put(?:@([A-Za-z0-9_]+))?(?:\s+(.+))?',caption.strip())
-    if not match or match[1] and match[1].lower()!=name.lower():return None
-    return doc,match[2] or ''
+    if match and match[1] and match[1].lower()!=name.lower():return None
+    # Plain documents are received without a command; destination is always Downloads.
+    return doc,''
 class SharedFiles:
     def __init__(self,root,folder,token,api,opener,read,write,alive,home=None):
         self.root=root;self.folder=folder;self.token=token;self.api=api;self.opener=opener;self.read=read;self.write=write;self.alive=alive
-        self.home=pathlib.Path(home or pathlib.Path.home()).resolve();self.actions={};self.thread=None
+        self.home=pathlib.Path(home or pathlib.Path.home()).resolve();self.actions={};self.thread=None;self.queue=deque();self.selected_files=set();self.selection_root=None;self.batch_lock=threading.Lock();self.last_enqueue=0;self.cancel_generation=0
+    def incoming(self,uid):
+        settings=self.read(self.root/'settings.json');cfg=self.read(self.root/'file-share.json')
+        if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token or cfg.get('receive_downloads') is not True:raise ValueError('consent')
+        return ('Downloads',)
+    @contextlib.contextmanager
+    def receive_directory(self,uid):
+        self.incoming(uid)
+        homefd=os.open(self.home,DIR)
+        try:
+            fd=os.open('Downloads',DIR,dir_fd=homefd)
+            try:yield fd,('Downloads',)
+            finally:os.close(fd)
+        finally:os.close(homefd)
     def selected(self,uid):
         settings=self.read(self.root/'settings.json');cfg=self.read(self.root/'file-share.json')
         if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token or cfg.get('enabled') is not True:raise ValueError('consent')
@@ -51,8 +66,9 @@ class SharedFiles:
         if len(self.actions)>=512:self.actions.pop(next(iter(self.actions)))
         key=secrets.token_hex(12);self.actions[key]=(now+900,op,path,selection,page)
         return {'text':label[:60],'callback_data':'f2:'+key}
-    def listing(self,uid,rel='',page=0,selection=None):
+    def listing(self,uid,rel='',page=0,selection=None,mid=None):
         with self.directory(uid,rel,selection) as (fd,chosen):
+            if self.selection_root!=chosen:self.selected_files.clear();self.selection_root=chosen
             entries=[]
             for name in os.listdir(fd):
                 try:
@@ -68,26 +84,65 @@ class SharedFiles:
             if rel:rows.append([self.button('↑ Thư mục trên','list','/'.join(parts(rel)[:-1]),chosen)])
             for kind,name in entries[page*15:page*15+15]:
                 path='/'.join(parts(rel)+[name])
-                rows.append([self.button(('Thư mục: ' if kind==0 else 'Tải: ')+name,'list' if kind==0 else 'get',path,chosen)])
+                if kind==0:rows.append([self.button('Thư mục: '+name,'list',path,chosen)])
+                else:rows.append([self.button(('✓ ' if path in self.selected_files else '☐ ')+name,'toggle',path,chosen,page)])
             nav=[]
             if page:nav.append(self.button('← Trang trước','list',rel,chosen,page-1))
             if (page+1)*15<len(entries):nav.append(self.button('Trang sau →','list',rel,chosen,page+1))
             if nav:rows.append(nav)
-            rows.append([self.button('Làm mới','list',rel,chosen,page)])
-            self.reply(uid,'File chia sẻ /'+rel+'\nTrang '+str(page+1)+' · tối đa 20 MB/file.\nGửi tài liệu kèm chú thích /put để tải lên thư mục gốc, hoặc /put tên_thư_mục.\n/files, /get đường_dẫn, /mkdir tên_thư_mục.',reply_markup={'inline_keyboard':rows})
+            rows.append([self.button('Tải đã chọn ('+str(len(self.selected_files))+')','batch',rel,chosen,page),self.button('Bỏ chọn','clear',rel,chosen,page)])
+            rows.append([self.button('Làm mới','list',rel,chosen,page),self.button('Nhận file','receive',rel,chosen,page)])
+            rows.append([self.button('Tạo thư mục mới','mkdir',rel,chosen,page),self.button('Dừng chuyển file','cancel',rel,chosen,page)])
+            text='File chia sẻ /'+rel+'\nTrang '+str(page+1)+' · tối đa 20 MB/file.\nChạm để chọn nhiều file, rồi bấm Tải đã chọn.'
+            params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
+            if mid is not None:
+                try:self.api('editMessageText',dict(params,message_id=mid));return
+                except Exception:pass
+            self.reply(uid,text,reply_markup=params['reply_markup'])
+    def receiving_help(self,uid):
+        try:
+            self.incoming(uid)
+            self.reply(uid,'Gửi một hoặc nhiều tài liệu trực tiếp vào chat này. ASO2 tự tải theo lô vào Downloads, không cần chú thích. Tối đa 20 MB/file.')
+        except ValueError:self.reply(uid,'Bật Nhận file vào Downloads trên Mac một lần.')
     def background(self,uid,op,rel,selection,doc=None):
-        if self.thread and self.thread.is_alive():self.reply(uid,'Đang chuyển file; thử lại sau.');return
-        self.selected(uid)
-        self.write(self.folder/'file-state.json',{'active':True})
-        def work():
+        return self.enqueue(uid,[(op,rel,selection,doc)])
+    def enqueue(self,uid,items):
+        with self.batch_lock:
+            if len(self.queue)+len(items)>100:
+                self.reply(uid,'Hàng đợi đầy (100 file). Thử lại sau.');return False
+            for op,rel,selection,doc in items:
+                if op=='get':self.selected(uid)
+                else:self.incoming(uid)
+                self.queue.append((uid,op,rel,selection,doc,self.cancel_generation))
+            self.last_enqueue=time.monotonic()
+            self.write(self.folder/'file-state.json',{'active':True})
+            if self.thread and self.thread.is_alive():return True
+            self.thread=threading.Thread(target=self.work_queue,daemon=True);self.thread.start()
+        return True
+    def work_queue(self):
+        ok=failed=0;uid=None
+        while True:
+            time.sleep(.1)
+            with self.batch_lock:
+                if not self.queue:
+                    # Allow documents arriving in the same burst to join this batch.
+                    if time.monotonic()-self.last_enqueue<1.5:continue
+                    with contextlib.suppress(OSError):self.write(self.folder/'file-state.json',{'active':False})
+                    self.thread=None
+                    break
+                if time.monotonic()-self.last_enqueue<1.5:continue
+                uid,op,rel,selection,doc,generation=self.queue.popleft()
             try:
+                if generation!=self.cancel_generation:raise ValueError('cancelled')
                 if op=='get':self.get(uid,rel,selection)
                 else:self.put(uid,rel,selection,doc)
-            except Exception:
-                with contextlib.suppress(Exception):self.reply(uid,'Không hoàn thành chuyển file: kiểm tra quyền thư mục, kết nối, giới hạn 20 MB hoặc tên trùng.')
-            finally:
-                with contextlib.suppress(OSError):self.write(self.folder/'file-state.json',{'active':False})
-        self.thread=threading.Thread(target=work,daemon=True);self.thread.start()
+                ok+=1
+            except Exception:failed+=1
+        if uid is not None:
+            with contextlib.suppress(Exception):self.reply(uid,'Lô file hoàn tất: '+str(ok)+' thành công, '+str(failed)+' lỗi hoặc đã hủy.')
+    def cancel(self):
+        with self.batch_lock:
+            self.cancel_generation+=1;self.queue.clear()
     def get(self,uid,rel,selection):
         p=parts(rel)
         if not p:raise ValueError('file')
@@ -108,7 +163,7 @@ class SharedFiles:
     def put(self,uid,rel,selection,doc):
         name=doc.get('file_name','');fid=doc.get('file_id','');size=doc.get('file_size')
         if len(parts(name))!=1 or not isinstance(fid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,512}',fid) or type(size) is not int or not 0<=size<=MAX:raise ValueError('document')
-        with self.directory(uid,rel,selection) as (fd,chosen):
+        with self.receive_directory(uid) as (fd,chosen):
             info=self.api('getFile',{'file_id':fid});remote=info.get('file_path','')
             if not isinstance(remote,str) or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*',remote) or any(x in ('.','..') for x in remote.split('/')):raise ValueError('remote')
             tmp='.aso2-'+secrets.token_hex(16)
@@ -119,18 +174,24 @@ class SharedFiles:
                     with self.opener.open(req,timeout=20) as response:
                         n=0
                         while True:
-                            if self.selected(uid)!=chosen:raise ValueError('revoked')
+                            if self.incoming(uid)!=chosen:raise ValueError('revoked')
                             chunk=response.read(65536)
                             if not chunk:break
                             n+=len(chunk)
                             if n>MAX or n>size:raise ValueError('size')
                             out.write(chunk)
                         if n!=size:raise ValueError('size')
-                if self.selected(uid)!=chosen:raise ValueError('revoked')
-                os.link(tmp,name,src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
+                if self.incoming(uid)!=chosen:raise ValueError('revoked')
+                stem,suffix=os.path.splitext(name)
+                for i in range(1000):
+                    saved=name if i==0 else stem+' ('+str(i)+')'+suffix
+                    if len(os.fsencode(saved))>255:raise ValueError('name')
+                    try:os.link(tmp,saved,src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False);break
+                    except FileExistsError:continue
+                else:raise ValueError('duplicate')
             finally:
                 with contextlib.suppress(FileNotFoundError):os.unlink(tmp,dir_fd=fd)
-        self.reply(uid,'Đã lưu file vào thư mục chia sẻ: '+name)
+        # Batch summary is sent once, not once per document.
     def command(self,uid,text):
         m=re.fullmatch(r'/(files|get|mkdir|put)(?:\s+(.+))?',text)
         if not m:return False
@@ -144,7 +205,7 @@ class SharedFiles:
                 if not p:raise ValueError('name')
                 with self.directory(uid,'/'.join(p[:-1]),chosen) as (fd,_):os.mkdir(p[-1],0o700,dir_fd=fd)
                 self.reply(uid,'Đã tạo thư mục.')
-            else:self.reply(uid,'Gửi một tài liệu có chú thích /put hoặc /put tên_thư_mục.')
+            else:self.receiving_help(uid)
         except (OSError,ValueError,TypeError):self.reply(uid,'Chưa truy cập được file. Chọn thư mục chia sẻ trên Mac; kiểm tra tên và quyền truy cập.')
         return True
     def callback(self,u,owner):
@@ -159,15 +220,38 @@ class SharedFiles:
             if not entry or entry[0]<time.monotonic():raise ValueError('expired')
             _,op,rel,selection,page=entry
             if self.selected(owner)!=selection:raise ValueError('revoked')
-            if op=='list':self.listing(owner,rel,page,selection)
+            mid=q.get('message',{}).get('message_id')
+            if op=='list':self.listing(owner,rel,page,selection,mid)
+            elif op=='toggle':
+                if rel in self.selected_files:self.selected_files.remove(rel)
+                elif len(self.selected_files)<100:self.selected_files.add(rel)
+                self.listing(owner,'/'.join(parts(rel)[:-1]),page,selection,mid)
+            elif op=='clear':
+                self.selected_files.clear();self.listing(owner,rel,page,selection,mid)
+            elif op=='batch':
+                if not self.selected_files:self.reply(owner,'Chưa chọn file.')
+                else:
+                    items=[('get',p,selection,None) for p in sorted(self.selected_files)]
+                    if self.enqueue(owner,items):self.selected_files.clear();self.reply(owner,'Đã thêm '+str(len(items))+' file vào hàng đợi.')
+                    self.listing(owner,rel,page,selection,mid)
+            elif op=='receive':self.receiving_help(owner)
+            elif op=='cancel':self.cancel();self.reply(owner,'Đã hủy các file đang chờ. File đang truyền sẽ kết thúc hoặc báo lỗi.')
+            elif op=='mkdir':
+                with self.directory(owner,rel,selection) as (fd,_):
+                    for i in range(1000):
+                        name='Thư mục mới' if i==0 else 'Thư mục mới ('+str(i)+')'
+                        try:os.mkdir(name,0o700,dir_fd=fd);break
+                        except FileExistsError:continue
+                    else:raise ValueError('name')
+                self.listing(owner,rel,page,selection,mid)
             elif op=='get':self.background(owner,'get',rel,selection)
         except (OSError,ValueError,TypeError):self.reply(owner,'Nút file đã hết hạn hoặc thư mục chưa được chia sẻ. Gửi /files.')
         return True
 def selftest():
     with tempfile.TemporaryDirectory() as td:
-        home=pathlib.Path(td);share=home/'Share';share.mkdir();(share/'a.txt').write_text('test')
+        home=pathlib.Path(td);share=home/'Share';share.mkdir();(home/'Downloads').mkdir();(share/'a.txt').write_text('test')
         (share/'link').symlink_to(home)
-        cfg={'settings.json':{'owner':8,'token':'test','remote':True},'file-share.json':{'enabled':True,'path':str(share)}}
+        cfg={'settings.json':{'owner':8,'token':'test','remote':True},'file-share.json':{'enabled':True,'path':str(share),'receive_downloads':True}}
         calls=[]
         m=SharedFiles(home,home,'test',lambda a,b:calls.append((a,b)),None,lambda p:cfg.get(p.name,{}),lambda *a:None,lambda:True,home)
         assert m.command(8,'/files')
@@ -184,5 +268,16 @@ def selftest():
         try:m.selected(8);raise AssertionError('revocation')
         except ValueError:pass
         u={'message':{'from':{'id':8},'chat':{'type':'private','id':8},'date':time.time(),'document':{},'caption':'/put new'}}
-        assert document_message(u,8,'bot')==({},'new') and document_message(u,9,'bot') is None
+        assert document_message(u,8,'bot')==({},'') and document_message(u,9,'bot') is None
+        u['message'].pop('caption')
+        assert document_message(u,8,'bot')==({},'')
+        assert m.incoming(8)==('Downloads',)
+        received=[]
+        m.put=lambda uid,rel,selection,doc:received.append(doc['file_name'])
+        assert m.enqueue(8,[('put','',('Downloads',),{'file_name':'1.pdf'}),('put','',('Downloads',),{'file_name':'2.pdf'})])
+        assert m.enqueue(8,[('put','',('Downloads',),{'file_name':'3.pdf'})])
+        m.thread.join(8)
+        assert received==['1.pdf','2.pdf','3.pdf']
+        assert any('3 thành công' in x[1].get('text','') for x in calls)
+        print('ASO2_FILE_BATCH_PASS',flush=True)
         print('ASO2_FILE_SHARE_SCOPE_PASS',flush=True)

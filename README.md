@@ -22,3 +22,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.13: simplified launcher 1.2.1; prioritize authorized app update, stop active media and RTMP, pause other bot commands, report update phase and distinguish current version from installation. ARM64 only.
 
 1.0.14: fix obsolete slash-menu assertion; owner-only file browser, download/upload and folder creation in locally selected shared folder; no overwrite, hidden files or symlinks, 20 MB limit. Update waits for active file work.
+
+1.0.15: automatic paired-owner document receipt into Downloads after local opt-in; batch transfers and multi-selection inline buttons; no caption required; retain separate shared-folder browse permission. Duplicate files get numbered suffixes.

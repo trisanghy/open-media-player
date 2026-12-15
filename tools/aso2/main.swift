@@ -130,7 +130,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 980), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 1040), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -147,7 +147,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
@@ -210,7 +210,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func refreshFileSharing() {
         let d = read(root.appendingPathComponent("file-share.json"))
-        fileStatus.stringValue = d["enabled"] as? Bool == true ? "Chia sẻ file: "+(d["path"] as? String ?? "") : "Chia sẻ file: tắt"
+        fileStatus.stringValue = (d["enabled"] as? Bool == true ? "Chia sẻ file: "+(d["path"] as? String ?? "") : "Chia sẻ file: tắt") + "\nNhận file vào Downloads: " + (d["receive_downloads"] as? Bool == true ? "bật" : "tắt")
+    }
+    @objc private func enableDownloads() {
+        var d = read(root.appendingPathComponent("file-share.json"))
+        d["receive_downloads"] = true
+        do { try write(d,"file-share.json"); refreshFileSharing() }
+        catch { setStatus("Không lưu được quyền nhận file.") }
+    }
+    @objc private func disableDownloads() {
+        var d = read(root.appendingPathComponent("file-share.json"))
+        d["receive_downloads"] = false
+        do { try write(d,"file-share.json"); refreshFileSharing() }
+        catch { setStatus("Không lưu được quyền nhận file.") }
     }
     @objc private func chooseFileFolder() {
         guard !updateBusy else { setStatus("Đang cập nhật ASO2."); return }
@@ -222,11 +234,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard url.path.hasPrefix(home+"/") else { setStatus("Chọn thư mục con trong thư mục người dùng."); return }
         let rel = String(url.path.dropFirst(home.count+1)).split(separator:"/")
         guard !rel.isEmpty, rel.first != "Library", !rel.contains(where:{$0.hasPrefix(".")}) else { setStatus("Không chia sẻ thư mục hệ thống hoặc thư mục ẩn."); return }
-        do { try write(["enabled":true,"path":url.path],"file-share.json"); refreshFileSharing() }
+        var d = read(root.appendingPathComponent("file-share.json")); d["enabled"] = true; d["path"] = url.path
+        do { try write(d,"file-share.json"); refreshFileSharing() }
         catch { setStatus("Không lưu được thư mục chia sẻ.") }
     }
     @objc private func disableFileSharing() {
-        do { try write(["enabled":false],"file-share.json"); refreshFileSharing() }
+        var d = read(root.appendingPathComponent("file-share.json")); d["enabled"] = false
+        do { try write(d,"file-share.json"); refreshFileSharing() }
         catch { setStatus("Không tắt được chia sẻ file.") }
     }
     private func refreshScreenPermission() {
