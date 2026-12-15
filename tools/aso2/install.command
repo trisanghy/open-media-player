@@ -66,7 +66,7 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo 'ASO2 installer r6 — % tải thực tế + % tổng theo các bước hoàn thành'
+echo 'ASO2 installer r7 — % tải thực tế + % tổng theo các bước hoàn thành'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -89,7 +89,7 @@ JXA
 fi
 if [[ "$download_sha" =~ ^[0-9a-f]{40}$ ]]; then
     download_base="https://raw.githubusercontent.com/$repo/$download_sha/downloads"
-    if curl_get "$download_base/version.txt" "$work/version.txt" 2>/dev/null; then
+    if curl_get "$download_base/version-$arch.txt" "$work/version.txt" 2>/dev/null || curl_get "$download_base/version.txt" "$work/version.txt" 2>/dev/null; then
         version="$(cat "$work/version.txt")"
         if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then source=download; else version=""; fi
     fi

@@ -16,9 +16,6 @@ jobs:
           - runner: macos-15
             arch: arm64
             pythonarch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            pythonarch: x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -49,23 +46,23 @@ jobs:
           python - "$app/Contents/Info.plist" <<'PY'
           import plistlib,sys
           with open(sys.argv[1],'wb') as f:
-              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='1.0.6',CFBundleVersion='7',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
+              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='1.0.7',CFBundleVersion='8',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
           PY
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           file "$app/Contents/MacOS/ASO2" "$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine"
           RTMP_FFMPEG="$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine" selftest
           "$app/Contents/Resources/engine/RTMPEngine" telegram-selftest
-          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-1.0.6-$BUILD_ARCH.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-1.0.7-$BUILD_ARCH.zip"
           mkdir "$RUNNER_TEMP/dmg"
           ditto "$app" "$RUNNER_TEMP/dmg/ASO2.app"
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-1.0.6-$BUILD_ARCH.dmg"
+          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-1.0.7-$BUILD_ARCH.dmg"
           cd "$RUNNER_TEMP/output"
           shasum -a 256 *.zip *.dmg > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: ASO2-1.0.6-${{ matrix.arch }}
+          name: ASO2-1.0.7-${{ matrix.arch }}
           path: ${{ runner.temp }}/output/
           if-no-files-found: error
           retention-days: 30
@@ -95,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
-          for arch in arm64 x86_64; do
+          for arch in arm64; do
             dirs=(packages/ASO2-*-"$arch")
             test "${#dirs[@]}" = 1
             dir="${dirs[0]}"
@@ -108,8 +105,7 @@ jobs:
           version="${arm[0]#ASO2-}"
           version="${version%-arm64.dmg}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test -f "ASO2-$version-x86_64.dmg"
-          sha256sum "ASO2-$version-arm64.dmg" "ASO2-$version-x86_64.dmg" > SHA256SUMS
+          sha256sum "ASO2-$version-arm64.dmg" > SHA256SUMS
           dest="$GITHUB_WORKSPACE/distribution/downloads"
           if [[ -f "$dest/version.txt" ]]; then
             current="$(cat "$dest/version.txt")"
@@ -121,8 +117,14 @@ jobs:
             fi
           fi
           mkdir -p "$dest"
-          find "$dest" -maxdepth 1 -type f -name 'ASO2-*.dmg' -delete
-          cp *.dmg SHA256SUMS "$dest/"
+          if [[ -f "$dest/version.txt" && ! -f "$dest/version-x86_64.txt" ]]; then
+            prior="$(cat "$dest/version.txt")"
+            if [[ -f "$dest/ASO2-$prior-x86_64.dmg" ]]; then printf '%s\n' "$prior" > "$dest/version-x86_64.txt"; fi
+          fi
+          find "$dest" -maxdepth 1 -type f -name 'ASO2-*-arm64.dmg' -delete
+          cp *.dmg "$dest/"
+          (cd "$dest" && sha256sum ASO2-*.dmg > SHA256SUMS)
+          printf '%s\n' "$version" > "$dest/version-arm64.txt"
           printf '%s\n' "$version" > "$dest/version.txt"
           printf '%s\n' "$GITHUB_SHA" > "$dest/source-sha.txt"
           git -C "$GITHUB_WORKSPACE/distribution" config user.name 'github-actions[bot]'
