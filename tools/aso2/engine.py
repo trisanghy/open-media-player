@@ -273,6 +273,8 @@ def rtmp_worker497(folder,height,fps):
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     def stopping():return stopped or (folder/'stop.request').exists() or os.getppid()!=parent
     reason='RTMP đã dừng.'
+    limit=os.environ.get('ASO2_RTMP_REMAINING_SECONDS','')
+    remaining_deadline=time.monotonic()+int(limit) if re.fullmatch(r'[0-9]{1,5}',limit) and 1<=int(limit)<=86400 else None
     try:
         destination=rtmp_destination497(read(folder.parent/'rtmp.json',{}))
         ff=rtmp_ffmpeg497(folder.parent,folder,stopping)
@@ -297,8 +299,9 @@ def rtmp_worker497(folder,height,fps):
             rtmp_state497(folder,'ended',reason);return
         minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','0'))
         deadline=time.monotonic()+rtmp_duration530(test,minutes)
-        write(folder/'rtmp-clock536.json',{'deadline':deadline if test or minutes else None,'minutes':minutes})
-        timeout_message='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.' 
+        if remaining_deadline is not None:deadline=min(deadline,remaining_deadline)
+        write(folder/'rtmp-clock536.json',{'deadline':deadline if test or minutes or remaining_deadline is not None else None,'minutes':minutes})
+        timeout_message='Đã hết thời lượng RTMP còn lại.' if remaining_deadline is not None else ('Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.')
         for attempt in range(3):
             if stopping() or time.monotonic()>=deadline:break
             start=time.monotonic();last_frame=0;last_progress=start;announced=False;stall=False

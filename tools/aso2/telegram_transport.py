@@ -475,6 +475,16 @@ def menu_route(group,action,launcher):
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
+def rtmp_inline_callback(u,owner):
+    q=u.get('callback_query',{})
+    if not isinstance(q,dict):return None
+    sender=q.get('from',{});m=q.get('message',{});chat=m.get('chat',{})
+    if type(owner) is not int or sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
+    data=q.get('data','')
+    if not isinstance(data,str) or not isinstance(q.get('id'),str):return None
+    match=re.fullmatch(r'a2rt:([0-9a-f]{32}):(p480|p720|p1080|fps15|fps30|fps60|stop)',data)
+    if not match:return None
+    return '/rtmpcontrol '+match[1]+' '+match[2]
 def app_callback(u,owner):
     q=u.get('callback_query',{})
     if not isinstance(q,dict):return None
@@ -737,6 +747,21 @@ def run(root,folder):
                             if not (update_seen or (folder/'update-pending').exists() or update_worker_running(root)):
                                 files.callback(u,owner)
                             continue
+                        if isinstance(data,str) and data.startswith('a2rt:'):
+                            settings=read(root/'settings.json')
+                            command=rtmp_inline_callback(u,settings.get('owner'))
+                            if command and settings.get('remote') is True and settings.get('token')==token:
+                                busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                                stop=command.endswith(' stop')
+                                with contextlib.suppress(BotError):
+                                    api('answerCallbackQuery',{'callback_query_id':u['callback_query']['id'],'text':'Đang cập nhật.' if busy and not stop else 'Đã nhận yêu cầu.'})
+                                if not busy or stop:
+                                    if len(list((folder/'in').glob('*.json')))<128 or stop:
+                                        uid=settings['owner']
+                                        event=normalize({'update_id':u['update_id'],'message':{'chat':{'type':'private','id':uid},'from':{'id':uid},'date':int(time.time()),'text':command}},name)
+                                        if event:write(folder/'in'/('%020d.json'%u['update_id']),event)
+                                    else:api('sendMessage',{'chat_id':settings['owner'],'text':'Hàng đợi đầy. Thử lại.'})
+                            continue
                         if isinstance(data,str) and data.startswith('a2app:'):
                             command=app_callback(u,owner)
                             if command:
@@ -897,6 +922,13 @@ def selftest():
     assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
+    for action in ('p480','p720','p1080','fps15','fps30','fps60','stop'):
+        q={'callback_query':dict(cb['callback_query'],data='a2rt:'+'a'*32+':'+action)}
+        assert rtmp_inline_callback(q,8)=='/rtmpcontrol '+'a'*32+' '+action
+        assert rtmp_inline_callback(q,9) is None
+    q={'callback_query':dict(cb['callback_query'],data='a2rt:'+'a'*32+':invalid')}
+    assert rtmp_inline_callback(q,8) is None
+    print('ASO2_RTMP_INLINE_ROUTE_SCOPE_PASS',flush=True)
     tested=0
     for group in d['groups']:
         markup=launcher_menu(d,8,group=group)['reply_markup']['inline_keyboard']

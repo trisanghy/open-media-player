@@ -166,6 +166,42 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastBotState = ""
     private var stopping = false
     private var stopStarted: Date?
+    private var activeRTMPHeight=720
+    private var activeRTMPFPS=15
+    private var activeRTMPDuration=0
+    private var activeRTMPEncoder="sw"
+    private var activeRTMPTest=false
+    private var activeRTMPDeadline:TimeInterval?
+    private var pendingRTMPChange:(owner:Int64,token:String,height:Int,fps:Int,duration:Int,encoder:String,deadline:TimeInterval?)?
+    private static func rtmpSessionID(_ folder:URL)->String {
+        String(folder.lastPathComponent.dropFirst("session-".count)).replacingOccurrences(of:"-",with:"").lowercased()
+    }
+    private static func rtmpKeyboard(link:String,sessionID:String,height:Int,fps:Int,quality:Bool)->[[[String:String]]] {
+        var rows=[[[String:String]]]()
+        if !link.isEmpty {rows.append([["text":"Mở kênh LIVE","url":link]])}
+        func button(_ text:String,_ action:String)->[String:String] {
+            ["text":text,"callback_data":"a2rt:"+sessionID+":"+action]
+        }
+        if quality {
+            rows.append([480,720,1080].map{button(($0==height ? "✓ " : "")+String($0)+"p","p"+String($0))})
+            rows.append([15,30,60].map{button(($0==fps ? "✓ " : "")+String($0)+" FPS","fps"+String($0))})
+        }
+        rows.append([button("Dừng Live","stop")])
+        return rows
+    }
+    private func liveRTMPKeyboard(_ folder:URL)->[[[String:String]]] {
+        let link=trim(watch.stringValue)
+        return Self.rtmpKeyboard(link:validWatch(link) ? link : "",sessionID:Self.rtmpSessionID(folder),height:activeRTMPHeight,fps:activeRTMPFPS,quality:!activeRTMPTest)
+    }
+    static func rtmpKeyboardSelftest()->Bool {
+        let sid=String(repeating:"a",count:32)
+        let rows=rtmpKeyboard(link:"https://t.me/c/1/2",sessionID:sid,height:720,fps:30,quality:true)
+        let test=rtmpKeyboard(link:"",sessionID:sid,height:720,fps:30,quality:false)
+        return rows.count==4 && rows[0][0]["url"]=="https://t.me/c/1/2" &&
+            rows[1][1]["text"]=="✓ 720p" && rows[2][1]["text"]=="✓ 30 FPS" &&
+            rows[3][0]["callback_data"]=="a2rt:"+sid+":stop" &&
+            test.count==1 && test[0][0]["text"]=="Dừng Live"
+    }
     private let updateStatus = NSTextField(wrappingLabelWithString: "Cập nhật: sẵn sàng")
     private var quitting = false
     private var lifecycleNotices: [[String:Any]] = []
@@ -1095,9 +1131,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func startScreen() { start(test: false) }
     @objc private func startTest() { start(test: true) }
-    private func start(test: Bool) {
+    private func start(test: Bool, originalDeadline:TimeInterval? = nil) {
         guard !updateBusy else { setStatus("Đang ưu tiên cập nhật ASO2."); return }
         guard process == nil else { setStatus("Đang có phiên phát; dừng trước khi đổi cấu hình."); return }
+        if let deadline=originalDeadline,deadline-ProcessInfo.processInfo.systemUptime<1 {setStatus("Đã hết thời lượng RTMP.");return}
         guard save(), let resources = Bundle.main.resourceURL else { return }
         let c = read(root.appendingPathComponent("rtmp.json"))
         guard let u = c["server"] as? String, validServer(u), let k = c["key"] as? String, !k.isEmpty else { setStatus("Nhập Server URL và Stream Key trước."); return }
@@ -1111,9 +1148,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             env["ALLSELF_RTMP_MINUTES530"] = String(selectedInt(duration,fallback:0)/60)
             env["ALLSELF_RTMP_TEST500"] = test ? "1" : "0"
             env["ALLSELF_RTMP_ENCODER501"] = (encoder.selectedItem?.representedObject as? String) == "hw" ? "h264_videotoolbox" : "libx264"
+            env.removeValue(forKey:"ASO2_RTMP_REMAINING_SECONDS")
+            if let deadline=originalDeadline {
+                env["ASO2_RTMP_REMAINING_SECONDS"]=String(max(1,Int(deadline-ProcessInfo.processInfo.systemUptime)))
+            }
             p.environment = env
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
             try p.run(); process = p; session = folder; lastEvent = ""; stopping = false; stopStarted = nil
+            activeRTMPHeight=selectedInt(resolution,fallback:720);activeRTMPFPS=selectedInt(rate,fallback:15)
+            activeRTMPDuration=selectedInt(duration,fallback:0);activeRTMPEncoder=encoder.selectedItem?.representedObject as? String ?? "sw"
+            activeRTMPTest=test
+            activeRTMPDeadline=originalDeadline ?? ((test || activeRTMPDuration>0) ? ProcessInfo.processInfo.systemUptime+Double(test ? 60 : activeRTMPDuration) : nil)
             setStatus(test ? "Đang mở test màu 60 giây…" : "Đang phát qua Python TLS…")
         } catch { try? fm.removeItem(at: folder); setStatus("Không khởi động được bộ stream tích hợp.") }
     }
@@ -1124,6 +1169,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stop()
     }
     @objc private func stop() {
+        pendingRTMPChange=nil
+        stopRTMPProcess()
+    }
+    private func stopRTMPProcess() {
         guard let p = process, p.isRunning else { return }
         if let folder = session {
             try? Data().write(to:folder.appendingPathComponent("stop.request"),options:.atomic)
@@ -1163,17 +1212,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 lastEvent = m; setStatus(m)
                 if let owner = botOwner, remote.state == .on, config["quiet"] as? Bool != true {
                     var params: [String:Any] = ["chat_id":owner,"text":m]
-                    let link = trim(watch.stringValue)
-                    if d["phase"] as? String == "publishing", !link.isEmpty, validWatch(link) {
-                        params["reply_markup"] = ["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]
+                    if d["phase"] as? String == "publishing", p.isRunning, !stopping {
+                        params["reply_markup"]=["inline_keyboard":liveRTMPKeyboard(folder)]
                     }
                     botAPI("sendMessage",params:params) { _ in }
                 }
             }
             if !p.isRunning {
                 let wasStopping = stopping
+                let change=pendingRTMPChange;pendingRTMPChange=nil
                 process = nil; session = nil; stopping = false; stopStarted = nil
                 try? fm.removeItem(at: folder)
+                if let next=change,wasStopping,!quitting,!updateBusy,remote.state == .on,botOwner==next.owner,botToken==next.token,CGPreflightScreenCaptureAccess() {
+                    resolution.selectItem(withTitle:String(next.height)+"p");rate.selectItem(withTitle:String(next.fps)+" FPS")
+                    if let selection=duration.itemArray.first(where:{($0.representedObject as? String)==String(next.duration)}) {duration.select(selection)}
+                    encoder.selectItem(at:next.encoder=="hw" ? 1 : 0)
+                    start(test:false,originalDeadline:next.deadline)
+                    if process==nil {botAPI("sendMessage",params:["chat_id":next.owner,"text":"Không khởi động lại được RTMP: "+status.stringValue]){_ in}}
+                    return
+                }
                 if wasStopping {
                     setStatus("RTMP đã dừng.")
                     if let owner = botOwner, remote.state == .on { botAPI("sendMessage",params:["chat_id":owner,"text":"RTMP đã dừng."]) { _ in } }
@@ -1398,6 +1455,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }; return
         }
         guard uid == botOwner else { return }
+        if text.hasPrefix("/rtmpcontrol ") {
+            let parts=text.split(separator:" ")
+            guard parts.count==3,let folder=session,Self.rtmpSessionID(folder)==String(parts[1]),process?.isRunning==true else {reply("Nút thuộc phiên RTMP cũ hoặc Live đã dừng.");return}
+            let action=String(parts[2])
+            if action=="stop" {stop();reply("Đã yêu cầu dừng Live RTMP.");return}
+            guard !updateBusy,!quitting,!stopping,!activeRTMPTest,CGPreflightScreenCaptureAccess() else {reply("Chưa thể đổi chất lượng trong trạng thái hiện tại.");return}
+            var height=activeRTMPHeight,fps=activeRTMPFPS
+            if ["p480","p720","p1080"].contains(action),let n=Int(action.dropFirst()) {height=n}
+            else if ["fps15","fps30","fps60"].contains(action),let n=Int(action.dropFirst(3)) {fps=n}
+            else {return}
+            if height==activeRTMPHeight && fps==activeRTMPFPS {reply("RTMP đang phát ở chất lượng này.");return}
+            if let deadline=activeRTMPDeadline,deadline-ProcessInfo.processInfo.systemUptime<5 {reply("RTMP sắp hết thời lượng; không khởi động lại.");return}
+            pendingRTMPChange=(uid,botToken,height,fps,activeRTMPDuration,activeRTMPEncoder,activeRTMPDeadline)
+            stopRTMPProcess()
+            reply("Đang chuyển sang "+String(height)+"p · "+String(fps)+" FPS. Live sẽ kết nối lại.")
+            return
+        }
         if updateActions.contains(text) { requestUpdate(uid); return }
         if updateBusy && !["/status","/stoplive","/liveoff","/rtmpoff"].contains(text) {
             reply("Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy."); return
@@ -1521,7 +1595,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if cmd == "view" || cmd == "open" {
             if cmd == "open" && process == nil { duration.selectItem(at:0); start(test:false) }
             let link = trim(watch.stringValue)
-            if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
+            if let folder=session,process?.isRunning==true,!stopping {
+                botAPI("sendMessage",params:["chat_id":uid,"text":"Điều khiển Live RTMP","reply_markup":["inline_keyboard":liveRTMPKeyboard(folder)]]){_ in}
+            } else if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
             else { reply("Chưa cấu hình link bài đăng riêng.") }
             return
         }
@@ -1548,9 +1624,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 if CommandLine.arguments.dropFirst().first == "--app-page-selftest" {
-    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && AIModelCatalog.selftest()
+    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && Controller.rtmpKeyboardSelftest() && AIModelCatalog.selftest()
     if ok {print("ASO2_AI_MODEL_CATALOG_PARSE_PASS")}
     if ok {print("ASO2_MENU_BAR_PREFERENCE_PASS")}
+    if ok {print("ASO2_RTMP_INLINE_CONTROLS_PASS")}
     if ok {print("ASO2_APP_PAGE_100_PASS")}
     exit(ok ? 0 : 1)
 }
