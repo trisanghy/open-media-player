@@ -1,0 +1,143 @@
+#!/bin/bash
+# One-command ASO2 install/update; only published ASO2 releases, never OMP/ASO.
+set -euo pipefail
+umask 077
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+fail(){ printf 'ASO2: %s\n' "$*" >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || fail 'Chỉ hỗ trợ macOS.'
+[[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ]] || fail 'Cần macOS 13 trở lên.'
+arch="$(uname -m)"
+if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then arch=arm64; fi
+[[ "$arch" == arm64 || "$arch" == x86_64 ]] || fail 'Kiến trúc không hỗ trợ.'
+repo=trisanghy/open-media-player
+id=com.trisanghy.aso2
+userapp="$HOME/Applications/ASO2.app"
+systemapp="/Applications/ASO2.app"
+target="$userapp"
+if [[ -e "$systemapp" || -L "$systemapp" ]]; then
+    [[ ! -e "$userapp" && ! -L "$userapp" ]] || fail 'Có hai bản ASO2 tại Applications. Giữ một bản trước khi cập nhật.'
+    target="$systemapp"
+fi
+parent="$(dirname "$target")"
+mkdir -p "$parent"
+[[ -w "$parent" ]] || fail "Không có quyền ghi vào $parent."
+mkdir -p "$HOME/Library/Caches"
+lock="$HOME/Library/Caches/com.trisanghy.aso2-install.lock"
+mkdir "$lock" 2>/dev/null || fail 'Đang có trình cài ASO2 khác chạy. Nếu đã tắt, xóa thư mục khóa trong Library/Caches.'
+work=""
+stage=""
+backup=""
+mountpoint=""
+mounted=0
+old_stopped=0
+committed=0
+cleanup(){
+    rc=$?
+    trap - EXIT
+    if [[ "$committed" == 0 && -n "$backup" && -d "$backup" ]]; then
+        if [[ -d "$target" ]]; then mv "$target" "$stage/failed.app" || true; fi
+        if [[ ! -e "$target" ]]; then mv "$backup" "$target" || true; fi
+    fi
+    if [[ "$committed" == 0 && "$old_stopped" == 1 && -d "$target" ]]; then open "$target" || true; fi
+    if [[ "$mounted" == 1 ]]; then hdiutil detach "$mountpoint" -quiet || true; fi
+    if [[ -n "$stage" && -d "$stage" && ( -z "$backup" || ! -d "$backup" ) ]]; then rm -rf "$stage"; fi
+    if [[ -n "$work" && -d "$work" ]]; then rm -rf "$work"; fi
+    rmdir "$lock" 2>/dev/null || true
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+work="$(mktemp -d "$parent/.aso2-download.XXXXXXXX")"
+curl_get(){ /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 600 "$1" -o "$2"; }
+plist(){ /usr/libexec/PlistBuddy -c "Print $2" "$1/Contents/Info.plist" 2>/dev/null; }
+checkapp(){
+    [[ -d "$1" && ! -L "$1" && "$(plist "$1" CFBundleIdentifier)" == "$id" ]] &&
+        /usr/bin/codesign --verify --deep --strict "$1"
+}
+if [[ -e "$target" || -L "$target" ]]; then
+    [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
+fi
+echo '[1/5] Kiểm tra bản ASO2 mới nhất...'
+version=""
+for page in $(seq 1 10); do
+    curl_get "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" "$work/releases.json"
+    version="$(/usr/bin/osascript -l JavaScript - "$work/releases.json" <<'JXA'
+ObjC.import('Foundation')
+function run(argv) {
+    var raw = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null)
+    var releases = JSON.parse(ObjC.unwrap(raw))
+    if (!Array.isArray(releases)) throw Error('Invalid release list')
+    var valid = releases.filter(function(r) {
+        return !r.draft && !r.prerelease && /^aso2-v[0-9]+\.[0-9]+\.[0-9]+$/.test(r.tag_name) &&
+          ['arm64','x86_64'].every(function(a) {return r.assets.some(function(x){return x.name === 'ASO2-'+r.tag_name.slice(6)+'-'+a+'.dmg'})}) &&
+          r.assets.some(function(x){return x.name==='SHA256SUMS'})
+    })
+    valid.sort(function(a,b){
+        var x=a.tag_name.slice(6).split('.').map(Number), y=b.tag_name.slice(6).split('.').map(Number)
+        return y[0]-x[0] || y[1]-x[1] || y[2]-x[2]
+    })
+    return valid.length ? valid[0].tag_name.slice(6) : ''
+}
+JXA
+)"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && break
+done
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Chưa có bản phát hành ASO2 đủ hai DMG đã kiểm thử.'
+if [[ -d "$target" ]]; then
+    installed="$(plist "$target" CFBundleShortVersionString || true)"
+    if [[ "$installed" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        IFS=. read -r a b c <<<"$installed"
+        IFS=. read -r x y z <<<"$version"
+        if (( 10#$a > 10#$x || (10#$a == 10#$x && 10#$b > 10#$y) || (10#$a == 10#$x && 10#$b == 10#$y && 10#$c >= 10#$z) )); then
+            if checkapp "$target"; then echo "ASO2 $installed đã là bản mới nhất (hoặc mới hơn)."; open "$target"; exit 0; fi
+            [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
+        fi
+    fi
+fi
+name="ASO2-$version-$arch.dmg"
+base="https://github.com/$repo/releases/download/aso2-v$version"
+echo "[2/5] Tải DMG $version ($arch)..."
+curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
+curl_get "$base/$name" "$work/$name"
+expected="$(awk -v n="$name" '$2==n {print $1}' "$work/SHA256SUMS")"
+[[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Thiếu checksum hợp lệ.'
+actual="$(shasum -a 256 "$work/$name" | awk '{print $1}')"
+[[ "$actual" == "$expected" ]] || fail 'Checksum không khớp; giữ nguyên app cũ.'
+echo '[3/5] Kiểm tra ứng dụng tải về...'
+mountpoint="$work/mount"; mkdir "$mountpoint"
+hdiutil attach "$work/$name" -nobrowse -readonly -mountpoint "$mountpoint" -quiet
+mounted=1
+stage="$(mktemp -d "$parent/.aso2-stage.XXXXXXXX")"
+ditto "$mountpoint/ASO2.app" "$stage/ASO2.app"
+checkapp "$stage/ASO2.app" || fail 'Chữ ký hoặc định danh không hợp lệ.'
+[[ "$(plist "$stage/ASO2.app" CFBundleShortVersionString)" == "$version" ]] || fail 'Phiên bản DMG không khớp.'
+file "$stage/ASO2.app/Contents/MacOS/ASO2" | grep -q "$arch" || fail 'DMG không đúng kiến trúc.'
+echo '[4/5] Tự thoát ASO2 cũ và thay thế...'
+/usr/bin/osascript -l JavaScript <<'JXA'
+ObjC.import('AppKit')
+function run(){
+    var id='com.trisanghy.aso2'
+    function apps(){return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)}
+    var a=apps()
+    for(var i=0;i<a.count;i++) a.objectAtIndex(i).terminate
+    for(var t=0;t<80;t++){
+        if(apps().count===0)return
+        $.NSThread.sleepForTimeInterval(0.25)
+    }
+    throw Error('ASO2 cũ chưa thoát sau 20 giây; không thay thế khi app còn chạy.')
+}
+JXA
+old_stopped=1
+if [[ -d "$target" ]]; then
+    backup="$stage/old.app"
+    mv "$target" "$backup"
+fi
+mv "$stage/ASO2.app" "$target"
+echo '[5/5] Mở ASO2 mới...'
+if ! open "$target"; then
+    if [[ -z "$backup" ]]; then mv "$target" "$stage/failed.app"; fi
+    fail 'Không mở được bản mới; khôi phục bản cũ nếu có.'
+fi
+committed=1
+if [[ -n "$backup" && -d "$backup" ]]; then rm -rf "$backup"; fi
+echo "Đã cài ASO2 $version tại $target. Cấu hình được giữ nguyên."
