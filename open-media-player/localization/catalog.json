@@ -726,7 +726,15 @@
       "Gesture mousePlay": "Click to play or pause",
       "Gesture mousePlay detail": "Single-click the video or IPTV picture to play or pause. Dragging pans instead; Smart Zoom is not available for video or IPTV.",
       "Combine quick controls into one button": "Combine quick controls into one button",
-      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous."
+      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous.",
+      "Check latest Stable": "Check latest Stable",
+      "Check latest Nightly": "Check latest Nightly",
+      "Latest official release. May be older than Nightly.": "Latest official release. May be older than Nightly.",
+      "Latest published DMG that passed CI on this build's channel.": "Latest published DMG that passed CI on this build's channel.",
+      "Install DMG": "Install DMG",
+      "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.",
+      "Downloading and verifying DMG…": "Downloading and verifying DMG…",
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1429,7 +1437,15 @@
       "Gesture mousePlay": "Nhấp chuột để phát hoặc tạm dừng",
       "Gesture mousePlay detail": "Nhấp chuột trái một lần vào video hoặc IPTV để phát/tạm dừng. Giữ và kéo chuột để pan; video và IPTV không có Smart Zoom.",
       "Combine quick controls into one button": "Gộp thành một nút điều khiển",
-      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó."
+      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó.",
+      "Check latest Stable": "Quét Stable mới nhất",
+      "Check latest Nightly": "Quét Nightly mới nhất",
+      "Latest official release. May be older than Nightly.": "Bản phát hành chính thức mới nhất. Có thể cũ hơn Nightly.",
+      "Latest published DMG that passed CI on this build's channel.": "DMG mới nhất đã vượt CI và được công bố trên kênh của bản này.",
+      "Install DMG": "Cài đặt DMG",
+      "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Chỉ cài DMG đã xác minh, không build lại. Kiểm tra danh tính chữ ký hiện tại trước khi thay thế.",
+      "Downloading and verifying DMG…": "Đang tải và xác minh DMG…",
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "App tự thoát sau khi xác minh và tự mở lại. Stable có thể cũ hơn và chưa có bộ cập nhật này."
     },
     "es": {
       "Ready": "Listo",
