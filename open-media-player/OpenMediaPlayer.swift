@@ -20574,6 +20574,14 @@ struct PlayerView: View {
     @OMPState private var coverExchangeBusy=false
     @OMPState private var coverExchangeMessage=""
     @OMPState private var lastCoverZIP:URL?
+    @OMPState private var lastCoverPromptTXT:URL?
+    @MainActor private func copyCoverRestorationCommand(){
+        let command=uiLanguage=="vi" ? "Đọc và thực hiện toàn bộ yêu cầu trong OMP-Cover-Prompt.txt cho OMP-Covers.zip. Trả lại OMP-Covers-Sharpened.zip tương thích OMP." : "Read and execute every instruction in OMP-Cover-Prompt.txt for OMP-Covers.zip. Return the OMP-compatible OMP-Covers-Sharpened.zip."
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(command,forType:.string){
+            coverExchangeMessage=I18n.text("Short command copied. Paste it after attaching both files.")
+        }else{coverExchangeMessage=I18n.text("Could not copy cover package.")}
+    }
     @MainActor private func exportAllCovers(copyPrompt:Bool){
         guard !coverExchangeBusy else{return}
         let entries=state.coverExchangeEntries()
@@ -20597,14 +20605,16 @@ struct PlayerView: View {
                 let result=try await Task.detached(priority:.utility){try await OMPCoverExchange.export(entries,to:url)}.value
                 guard result.count>0 else{coverExchangeMessage=I18n.text("No cover artwork found.");return}
                 lastCoverZIP=url
+                lastCoverPromptTXT=nil
                 coverExchangeMessage=I18n.text("Exported {0} covers; {1} tracks without artwork.",String(result.count),String(result.skipped))
                 if copyPrompt{
-                    let row=NSPasteboardItem()
-                    row.setString(url.absoluteString,forType:.fileURL)
-                    row.setString(prompt,forType:.string)
+                    let promptURL=url.deletingLastPathComponent().appendingPathComponent("OMP-Cover-Prompt.txt")
+                    try prompt.write(to:promptURL,atomically:true,encoding:.utf8)
+                    lastCoverPromptTXT=promptURL
+                    let files:[NSURL]=[url as NSURL,promptURL as NSURL]
                     NSPasteboard.general.clearContents()
-                    if NSPasteboard.general.writeObjects([row]){
-                        coverExchangeMessage+="\n"+I18n.text("Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.")
+                    if NSPasteboard.general.writeObjects(files){
+                        coverExchangeMessage+="\n"+I18n.text("ZIP and TXT copied. Paste both files first, then copy the short command. If either file is missing, attach both from Finder.")
                     }else{coverExchangeMessage+="\n"+I18n.text("Could not copy cover package.")}
                 }
             }catch{coverExchangeMessage=error.localizedDescription}
@@ -20672,14 +20682,21 @@ struct PlayerView: View {
             Divider()
             VStack(alignment:.leading,spacing:10){
                 Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
-                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy sharpening prompt + cover ZIP"),systemImage:"doc.on.doc")}
+                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + prompt TXT"),systemImage:"doc.on.doc")}
+                Button{copyCoverRestorationCommand()}label:{Label(strings.text("Copy short AI command"),systemImage:"text.badge.plus")}
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
                 Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
             Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if coverExchangeBusy{ProgressView().controlSize(.small)}
             if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
-            if let lastCoverZIP{Button(strings.text("Show exported ZIP")){NSWorkspace.shared.activateFileViewerSelecting([lastCoverZIP])}.buttonStyle(.borderless)}
+            if let lastCoverZIP{
+                Button(strings.text(lastCoverPromptTXT == nil ? "Show exported ZIP" : "Show ZIP and prompt TXT")){
+                    var files=[lastCoverZIP]
+                    if let lastCoverPromptTXT{files.append(lastCoverPromptTXT)}
+                    NSWorkspace.shared.activateFileViewerSelecting(files)
+                }.buttonStyle(.borderless)
+            }
             Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
