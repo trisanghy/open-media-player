@@ -988,6 +988,115 @@ private enum OMPCoverExchange {
     }
 }
 
+// Export only locally available lyrics; never start a network lookup or modify music.
+private enum OMPBulkLyricExport {
+    struct Lyrics {
+        let timed:[TimedLyric]
+        let plain:String
+        var hasText:Bool{
+            timed.contains{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !OMPLyricExport.isCredit($0.text)} ||
+            !OMPLyricExport.withoutCredit(plain).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        }
+    }
+    struct Entry {
+        let item:MediaEntry
+        let title:String
+        let artist:String
+        let preferred:Lyrics?
+        let cached:OMPSelectedLyric?
+        let offset:Double
+    }
+    struct Result {let songs:Int;let lrc:Int;let txt:Int;let skipped:Int}
+    static func selected(_ selection:OMPSelectedLyric)->Lyrics{
+        Lyrics(timed:selection.timed ? EnrichmentTools.lrc(selection.result.synced):[],plain:selection.result.displayText)
+    }
+    private static func localText(_ url:URL)->String?{
+        guard let values=try? url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              values.isRegularFile==true,(values.fileSize ?? 0)>0,(values.fileSize ?? 0)<=1024*1024,
+              let data=try? Data(contentsOf:url),data.count<=1024*1024 else{return nil}
+        return String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16)
+    }
+    private static func sidecar(_ item:MediaEntry,ext:String)->String?{
+        let stem=item.url.deletingPathExtension().lastPathComponent
+        // Exact filename identity avoids picking a different remix or version.
+        let choices=EnrichmentTools.sidecars(item.url,extensions:[ext])
+        for url in choices where url.deletingPathExtension().lastPathComponent==stem{
+            if let text=localText(url),!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return text}
+        }
+        return nil
+    }
+    private static func resolve(_ entry:Entry)->Lyrics?{
+        if let preferred=entry.preferred,preferred.hasText{return preferred}
+        if let text=sidecar(entry.item,ext:"lrc"){
+            let lyrics=Lyrics(timed:EnrichmentTools.lrc(text),plain:"")
+            if lyrics.hasText{return lyrics}
+        }
+        if let cached=entry.cached{
+            let lyrics=selected(cached)
+            if lyrics.hasText{return lyrics}
+        }
+        let embedded=OMPMusicFileTags.readLyrics(entry.item.url)
+        let lyrics=Lyrics(timed:embedded.timed,plain:embedded.plain)
+        if lyrics.hasText{return lyrics}
+        if let text=sidecar(entry.item,ext:"txt"){
+            let lyrics=Lyrics(timed:[],plain:OMPLyricExport.localImportText(text))
+            if lyrics.hasText{return lyrics}
+        }
+        return nil
+    }
+    private static func filename(_ entry:Entry)->String{
+        let original=entry.artist.isEmpty ? entry.title:entry.title+" - "+entry.artist
+        let invalid=CharacterSet(charactersIn:"/\\:\u{0}").union(.controlCharacters)
+        let cleaned=original.components(separatedBy:invalid).joined(separator:"_").trimmingCharacters(in:.whitespacesAndNewlines)
+        var prefix=""
+        for char in cleaned{
+            if prefix.utf8.count+String(char).utf8.count>120{break}
+            prefix.append(char)
+        }
+        if prefix.isEmpty || prefix.hasPrefix("."){prefix="Track "+prefix}
+        return prefix+" -- "+OMPCoverExchange.key(entry.item.id)
+    }
+    static func export(_ entries:[Entry],to output:URL)throws->Result{
+        let fm=FileManager.default
+        let work=fm.temporaryDirectory.appendingPathComponent("omp-lyrics-export-"+UUID().uuidString,isDirectory:true)
+        defer{try? fm.removeItem(at:work)}
+        let folder=work.appendingPathComponent("lyrics",isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        var manifest:[[String:String]]=[]
+        var lrcCount=0,txtCount=0
+        for entry in entries{
+            try Task.checkCancellation()
+            guard let lyrics=resolve(entry) else{continue}
+            let name=filename(entry)
+            let ext:String,text:String
+            if lyrics.timed.contains(where:{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !OMPLyricExport.isCredit($0.text)}){
+                ext="lrc"
+                text=OMPLyricExport.lrc(lyrics.timed,offset:entry.offset)
+                lrcCount+=1
+            }else{
+                ext="txt"
+                text=OMPLyricExport.plain(lyrics.timed,lyrics.plain)
+                txtCount+=1
+            }
+            let file=name+"."+ext
+            try (text+"\n").write(to:folder.appendingPathComponent(file),atomically:true,encoding:.utf8)
+            manifest.append(["file":file,"id":OMPCoverExchange.key(entry.item.id),"title":entry.title,"artist":entry.artist])
+        }
+        let count=lrcCount+txtCount
+        guard count>0 else{return Result(songs:0,lrc:0,txt:0,skipped:entries.count)}
+        let metadata=try JSONSerialization.data(withJSONObject:["format":"OMP-lyrics-export-v1","files":manifest],options:[.prettyPrinted,.sortedKeys])
+        try metadata.write(to:work.appendingPathComponent("manifest.json"),options:.atomic)
+        let archive=work.appendingPathComponent("package.zip")
+        _=try OMPCoverExchange.process("/usr/bin/zip",["-q","-r",archive.path,"lyrics","manifest.json"],directory:work)
+        let sibling=output.deletingLastPathComponent().appendingPathComponent(".omp-lyrics-"+UUID().uuidString+".zip")
+        defer{try? fm.removeItem(at:sibling)}
+        try fm.copyItem(at:archive,to:sibling)
+        if fm.fileExists(atPath:output.path){_=try fm.replaceItemAt(output,withItemAt:sibling)}
+        else{try fm.moveItem(at:sibling,to:output)}
+        return Result(songs:count,lrc:lrcCount,txt:txtCount,skipped:entries.count-count)
+    }
+}
+
 // Observes native wheel/trackpad input without consuming or changing events.
 private enum OMPScrollActivity {
     private static let lock=NSLock()
@@ -6545,6 +6654,16 @@ final class PlayerState: ObservableObject {
         var seen=Set<String>()
         let all=library+items+savedPlaylists.flatMap{$0.entries}+history+savedHistory+(current.map{[$0]} ?? [])
         return all.filter{$0.kind == .music && $0.url.isFileURL && seen.insert($0.id).inserted}
+    }
+    @MainActor fileprivate func lyricExportEntries()->[OMPBulkLyricExport.Entry]{
+        coverExchangeEntries().map{item in
+            let id=item.id
+            var preferred:OMPBulkLyricExport.Lyrics?
+            if let selection=selectedLyrics[id]{preferred=OMPBulkLyricExport.selected(selection)}
+            else if current?.id==id{preferred=OMPBulkLyricExport.Lyrics(timed:lyrics,plain:plainLyrics)}
+            else if let warm=warmMusicInfo[id]{preferred=OMPBulkLyricExport.Lyrics(timed:warm.timed,plain:warm.plain)}
+            return OMPBulkLyricExport.Entry(item:item,title:songDisplay(item),artist:songArtist(item),preferred:preferred,cached:automaticLyrics[id],offset:lyricOffsets[id] ?? 0)
+        }
     }
     func artworkRevision(_ id:String)->Int{artRevisions[id] ?? 0}
     @MainActor private func rememberArtwork(_ image:NSImage,_ item:MediaEntry){
@@ -20477,6 +20596,23 @@ struct PlayerView: View {
             }catch{coverExchangeMessage=error.localizedDescription}
         }
     }
+    @MainActor private func exportAllLyrics(){
+        guard !coverExchangeBusy else{return}
+        let entries=state.lyricExportEntries()
+        guard !entries.isEmpty else{coverExchangeMessage=I18n.text("No local music in library.");return}
+        let panel=NSSavePanel();panel.allowedContentTypes=[.zip];panel.nameFieldStringValue="OMP-Lyrics.zip";panel.canCreateDirectories=true
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        coverExchangeBusy=true;coverExchangeMessage=I18n.text("Exporting all lyrics…")
+        Task { @MainActor in
+            defer{coverExchangeBusy=false}
+            do{
+                let result=try await Task.detached(priority:.utility){try OMPBulkLyricExport.export(entries,to:url)}.value
+                guard result.songs>0 else{coverExchangeMessage=I18n.text("No lyrics available");return}
+                lastCoverZIP=url
+                coverExchangeMessage=I18n.text("Exported {0} LRC, {1} TXT; {2} tracks without lyrics.",String(result.lrc),String(result.txt),String(result.skipped))
+            }catch{coverExchangeMessage=error.localizedDescription}
+        }
+    }
     @ViewBuilder private var settingsMetadataPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
         Text(strings.text("Artwork & lyrics")).font(.title2.bold())
@@ -20491,6 +20627,7 @@ struct PlayerView: View {
                 Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
                 Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy sharpening prompt + cover ZIP"),systemImage:"doc.on.doc")}
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
+                Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
             Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if coverExchangeBusy{ProgressView().controlSize(.small)}

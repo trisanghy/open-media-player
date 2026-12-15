@@ -739,7 +739,10 @@
       "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.": "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.",
       "Could not copy cover package.": "Could not copy cover package.",
       "Importing cover artwork…": "Importing cover artwork…",
-      "Imported {0} covers; {1} skipped.": "Imported {0} covers; {1} skipped."
+      "Imported {0} covers; {1} skipped.": "Imported {0} covers; {1} skipped.",
+      "Export all lyrics (ZIP)": "Export all lyrics (ZIP)",
+      "Exporting all lyrics…": "Exporting all lyrics…",
+      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Exported {0} LRC, {1} TXT; {2} tracks without lyrics."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1455,7 +1458,10 @@
       "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.": "Đã copy prompt và ZIP. Nếu ứng dụng chat không hỗ trợ dán tệp, hãy đính kèm ZIP thủ công.",
       "Could not copy cover package.": "Không thể copy gói ảnh cover.",
       "Importing cover artwork…": "Đang nhập ảnh cover…",
-      "Imported {0} covers; {1} skipped.": "Đã nhập {0} ảnh cover; bỏ qua {1} ảnh."
+      "Imported {0} covers; {1} skipped.": "Đã nhập {0} ảnh cover; bỏ qua {1} ảnh.",
+      "Export all lyrics (ZIP)": "Xuất toàn bộ lời nhạc (ZIP)",
+      "Exporting all lyrics…": "Đang xuất toàn bộ lời nhạc…",
+      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Đã xuất {0} LRC, {1} TXT; {2} bài chưa có lời nhạc."
     },
     "es": {
       "Ready": "Listo",
