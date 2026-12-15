@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.30. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.31. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.30.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.31.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -5843,13 +5843,24 @@ def telegram548(w):
     return once(w,'MODULE_VERSION508="1.0.34"','MODULE_VERSION508="1.0.35"')
 edit('telegram_bot.py',telegram548)
 
+# All Self 5.31: reconnect handoff; supervisor-only change, keep child module version.
+def telegram_supervisor549(w):
+    w=once(w,"def module_supervise508(root,session):\n    import fcntl\n    lock=root/'bot-supervisor519.lock'\n    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)\n    with os.fdopen(fd,'a') as lease:\n        try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)\n        except BlockingIOError:\n            write(session/'state.json',{'status':'Telegram: một bot All Self khác đang hoạt động.','epoch':time.time()})\n            return 1\n        return module_supervise_locked519(root,session)\n\n","def module_orphan_candidates549(root,session,rows):\n    # Only exact ASO processes already verified by legacy_bot_scan520.\n    # A live application-owned bot is never stopped, even when lock is busy.\n    result={}\n    marker=' run '+str(root)+' '\n    for pid,row in rows.items():\n        if row[1]!=1:continue\n        old=pathlib.Path(row[3].rsplit(marker,1)[-1])\n        if old==session or old.parent!=root:continue\n        try:\n            if old.is_symlink():continue\n            if old.exists():\n                snap=read(old/'snapshot.json',{})\n                epoch=snap.get('epoch') if isinstance(snap,dict) else None\n                if type(epoch) not in (int,float) or not time.time()-epoch>30:continue\n            result[pid]=row\n        except OSError:continue\n    return result\n\ndef module_reap_orphans549(root,session,signalled):\n    known=legacy_bot_scan520(root)\n    rows=module_orphan_candidates549(root,session,known)\n    for pid,row in rows.items():\n        identity=(pid,row[2],row[3])\n        if identity in signalled:continue\n        current=module_orphan_candidates549(root,session,legacy_bot_scan520(root)).get(pid)\n        if current!=row:continue\n        with contextlib.suppress(ProcessLookupError):os.kill(pid,signal.SIGTERM)\n        signalled.add(identity)\n    # Even a live or unverified old bot must block a second poller.\n    return bool(known)\n\ndef module_supervise508(root,session):\n    parent=os.getppid()\n    lock=root/'bot-supervisor519.lock'\n    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)\n    with os.fdopen(fd,'a') as lease:\n        deadline=time.monotonic()+12\n        signalled=set();acquired=False;reported=False\n        while parent>1 and os.getppid()==parent:\n            if not acquired:\n                try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB);acquired=True\n                except BlockingIOError:pass\n            try:orphans=module_reap_orphans549(root,session,signalled)\n            except (OSError,ValueError,subprocess.SubprocessError):\n                write(session/'state.json',{'status':'Telegram: chưa xác minh được tiến trình bot cũ.','epoch':time.time()});return 1\n            if acquired and not orphans:return module_supervise_locked519(root,session,parent)\n            if time.monotonic()>=deadline:break\n            if not reported:\n                write(session/'state.json',{'status':'Telegram: đang chờ bot cũ đóng kết nối…','epoch':time.time()});reported=True\n            time.sleep(.5)\n        if parent>1 and os.getppid()==parent:\n            write(session/'state.json',{'status':'Telegram: bot khác vẫn giữ kết nối; không mở bot trùng.','epoch':time.time()})\n        return 1\n\n")
+    w=once(w,"def module_supervise_locked519(root,session):","def module_supervise_locked519(root,session,parent):")
+    w=once(w,"    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)\n    while not stopped:\n        selected=module_selection508(store)","    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)\n    while not stopped and os.getppid()==parent:\n        selected=module_selection508(store)")
+    w=once(w,"        while not stopped and child.poll() is None:time.sleep(.2)\n        if stopped:","        while not stopped and os.getppid()==parent and child.poll() is None:time.sleep(.2)\n        if stopped or os.getppid()!=parent:")
+    w=once(w,"def module_supervise_locked519(root,session,parent):","def supervisor_selftest549():\n    from unittest.mock import patch,Mock\n    with tempfile.TemporaryDirectory() as td:\n        root=pathlib.Path(td);session=root/'session-new';session.mkdir()\n        old=root/'session-old';old.mkdir()\n        row=(123,1,'start','python run '+str(root)+' '+str(old))\n        live=(124,42,'start','python run '+str(root)+' '+str(old))\n        write(old/'snapshot.json',{'epoch':time.time()-60})\n        assert module_orphan_candidates549(root,session,{123:row,124:live})=={123:row}\n        write(old/'snapshot.json',{'epoch':time.time()})\n        assert not module_orphan_candidates549(root,session,{123:row})\n        write(old/'snapshot.json',{'epoch':time.time()-60})\n        with patch(__name__+'.legacy_bot_scan520',side_effect=[{123:row},{123:(123,1,'changed',row[3])}]),patch.object(os,'kill') as kill:\n            assert module_reap_orphans549(root,session,set());kill.assert_not_called()\n        with patch(__name__+'.legacy_bot_scan520',return_value={123:row}),patch.object(os,'kill') as kill:\n            seen=set();assert module_reap_orphans549(root,session,seen);assert module_reap_orphans549(root,session,seen)\n            kill.assert_called_once_with(123,signal.SIGTERM)\n        with patch(__name__+'.legacy_bot_scan520',return_value={124:live}),patch.object(os,'kill') as kill:\n            assert module_reap_orphans549(root,session,set());kill.assert_not_called()\n        with patch(__name__+'.legacy_bot_scan520',return_value={}),patch(__name__+'.module_supervise_locked519',return_value=17):\n            assert module_supervise508(root,session)==17\n    print('ALLSELF_TELEGRAM_SUPERVISOR_549_SELFTEST_OK')\n\ndef module_supervise_locked519(root,session,parent):")
+    w=once(w,"        selftest();legacy_cleanup_selftest520()","        selftest();legacy_cleanup_selftest520();supervisor_selftest549()")
+    return w
+edit('telegram_bot.py',telegram_supervisor549)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.30').replace('allself-457.','allself-530.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_530_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_530_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'530'")
-fd,tmp=tempfile.mkstemp(prefix='.allself530-',dir=out.parent)
+s=s.replace('4.57','5.31').replace('allself-457.','allself-531.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_531_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_531_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'531'")
+fd,tmp=tempfile.mkstemp(prefix='.allself531-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
