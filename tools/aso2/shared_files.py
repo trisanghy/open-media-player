@@ -197,6 +197,7 @@ class SharedFiles:
         if not m:return False
         op,rel=m[1],m[2] or ''
         try:
+            if op=='put':self.receiving_help(uid);return True
             chosen=self.selected(uid)
             if op=='files':self.listing(uid,rel,selection=chosen)
             elif op=='get':self.background(uid,'get',rel,chosen)
@@ -206,7 +207,9 @@ class SharedFiles:
                 with self.directory(uid,'/'.join(p[:-1]),chosen) as (fd,_):os.mkdir(p[-1],0o700,dir_fd=fd)
                 self.reply(uid,'Đã tạo thư mục.')
             else:self.receiving_help(uid)
-        except (OSError,ValueError,TypeError):self.reply(uid,'Chưa truy cập được file. Chọn thư mục chia sẻ trên Mac; kiểm tra tên và quyền truy cập.')
+        except (OSError,ValueError,TypeError):
+            self.reply(uid,'Chưa có thư mục duyệt file. Chọn thư mục chia sẻ trên Mac; kiểm tra tên và quyền truy cập.')
+            if op=='files':self.receiving_help(uid)
         return True
     def callback(self,u,owner):
         q=u.get('callback_query',{})
@@ -249,7 +252,7 @@ class SharedFiles:
         return True
 def selftest():
     with tempfile.TemporaryDirectory() as td:
-        home=pathlib.Path(td);share=home/'Share';share.mkdir();(home/'Downloads').mkdir();(share/'a.txt').write_text('test')
+        home=pathlib.Path(td).resolve();share=home/'Share';share.mkdir();(home/'Downloads').mkdir();(share/'a.txt').write_text('test')
         (share/'link').symlink_to(home)
         cfg={'settings.json':{'owner':8,'token':'test','remote':True},'file-share.json':{'enabled':True,'path':str(share),'receive_downloads':True}}
         calls=[]
