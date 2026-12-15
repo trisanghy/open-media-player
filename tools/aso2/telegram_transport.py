@@ -106,7 +106,8 @@ def run(root,folder):
         stopped=True
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     def alive():return not stopped and os.getppid()==parent and folder.is_dir()
-    def status(s):write(folder/'state.json',{'status':s})
+    name=''
+    def status(s,ready=False):write(folder/'state.json',{'status':s,'username':name,'ready':ready})
     try:
         lock=open(root/'telegram.lock','a')
         until=time.monotonic()+8
@@ -117,11 +118,14 @@ def run(root,folder):
                 time.sleep(.2)
         if not alive():return
         api=Transport(read(root/'settings.json').get('token','')).api
-        offset=None;name=''
+        offset=None
         while alive():
             try:
                 if offset is None:
                     name=api('getMe').get('username','')
+                    if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{5,32}',name):
+                        name='';raise BotError('Telegram không trả về username bot hợp lệ')
+                    status('Bot @'+name+' · đang kiểm tra nhận lệnh')
                     # Drop stale backlog at session start; never replay a prior stream command.
                     updates=api('getUpdates',{'offset':-1,'timeout':0,'allowed_updates':['message']}) or []
                     offset=max([u['update_id']+1 for u in updates]+[0])
@@ -137,7 +141,7 @@ def run(root,folder):
                     event=normalize(u,name)
                     if event is not None and len(list((folder/'in').glob('*.json')))<128:
                         write(folder/'in'/('%020d.json'%u['update_id']),event)
-                status('Bot @'+name+' · đã kết nối')
+                status('Bot @'+name+' · đã kết nối',ready=True)
             except BotError as e:
                 status(str(e));time.sleep(3)
     except (OSError,ValueError,BotError) as e:
