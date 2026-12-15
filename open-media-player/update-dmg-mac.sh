@@ -58,10 +58,20 @@ IFS=$'\t' read -r version sha date dmg_url checksum_url dmg_name tag <<< "$recor
 [[ -n "$version" && "$sha" =~ ^[0-9a-f]{40}$ && -n "$tag" && -n "$dmg_url" && -n "$checksum_url" ]] || exit 1
 if [[ "$mode" == list ]]; then printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "$date" "$channel"; exit 0; fi
 [[ "$requested" == latest || "$requested" == "$sha" ]] || { echo "Release changed; scan again before installing." >&2; exit 1; }
+# With no explicit destination, locate the single installed copy.
+if [[ $# -lt 4 ]]; then
+  home_app="$HOME/Applications/Open Media Player.app"
+  system_app="/Applications/Open Media Player.app"
+  if [[ -d "$home_app" && -d "$system_app" ]]; then
+    echo "Two OMP installations found; specify the desired app path as argument 4." >&2; exit 1
+  elif [[ -d "$system_app" ]]; then dest="$system_app"
+  fi
+fi
 case "$dest" in "$HOME/Applications/Open Media Player.app"|"/Applications/Open Media Player.app") ;; *) echo "Unsupported application location." >&2; exit 1;; esac
 [[ -d "$dest" && ! -L "$dest" ]] || { echo "Installed OMP app not found at $dest" >&2; exit 1; }
 plist(){ /usr/libexec/PlistBuddy -c "Print $2" "$1/Contents/Info.plist"; }
 [[ "$(plist "$dest" CFBundleIdentifier)" == "$id" ]] || exit 1
+if [[ "$(plist "$dest" OMPSourceSHA)" == "$sha" ]]; then echo "Already installed: $channel $version ($sha)."; exit 0; fi
 parent="$(dirname "$dest")"
 [[ -w "$parent" ]] || { echo "Application directory is not writable; no sudo attempted." >&2; exit 1; }
 lockdir="$HOME/Library/Caches/org.openprojects.mediaplayer.preview"; mkdir -p "$lockdir"
@@ -119,7 +129,35 @@ if [[ -n "${OMP_GUI_PID:-}" && -n "${OMP_UPDATE_READY:-}" ]]; then
   if kill -0 "$OMP_GUI_PID" 2>/dev/null; then echo "App did not quit; update stopped." >&2; exit 1; fi
   reopen=1
 else
-  if /usr/bin/pgrep -x OpenMediaPlayer >/dev/null; then echo "Quit Open Media Player before Terminal installation." >&2; exit 1; fi
+  # Ask Launch Services to quit the exact installed bundle normally.
+  # No Apple Events permission, forced termination, or compiler needed.
+  cat > "$work/quit.js" <<'JXA'
+ObjC.import('AppKit');
+function run(argv) {
+  var id=argv[0], target=ObjC.unwrap($.NSURL.fileURLWithPath(argv[1]).URLByResolvingSymlinksInPath.path);
+  function matching() {
+    var apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), found=[];
+    for(var i=0;i<Number(apps.count);i++){
+      var app=apps.objectAtIndex(i);
+      if(app.terminated)continue;
+      var path=ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path);
+      if(path!==target)throw Error('Another OMP installation is running: '+path);
+      found.push(app);
+    }
+    return found;
+  }
+  var apps=matching();
+  for(var i=0;i<apps.length;i++) {
+    if(!apps[i].terminate && !apps[i].terminated)throw Error('OMP refused normal termination.');
+  }
+  for(var n=0;n<150;n++){
+    if(matching().length===0)return 'OMP closed normally.';
+    $.NSThread.sleepForTimeInterval(0.2);
+  }
+  throw Error('OMP did not quit; no application files were replaced.');
+}
+JXA
+  /usr/bin/osascript -l JavaScript "$work/quit.js" "$id" "$dest"
   reopen=1
 fi
 mv "$dest" "$backup"
