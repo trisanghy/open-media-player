@@ -3,6 +3,8 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# A Telegram request never authorizes a local signing migration.
+unset ASO2_LOCAL_REAUTH_APPROVAL
 root="$1"; owner="$2"
 [[ "$owner" =~ ^[0-9]{1,20}$ ]] || exit 2
 lock="$root/update-worker-v2.lock"
@@ -33,7 +35,11 @@ finish(){
             *' 90%'*) phase='thoát và thay thế ứng dụng cũ';;
             *' 95%'*) phase='mở ứng dụng mới';;
         esac
-        message="Cập nhật chưa thành công ở bước: $phase (mã $rc). Giữ hoặc khôi phục bản cũ nếu có."
+        if grep -aq "^ASO2_UPDATE_BLOCKED=signing-migration$" "$root/update-worker.log"; then
+            message="Đã giữ nguyên ASO2 vì bản hiện tại ký ad-hoc. Cần kiểm tra chứng chỉ và chấp thuận chuyển định danh trực tiếp trên Mac."
+        else
+            message="Cập nhật chưa thành công ở bước: $phase (mã $rc). Giữ hoặc khôi phục bản cũ nếu có."
+        fi
     fi
     tmp=$(mktemp "$root/.update-result.XXXXXX")
     printf '{"owner":%s,"message":"%s"}\n' "$owner" "$message" > "$tmp"

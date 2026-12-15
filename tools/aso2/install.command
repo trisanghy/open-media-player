@@ -8,6 +8,22 @@ progress(){
     printf '[Tổng %3d%%] %s\n' "$1" "$2"
 }
 
+# Existing ad-hoc signatures cannot establish stable identity across builds.
+# Replacing or migrating them requires an explicit local decision.
+signing_policy(){
+    local adhoc="$1" signer="$2" local_approval="$3"
+    [[ "$adhoc" != 1 ]] || [[ "$local_approval" == 1 ]]
+}
+if [[ "$#" == 1 && "$1" == --selftest-signing-policy ]]; then
+    signing_policy 0 '' 0 || exit 1
+    signing_policy 0 ABC 0 || exit 1
+    if signing_policy 1 '' 0 || signing_policy 1 ABC 0; then exit 1; fi
+    signing_policy 1 ABC 1 || exit 1
+    signing_policy 1 '' 1 || exit 1
+    echo ASO2_SIGNING_POLICY_PASS
+    exit 0
+fi
+
 [[ "$(uname -s)" == Darwin ]] || fail 'Chỉ hỗ trợ macOS.'
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ]] || fail 'Cần macOS 13 trở lên.'
 arch="$(uname -m)"
@@ -36,6 +52,7 @@ mounted=0
 old_stopped=0
 committed=0
 screen_permission=unknown
+ASO2_LOCAL_REAUTH_APPROVAL="$(printenv ASO2_LOCAL_REAUTH_APPROVAL || true)"
 cleanup(){
     rc=$?
     trap - EXIT
@@ -210,7 +227,7 @@ if [[ -n "$identity" ]]; then
 else
     echo 'CẢNH BÁO: Không có chứng chỉ ký ổn định khả dụng. Dùng chữ ký CI ad-hoc; macOS có thể hỏi lại quyền khi cập nhật.'
 fi
-echo 'ASO2 installer r12 — kiểm tra định danh chữ ký và quyền sau khởi động'
+echo 'ASO2 installer r13 — bảo vệ định danh chữ ký và xác minh quyền'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -284,6 +301,14 @@ if [[ -d "$target" ]]; then
                 [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
             fi
         fi
+    fi
+fi
+if ! signing_policy "$existing_adhoc" "$identity" "$ASO2_LOCAL_REAUTH_APPROVAL"; then
+    echo ASO2_UPDATE_BLOCKED=signing-migration
+    if [[ -n "$identity" ]]; then
+        fail 'Bản cũ ký ad-hoc. Cần chấp thuận chuyển sang chứng chỉ ổn định một lần trên Mac; chưa thay ứng dụng.'
+    else
+        fail 'Bản cũ ký ad-hoc và chưa tìm thấy chứng chỉ ổn định. Không tự thay ứng dụng vì macOS có thể yêu cầu cấp lại quyền.'
     fi
 fi
 name="ASO2-$version-$arch.dmg"
