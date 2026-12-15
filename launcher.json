@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.2.3",
+  "version": "1.2.4",
   "commands": [
     {
       "command": "update",
@@ -117,16 +117,16 @@
         [
           "Quản lý file",
           "files"
-        ]
-      ],
-      [
-        [
-          "Quản lý file",
-          "files"
         ],
         [
           "Ứng dụng Mac",
           "apps"
+        ]
+      ],
+      [
+        [
+          "Cài đặt",
+          "settingsmenu"
         ]
       ]
     ],
