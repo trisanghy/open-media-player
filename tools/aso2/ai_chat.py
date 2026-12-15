@@ -1,6 +1,7 @@
 """Owner-only conversational AI. No tools, execution, filesystem context or media."""
 import base64, contextlib, json, mimetypes, queue, re, threading, time, urllib.request, urllib.error
 from pathlib import PurePath
+import chatgpt_session as session
 
 class ChatError(Exception):pass
 
@@ -123,7 +124,7 @@ def attachment_parts(provider,attachments):
         else:result.extend([{'text':'Tệp '+name},{'inline_data':{'mime_type':mime,'data':encoded}}])
     return result
 
-def build_request(config,history,text,attachments=()):
+def build_request(config,history,text,attachments=(),plan=False):
     provider,key,model=config
     turns=list(history)+[('user',text)]
     if provider=='openai':
@@ -141,6 +142,8 @@ def build_request(config,history,text,attachments=()):
         if provider=='openai':
             data['input'][-1]['content']=[{'type':'input_text','text':text}]+parts
         else:data['contents'][-1]['parts'].extend(parts)
+    if plan:
+        data.pop('max_output_tokens',None);data['stream']=True
     payload=json.dumps(data,ensure_ascii=False).encode('utf-8')
     if len(payload)>19*1024*1024:raise ChatError('Yêu cầu AI quá lớn.')
     return urllib.request.Request(url,data=payload,headers=headers,method='POST')
@@ -157,9 +160,25 @@ def parse_response(provider,body):
     if not result:raise ChatError('AI không trả về văn bản. Thử câu hỏi khác.')
     return result[:6000]
 
-def ask(opener,config,history,text,attachments=()):
+def read_plan_stream(response):
+    chunks=[];total=0;complete=False
+    for line in response:
+        total+=len(line)
+        if total>2_000_000:raise ChatError('Phản hồi quá lớn.')
+        if not line.startswith(b'data:'):continue
+        raw=line[5:].strip()
+        if raw==b'[DONE]':break
+        event=json.loads(raw);kind=event.get('type')
+        if kind=='response.output_text.delta':chunks.append(event.get('delta',''))
+        elif kind=='response.completed':complete=True;break
+        elif kind in ('response.failed','response.incomplete','error'):raise ChatError('ChatGPT chưa hoàn thành phản hồi; kiểm tra hạn mức gói.')
+    if not complete or not ''.join(chunks).strip():raise ChatError('ChatGPT chưa trả về nội dung hoàn chỉnh.')
+    return ''.join(chunks)[:6000]
+
+def ask(opener,config,history,text,attachments=(),plan=False):
     try:
-        with opener.open(build_request(config,history,text,attachments),timeout=60) as r:
+        with opener.open(build_request(config,history,text,attachments,plan),timeout=120 if plan else 60) as r:
+            if plan:return read_plan_stream(r)
             data=r.read(2_000_001)
         if len(data)>2_000_000:raise ChatError('Phản hồi AI quá lớn.')
         return parse_response(config[0],json.loads(data))
@@ -179,7 +198,11 @@ class AIChat:
         settings=self.read(self.root/'settings.json')
         return self.alive() and settings.get('remote') is True and settings.get('owner')==uid and settings.get('token')==self.token
     def current(self):
-        return configuration(self.read(self.root/'ai-chat.json'))
+        raw=self.read(self.root/'ai-chat.json')
+        client=session.identity(self.root)
+        model=raw.get('openai_model')
+        if raw.get('provider')=='chatgpt' and client and isinstance(model,str) and re.fullmatch(r'[A-Za-z0-9._-]{1,100}',model):return ('openai',client,model)
+        return None
     def ready(self,uid,cfg):
         return self.owner_allowed(uid) and not self.updating() and self.current()==cfg
     def reply(self,uid,text):
@@ -193,7 +216,7 @@ class AIChat:
         if not self.owner_allowed(uid):return
         cfg=self.current()
         if cfg is None:
-            self.reply(uid,'AI chưa bật. Mở ASO2 → Cài đặt → Chat AI để chọn ChatGPT/Gemini và lưu API key.');return
+            self.reply(uid,'AI chưa bật. Mở ASO2 → Cài đặt → Chat AI, đăng nhập ChatGPT và chọn model.');return
         if self.updating():
             self.reply(uid,'ASO2 đang cập nhật, chưa gửi tin nhắn tới AI.');return
         if len(docs)>MAX_AI_FILES:
@@ -224,7 +247,10 @@ class AIChat:
                         item=fetch_attachment(self.opener,self.api,self.token,doc,cfg[0],remaining,allowed)
                         remaining-=len(item[2]);attachments.append(item)
                     if not allowed():continue
-                    result=ask(self.opener,cfg,history,text,attachments)
+                    try:access=session.access(self.root,cfg[1])
+                    except session.SessionError as ex:raise ChatError(str(ex)) from None
+                    if not allowed():continue
+                    result=ask(self.opener,('openai',access,cfg[2]),history,text,attachments,plan=True)
                 except ChatError as e:
                     if self.ready(uid,cfg):self.reply(uid,str(e))
                     continue
@@ -298,5 +324,9 @@ def selftest():
         try:fetch_attachment(Fake(),lambda *a:{},'token',doc,'openai',remaining,lambda:True)
         except ChatError:pass
         else:raise AssertionError('limit')
+    session.selftest()
+    payload=json.loads(build_request(cfg,[],'Hello',plan=True).data)
+    assert payload['stream'] is True and payload['store'] is False and 'max_output_tokens' not in payload
+    assert read_plan_stream(io.BytesIO(b'data: {"type":"response.output_text.delta","delta":"Hi"}\n\ndata: {"type":"response.completed"}\n'))=='Hi'
     print('ASO2_AI_ATTACHMENT_BATCH_PASS',flush=True)
     print('ASO2_AI_TEXT_ROUTING_AND_API_PASS',flush=True)

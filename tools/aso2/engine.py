@@ -370,6 +370,9 @@ def rtmp_worker497(folder,height,fps):
         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
 
 if __name__=='__main__':
+    if len(sys.argv)==4 and sys.argv[1]=='chatgpt-session':
+        from chatgpt_session import cli
+        cli(pathlib.Path(sys.argv[2]),sys.argv[3]);sys.exit(0)
     if len(sys.argv)==4 and sys.argv[1]=='telegram':
         from telegram_transport import run
         run(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3]));sys.exit(0)

@@ -219,96 +219,63 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fill(popup,values,selected:ids.contains(saved) ? saved : "")
         popup.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
     }
+    private var sessionTask:Process?
     private func loadAISettings() {
         let d=read(root.appendingPathComponent("ai-chat.json"))
-        catalogKeys.removeAll();catalogIDs.removeAll()
-        fill(aiProvider,[("Tắt","off"),("ChatGPT","openai"),("Gemini","gemini")],selected:d["provider"] as? String ?? "off")
-        setModelChoices(openAIModel,ids:[],saved:d["openai_model"] as? String ?? "")
-        setModelChoices(geminiModel,ids:[],saved:d["gemini_model"] as? String ?? "")
-        for (field,name) in [(openAIKey,"openai_key"),(geminiKey,"gemini_key")] {
-            field.stringValue="";field.placeholderString=(d[name] as? String ?? "").isEmpty ? "Nhập API key" : "Đã lưu · để trống giữ key"
+        fill(aiProvider,[("Tắt","off"),("ChatGPT · gói đăng nhập","chatgpt")],selected:d["provider"] as? String == "chatgpt" ? "chatgpt":"off")
+        setModelChoices(openAIModel,ids:[],saved:"")
+        aiStatus.stringValue="Đăng nhập ChatGPT để dùng hạn mức gói hiện tại."
+    }
+    private func sessionCommand(_ action:String,done:@escaping ([String:Any])->Void) {
+        guard sessionTask==nil,let exe=Bundle.main.resourceURL?.appendingPathComponent("engine/RTMPEngine") else {return}
+        let p=Process(),pipe=Pipe()
+        p.executableURL=exe;p.arguments=["chatgpt-session",root.path,action]
+        p.standardOutput=pipe;p.standardError=FileHandle.nullDevice
+        p.terminationHandler={ [weak self] _ in
+            let data=pipe.fileHandleForReading.readDataToEndOfFile()
+            let result=(try? JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+            DispatchQueue.main.async {self?.sessionTask=nil;done(result)}
         }
-        aiStatus.stringValue="AI: "+(aiProvider.titleOfSelectedItem ?? "Tắt")+" · Chọn model từ danh sách."
+        do {try p.run();sessionTask=p}
+        catch {aiStatus.stringValue="Không mở được module đăng nhập."}
+    }
+    @objc private func signInChatGPT() {
+        aiStatus.stringValue="Hoàn tất đăng nhập và cấp quyền trong trình duyệt."
+        sessionCommand("login"){[weak self] result in
+            guard let self=self else {return}
+            if result["ok"] as? Bool == true {self.aiStatus.stringValue="Đã đăng nhập. Chọn model rồi lưu.";self.refreshAIModels()}
+            else {self.aiStatus.stringValue=result["message"] as? String ?? "Đăng nhập chưa thành công."}
+        }
     }
     @objc private func refreshAIModels() {
         modelRefreshAt=Date()
-        let saved=read(root.appendingPathComponent("ai-chat.json"))
-        let providers=[("openai",openAIKey,openAIModel,openAIListStatus),("gemini",geminiKey,geminiModel,geminiListStatus)]
-        for (provider,field,popup,status) in providers {
-            let entered=trim(field.stringValue)
-            let key=entered.isEmpty ? saved[provider+"_key"] as? String ?? "" : entered
-            let generation=(modelRefreshGeneration[provider] ?? 0)+1
-            modelRefreshGeneration[provider]=generation
-            modelRefreshTasks[provider]?.cancel()
-            if catalogKeys[provider] != key {
-                catalogKeys.removeValue(forKey:provider);catalogIDs.removeValue(forKey:provider)
-                setModelChoices(popup,ids:[],saved:"")
-            }
-            if key.isEmpty {status.stringValue="Nhập API key để tải model.";continue}
-            guard textMatch(key,#"^[!-~]{12,512}$"#) else {status.stringValue="API key không đúng định dạng.";continue}
-            status.stringValue="Đang tải danh sách model từ API…"
-            modelRefreshTasks[provider]=Task { [weak self] in
-                do {
-                    let ids=try await AIModelCatalog.fetch(provider:provider,key:key)
-                    guard !Task.isCancelled else {return}
-                    DispatchQueue.main.async {
-                        guard let self=self,self.modelRefreshGeneration[provider]==generation else {return}
-                        let currentKey=self.trim(field.stringValue)
-                        let persisted=self.read(self.root.appendingPathComponent("ai-chat.json"))
-                        guard (currentKey.isEmpty ? persisted[provider+"_key"] as? String ?? "" : currentKey)==key else {return}
-                        let previous=self.selectedModel(popup)
-                        let preferred=previous.isEmpty ? persisted[provider+"_model"] as? String ?? "" : previous
-                        self.catalogKeys[provider]=key;self.catalogIDs[provider]=Set(ids)
-                        self.setModelChoices(popup,ids:ids,saved:preferred)
-                        if ids.isEmpty {status.stringValue="API không trả về model chat phù hợp."}
-                        else if !preferred.isEmpty && !ids.contains(preferred) {status.stringValue="\(ids.count) model · model cũ đã bị loại, hãy chọn lại."}
-                        else {status.stringValue="\(ids.count) model · vừa cập nhật từ API."}
-                    }
-                } catch {
-                    guard !Task.isCancelled else {return}
-                    let message:String
-                    if case AIModelCatalog.Failure.http(let code)=error {
-                        message=code==401 || code==403 ? "API key không có quyền hoặc không hợp lệ." : "API trả lỗi HTTP \(code)."
-                    } else {message="Không tải được danh sách model. Kiểm tra kết nối."}
-                    DispatchQueue.main.async {
-                        guard let self=self,self.modelRefreshGeneration[provider]==generation else {return}
-                        self.catalogKeys.removeValue(forKey:provider);self.catalogIDs.removeValue(forKey:provider)
-                        self.setModelChoices(popup,ids:[],saved:"")
-                        status.stringValue=message+" Không hiện model chưa xác minh."
-                    }
-                }
-            }
+        guard sessionTask==nil else {return}
+        let previous=selectedModel(openAIModel)
+        sessionCommand("models"){[weak self] result in
+            guard let self=self else {return}
+            let rows=result["models"] as? [[String:Any]] ?? []
+            let ids=rows.compactMap{$0["id"] as? String}.filter{AIModelCatalog.validID($0)}
+            self.catalogIDs["openai"]=Set(ids)
+            let old=self.read(self.root.appendingPathComponent("ai-chat.json"))
+            let preferred=previous.isEmpty ? old["openai_model"] as? String ?? "" : previous
+            self.setModelChoices(self.openAIModel,ids:ids,saved:preferred)
+            self.openAIListStatus.stringValue=result["ok"] as? Bool == true ? "\(ids.count) model · "+(result["email"] as? String ?? "ChatGPT") : (result["message"] as? String ?? "Chưa đăng nhập.")
         }
     }
     @objc private func saveAISettings() {
-        let old=read(root.appendingPathComponent("ai-chat.json"))
-        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off"
-        let oa=trim(openAIKey.stringValue),ge=trim(geminiKey.stringValue)
-        let k1=oa.isEmpty ? old["openai_key"] as? String ?? "" : oa
-        let k2=ge.isEmpty ? old["gemini_key"] as? String ?? "" : ge
-        let m1=selectedModel(openAIModel),m2=selectedModel(geminiModel)
-        guard [k1,k2].allSatisfy({$0.isEmpty || textMatch($0,#"^[!-~]{12,512}$"#)}),
-              [m1,m2].allSatisfy({$0.isEmpty || AIModelCatalog.validID($0)}),
-              (provider != "openai" || (!k1.isEmpty && catalogKeys["openai"]==k1 && catalogIDs["openai"]?.contains(m1)==true)),
-              (provider != "gemini" || (!k2.isEmpty && catalogKeys["gemini"]==k2 && catalogIDs["gemini"]?.contains(m2)==true))
-        else {aiStatus.stringValue="Nhập key, bấm Tải danh sách model rồi chọn model trước khi lưu.";refreshAIModels();return}
-        do {
-            try write(["provider":provider,"openai_key":k1,"gemini_key":k2,"openai_model":m1.isEmpty ? old["openai_model"] as? String ?? "" : m1,"gemini_model":m2.isEmpty ? old["gemini_model"] as? String ?? "" : m2],"ai-chat.json")
-            for (field,key) in [(openAIKey,k1),(geminiKey,k2)] {field.stringValue="";field.placeholderString=key.isEmpty ? "Nhập API key" : "Đã lưu · để trống giữ key"}
-            aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI. Gửi tin nhắn thường vào bot để thử."
-            refreshAIModels()
-        } catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
+        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off",model=selectedModel(openAIModel)
+        guard provider=="off" || catalogIDs["openai"]?.contains(model)==true else {aiStatus.stringValue="Đăng nhập và chọn model trước.";return}
+        do {try write(["provider":provider,"openai_model":model],"ai-chat.json");aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã bật ChatGPT bằng gói đăng nhập."}
+        catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
     }
     @objc private func clearAISettings() {
-        let alert=NSAlert();alert.messageText="Xóa cả hai API key?"
-        alert.addButton(withTitle:"Xóa");alert.addButton(withTitle:"Hủy")
-        guard alert.runModal() == .alertFirstButtonReturn else {return}
-        do {
-            try write(["provider":"off"],"ai-chat.json")
-            for p in ["openai","gemini"] {modelRefreshGeneration[p]=(modelRefreshGeneration[p] ?? 0)+1;modelRefreshTasks[p]?.cancel()}
-            loadAISettings();refreshAIModels();aiStatus.stringValue="Đã xóa key và tắt AI."
+        guard sessionTask==nil else {return}
+        do {try write(["provider":"off"],"ai-chat.json")}
+        catch {aiStatus.stringValue="Không tắt được AI.";return}
+        sessionCommand("logout"){[weak self] result in
+            self?.loadAISettings()
+            self?.aiStatus.stringValue=result["revoked"] as? Bool == true ? "Đã đăng xuất." : "Đã tắt AI; chưa xác nhận thu hồi phiên từ xa."
         }
-        catch {aiStatus.stringValue="Không xóa được key."}
     }
     private func fill(_ popup: NSPopUpButton, _ values: [(String,String)], selected: String) {
         popup.removeAllItems()
@@ -619,11 +586,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
             card("Chat AI","bubble.left.and.bubble.right",[
                 settingRow("AI đang sử dụng",aiProvider),
-                row("ChatGPT API key",openAIKey),row("Model ChatGPT",openAIModel),openAIListStatus,
-                row("Gemini API key",geminiKey),row("Model Gemini",geminiModel),geminiListStatus,
-                dashboardButton("Tải danh sách model mới nhất",#selector(refreshAIModels),"arrow.clockwise"),
-                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Xóa API key",#selector(clearAISettings))],equal:true),
-                aiStatus,detail("Tin nhắn thường của chủ bot sẽ được gửi tới AI đã chọn. API có thể phát sinh phí. AI không điều khiển Mac. Key chỉ lưu cục bộ.")
+                dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
+                row("Model ChatGPT",openAIModel),openAIListStatus,
+                dashboardButton("Tải danh sách model",#selector(refreshAIModels),"arrow.clockwise"),
+                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Đăng xuất",#selector(clearAISettings))],equal:true),
+                aiStatus,detail("Dùng hạn mức gói ChatGPT đủ điều kiện. Không tự chuyển sang API trả phí. Gemini chưa hỗ trợ đăng nhập tài khoản trực tiếp cho ASO2.")
             ]),
             card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("ASO2 không hiện ở Dock. Mở lại từ Applications. Khi chia sẻ màn hình, thanh menu vẫn báo đang hoạt động."),dashboardButton("Thoát ASO2",#selector(quit),"power")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),

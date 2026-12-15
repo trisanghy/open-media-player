@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [tools/aso2]
-    paths: ['tools/aso2/engine.py', 'tools/aso2/telegram_transport.py', 'tools/aso2/main.swift', 'tools/aso2/media.py', 'tools/aso2/shared_files.py', 'tools/aso2/ai_chat.py', 'tools/aso2/update-worker.sh', '.github/workflows/aso2.yml']
+    paths: ['tools/aso2/engine.py', 'tools/aso2/telegram_transport.py', 'tools/aso2/main.swift', 'tools/aso2/media.py', 'tools/aso2/shared_files.py', 'tools/aso2/ai_chat.py', 'tools/aso2/chatgpt_session.py', 'tools/aso2/update-worker.sh', '.github/workflows/aso2.yml']
 permissions:
   contents: read
 jobs:
@@ -32,8 +32,8 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = "$BUILD_ARCH"
           cd tools/aso2
-          python -m pip install 'pyinstaller>=6.11,<7' 'imageio-ffmpeg==0.6.0' certifi
-          python -m py_compile engine.py telegram_transport.py media.py shared_files.py ai_chat.py
+          python -m pip install 'pyinstaller>=6.11,<7' 'imageio-ffmpeg==0.6.0' certifi 'PyJWT[crypto]>=2.10,<3'
+          python -m py_compile engine.py telegram_transport.py media.py shared_files.py ai_chat.py chatgpt_session.py
           bash -n update-worker.sh
           bash -n install.command
           python engine.py telegram-selftest
@@ -49,7 +49,7 @@ jobs:
           python - "$app/Contents/Info.plist" <<'PY'
           import plistlib,sys
           with open(sys.argv[1],'wb') as f:
-              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='1.0.32',CFBundleVersion='33',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
+              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='1.0.33',CFBundleVersion='34',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
           PY
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
@@ -57,16 +57,16 @@ jobs:
           file "$app/Contents/MacOS/ASO2" "$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine"
           RTMP_FFMPEG="$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine" selftest
           "$app/Contents/Resources/engine/RTMPEngine" telegram-selftest
-          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-1.0.32-$BUILD_ARCH.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-1.0.33-$BUILD_ARCH.zip"
           mkdir "$RUNNER_TEMP/dmg"
           ditto "$app" "$RUNNER_TEMP/dmg/ASO2.app"
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-1.0.32-$BUILD_ARCH.dmg"
+          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-1.0.33-$BUILD_ARCH.dmg"
           cd "$RUNNER_TEMP/output"
           shasum -a 256 *.zip *.dmg > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: ASO2-1.0.32-${{ matrix.arch }}
+          name: ASO2-1.0.33-${{ matrix.arch }}
           path: ${{ runner.temp }}/output/
           if-no-files-found: error
           retention-days: 30

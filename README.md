@@ -56,3 +56,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.31: accessory activation policy removes Dock icon even while the compact window is open; reopen through Applications. Close hides window, explicit local Quit in Settings. Retain status-bar indication during active screen capture/RTMP regardless of idle menu preference. No changes to pairing, permissions, or OS privacy indicators.
 
 1.0.32: verified application restart; no obsolete artifact fallback. AI dropdowns only show current authenticated catalog entries for the corresponding key and omit unverified saved model IDs. Model listing does not guarantee generation quota. Existing permissions unchanged.
+
+1.0.33 experimental account-based AI: official Sign in with ChatGPT dynamic local registration, PKCE, verified ID token, plan scopes, serialized refresh, streamed Responses without API key or paid-key fallback; single account per local installation, model catalog from plan token. Gemini disabled pending supported account integration. Existing attachment queue retained. Requires browser consent and eligible ChatGPT plan. CI tests contracts only; live OAuth not yet verified.
