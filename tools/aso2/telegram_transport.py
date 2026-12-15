@@ -2,13 +2,13 @@
 Only private bot transport and RTMP command parsing; no browser or AI dispatcher."""
 import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal, ssl, socket, errno
 import certifi
-from media import Media, MEDIA_COMMANDS
+from media import Media, MEDIA_COMMANDS, live_minutes
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.1.3",
+    "version": "1.2.0",
     "commands": [
         {
             "command": "start",
@@ -44,7 +44,7 @@ DEFAULT_LAUNCHER = {
         },
         {
             "command": "rtmp",
-            "description": "Bắt đầu phát RTMP"
+            "description": "Phát RTMP không giới hạn"
         },
         {
             "command": "rtmp5",
@@ -71,15 +71,15 @@ DEFAULT_LAUNCHER = {
             "description": "Mở kênh LIVE"
         },
         {
-            "command": "rtmp480",
+            "command": "rtmpp480",
             "description": "Phát 480p"
         },
         {
-            "command": "rtmp720",
+            "command": "rtmpp720",
             "description": "Phát 720p"
         },
         {
-            "command": "rtmp1080",
+            "command": "rtmpp1080",
             "description": "Phát 1080p"
         },
         {
@@ -132,7 +132,7 @@ DEFAULT_LAUNCHER = {
         },
         {
             "command": "live",
-            "description": "Bật Live ảnh"
+            "description": "Live ảnh không giới hạn"
         },
         {
             "command": "liveoff",
@@ -143,27 +143,27 @@ DEFAULT_LAUNCHER = {
             "description": "Trạng thái Live ảnh"
         },
         {
-            "command": "live1",
+            "command": "livei1",
             "description": "Live ảnh mỗi giây"
         },
         {
-            "command": "live2",
+            "command": "livei2",
             "description": "Live ảnh mỗi 2 giây"
         },
         {
-            "command": "live5",
+            "command": "livei5",
             "description": "Live ảnh mỗi 5 giây"
         },
         {
-            "command": "live480",
+            "command": "livep480",
             "description": "Live ảnh 480p"
         },
         {
-            "command": "live720",
+            "command": "livep720",
             "description": "Live ảnh 720p"
         },
         {
-            "command": "live1080",
+            "command": "livep1080",
             "description": "Live ảnh 1080p"
         },
         {
@@ -249,6 +249,42 @@ DEFAULT_LAUNCHER = {
         {
             "command": "stoplive",
             "description": "Dừng toàn bộ Live ASO2"
+        },
+        {
+            "command": "live1",
+            "description": "Live ảnh 1 phút"
+        },
+        {
+            "command": "live2",
+            "description": "Live ảnh 2 phút"
+        },
+        {
+            "command": "live5",
+            "description": "Live ảnh 5 phút"
+        },
+        {
+            "command": "live10",
+            "description": "Live ảnh 10 phút"
+        },
+        {
+            "command": "live30",
+            "description": "Live ảnh 30 phút"
+        },
+        {
+            "command": "live60",
+            "description": "Live ảnh 60 phút"
+        },
+        {
+            "command": "livem5",
+            "description": "Live ảnh 5 phút"
+        },
+        {
+            "command": "livem10",
+            "description": "Live ảnh 10 phút"
+        },
+        {
+            "command": "livem30",
+            "description": "Live ảnh 30 phút"
         }
     ],
     "groups": {
@@ -341,7 +377,7 @@ DEFAULT_LAUNCHER = {
         "photo": [
             [
                 [
-                    "Bật Live",
+                    "Không giới hạn",
                     "live"
                 ],
                 [
@@ -355,30 +391,44 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
+                    "5 phút",
+                    "livem5"
+                ],
+                [
+                    "10 phút",
+                    "livem10"
+                ],
+                [
+                    "30 phút",
+                    "livem30"
+                ]
+            ],
+            [
+                [
                     "1 giây",
-                    "live1"
+                    "livei1"
                 ],
                 [
                     "2 giây",
-                    "live2"
+                    "livei2"
                 ],
                 [
                     "5 giây",
-                    "live5"
+                    "livei5"
                 ]
             ],
             [
                 [
                     "480p",
-                    "live480"
+                    "livep480"
                 ],
                 [
                     "720p",
-                    "live720"
+                    "livep720"
                 ],
                 [
                     "1080p",
-                    "live1080"
+                    "livep1080"
                 ]
             ],
             [
@@ -405,7 +455,7 @@ DEFAULT_LAUNCHER = {
         "rtmpmenu": [
             [
                 [
-                    "Bật RTMP",
+                    "Không giới hạn",
                     "rtmp"
                 ],
                 [
@@ -420,15 +470,15 @@ DEFAULT_LAUNCHER = {
             [
                 [
                     "480p",
-                    "rtmp480"
+                    "rtmpp480"
                 ],
                 [
                     "720p",
-                    "rtmp720"
+                    "rtmpp720"
                 ],
                 [
                     "1080p",
-                    "rtmp1080"
+                    "rtmpp1080"
                 ]
             ],
             [
@@ -610,7 +660,7 @@ def command_payload(d=None):
     return {'commands':(d or DEFAULT_LAUNCHER)['commands']}
 def launcher_menu(d,uid,prefix='',group='main',settings=None):
     settings=settings or {}
-    selected={'rtmp'+str(settings.get('height',720)),'rtmpfps'+str(settings.get('fps',15)),'rtmp'+str(settings.get('encoder','sw'))}
+    selected={'rtmpp'+str(settings.get('height',720)),'rtmpfps'+str(settings.get('fps',15)),'rtmp'+str(settings.get('encoder','sw'))}
     def button(label,action):
         return {'text':('✓ ' if group=='rtmpmenu' and action in selected else '')+label,'callback_data':'a2:'+group+':'+action}
     rows=[[button(label,action) for label,action in row] for row in d['groups'][group]]
@@ -641,7 +691,7 @@ SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff',
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
     if action=='launcher' or (group=='modulemenu' and action in ('update','reload')):return 'launcher','/launcher'
-    if action in MEDIA_COMMANDS:return 'media','/'+action
+    if action in MEDIA_COMMANDS or live_minutes(action) is not None:return 'media','/'+action
     if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None:return 'swift','/'+action
     return 'unsupported',action
 def load_launcher(root):
@@ -706,9 +756,11 @@ def connection_reason(error):
     if isinstance(error,ValueError):return 'Telegram: phản hồi không đúng định dạng'
     return 'Telegram: lỗi kết nối mạng (kiểm tra Internet hoặc proxy)'
 def rtmp_command497(text):
-    m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|fps60|test|hw|sw|auto|diag|view|open)?',text)
-    if m:return m[1] or 'start'
-    duration=re.fullmatch(r'/rtmp ?([0-9]{1,9})',text)
+    m=re.fullmatch(r'/rtmp(off|status|p480|p720|p1080|fps15|fps30|fps60|test|hw|sw|auto|diag|view|open)?',text)
+    if m:
+        action=m[1] or 'start'
+        return action[1:] if action in ('p480','p720','p1080') else action
+    duration=re.fullmatch(r'/rtmp\s*([0-9]{1,9})',text)
     if duration:
         n=int(duration[1])
         return 'minutes:'+str(n) if 1<=n<=1440 else 'minutes:invalid'
@@ -878,7 +930,7 @@ def selftest():
     media_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='▶ Bật / xem Live'
-    assert len(d['groups'])==7 and sum(len(row) for rows in d['groups'].values() for row in rows)==62
+    assert len(d['groups'])==7 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     tested=0
@@ -913,6 +965,10 @@ def selftest():
     assert connection_reason(urllib.error.URLError(ssl.SSLCertVerificationError(1,'secret'))) == 'TLS: không xác minh được chứng chỉ Telegram'
     assert connection_reason(urllib.error.URLError(socket.gaierror(-2,'secret'))).startswith('DNS:')
     assert connection_reason(TimeoutError('secret')).startswith('Telegram: kết nối quá')
+    assert rtmp_command497('/rtmp')=='start'
+    assert rtmp_command497('/rtmp480')=='minutes:480'
+    assert rtmp_command497('/rtmpp480')=='480'
+    assert rtmp_command497('/rtmp 30')=='minutes:30'
     assert rtmp_command497('/rtmp1')=='minutes:1'
     assert rtmp_command497('/rtmp 1441')=='minutes:invalid'
     assert rtmp_command497('/rtmpfps60')=='fps60'

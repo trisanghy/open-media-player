@@ -109,7 +109,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         token.placeholderString = botToken.isEmpty ? "Token bot riêng (tùy chọn)" : "Đã lưu · để trống để giữ token cũ"
         fill(resolution, [("480p","480"),("720p","720"),("1080p","1080")], selected: String(config["height"] as? Int ?? 720))
         fill(rate, [("15 FPS","15"),("30 FPS","30"),("60 FPS","60")], selected: String(config["fps"] as? Int ?? 15))
-        fill(duration, ([1,2,5,10,15,30,60,240,1440].map { ("\($0) phút", String($0*60)) }), selected: String(config["duration"] as? Int ?? 600))
+        fill(duration, [("Không giới hạn","0")] + [1,2,5,10,15,30,60,240,1440].map { ("\($0) phút", String($0*60)) }, selected: String(config["duration"] as? Int ?? 0))
         fill(encoder, [("CPU · libx264","sw"),("GPU · VideoToolbox","hw")], selected: config["encoder"] as? String ?? "sw")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         login.target = self; login.action = #selector(changeLogin)
@@ -242,7 +242,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard (newToken.isEmpty && remote.state == .off) || validToken(newToken) else { setStatus("Token bot không hợp lệ."); return false }
         do {
             if newToken != botToken { botOwner = nil; pairCode = "" }
-            config = ["quiet":config["quiet"] as? Bool ?? false,"hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:600),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
+            config = ["quiet":config["quiet"] as? Bool ?? false,"hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:0),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
             if let owner = botOwner { config["owner"] = owner }
             try write(["server":url,"key":secret,"watch":link], "rtmp.json")
             try write(config,"settings.json")
@@ -275,7 +275,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             p.arguments = ["run",folder.path,String(selectedInt(resolution,fallback:720)),String(selectedInt(rate,fallback:15))]
             var env = ProcessInfo.processInfo.environment
             env["RTMP_FFMPEG"] = resources.appendingPathComponent("ffmpeg").path
-            env["ALLSELF_RTMP_MINUTES530"] = String(selectedInt(duration,fallback:600)/60)
+            env["ALLSELF_RTMP_MINUTES530"] = String(selectedInt(duration,fallback:0)/60)
             env["ALLSELF_RTMP_TEST500"] = test ? "1" : "0"
             env["ALLSELF_RTMP_ENCODER501"] = (encoder.selectedItem?.representedObject as? String) == "hw" ? "h264_videotoolbox" : "libx264"
             p.environment = env
@@ -504,21 +504,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh\n/liveoff · dừng Live ảnh\n/updateaso2 · cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/updateaso2 · cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }
         if cmd == "status" { reply(status.stringValue); return }
         if cmd == "diag" { reply(read(root.appendingPathComponent("rtmp-last-diagnostic.json"))["message"] as? String ?? "Chưa có lỗi."); return }
         if cmd == "view" || cmd == "open" {
-            if cmd == "open" && process == nil { start(test:false) }
+            if cmd == "open" && process == nil { duration.selectItem(at:0); start(test:false) }
             let link = trim(watch.stringValue)
             if !link.isEmpty && validWatch(link) { botAPI("sendMessage",params:["chat_id":uid,"text":"Mở kênh rồi bấm thanh LIVE.","reply_markup":["inline_keyboard":[[["text":"Mở kênh LIVE","url":link]]]]]) { _ in } }
             else { reply("Chưa cấu hình link bài đăng riêng.") }
             return
         }
         guard process == nil else { reply("Dừng phiên hiện tại bằng /rtmpoff trước khi đổi cấu hình."); return }
-        if cmd.hasPrefix("minutes:"), let n = Int(cmd.dropFirst(8)), (1...1440).contains(n) {
+        if cmd == "start" { duration.selectItem(at:0) }
+        else if cmd.hasPrefix("minutes:"), let n = Int(cmd.dropFirst(8)), (1...1440).contains(n) {
             let val = String(n*60)
             if let item = duration.itemArray.first(where: { ($0.representedObject as? String) == val }) { duration.select(item) }
             else { duration.addItem(withTitle:"\(n) phút"); duration.lastItem?.representedObject = val; duration.select(duration.lastItem) }

@@ -78,10 +78,10 @@ def rtmp_codec_smoke501():
 def rtmp_minutes530(value):
     try:n=int(value)
     except (ValueError,TypeError):return 10
-    return n if 1<=n<=1440 else 10
+    return n if 0<=n<=1440 else 10
 
 def rtmp_duration530(test,value):
-    return 60 if test else 60*rtmp_minutes530(value)
+    return 60 if test else (60*rtmp_minutes530(value) if rtmp_minutes530(value) else float('inf'))
 
 def rtmp_codec60_smoke535(ff):
     # Real synthetic 480p60 encode/decode; no screen capture or external stream.
@@ -295,9 +295,9 @@ def rtmp_worker497(folder,height,fps):
             index=found[1]
         if stopping():
             rtmp_state497(folder,'ended',reason);return
-        minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','10'))
+        minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','0'))
         deadline=time.monotonic()+rtmp_duration530(test,minutes)
-        write(folder/'rtmp-clock536.json',{'deadline':deadline,'minutes':minutes})
+        write(folder/'rtmp-clock536.json',{'deadline':deadline if test or minutes else None,'minutes':minutes})
         timeout_message='Đã kết thúc 60 giây bảng màu.' if test else 'RTMP tự dừng sau '+str(minutes)+' phút.' 
         for attempt in range(3):
             if stopping() or time.monotonic()>=deadline:break
@@ -379,6 +379,7 @@ if __name__=='__main__':
     if sys.argv[1:]==['selftest']:
         assert rtmp_watch_url507({'watch':'https://t.me/c/123/1'})
         assert not rtmp_watch_url507({'watch':'https://t.me/+secret'})
+        assert rtmp_duration530(False,0)==float('inf') and rtmp_duration530(False,5)==300 and rtmp_duration530(True,0)==60
         rtmp_codec_smoke501()
         # Regression: terminate a child that ignores SIGTERM and reap it.
         p=subprocess.Popen(['/bin/sh','-c','trap "" TERM; exec /bin/sleep 60'])

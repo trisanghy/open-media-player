@@ -3,12 +3,29 @@ No capture without the local ASO2 screen-sharing opt-in and macOS permission.
 """
 import contextlib, hashlib, json, pathlib, re, subprocess, tempfile, threading, time, urllib.request, uuid
 
-MEDIA_COMMANDS = frozenset(['s','r5','r15','r30','r60','live','liveoff','livestatus','live1','live2','live5','live480','live720','live1080','liveq45','liveq65','liveq85','liveinfo'])
+MEDIA_COMMANDS = frozenset(['s','r5','r15','r30','r60','live','liveoff','livestatus','livei1','livei2','livei5','livep480','livep720','livep1080','liveq45','liveq65','liveq85','liveinfo'])
+def live_minutes(action):
+    if action=='live':return 0
+    m=re.fullmatch(r'live(?:m|\s*)([0-9]{1,9})',action)
+    if not m:return None
+    n=int(m[1]);return n if 1<=n<=1440 else -1
+
+def live_keyboard(interval,height,quality,details,minutes):
+    def btn(label,action,selected=False):
+        return {'text':('✓ ' if selected else '')+label,'callback_data':'a2:photo:'+action}
+    return {'inline_keyboard':[
+        [btn('1s','livei1',interval==1),btn('2s','livei2',interval==2),btn('5s','livei5',interval==5)],
+        [btn(str(n)+'p','livep'+str(n),height==n) for n in (480,720,1080)],
+        [btn('JPEG '+str(n)+'%','liveq'+str(n),quality==n) for n in (45,65,85)],
+        [btn(str(n)+' phút','livem'+str(n),minutes==n) for n in (5,10,30)],
+        [btn('Không giới hạn','live',minutes==0),btn('Info','liveinfo',details)],
+        [btn('Dừng Live','liveoff')]
+    ]}
 
 class Media:
     def __init__(self,root,folder,token,api,opener,read,write,alive):
         self.root=root;self.folder=folder;self.token=token;self.api=api;self.opener=opener;self.read=read;self.write=write;self.alive=alive
-        self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.lock=threading.Lock()
+        self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.minutes=0;self.deadline=float('inf');self.lock=threading.Lock()
     def authorized(self,uid):
         d=self.read(self.root/'settings.json')
         return self.alive() and not (self.folder/'stop-media').exists() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
@@ -47,6 +64,8 @@ class Media:
             method,field,mime='sendPhoto','photo','image/jpeg' if path.suffix=='.jpg' else 'image/png'
             if caption:fields['caption']=caption
         else:method,field,mime='sendDocument','document','image/png'
+        if caption and (mid is not None or method=='sendPhoto'):
+            fields['reply_markup']=json.dumps(live_keyboard(self.interval,self.height,self.quality,self.details,self.minutes),ensure_ascii=False)
         boundary='aso2-'+uuid.uuid4().hex
         parts=[]
         for key,value in fields.items():parts.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n').encode())
@@ -61,26 +80,37 @@ class Media:
         if type(new_id) is not int or (mid is not None and new_id!=mid):raise RuntimeError('Telegram chưa xác nhận đúng tin nhắn.')
         return new_id
     def command(self,uid,action):
-        if action not in MEDIA_COMMANDS:return False
+        minutes=live_minutes(action)
+        if action not in MEDIA_COMMANDS and minutes is None:return False
+        if minutes==-1:
+            self.reply(uid,'Thời lượng hợp lệ: 1–1440 phút. /live để chạy không giới hạn.');return True
         if action=='liveoff':
             self.stop();self.reply(uid,'Đã yêu cầu dừng Live ảnh.' if self.running() else 'Live ảnh đã tắt.');return True
         if action=='livestatus':
-            self.reply(uid,('Đang '+self.mode if self.running() else 'Live ảnh đã tắt')+' · '+str(self.interval)+'s · '+str(self.height)+'p · JPEG '+str(self.quality)+'%');return True
+            self.reply(uid,('Đang '+self.mode if self.running() else 'Live ảnh đã tắt')+' · '+str(self.interval)+'s · '+str(self.height)+'p · JPEG '+str(self.quality)+'% · '+('Không giới hạn' if self.minutes==0 else str(self.minutes)+' phút'));return True
         if not self.authorized(uid):
             self.reply(uid,'Hãy bật quyền Chụp/quay/Live ảnh trong cửa sổ ASO2 trên Mac.');return True
-        if action in ('live1','live2','live5'):
-            self.interval=int(action[4:])
-        elif action in ('live480','live720','live1080'):
-            self.height=int(action[4:]);self.reply(uid,'Live ảnh: '+str(self.height)+'p');return True
+        if action in ('livei1','livei2','livei5'):
+            self.interval=int(action[5:]);self.reply(uid,'Live ảnh: mỗi '+str(self.interval)+' giây');return True
+        elif action in ('livep480','livep720','livep1080'):
+            self.height=int(action[5:]);self.reply(uid,'Live ảnh: '+str(self.height)+'p');return True
         elif action.startswith('liveq'):
             self.quality=int(action[5:]);self.reply(uid,'JPEG '+str(self.quality)+'%');return True
         elif action=='liveinfo':
             self.details=not self.details;self.reply(uid,'Thông tin Live ảnh: '+('bật' if self.details else 'tắt'));return True
-        live=action.startswith('live')
+        live=minutes is not None
         if self.running():
-            self.reply(uid,'Đã đổi khoảng cách ảnh.' if live and self.mode=='Live ảnh' else 'Đang có phiên chụp/quay; dừng trước.');return True
+            if live and self.mode=='Live ảnh' and not self.cancel.is_set():
+                with self.lock:
+                    self.minutes=minutes;self.deadline=time.monotonic()+60*minutes if minutes else float('inf')
+                self.reply(uid,'Đã đặt lại thời lượng phiên Live: '+(str(minutes)+' phút' if minutes else 'không giới hạn')+'.')
+            else:self.reply(uid,'Đang có phiên chụp/quay hoặc đang dừng; thử lại khi đã dừng.')
+            return True
+        if live:
+            with self.lock:
+                self.minutes=minutes;self.deadline=time.monotonic()+60*minutes if minutes else float('inf')
         self.cancel=threading.Event();self.mode='Live ảnh' if live else ('chụp màn hình' if action=='s' else 'quay màn hình')
-        self.state('Đang '+self.mode,True);self.reply(uid,'Đang '+self.mode+' trên Mac.')
+        self.state('Đang '+self.mode,True);self.reply(uid,'Đang '+self.mode+' trên Mac.'+(' '+(str(minutes)+' phút.' if minutes else 'Không giới hạn; /liveoff để dừng.') if live else ''))
         self.thread=threading.Thread(target=self.work,args=(uid,live,0 if live or action=='s' else int(action[1:])),daemon=True);self.thread.start()
         return True
     def work(self,uid,live,seconds):
@@ -91,8 +121,7 @@ class Media:
                 if not live:
                     args=['/usr/sbin/screencapture','-x']+(['-v','-V',str(seconds)] if seconds else ['-m','-t','png'])+[str(path)]
                     self.capture(uid,args,path,seconds+20);self.upload(uid,path,seconds);return
-                deadline=time.monotonic()+600
-                while self.authorized(uid) and not self.cancel.is_set() and time.monotonic()<deadline:
+                while self.authorized(uid) and not self.cancel.is_set() and time.monotonic()<self.deadline:
                     started=time.monotonic()
                     try:
                         path.unlink(missing_ok=True)
@@ -100,9 +129,9 @@ class Media:
                         self.capture(uid,['/usr/bin/sips','-Z',str({480:854,720:1280,1080:1920}[self.height]),'-s','formatOptions',str(self.quality),str(path)],path,10)
                         data=path.read_bytes()
                         if not 0<len(data)<9*1024*1024:raise RuntimeError('Ảnh quá lớn hoặc trống.')
-                        digest=hashlib.sha256(data).digest()
-                        if digest!=last:
-                            caption='ASO2 · Live ảnh · '+time.strftime('%H:%M:%S')
+                        digest=(hashlib.sha256(data).digest(),self.interval,self.height,self.quality,self.details,self.minutes,self.deadline)
+                        if digest!=last and time.monotonic()<self.deadline:
+                            caption='ASO2 · Live ảnh · '+time.strftime('%H:%M:%S')+'\n'+('Không giới hạn' if self.minutes==0 else str(self.minutes)+' phút')
                             if self.details:caption+='\n'+str(self.height)+'p · '+str(self.interval)+'s · JPEG '+str(self.quality)+'% · '+str(round(len(data)/1024))+' KB'
                             mid=self.upload(uid,path,mid=mid,caption=caption);last=digest
                         failures=0
@@ -111,14 +140,14 @@ class Media:
                         failures+=1
                         if failures>=3:raise RuntimeError(str(e) if isinstance(e,RuntimeError) else 'Lỗi ghi màn hình.')
                         self.cancel.wait(5)
-                    self.cancel.wait(max(.1,self.interval-(time.monotonic()-started)))
+                    self.cancel.wait(max(.1,min(self.interval-(time.monotonic()-started),self.deadline-time.monotonic())))
         except (OSError,RuntimeError) as e:
             if self.authorized(uid) and not self.cancel.is_set():self.reply(uid,str(e) if isinstance(e,RuntimeError) else 'Không ghi được màn hình.')
         finally:
             self.state('Chia sẻ ảnh/video đã dừng.')
             if live and self.authorized(uid):
                 if mid is not None:
-                    with contextlib.suppress(Exception):self.api('editMessageCaption',{'chat_id':uid,'message_id':mid,'caption':'ASO2 · Live ảnh đã kết thúc.'})
+                    with contextlib.suppress(Exception):self.api('editMessageCaption',{'chat_id':uid,'message_id':mid,'caption':'ASO2 · Live ảnh đã kết thúc.','reply_markup':{'inline_keyboard':[]}})
                 self.reply(uid,'Live ảnh đã dừng.')
 def selftest():
     assert {'s','r60','liveoff','liveq85'}<=MEDIA_COMMANDS
@@ -142,11 +171,17 @@ def selftest():
         for seconds in (5,15,30,60):
             assert m.command(8,'r'+str(seconds));m.thread.join(3)
             assert not m.running() and uploads[-1]==(8,seconds,None)
-        assert m.command(8,'live1')
+        assert live_minutes('live')==0 and live_minutes('live1')==1 and live_minutes('live 10')==10 and live_minutes('live480')==480
+        assert live_minutes('livei1') is None and live_minutes('live1441')==-1
+        assert m.command(8,'livei1')
+        assert m.command(8,'live') and m.deadline==float('inf')
         deadline=time.monotonic()+3
         while len(uploads)<6 and time.monotonic()<deadline:time.sleep(.01)
         assert len(uploads)>=6
+        assert m.command(8,'live5') and m.minutes==5 and 295<m.deadline-time.monotonic()<=300
         assert m.command(8,'liveoff');m.thread.join(3);assert not m.running()
+        keys=live_keyboard(1,720,65,False,0)['inline_keyboard']
+        assert keys[0][0]['text']=='✓ 1s' and keys[-1][0]['callback_data']=='a2:photo:liveoff'
         assert all(x[0]==8 for x in uploads)
         assert any('-V' in args for args in captures)
         print('ASO2_MEDIA_MOCK_CAPTURE_RECORD_LIVE_STOP_PASS',flush=True)
