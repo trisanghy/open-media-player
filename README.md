@@ -72,3 +72,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.39: compact active menu-bar label to a single visible status dot for photo/video and RTMP; descriptive tooltip and accessibility label retained. Active indicator stays visible regardless of idle preference; macOS privacy indicators and permissions unchanged. Add title selftest.
 
 1.0.40: paired-owner, session-scoped inline RTMP controls below the channel link (480/720/1080p, 15/30/60 FPS, stop). Quality changes stop then restart the existing stream, retaining the original duration limit, encoder and local OS capture authorization; stale buttons cannot start a new stream. Stop/update cancels pending quality changes. Offline route and keyboard selftests; real Telegram viewer not verified.
+
+1.0.41: File browser displays 100 eligible items per page (two buttons per row), page/total counters and navigation; preserve 100-file selection and existing scoped access checks. Expand bounded action cache and add 205-file pagination regression test.

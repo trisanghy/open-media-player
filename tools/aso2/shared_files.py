@@ -2,6 +2,8 @@
 import contextlib, json, os, pathlib, re, secrets, stat, tempfile, threading, time, urllib.request
 from collections import deque
 MAX=20*1024*1024
+PAGE_SIZE=100
+# Leave room for navigation and batch actions below the 100 entry buttons.
 FAVORITES=('Downloads','Desktop','Documents','Pictures','Movies','Music')
 DIR=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
 def parts(path):
@@ -107,7 +109,7 @@ class SharedFiles:
     def button(self,label,op,path,selection,page=0):
         now=time.monotonic()
         self.actions={k:v for k,v in self.actions.items() if v[0]>now}
-        if len(self.actions)>=512:self.actions.pop(next(iter(self.actions)))
+        if len(self.actions)>=4096:self.actions.pop(next(iter(self.actions)))
         key=secrets.token_hex(12);self.actions[key]=(now+900,op,path,selection,page)
         return {'text':label[:60],'callback_data':'f2:'+key}
     def listing(self,uid,rel='',page=0,selection=None,mid=None):
@@ -123,22 +125,25 @@ class SharedFiles:
                 except (OSError,ValueError):continue
                 if len(entries)>5000:break
             entries.sort(key=lambda x:(x[0],x[1].casefold()))
-            page=max(0,min(page,max(0,(len(entries)-1)//15)))
+            total=max(1,(len(entries)+PAGE_SIZE-1)//PAGE_SIZE)
+            page=max(0,min(page,total-1))
             rows=[]
             rows.append([self.button('← Thư mục cơ bản','home','',())])
             if rel:rows.append([self.button('↑ Thư mục trên','list','/'.join(parts(rel)[:-1]),chosen)])
-            for kind,name in entries[page*15:page*15+15]:
+            entry_buttons=[]
+            for kind,name in entries[page*PAGE_SIZE:(page+1)*PAGE_SIZE]:
                 path='/'.join(parts(rel)+[name])
-                if kind==0:rows.append([self.button('Thư mục: '+name,'list',path,chosen)])
-                else:rows.append([self.button(('✓ ' if path in self.selected_files else '☐ ')+name,'toggle',path,chosen,page)])
+                if kind==0:entry_buttons.append(self.button('Thư mục: '+name,'list',path,chosen))
+                else:entry_buttons.append(self.button(('✓ ' if path in self.selected_files else '☐ ')+name,'toggle',path,chosen,page))
+            rows.extend(entry_buttons[i:i+2] for i in range(0,len(entry_buttons),2))
             nav=[]
             if page:nav.append(self.button('← Trang trước','list',rel,chosen,page-1))
-            if (page+1)*15<len(entries):nav.append(self.button('Trang sau →','list',rel,chosen,page+1))
+            if page+1<total:nav.append(self.button('Trang sau →','list',rel,chosen,page+1))
             if nav:rows.append(nav)
             rows.append([self.button('Tải đã chọn ('+str(len(self.selected_files))+')','batch',rel,chosen,page),self.button('Bỏ chọn','clear',rel,chosen,page)])
             rows.append([self.button('Làm mới','list',rel,chosen,page),self.button('Nhận file','receive',rel,chosen,page)])
             rows.append([self.button('Tạo thư mục mới','mkdir',rel,chosen,page),self.button('Dừng chuyển file','cancel',rel,chosen,page)])
-            text=chosen[0]+'/'+rel+'\nTrang '+str(page+1)+' · tối đa 20 MB/file.\nChạm để chọn nhiều file, rồi bấm Tải đã chọn.'
+            text=chosen[0]+'/'+rel+'\nTrang '+str(page+1)+'/'+str(total)+' · '+str(len(entries))+' mục · 100 mục/trang.\nTối đa 20 MB/file. Chạm để chọn nhiều file, rồi bấm Tải đã chọn.'
             params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
             if mid is not None:
                 try:self.api('editMessageText',dict(params,message_id=mid));return
@@ -337,6 +342,20 @@ def selftest():
         buttons=calls[-1][1]['reply_markup']['inline_keyboard']
         assert any('a.txt' in b['text'] for row in buttons for b in row)
         assert not any('link' in b['text'] for row in buttons for b in row)
+        for n in range(204):(share/('item-%03d.txt'%n)).write_text('x')
+        def listing_items(page):
+            m.listing(8,'',page,('Documents',))
+            markup=calls[-1][1]['reply_markup']['inline_keyboard']
+            return [b for row in markup for b in row if b['text'].startswith(('☐ ','✓ '))]
+        first=listing_items(0);second=listing_items(1);third=listing_items(2)
+        assert len(first)==100 and len(second)==100 and len(third)==5
+        assert len({b['text'] for b in first+second+third})==205
+        m.selected_files.add('a.txt')
+        assert listing_items(0)[0]['text']=='✓ a.txt'
+        assert m.selected_files=={'a.txt'}
+        assert all(len(b['callback_data'].encode())<=64 for b in first+second+third)
+        m.selected_files.clear()
+        print('ASO2_FILE_PAGE_100_PASS',flush=True)
         for bad in ('../x','/etc','link','a/../b'):
             try:
                 with m.directory(8,bad,('Documents',)):raise AssertionError('escape')
