@@ -2299,7 +2299,10 @@ private struct OMPAlbumCoverReader:View,Equatable{
         lhs.djCat === rhs.djCat
     }
     var body:some View{
-        OMPAlbumArtwork(size:size,cover:image,accent:accent,panel:panel,record:true,
+        // Read the model synchronously for a swipe handoff; the subscribed
+        // image still drives redraws when the incoming artwork arrives.
+        let observedImage=image
+        OMPAlbumArtwork(size:size,cover:skipTrackCrossfade ? model.image:observedImage,accent:accent,panel:panel,record:true,
             spectrum:spectrum,songID:songID,artworkPending:artworkPending,
             skipTrackCrossfade:skipTrackCrossfade,djCat:djCat).equatable()
             .onReceive(model.images){next in if image !== next{image=next}}
@@ -8336,7 +8339,7 @@ private struct OMPAlbumArtwork:View,Equatable{
     }
     private var reduceMotion:Bool{systemReduceMotion || !effectsEnabled}
     private var artworkKey:String{
-        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)+"|"+String(artworkPending)
+        (songID ?? "")+"|"+String(cover.map{ObjectIdentifier($0).hashValue} ?? 0)+"|"+String(reduceMotion)+"|"+String(artworkPending)+"|"+String(skipTrackCrossfade)+"|"+String(preview)
     }
     private func artworkLayer(_ image:NSImage?)->some View{
         ZStack{
@@ -8351,30 +8354,27 @@ private struct OMPAlbumArtwork:View,Equatable{
             }
         }.frame(width:size,height:size).clipped()
     }
+    // Swipe motion already supplies a transition. Render the incoming
+    // artwork directly, including nil while a cold cover is loading, so
+    // the previous song cannot appear under the new song title.
+    private var directArtwork:Bool{preview || skipTrackCrossfade || reduceMotion}
     private var sleeve:some View{
         ZStack{
-            artworkLayer(initialized ? baseArt:cover)
-            if transitioning{
+            artworkLayer(directArtwork || !initialized ? cover:baseArt)
+            if !directArtwork && transitioning{
                 artworkLayer(nextArt).opacity(nextOpacity)
             }
         }.frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.09))
             .overlay(RoundedRectangle(cornerRadius:size*0.09).strokeBorder(Color.primary.opacity(0.08),lineWidth:1))
             .task(id:artworkKey){
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
-                let changedSong=baseSongID != songID
-                if !initialized || reduceMotion || (changedSong && skipTrackCrossfade && cover != nil){
+                if !initialized || directArtwork{
                     withTransaction(tx){baseArt=cover;nextArt=nil;nextOpacity=0;transitioning=false;initialized=true;baseSongID=songID}
                     return
                 }
-                // Never show a fallback merely because local/online lookup has
-                // not finished. When a swipe already presented the incoming
-                // card, do not crossfade the old card over it a second time.
-                if cover==nil && artworkPending{
-                    if changedSong && skipTrackCrossfade{
-                        withTransaction(tx){baseArt=nil;nextArt=nil;nextOpacity=0;transitioning=false;baseSongID=songID}
-                    }
-                    return
-                }
+                // Ordinary non-swipe transitions may retain artwork while
+                // lookup is pending. Swipe and preview paths returned above.
+                if cover==nil && artworkPending{return}
                 if cover==nil{
                     try? await Task.sleep(nanoseconds:850_000_000)
                     guard !Task.isCancelled else{return}
@@ -8436,7 +8436,7 @@ private struct OMPSwipePreview:View{
                 if item.kind == .music{
                     let side=musicSize ?? min(geo.size.width*0.62,geo.size.height*0.57)
                     VStack(alignment:.ompAlbumSleeveCenter,spacing:musicCompact ? 6:12){
-                        OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,preview:true).equatable()
+                        OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,songID:item.id,artworkPending:initialImage == nil && image == nil,preview:true).equatable()
                             .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+side/2}
                         Text(title).font(.system(size:musicCompact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
                         Text(artist.isEmpty ? " ":artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
