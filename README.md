@@ -82,3 +82,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.44: extend optional wake/start screenshot delay to 10, 20, 30 and 60 minutes, retain existing choices, and extend pending lifetime by selected delay plus the existing 10-minute connection allowance. Existing local opt-in, paired owner, visible status, unlocked desktop and cancellation checks unchanged. Add delay regression selftest.
 
 1.0.45: preselect optional automatic screenshots in initial setup without activating capture before local confirmation. Add a dedicated disable button that cancels pending requests and persists OFF; disabling screen sharing or remote control also disables automatic screenshots. Preserve explicit OFF across updates. Existing authorization/visibility checks unchanged.
+
+1.0.46: Telegram Launcher 1.2.7 adds automatic screenshot status and persistent OFF controls to Settings. Local confirmation and delay editing remain in the desktop app. Owner-only routing tests; prior Launcher 1.2.6 remains accepted by new transport.

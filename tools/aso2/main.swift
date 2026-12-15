@@ -1604,6 +1604,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+awakeSummary()+"\n"+updateStatus.stringValue); return
         }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
+        if text == "/autocapturestatus" {
+            let d=autoConfig()
+            let delay=d["delay"] as? Int ?? 30
+            let label=delay<60 ? "\(delay) giây" : "\(delay/60) phút"
+            let enabled=autoEnabled(d) && autoScreenshot.state == .on && mediaConsent.state == .on
+            let pending=autoPending != nil ? "\nĐang chờ lần gửi ảnh." : ""
+            reply("Ảnh tự động: "+(enabled ? "Bật" : "Tắt / chưa xác nhận")+"\nThời gian chờ: "+label+pending+"\nĐể bật hoặc đổi thời gian, mở ASO2 > Cài đặt > Ảnh khi khởi động / thức dậy trên Mac.")
+            return
+        }
+        if text == "/autocaptureoff" {
+            disableAutoCapture()
+            reply(autoScreenshotStatus.stringValue)
+            return
+        }
         if text == "/settings" {
             reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")+"\nHiện trên thanh menu Mac: "+(Self.menuBarPreference(config) ? "Bật" : "Tắt")); return
         }
