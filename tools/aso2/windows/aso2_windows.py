@@ -8,10 +8,13 @@ import urllib.request, urllib.parse, ssl, tempfile, uuid
 import certifi
 from PIL import ImageGrab
 import keyring
-from ai_chat import AIChat, AlbumRouter, attachment_prompt, chat_caption, plain_text, configuration
+from ai_chat import AIChat, AlbumRouter, attachment_prompt, chat_caption, plain_text
+import chatgpt_session as chatgpt
+import gemini_session as gemini
+import webbrowser
 
-VERSION = "1.0.29-win.3"
-MAC_CHECKPOINT = "4b3a4fcf96c7590c6b615325bf589ade56f62a58"
+VERSION = "1.0.34-win.1"
+MAC_CHECKPOINT = "7288df35bc1c3e210a3308f1f4193028d3f43106"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -461,17 +464,16 @@ class Bot:
 class App:
     def __init__(self,root):
         self.root=root; self.cfg=load(); self.events=queue.Queue(); self.bot=None; self.awake_until=None
-        root.title("ASO2 Windows · "+VERSION); root.geometry("940x590"); root.minsize(720,460); root.configure(bg=BG)
+        root.title("ASO2 Windows · "+VERSION); root.geometry("880x550"); root.minsize(720,460); root.configure(bg=BG)
         self.status=tk.StringVar(value="Chưa kết nối Telegram"); self.live_state=tk.StringVar(value="Live ảnh đã tắt")
         self.remote=tk.BooleanVar(value=False); self.capture=tk.BooleanVar(value=False); self.receive=tk.BooleanVar(value=False)
         self.folder=tk.StringVar(value=str(pathlib.Path.home()/"Downloads"))
         self.file_allowed=tk.BooleanVar(value=False);self.apps_allowed=tk.BooleanVar(value=False)
         self.selected_drives={}
         self.drive_status=tk.StringVar(value="Chưa chọn ổ chia sẻ")
-        self.ai_config={"provider":self.cfg.get("ai_provider","off"),"openai_model":self.cfg.get("openai_model","gpt-4.1-mini"),"gemini_model":self.cfg.get("gemini_model","gemini-2.5-flash")}
-        for p in ("openai","gemini"):
-            try:self.ai_config[p+"_key"]=keyring.get_password("ASO2-Windows",p) or ""
-            except Exception:self.ai_config[p+"_key"]=""
+        saved=self.cfg.get("ai_provider","off")
+        self.ai_config={"provider":saved if saved in ("chatgpt","gemini_cli") else "off","openai_model":self.cfg.get("openai_model",""),"gemini_model":self.cfg.get("gemini_model","")}
+        self.ai_window=None;self.ai_task=None
         self.sidebar=tk.Frame(root,bg=PANEL,width=185); self.sidebar.pack(side="left",fill="y"); self.sidebar.pack_propagate(False)
         tk.Label(self.sidebar,text="ASO2",font=("Segoe UI",23,"bold"),bg=PANEL,fg=FG).pack(anchor="w",padx=20,pady=(24,5))
         tk.Label(self.sidebar,text="WINDOWS",bg=PANEL,fg="#b4a3df").pack(anchor="w",padx=22,pady=(0,20))
@@ -524,36 +526,88 @@ class App:
             self.button("Tạo mã ghép đôi 6 số",self.pair)
             self.button("Ngắt kết nối và thu hồi quyền",self.disconnect)
             self.label("",textvariable=self.status)
-    def configure_ai(self):
-        win=tk.Toplevel(self.root);win.title("Chat AI");win.geometry("500x420")
-        provider=tk.StringVar(value=self.ai_config.get("provider","off"))
-        ttk.Combobox(win,textvariable=provider,values=("off","openai","gemini"),state="readonly").pack(padx=15,pady=10)
-        fields={}
-        for p in ("openai","gemini"):
-            ttk.Label(win,text=p+" API key (để trống giữ key)").pack(anchor="w",padx=15)
-            key=ttk.Entry(win,show="*",width=55);key.pack(padx=15,pady=5)
-            ttk.Label(win,text=p+" model").pack(anchor="w",padx=15)
-            model=ttk.Entry(win,width=55);model.insert(0,self.ai_config[p+"_model"]);model.pack(padx=15,pady=5)
-            fields[p]=(key,model)
-        def commit():
-            cfg=dict(self.ai_config,provider=provider.get())
-            for p,(key,model) in fields.items():
-                cfg[p+"_key"]=key.get().strip() or cfg.get(p+"_key","")
-                cfg[p+"_model"]=model.get().strip()
-            if cfg["provider"]!="off" and not configuration(cfg):
-                messagebox.showerror("ASO2","Kiểm tra key và model.",parent=win);return
+    def configure_ai(self,refresh=True):
+        if self.ai_window is not None and self.ai_window.winfo_exists():
+            self.ai_window.lift();return
+        win=tk.Toplevel(self.root);self.ai_window=win;win.title("Chat AI");win.geometry("560x480")
+        provider=tk.StringVar(value=self.ai_config["provider"])
+        ttk.Label(win,text="AI đang sử dụng").pack(anchor="w",padx=16,pady=(12,0))
+        ttk.Combobox(win,textvariable=provider,values=("off","chatgpt","gemini_cli"),state="readonly").pack(fill="x",padx=16,pady=5)
+        status=tk.StringVar(value="Đăng nhập tài khoản, tải model và lưu.")
+        catalog={"openai":[],"gemini":[]};fields={}
+        for p,label in (("openai","ChatGPT · gói đăng nhập"),("gemini","Gemini · Antigravity")):
+            ttk.Label(win,text=label).pack(anchor="w",padx=16,pady=(10,0))
+            field=ttk.Combobox(win,state="readonly",values=());field.pack(fill="x",padx=16,pady=5);fields[p]=field
+        ttk.Label(win,textvariable=status,wraplength=510).pack(fill="x",padx=16,pady=8)
+        controls=ttk.Frame(win);controls.pack(pady=4)
+        def apply_catalog(result):
+            rows,errors=result
+            for p in fields:
+                previous=fields[p].get() or self.ai_config.get(p+"_model","")
+                ids=rows.get(p,[])
+                catalog[p]=ids;fields[p].configure(values=ids)
+                fields[p].set(previous if previous in ids else "")
+            status.set(" · ".join(f"{p}: {len(catalog[p])} model" if catalog[p] else errors.get(p,"Chưa đăng nhập") for p in fields))
+        def fetch_catalog():
+            rows={};errors={}
+            for p,fn in (("openai",lambda:[x["id"] for x in chatgpt.models(BASE)]),("gemini",gemini.catalog)):
+                try:rows[p]=[x for x in fn() if isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9._-]{1,100}",x)]
+                except Exception:errors[p]="ChatGPT: chưa có phiên hợp lệ" if p=="openai" else "Gemini: cần cài CLI và đăng nhập"
+            return rows,errors
+        def launch(fn,done):
+            if self.ai_task is not None:
+                status.set("Đang xử lý một yêu cầu tài khoản.");return
+            output=queue.Queue(maxsize=1);self.ai_task=output
+            def run():
+                try:output.put((True,fn()))
+                except Exception as ex:
+                    output.put((False,str(ex) if isinstance(ex,(chatgpt.SessionError,gemini.GeminiError)) else "Không hoàn thành yêu cầu tài khoản."))
+            def poll():
+                try:ok,value=output.get_nowait()
+                except queue.Empty:self.root.after(200,poll);return
+                self.ai_task=None
+                if not win.winfo_exists():return
+                if ok:done(value)
+                else:status.set(value)
+            threading.Thread(target=run,daemon=True).start();self.root.after(200,poll)
+        def refresh_models():
+            if self.ai_task is not None:return
+            status.set("Đang tải model từ tài khoản…");launch(fetch_catalog,apply_catalog)
+        def login():
+            status.set("Hoàn tất cấp quyền trong trình duyệt.")
+            launch(lambda:chatgpt.sign_in(BASE),lambda _:refresh_models())
+        def save_choice():
+            p=provider.get();models={k:fields[k].get() for k in fields}
+            if p!="off":
+                k="openai" if p=="chatgpt" else "gemini"
+                if not models[k] or models[k] not in catalog[k]:status.set("Đăng nhập và chọn model đã xác minh.");return False
+            cfg={"provider":p,**{k+"_model":models[k] for k in fields}}
             try:
-                for p in fields:
-                    if cfg[p+"_key"]:keyring.set_password("ASO2-Windows",p,cfg[p+"_key"])
-                settings=dict(self.cfg,ai_provider=cfg["provider"],openai_model=cfg["openai_model"],gemini_model=cfg["gemini_model"])
-                save(settings);self.cfg=settings
-            except Exception:
-                messagebox.showerror("ASO2","Không lưu được cấu hình AI.",parent=win);return
-            self.ai_config=cfg
-            if self.bot:self.bot.ai_config=dict(cfg)
-            win.destroy()
-        ttk.Button(win,text="Lưu AI",command=commit).pack(pady=10)
-        ttk.Label(win,text="Tin nhắn thường và file có /c sẽ gửi tới AI đã chọn.").pack()
+                settings=dict(self.cfg,ai_provider=p,openai_model=cfg["openai_model"],gemini_model=cfg["gemini_model"])
+                save(settings);self.cfg=settings;self.ai_config=cfg
+                if self.bot:self.bot.ai_config=dict(cfg)
+                status.set("Đã lưu AI theo tài khoản.");return True
+            except Exception:status.set("Không lưu được cài đặt AI.");return False
+        def logout():
+            if self.ai_task is not None:return
+            provider.set("off")
+            if not save_choice():return
+            launch(lambda:chatgpt.logout(BASE),lambda x:(apply_catalog(({},{})),status.set("Đã đăng xuất." if x.get("revoked") else "Đã tắt AI; chưa xác nhận thu hồi phiên từ xa.")))
+        def gemini_setup():
+            try:gemini.executable()
+            except gemini.GeminiError:
+                webbrowser.open("https://antigravity.google/docs/getting-started/?tab=cli");return
+            messagebox.showinfo("Gemini","Mở Terminal Windows, chạy agy login để đăng nhập Google. Sau đó tải model trong ASO2.",parent=win)
+        for title,fn in (("Đăng nhập ChatGPT",login),("Kết nối Gemini",gemini_setup),("Tải model",refresh_models)):
+            ttk.Button(controls,text=title,command=fn).pack(side="left",padx=3)
+        controls2=ttk.Frame(win);controls2.pack(pady=8)
+        ttk.Button(controls2,text="Lưu AI",command=save_choice).pack(side="left",padx=5)
+        ttk.Button(controls2,text="Đăng xuất ChatGPT",command=logout).pack(side="left",padx=5)
+        ttk.Label(win,text="Không dùng API key dự phòng. Gemini CLI chỉ đọc văn bản UTF-8 ≤256 KiB.",wraplength=510).pack(padx=15,pady=5)
+        def periodic():
+            if win.winfo_exists():
+                refresh_models();win.after(120000,periodic)
+        if refresh:win.after(50,periodic)
     def connect(self):
         token=self.entry.get().strip()
         if not TOKEN.fullmatch(token): messagebox.showerror("ASO2","Token không hợp lệ"); return
@@ -671,6 +725,8 @@ def selftest():
     assert attachment_prompt(chat_caption("/c"))==attachment_prompt(chat_caption("/chat"))
     from ai_chat import selftest as ai_selftest
     ai_selftest()
+    chatgpt.selftest()
+    gemini.selftest()
     from unittest.mock import patch
     import io
     bot.enabled=True;bot.owner=1;bot.name="testbot";bot.code=None;bot.events=queue.Queue()
@@ -722,7 +778,7 @@ if __name__=="__main__":
         for page in ("Trang chủ","Live","File","Ứng dụng","Cài đặt"):
             ui.show(page);root.update_idletasks();root.update()
         ui.choose_drives();root.update()
-        ui.configure_ai();root.update()
+        ui.configure_ai(refresh=False);root.update()
         ui.close()
         print("ASO2_WINDOWS_GUI_SMOKE_PASS")
     else:

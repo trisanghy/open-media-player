@@ -4,6 +4,76 @@ import IOKit.pwr_mgt
 import ServiceManagement
 import Foundation
 
+
+final class AIModelNoRedirect:NSObject,URLSessionTaskDelegate {
+    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void) {completionHandler(nil)}
+}
+enum AIModelCatalog {
+    enum Failure:Error {case invalid,network,http(Int),tooManyPages}
+    static func validID(_ value:String)->Bool {
+        value.range(of:#"^[A-Za-z0-9._-]{1,100}$"#,options:.regularExpression) != nil
+    }
+    static func parse(_ object:[String:Any],provider:String)->([String],String?) {
+        if provider=="openai" {
+            let rows=object["data"] as? [[String:Any]] ?? []
+            let ids=rows.compactMap{$0["id"] as? String}.filter{ id in
+                let lower=id.lowercased()
+                return validID(id) && (lower.hasPrefix("gpt-") || lower.hasPrefix("chatgpt-") || lower.range(of:#"^o[0-9]"#,options:.regularExpression) != nil || lower.hasPrefix("ft:gpt-")) &&
+                    !["embedding","transcribe","whisper","tts","realtime","audio","image","moderation","search","computer-use","instruct","deprecated"].contains(where:{lower.contains($0)})
+            }
+            return (ids,nil)
+        }
+        let rows=object["models"] as? [[String:Any]] ?? []
+        let ids=rows.compactMap{ row -> String? in
+            guard (row["supportedGenerationMethods"] as? [String] ?? []).contains("generateContent"),
+                  (row["outputTokenLimit"] as? Int ?? 1)>0,
+                  let name=row["name"] as? String,name.hasPrefix("models/") else {return nil}
+            let id=String(name.dropFirst(7)),lower=id.lowercased()
+            guard validID(id),!["embedding","tts","image","audio","native-audio","robotics","veo","deprecated"].contains(where:{lower.contains($0)}) else {return nil}
+            return id
+        }
+        return (ids,object["nextPageToken"] as? String)
+    }
+    static func fetch(provider:String,key:String) async throws -> [String] {
+        let cfg=URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest=15;cfg.timeoutIntervalForResource=25
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session=URLSession(configuration:cfg,delegate:AIModelNoRedirect(),delegateQueue:nil)
+        defer {session.invalidateAndCancel()}
+        var page:String?=nil,all=Set<String>(),seen=Set<String>()
+        for _ in 0..<20 {
+            let address=provider=="openai" ? "https://api.openai.com/v1/models" : "https://generativelanguage.googleapis.com/v1beta/models"
+            guard var components=URLComponents(string:address) else {throw Failure.invalid}
+            if provider=="gemini" {
+                var query=[URLQueryItem(name:"pageSize",value:"100")]
+                if let page=page {query.append(URLQueryItem(name:"pageToken",value:page))}
+                components.queryItems=query
+            }
+            guard let url=components.url else {throw Failure.invalid}
+            var request=URLRequest(url:url)
+            if provider=="openai" {request.setValue("Bearer "+key,forHTTPHeaderField:"Authorization")}
+            else {request.setValue(key,forHTTPHeaderField:"x-goog-api-key")}
+            let (data,response)=try await session.data(for:request)
+            guard let http=response as? HTTPURLResponse else {throw Failure.network}
+            guard (200...299).contains(http.statusCode) else {throw Failure.http(http.statusCode)}
+            guard data.count<=4_000_000,let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  object[provider=="openai" ? "data":"models"] is [[String:Any]] else {throw Failure.invalid}
+            let (ids,next)=parse(object,provider:provider)
+            all.formUnion(ids)
+            guard let next=next,!next.isEmpty else {return all.sorted{$0.localizedStandardCompare($1) == .orderedAscending}}
+            guard seen.insert(next).inserted else {throw Failure.invalid}
+            page=next
+        }
+        throw Failure.tooManyPages
+    }
+    static func selftest()->Bool {
+        let open:[String:Any]=["data":[["id":"gpt-future"],["id":"o4-mini"],["id":"gpt-image-2"],["id":"text-embedding-3-small"],["id":"../bad"]]]
+        let gem:[String:Any]=["models":[["name":"models/gemini-future","supportedGenerationMethods":["generateContent"]],["name":"models/embed","supportedGenerationMethods":["embedContent"]]],"nextPageToken":"next"]
+        let p=parse(gem,provider:"gemini")
+        return parse(open,provider:"openai").0==["gpt-future","o4-mini"] && p.0==["gemini-future"] && p.1=="next"
+    }
+}
+
 // A flipped document view keeps the compact dashboard anchored to the top when scrolled.
 final class DashboardDocumentView: NSView {
     override var isFlipped: Bool { true }
@@ -49,8 +119,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let aiProvider=NSPopUpButton()
     private let openAIKey=NSSecureTextField(string:"")
     private let geminiKey=NSSecureTextField(string:"")
-    private let openAIModel=NSTextField(string:"")
-    private let geminiModel=NSTextField(string:"")
+    private let openAIModel=NSPopUpButton()
+    private let geminiModel=NSPopUpButton()
+    private let openAIListStatus=NSTextField(wrappingLabelWithString:"Chưa tải danh sách.")
+    private let geminiListStatus=NSTextField(wrappingLabelWithString:"Chưa tải danh sách.")
+    private var modelRefreshGeneration:[String:Int]=[:]
+    private var modelRefreshTasks:[String:Task<Void,Never>]=[:]
+    private var modelRefreshAt=Date.distantPast
+    private var catalogKeys:[String:String]=[:]
+    private var catalogIDs:[String:Set<String>]=[:]
+    private var botRetryAt=Date.distantPast
     private let aiStatus=NSTextField(wrappingLabelWithString:"AI đang tắt.")
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
@@ -132,39 +210,118 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item?.button?.title = process != nil && !stopping ? "● ASO2" : "ASO2"
     }
     private func selectedInt(_ p: NSPopUpButton, fallback: Int) -> Int { Int(p.selectedItem?.representedObject as? String ?? "") ?? fallback }
+    private func selectedModel(_ popup:NSPopUpButton)->String {
+        popup.selectedItem?.representedObject as? String ?? ""
+    }
+    private func setModelChoices(_ popup:NSPopUpButton,ids:[String],saved:String) {
+        var values=[("Chọn model…","")]
+        values += ids.map{($0,$0)}
+        fill(popup,values,selected:ids.contains(saved) ? saved : "")
+        popup.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+    }
+    private var sessionTask:Process?
     private func loadAISettings() {
         let d=read(root.appendingPathComponent("ai-chat.json"))
-        fill(aiProvider,[("Tắt","off"),("ChatGPT","openai"),("Gemini","gemini")],selected:d["provider"] as? String ?? "off")
-        openAIModel.stringValue=d["openai_model"] as? String ?? "gpt-4.1-mini"
-        geminiModel.stringValue=d["gemini_model"] as? String ?? "gemini-3.6-flash"
-        for (field,name) in [(openAIKey,"openai_key"),(geminiKey,"gemini_key")] {
-            field.stringValue="";field.placeholderString=(d[name] as? String ?? "").isEmpty ? "Nhập API key" : "Đã lưu · để trống giữ key"
+        let saved=d["provider"] as? String ?? "off"
+        fill(aiProvider,[("Tắt","off"),("ChatGPT · gói đăng nhập","chatgpt"),("Gemini · Antigravity","gemini_cli")],selected:["chatgpt","gemini_cli"].contains(saved) ? saved:"off")
+        setModelChoices(geminiModel,ids:[],saved:"")
+        setModelChoices(openAIModel,ids:[],saved:"")
+        aiStatus.stringValue="Đăng nhập tài khoản để dùng hạn mức gói hiện tại."
+    }
+    private func sessionCommand(_ action:String,done:@escaping ([String:Any])->Void) {
+        guard sessionTask==nil,let exe=Bundle.main.resourceURL?.appendingPathComponent("engine/RTMPEngine") else {return}
+        let p=Process(),pipe=Pipe()
+        p.executableURL=exe;p.arguments=["chatgpt-session",root.path,action]
+        p.standardOutput=pipe;p.standardError=FileHandle.nullDevice
+        p.terminationHandler={ [weak self] _ in
+            let data=pipe.fileHandleForReading.readDataToEndOfFile()
+            let result=(try? JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+            DispatchQueue.main.async {self?.sessionTask=nil;done(result)}
         }
-        aiStatus.stringValue="AI: "+(aiProvider.titleOfSelectedItem ?? "Tắt")+" · Chưa kiểm tra API."
+        do {try p.run();sessionTask=p}
+        catch {aiStatus.stringValue="Không mở được module đăng nhập."}
+    }
+    @objc private func signInChatGPT() {
+        aiStatus.stringValue="Hoàn tất đăng nhập và cấp quyền trong trình duyệt."
+        sessionCommand("login"){[weak self] result in
+            guard let self=self else {return}
+            if result["ok"] as? Bool == true {self.aiStatus.stringValue="Đã đăng nhập. Chọn model rồi lưu.";self.refreshAIModels()}
+            else {self.aiStatus.stringValue=result["message"] as? String ?? "Đăng nhập chưa thành công."}
+        }
+    }
+    private var geminiTask:Process?
+    @objc private func openGeminiSetup() {
+        let path=fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
+        let alert=NSAlert()
+        alert.messageText="Kết nối Gemini qua Antigravity"
+        if fm.isExecutableFile(atPath:path.path) {
+            alert.informativeText="Mở Terminal trên Mac và chạy ~/.local/bin/agy login để đăng nhập Google. Sau đó quay lại ASO2, tải danh sách model. Không nhập API key."
+            alert.addButton(withTitle:"Mở Terminal")
+            alert.addButton(withTitle:"Đóng")
+            if alert.runModal()==.alertFirstButtonReturn {
+                NSWorkspace.shared.openApplication(at:URL(fileURLWithPath:"/System/Applications/Utilities/Terminal.app"),configuration:NSWorkspace.OpenConfiguration()){_,_ in}
+            }
+        } else {
+            alert.informativeText="Cần cài Antigravity CLI chính thức của Google. Sau khi cài, chạy ~/.local/bin/agy login và tải danh sách model."
+            alert.addButton(withTitle:"Trang cài đặt Google")
+            alert.addButton(withTitle:"Đóng")
+            if alert.runModal()==.alertFirstButtonReturn,let url=URL(string:"https://antigravity.google/docs/getting-started/?tab=cli"){NSWorkspace.shared.open(url)}
+        }
+    }
+    private func refreshGeminiModels() {
+        guard geminiTask==nil,let exe=Bundle.main.resourceURL?.appendingPathComponent("engine/RTMPEngine") else{return}
+        let previous=selectedModel(geminiModel)
+        let p=Process(),pipe=Pipe()
+        p.executableURL=exe;p.arguments=["gemini-models"];p.standardOutput=pipe;p.standardError=FileHandle.nullDevice;p.standardInput=FileHandle.nullDevice
+        geminiListStatus.stringValue="Đang kiểm tra tài khoản Google…"
+        p.terminationHandler={ [weak self] _ in
+            let data=pipe.fileHandleForReading.readDataToEndOfFile()
+            let result=(try? JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+            DispatchQueue.main.async {
+                guard let self=self else{return}
+                self.geminiTask=nil
+                let rows=result["models"] as? [[String:Any]] ?? []
+                let ids=rows.compactMap{$0["id"] as? String}.filter{AIModelCatalog.validID($0)}
+                self.catalogIDs["gemini"]=Set(ids)
+                let old=self.read(self.root.appendingPathComponent("ai-chat.json"))
+                self.setModelChoices(self.geminiModel,ids:ids,saved:previous.isEmpty ? old["gemini_model"] as? String ?? "" : previous)
+                self.geminiListStatus.stringValue=result["ok"] as? Bool == true ? "\(ids.count) model · Antigravity" : (result["message"] as? String ?? "Chưa kết nối Gemini.")
+            }
+        }
+        do {try p.run();geminiTask=p}
+        catch {geminiListStatus.stringValue="Không kiểm tra được Antigravity."}
+    }
+    @objc private func refreshAIModels() {
+        modelRefreshAt=Date()
+        refreshGeminiModels()
+        guard sessionTask==nil else {return}
+        let previous=selectedModel(openAIModel)
+        sessionCommand("models"){[weak self] result in
+            guard let self=self else {return}
+            let rows=result["models"] as? [[String:Any]] ?? []
+            let ids=rows.compactMap{$0["id"] as? String}.filter{AIModelCatalog.validID($0)}
+            self.catalogIDs["openai"]=Set(ids)
+            let old=self.read(self.root.appendingPathComponent("ai-chat.json"))
+            let preferred=previous.isEmpty ? old["openai_model"] as? String ?? "" : previous
+            self.setModelChoices(self.openAIModel,ids:ids,saved:preferred)
+            self.openAIListStatus.stringValue=result["ok"] as? Bool == true ? "\(ids.count) model · "+(result["email"] as? String ?? "ChatGPT") : (result["message"] as? String ?? "Chưa đăng nhập.")
+        }
     }
     @objc private func saveAISettings() {
+        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off",model=selectedModel(openAIModel),gmodel=selectedModel(geminiModel)
+        guard provider=="off" || (provider=="chatgpt" && catalogIDs["openai"]?.contains(model)==true) || (provider=="gemini_cli" && catalogIDs["gemini"]?.contains(gmodel)==true) else {aiStatus.stringValue="Đăng nhập và chọn model trước.";return}
         let old=read(root.appendingPathComponent("ai-chat.json"))
-        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off"
-        let oa=trim(openAIKey.stringValue),ge=trim(geminiKey.stringValue)
-        let k1=oa.isEmpty ? old["openai_key"] as? String ?? "" : oa
-        let k2=ge.isEmpty ? old["gemini_key"] as? String ?? "" : ge
-        let m1=trim(openAIModel.stringValue),m2=trim(geminiModel.stringValue)
-        guard [k1,k2].allSatisfy({$0.isEmpty || textMatch($0,#"^[!-~]{12,512}$"#)}),
-              [m1,m2].allSatisfy({textMatch($0,#"^[A-Za-z0-9._-]{1,100}$"#)}),
-              (provider != "openai" || !k1.isEmpty),(provider != "gemini" || !k2.isEmpty)
-        else {aiStatus.stringValue="Kiểm tra API key và tên model trước khi lưu.";return}
-        do {
-            try write(["provider":provider,"openai_key":k1,"gemini_key":k2,"openai_model":m1,"gemini_model":m2],"ai-chat.json")
-            loadAISettings()
-            aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI. Gửi tin nhắn thường vào bot để thử."
-        } catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
+        do {try write(["provider":provider,"openai_model":model.isEmpty ? old["openai_model"] as? String ?? "" : model,"gemini_model":gmodel.isEmpty ? old["gemini_model"] as? String ?? "" : gmodel],"ai-chat.json");aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI theo tài khoản."}
+        catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
     }
     @objc private func clearAISettings() {
-        let alert=NSAlert();alert.messageText="Xóa cả hai API key?"
-        alert.addButton(withTitle:"Xóa");alert.addButton(withTitle:"Hủy")
-        guard alert.runModal() == .alertFirstButtonReturn else {return}
-        do {try write(["provider":"off"],"ai-chat.json");loadAISettings();aiStatus.stringValue="Đã xóa key và tắt AI."}
-        catch {aiStatus.stringValue="Không xóa được key."}
+        guard sessionTask==nil else {return}
+        do {try write(["provider":"off"],"ai-chat.json")}
+        catch {aiStatus.stringValue="Không tắt được AI.";return}
+        sessionCommand("logout"){[weak self] result in
+            self?.loadAISettings()
+            self?.aiStatus.stringValue=result["revoked"] as? Bool == true ? "Đã đăng xuất." : "Đã tắt AI; chưa xác nhận thu hồi phiên từ xa."
+        }
     }
     private func fill(_ popup: NSPopUpButton, _ values: [(String,String)], selected: String) {
         popup.removeAllItems()
@@ -212,6 +369,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if hidden.state == .on { applyBackgroundActivationPolicy() }
         else { showWindow() }
+        writeInstallReceipt()
+    }
+    private func writeInstallReceipt() {
+        let args=CommandLine.arguments
+        guard let index=args.firstIndex(of:"--aso2-install-receipt"),index+1<args.count else {return}
+        let nonce=args[index+1]
+        guard UUID(uuidString:nonce) != nil else {return}
+        try? write(["nonce":nonce,"pid":Int(ProcessInfo.processInfo.processIdentifier),"version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "","path":Bundle.main.bundleURL.resolvingSymlinksInPath().path],"install-receipt.json")
     }
     // Native controls are kept alive; the advanced panel owns its fields separately.
     private func heading(_ text:String, size:CGFloat = 17) -> NSTextField {
@@ -346,6 +511,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Finish editing the field editor before hiding a page.
         window.makeFirstResponder(nil)
         currentPage=name
+        if name=="settings" {refreshAIModels()}
         for (key,page) in pages {page.isHidden = key != name}
         for (key,button) in navButtons {
             button.layer?.backgroundColor=(key==name ? accent : NSColor.clear).cgColor
@@ -402,11 +568,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func buildWindow() {
         let visible=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1000,height:760)
-        let width=min(1120,max(860,visible.width-50))
-        let height=min(730,max(510,visible.height-50))
+        let width=min(880,max(820,visible.width-50))
+        let height=min(550,max(490,visible.height-50))
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title="ASO2 "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")
-        window.contentMinSize=NSSize(width:860,height:500);window.isReleasedWhenClosed=false;window.delegate=self
+        window.contentMinSize=NSSize(width:820,height:490);window.isReleasedWhenClosed=false;window.delegate=self
         window.appearance=NSAppearance(named:.darkAqua)
         for field in [server,key,watch,token] {field.isEditable=true;field.isSelectable=true;field.controlSize = .regular}
         server.placeholderString="rtmps://…rtmp.t.me/s/"
@@ -466,12 +632,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
             card("Chat AI","bubble.left.and.bubble.right",[
                 settingRow("AI đang sử dụng",aiProvider),
-                row("ChatGPT API key",openAIKey),row("Model ChatGPT",openAIModel),
-                row("Gemini API key",geminiKey),row("Model Gemini",geminiModel),
-                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Xóa API key",#selector(clearAISettings))],equal:true),
-                aiStatus,detail("Tin nhắn thường của chủ bot sẽ được gửi tới AI đã chọn. API có thể phát sinh phí. AI không điều khiển Mac. Key chỉ lưu cục bộ.")
+                dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
+                row("Model ChatGPT",openAIModel),openAIListStatus,
+                dashboardButton("Kết nối Google · Gemini",#selector(openGeminiSetup)),
+                row("Model Gemini",geminiModel),geminiListStatus,
+                dashboardButton("Tải danh sách model",#selector(refreshAIModels),"arrow.clockwise"),
+                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Đăng xuất ChatGPT",#selector(clearAISettings))],equal:true),
+                aiStatus,detail("Dùng hạn mức gói ChatGPT đủ điều kiện. Không tự chuyển sang API trả phí. Gemini dùng Antigravity chính thức; bản thử nghiệm hỗ trợ chat và file văn bản. Không tự chuyển API trả phí.")
             ]),
-            card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("Khi ẩn biểu tượng, vẫn mở ASO2 từ Dock hoặc Applications. Bot và Live tiếp tục hoạt động.")]),
+            card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("ASO2 không hiện ở Dock. Mở lại từ Applications. Khi chia sẻ màn hình, thanh menu vẫn báo đang hoạt động."),dashboardButton("Thoát ASO2",#selector(quit),"power")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
             card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
         ],spacing:14))
@@ -566,21 +735,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
         }
         item.menu = menu
-        item.isVisible=Self.menuBarPreference(config)
+        refreshStatusItemVisibility()
     }
     private static func menuBarPreference(_ settings:[String:Any]) -> Bool {
         settings["menuBarVisible"] as? Bool ?? true
     }
+    private static func statusItemVisible(preference:Bool,sharing:Bool)->Bool {
+        preference || sharing
+    }
+    private func refreshStatusItemVisibility() {
+        let photo=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
+        let streaming=process?.isRunning == true
+        let active=photo || streaming
+        item?.isVisible=Self.statusItemVisible(preference:Self.menuBarPreference(config),sharing:active)
+        item?.button?.title=photo ? "● ASO2 · Ảnh/video" : (streaming ? "● ASO2 · RTMP" : "ASO2")
+    }
     private func applyBackgroundActivationPolicy() {
-        // Keep a normal Dock entry when the menu-bar item is hidden.
-        NSApp.setActivationPolicy(Self.menuBarPreference(config) ? .accessory : .regular)
+        // Accessory activation avoids a Dock icon while keeping the app reopenable.
+        NSApp.setActivationPolicy(.accessory)
     }
     @objc private func changeMenuBarVisibility() {
         var next=config
         next["menuBarVisible"]=menuBarVisible.state == .on
         do {
             try write(next,"settings.json");config=next
-            item?.isVisible=Self.menuBarPreference(config)
+            refreshStatusItemVisibility()
             if window?.isVisible != true {applyBackgroundActivationPolicy()}
             setStatus(Self.menuBarPreference(config) ? "Đã hiện ASO2 trên thanh menu." : "Đã ẩn biểu tượng ASO2. Ứng dụng vẫn chạy.")
         } catch {
@@ -590,11 +769,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     static func menuBarSelftest() -> Bool {
         menuBarPreference([:]) && menuBarPreference(["menuBarVisible":true]) &&
-        !menuBarPreference(["menuBarVisible":false])
+        !menuBarPreference(["menuBarVisible":false]) &&
+        statusItemVisible(preference:false,sharing:true) &&
+        !statusItemVisible(preference:false,sharing:false) &&
+        statusItemVisible(preference:true,sharing:false)
     }
     @objc func showWindow() {
-        NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        let wasVisible=window.isVisible
+        NSApp.setActivationPolicy(.accessory); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        if !wasVisible && currentPage=="settings" {refreshAIModels()}
     }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil); applyBackgroundActivationPolicy(); return false
     }
@@ -938,9 +1123,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func tick() {
-        defer {if window?.isVisible == true {refreshDashboard()}}
+        defer {
+            refreshStatusItemVisibility()
+            if window?.isVisible == true {
+                refreshDashboard()
+                if currentPage=="settings" && Date().timeIntervalSince(modelRefreshAt)>120 {refreshAIModels()}
+            }
+        }
         tickBot()
         tickUpdate()
+        if !quitting && !updateBusy && remote.state == .on && validToken(botToken) && botProcess?.isRunning != true && Date()>=botRetryAt {
+            botRetryAt=Date().addingTimeInterval(20)
+            startBot()
+        }
         tickAwake()
         refreshScreenPermission()
         if stopping, let started = stopStarted, Date().timeIntervalSince(started) > 20, let p = process, p.isRunning {
@@ -1006,6 +1201,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         botFolder = nil; lastBotState = ""
     }
     private func startBot() {
+        botRetryAt=Date().addingTimeInterval(20)
         stopBot()
         guard remote.state == .on, validToken(botToken), let resources = Bundle.main.resourceURL else { return }
         let folder = root.appendingPathComponent("bot-"+UUID().uuidString,isDirectory:true)
@@ -1099,7 +1295,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
-        if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Lưu cấu hình để kết nối lại.") } }
+        if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Sẽ tự thử kết nối lại nếu điều khiển từ xa vẫn bật.") } }
     }
     @objc private func updateFromUI() { requestUpdate(botOwner ?? 0) }
     private func tickUpdate() {
@@ -1339,7 +1535,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 if CommandLine.arguments.dropFirst().first == "--app-page-selftest" {
-    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest()
+    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && AIModelCatalog.selftest()
+    if ok {print("ASO2_AI_MODEL_CATALOG_PARSE_PASS")}
     if ok {print("ASO2_MENU_BAR_PREFERENCE_PASS")}
     if ok {print("ASO2_APP_PAGE_100_PASS")}
     exit(ok ? 0 : 1)
