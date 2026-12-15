@@ -4,6 +4,22 @@ import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile,
 import certifi
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
+# Telegram's native slash-command menu. All actions remain owner-gated in Swift.
+COMMANDS = [
+    ('start','Mở ASO2'), ('pair','Ghép đôi với Mac'), ('menu','Hiện bàn phím điều khiển'),
+    ('help','Hướng dẫn các lệnh'), ('h','Hướng dẫn nhanh'),
+    ('status','Trạng thái ASO2'), ('s','Trạng thái nhanh'),
+    ('rtmp','Bắt đầu phát RTMP'), ('rtmp5','Phát 5 phút'), ('rtmp10','Phát 10 phút'),
+    ('rtmpoff','Dừng phát'), ('rtmptest','Test màu 60 giây'),
+    ('rtmpstatus','Trạng thái phát'), ('rtmpview','Mở kênh LIVE'),
+    ('rtmp480','Phát 480p'), ('rtmp720','Phát 720p'), ('rtmp1080','Phát 1080p'),
+    ('rtmpfps15','Phát 15 FPS'), ('rtmpfps30','Phát 30 FPS'), ('rtmpfps60','Phát 60 FPS'),
+    ('rtmpsw','Phát bằng CPU'), ('rtmphw','Phát bằng GPU'), ('rtmpdiag','Chẩn đoán RTMP'),
+    ('version','Phiên bản ASO2'), ('hide','Ẩn bàn phím điều khiển'),
+]
+def command_payload():
+    return {'commands':[{'command':c,'description':d} for c,d in COMMANDS]}
+
 class BotError(Exception): pass
 class BotHTTP529(BotError):
     def __init__(self,method,code,reason=''):
@@ -119,6 +135,7 @@ def run(root,folder):
         if not alive():return
         api=Transport(read(root/'settings.json').get('token','')).api
         offset=None
+        commands_ready=False; commands_retry=0.0
         while alive():
             try:
                 if offset is None:
@@ -142,11 +159,23 @@ def run(root,folder):
                     if event is not None and len(list((folder/'in').glob('*.json')))<128:
                         write(folder/'in'/('%020d.json'%u['update_id']),event)
                 status('Bot @'+name+' · đã kết nối',ready=True)
+                # Menu registration is independent of receiving/sending messages.
+                # Retry on failure without interrupting the polling loop.
+                if not commands_ready and time.monotonic() >= commands_retry:
+                    commands_retry=time.monotonic()+60
+                    try:
+                        commands_ready=bool(api('setMyCommands',command_payload()))
+                    except BotError:
+                        pass
             except BotError as e:
                 status(str(e));time.sleep(3)
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
+    commands=command_payload()['commands']
+    assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
+    assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
+    assert {'menu','s','h','rtmp','rtmpoff','rtmptest','rtmpview'} <= {c['command'] for c in commands}
     assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()['x509_ca']>0
     assert connection_reason(urllib.error.URLError(ssl.SSLCertVerificationError(1,'secret'))) == 'TLS: không xác minh được chứng chỉ Telegram'
     assert connection_reason(urllib.error.URLError(socket.gaierror(-2,'secret'))).startswith('DNS:')
