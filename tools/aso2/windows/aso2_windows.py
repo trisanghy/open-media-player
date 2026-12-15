@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.46-win.2"
-MAC_CHECKPOINT = "f37cdba841fb38b4076acf41867825a49e41ab3c"
+VERSION = "1.0.47-win.1"
+MAC_CHECKPOINT = "ef12d78bf9c3cf7d20b90aa1e331d4b9b39af66b"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -341,16 +341,20 @@ class Bot:
         enabled=auto_config_valid(cfg,self.token,self.owner) if hasattr(self,"token") else False
         delay=cfg.get("delay",30) if isinstance(cfg,dict) else 30
         if delay not in AUTO_DELAYS:delay=30
-        return "Ảnh tự động: "+("Bật" if enabled and self.capture else "Tắt / chưa xác nhận")+"\nThời gian chờ: "+auto_delay_label(delay)+"\nBật hoặc đổi thời gian trong Cài đặt ASO2 trên Windows."
+        return "Ảnh tự động: "+("Bật" if enabled and self.capture else "Tắt / chưa xác nhận")+"\nThời gian chờ: "+auto_delay_label(delay)+("\nChọn thời gian cho lần tiếp theo." if enabled and cfg.get("remoteDelay") is True else "\nBật quyền đổi thời gian từ Telegram trong Cài đặt trên Windows.")
     def menu_payload(self,uid,page="home"):
         if not self.permitted(uid):return None
         sections={
             "home":("ASO2 Windows · "+VERSION,[[("Live ảnh","live"),("Chụp ảnh","s")],[("Quản lý file","file"),("Ứng dụng","apps")],[("Giữ sáng","awake"),("Cài đặt","settings")],[("Trạng thái","status")]]),
             "live":("Live ảnh · /live hoặc /live30",[[("Không giới hạn","live_start"),("30 phút","live30")],[("Dừng Live","stoplive")],[("Menu chính","home")]]),
             "awake":("Giữ màn hình sáng",[[("30 phút","awake30"),("Luôn bật","awakeon")],[("Tắt","awakeoff")],[("Menu chính","home")]]),
-            "settings":("Cài đặt trên ứng dụng Windows. AI: "+self.ai_config.get("provider","off"),[[("Ảnh tự động · trạng thái","autocapturestatus"),("Tắt ảnh tự động","autocaptureoff")],[("Menu chính","home")]]),
+            "settings":("Cài đặt trên ứng dụng Windows. AI: "+self.ai_config.get("provider","off"),[[("Ảnh tự động","autocapture"),("Tắt ảnh tự động","autocaptureoff")],[("Menu chính","home")]]),
             "status":("ASO2 "+VERSION+"\nBot đã kết nối",[[("Menu chính","home")]])
         }
+        if page=="autocapture":
+            cfg=getattr(self,"auto_config",{});delay=cfg.get("delay",30)
+            choices=[(("✓ " if n==delay else "")+auto_delay_label(n),"autodelay"+str(n)) for n in AUTO_DELAYS]
+            sections[page]=(self.auto_status(),[choices[i:i+4] for i in range(0,len(choices),4)]+[[("Tắt ảnh tự động","autocaptureoff")],[("Làm mới","autocapture"),("Cài đặt","settings")]])
         if page not in sections:return None
         text,rows=sections[page]
         return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[[{"text":label,"callback_data":"wmenu:"+target} for label,target in row] for row in rows]}}
@@ -370,6 +374,9 @@ class Bot:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]});self.handle_action(uid,data[5:]);return True
         if not data.startswith("wmenu:"):return False
         action=data[6:]
+        if action.startswith("autodelay") and action[9:] in tuple(map(str,AUTO_DELAYS)):
+            self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
+            self.dispatch({"from":f,"chat":c,"date":time.time(),"text":"/autocapturedelay "+action[9:]});return True
         commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","drives":"/drives","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff","autocapturestatus":"/autocapturestatus","autocaptureoff":"/autocaptureoff"}
         if action in commands:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
@@ -462,7 +469,13 @@ class Bot:
             else:self.deliver_batch(uid,[doc],caption)
             return
         if self.direct_menu(uid,cmd):return
-        if cmd=="/autocapturestatus":self.reply(uid,self.auto_status());return
+        if cmd=="/autocapturestatus":self.api("sendMessage",self.menu_payload(uid,"autocapture"));return
+        if cmd=="/autocapturedelay":
+            if len(args)!=1 or args[0] not in tuple(map(str,AUTO_DELAYS)):return
+            cfg=getattr(self,"auto_config",{})
+            if not self.capture or not auto_config_valid(cfg,self.token,uid) or cfg.get("remoteDelay") is not True:
+                self.reply(uid,"Chưa cho phép đổi thời gian từ Telegram. Bật tùy chọn và Lưu trên Windows.");return
+            self.events.put(("autocapturedelay",(self,uid,int(args[0]))));return
         if cmd=="/autocaptureoff":
             self.auto_generation=getattr(self,"auto_generation",0)+1
             delay=getattr(self,"auto_config",{}).get("delay",30)
@@ -703,14 +716,25 @@ class App:
         if ok:self.status.set("Đã tắt ảnh tự động và hủy lịch đang chờ.")
         return ok
     def configure_auto_capture(self):
-        win=tk.Toplevel(self.root);win.title("Ảnh khi khởi động / thức dậy");win.geometry("520x300")
+        win=tk.Toplevel(self.root);win.title("Ảnh khi khởi động / thức dậy");win.geometry("560x400")
         enabled=tk.BooleanVar(value=auto_default_selected(self.auto_config))
         saved_delay=self.auto_config.get("delay",30) if isinstance(self.auto_config,dict) else 30
         choices={auto_delay_label(n):n for n in AUTO_DELAYS}
         delay=tk.StringVar(value=auto_delay_label(saved_delay if saved_delay in AUTO_DELAYS else 30))
         ttk.Checkbutton(win,text="Tự gửi một ảnh màn hình sau khi bot sẵn sàng",variable=enabled).pack(anchor="w",padx=16,pady=14)
         ttk.Label(win,text="Thời gian chờ").pack(anchor="w",padx=16)
-        ttk.Combobox(win,state="readonly",values=tuple(choices),textvariable=delay).pack(anchor="w",padx=16,pady=6)
+        grid=tk.Frame(win,bg=BG);grid.pack(fill="x",padx=16,pady=6)
+        buttons={}
+        def highlight(*_):
+            for label,button in buttons.items():
+                button.configure(bg=PURPLE if label==delay.get() else PANEL)
+        for i,label in enumerate(choices):
+            button=tk.Button(grid,text=label,command=lambda value=label:delay.set(value),fg=FG,bg=PANEL,relief="flat",padx=6,pady=8)
+            button.grid(row=i//4,column=i%4,sticky="ew",padx=3,pady=3);buttons[label]=button
+        for i in range(4):grid.columnconfigure(i,weight=1)
+        delay.trace_add("write",highlight);highlight()
+        remote_delay=tk.BooleanVar(value=isinstance(self.auto_config,dict) and self.auto_config.get("remoteDelay") is True)
+        ttk.Checkbutton(win,text="Cho phép đổi thời gian qua Telegram",variable=remote_delay).pack(anchor="w",padx=16,pady=4)
         ttk.Label(win,text="Chỉ gửi khi màn hình mở khóa, bot đã ghép đôi, không đang Live. Khi mở ASO2 lần sau, tự kết nối lại với quyền màn hình đã lưu; không khôi phục quyền file/app.",wraplength=480).pack(anchor="w",padx=16,pady=8)
         def apply():
             if not enabled.get():self.disable_auto();win.destroy();return
@@ -721,7 +745,7 @@ class App:
                 if not messagebox.askyesno("ASO2","Cho phép gửi một ảnh tự động tới chủ bot sau khởi động/thức dậy, và lưu quyền kết nối màn hình cho lần mở ASO2 sau?",parent=win):return
             if delay.get() not in choices:return
             self.cancel_auto()
-            if self.auto_config_save({"enabled":True,"owner":bot.owner,"binding":auto_binding(bot.token),"delay":choices[delay.get()]}):
+            if self.auto_config_save({"enabled":True,"owner":bot.owner,"binding":auto_binding(bot.token),"delay":choices[delay.get()],"remoteDelay":remote_delay.get()}):
                 self.status.set("Đã bật ảnh tự động cho lần khởi động/thức dậy tiếp theo.");win.destroy()
         controls=ttk.Frame(win);controls.pack(pady=10)
         ttk.Button(controls,text="Lưu / xác nhận",command=apply).pack(side="left",padx=5)
@@ -852,6 +876,17 @@ class App:
             except queue.Empty:break
             if k=="status" and self.bot:self.status.set(v)
             elif k=="live":self.live_state.set(v)
+            elif k=="autocapturedelay":
+                bot,uid,n=v
+                if self.bot is bot and bot.permitted(uid):
+                    cfg=self.auto_config
+                    if bot.capture and auto_config_valid(cfg,bot.token,uid) and cfg.get("remoteDelay") is True and n in AUTO_DELAYS:
+                        self.cancel_auto()
+                        ok=self.auto_config_save(dict(cfg,delay=n))
+                        if ok:
+                            self.status.set("Đã lưu thời gian cho lần khởi động/thức dậy tiếp theo.")
+                            threading.Thread(target=lambda b=bot,u=uid:b.api("sendMessage",b.menu_payload(u,"autocapture")),daemon=True).start()
+                        else:threading.Thread(target=bot.reply,args=(uid,"Không lưu được thời gian."),daemon=True).start()
             elif k=="autocaptureoff":
                 bot,uid=v
                 if self.bot is bot and bot.permitted(uid):
@@ -1001,6 +1036,13 @@ def selftest():
     with patch(__name__+".desktop_unlocked",return_value=False):assert not bot.automatic_allowed(1,4)
     bot.name="testbot"
     assert "Bật" in bot.auto_status()
+    panel=bot.menu_payload(1,"autocapture")
+    assert sum(b["callback_data"].startswith("wmenu:autodelay") for row in panel["reply_markup"]["inline_keyboard"] for b in row)==11
+    bot.dispatch(msg("/autocapturedelay 3600"))
+    assert bot.events.empty()
+    bot.auto_config=dict(bot.auto_config,remoteDelay=True)
+    bot.dispatch(msg("/autocapturedelay 3600"))
+    assert bot.events.get_nowait()==("autocapturedelay",(bot,1,3600))
     assert any(b["callback_data"]=="wmenu:autocaptureoff" for row in bot.menu_payload(1,"settings")["reply_markup"]["inline_keyboard"] for b in row)
     bot.dispatch(msg("/autocaptureoff"))
     assert bot.auto_config["enabled"] is False and bot.events.get_nowait()==("autocaptureoff",(bot,1))
