@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "commands": [
     {
       "command": "update",
@@ -29,6 +29,10 @@
     {
       "command": "files",
       "description": "Duyệt thư mục chia sẻ trên Mac"
+    },
+    {
+      "command": "apps",
+      "description": "Xem và mở ứng dụng Mac đã cho phép"
     },
     {
       "command": "menu",
@@ -117,8 +121,12 @@
       ],
       [
         [
-          "Cài đặt",
-          "settingsmenu"
+          "Quản lý file",
+          "files"
+        ],
+        [
+          "Ứng dụng Mac",
+          "apps"
         ]
       ]
     ],
