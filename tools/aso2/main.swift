@@ -24,6 +24,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
     private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
+    private let appsStatus = NSTextField(wrappingLabelWithString: "Mở app từ xa: chưa chọn ứng dụng")
+    private var appActions: [String:(URL,String,Date)] = [:]
     private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
     private var updateProcess: Process?
@@ -123,6 +125,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buildMainMenu(); buildWindow(); buildMenu()
         refreshScreenPermission()
         refreshFileSharing()
+        refreshAppSharing()
         updatePairLabel()
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
         if remote.state == .on { startBot() }
@@ -147,11 +150,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === fileStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === fileStatus || v === appsStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -207,6 +210,98 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setStatus(SMAppService.mainApp.status == .requiresApproval ? "Cần cho phép ASO2 trong System Settings → Login Items." : "Đã cập nhật tùy chọn mở cùng hệ thống.")
         } catch { setStatus("Không thay đổi được Login Items. Kiểm tra System Settings.") }
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    // Inventory is limited to ordinary installed application directories.
+    // A remote action never accepts a filesystem path or launch arguments.
+    private func installedApps() -> [(URL,String,String)] {
+        let dirs = [URL(fileURLWithPath:"/Applications",isDirectory:true),URL(fileURLWithPath:"/System/Applications",isDirectory:true),fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications",isDirectory:true)]
+        var found: [(URL,String,String)] = []
+        var seen = Set<String>()
+        for dir in dirs {
+            guard let en = fm.enumerator(at:dir,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles],errorHandler:{_,_ in true}) else {continue}
+            for case let url as URL in en {
+                if en.level > 4 { en.skipDescendants();continue }
+                guard let values = try? url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]), values.isSymbolicLink != true else { en.skipDescendants();continue }
+                if url.pathExtension.lowercased() != "app" {continue}
+                en.skipDescendants()
+                guard values.isDirectory == true, let bundle = Bundle(url:url), let id = bundle.bundleIdentifier, !id.isEmpty, bundle.executableURL != nil else {continue}
+                let canonical = url.resolvingSymlinksInPath()
+                guard seen.insert(canonical.path).inserted else {continue}
+                let name = (bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String) ?? (bundle.object(forInfoDictionaryKey:"CFBundleName") as? String) ?? canonical.deletingPathExtension().lastPathComponent
+                found.append((canonical,id,name))
+                if found.count>=3000 {break}
+            }
+        }
+        return found.sorted { $0.2.localizedStandardCompare($1.2) == .orderedAscending }
+    }
+    private func allowedApps() -> [String:String] {
+        read(root.appendingPathComponent("remote-apps.json"))["allowed"] as? [String:String] ?? [:]
+    }
+    private func refreshAppSharing() {
+        appsStatus.stringValue = "Mở app từ xa: "+String(allowedApps().count)+" ứng dụng được phép."
+    }
+    @objc private func chooseRemoteApps() {
+        guard !updateBusy else {setStatus("Đang cập nhật ASO2.");return}
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath:"/Applications")
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
+        panel.allowedFileTypes = ["app"]; panel.treatsFilePackagesAsDirectories = false
+        panel.message = "Chọn các ứng dụng cho phép chủ bot mở từ xa. Có thể chọn nhiều app."
+        guard panel.runModal() == .OK else {return}
+        var allowed = allowedApps()
+        let inventory = installedApps()
+        for url in panel.urls {
+            let canonical = url.resolvingSymlinksInPath()
+            if let entry = inventory.first(where:{$0.0.path == canonical.path}) {allowed[entry.0.path] = entry.1}
+        }
+        do {try write(["allowed":allowed],"remote-apps.json");appActions.removeAll();refreshAppSharing()}
+        catch {setStatus("Không lưu được danh sách ứng dụng.")}
+    }
+    @objc private func disableRemoteApps() {
+        do {try write(["allowed":[String:String]()],"remote-apps.json");appActions.removeAll();refreshAppSharing()}
+        catch {setStatus("Không tắt được quyền mở ứng dụng.")}
+    }
+    private func showApps(_ uid:Int64,page:Int) {
+        let apps = installedApps()
+        let allowed = allowedApps()
+        let perPage = 12
+        let p = max(0,min(page,max(0,(apps.count-1)/perPage)))
+        let start = p*perPage, end = min(start+perPage,apps.count)
+        let now = Date()
+        appActions = appActions.filter{$0.value.2 > now}
+        if appActions.count>300 {appActions.removeAll()}
+        var lines = ["Ứng dụng Mac · "+String(apps.count)+" app","Trang "+String(p+1)+"/"+String(max(1,(apps.count+perPage-1)/perPage))]
+        var rows: [[[String:String]]] = []
+        for entry in apps[start..<end] {
+            let permitted = allowed[entry.0.path] == entry.1
+            let name = String(entry.2.prefix(70))
+            lines.append((permitted ? "✓ " : "• ")+name)
+            if permitted {
+                let key = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+                appActions[key] = (entry.0,entry.1,now.addingTimeInterval(900))
+                rows.append([["text":"Mở "+String(name.prefix(50)),"callback_data":"a2app:o:"+key]])
+            }
+        }
+        var nav: [[String:String]] = []
+        if p>0 {nav.append(["text":"← Trước","callback_data":"a2app:p:"+String(p-1)])}
+        if end<apps.count {nav.append(["text":"Sau →","callback_data":"a2app:p:"+String(p+1)])}
+        if !nav.isEmpty {rows.append(nav)}
+        rows.append([["text":"Làm mới","callback_data":"a2app:p:"+String(p)],["text":"Menu","callback_data":"a2:main:main"]])
+        lines.append("App có dấu ✓ đã được phép mở. Chọn thêm trên Mac nếu cần.")
+        botAPI("sendMessage",params:["chat_id":uid,"text":lines.joined(separator:"\n"),"reply_markup":["inline_keyboard":rows]]){_ in}
+    }
+    private func launchRemoteApp(_ uid:Int64,key:String) {
+        func reply(_ text:String){botAPI("sendMessage",params:["chat_id":uid,"text":text]){_ in}}
+        guard !updateBusy, let entry=appActions.removeValue(forKey:key),entry.2>Date(),allowedApps()[entry.0.path]==entry.1,
+              installedApps().contains(where:{$0.0.path==entry.0.path && $0.1==entry.1}) else {reply("App chưa được phép hoặc nút đã hết hạn. Mở lại danh sách ứng dụng.");return}
+        let options=NSWorkspace.OpenConfiguration()
+        options.activates=true
+        NSWorkspace.shared.openApplication(at:entry.0,configuration:options){app,error in
+            DispatchQueue.main.async {
+                guard self.remote.state == .on,self.botOwner == uid else {return}
+                reply(error == nil && app != nil ? "Đã mở "+entry.0.deletingPathExtension().lastPathComponent+"." : "Không mở được ứng dụng.")
+            }
+        }
     }
     private func refreshFileSharing() {
         let d = read(root.appendingPathComponent("file-share.json"))
@@ -550,6 +645,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if updateBusy && !["/status","/stoplive","/liveoff","/rtmpoff"].contains(text) {
             reply("Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy."); return
         }
+        if text == "/apps" {showApps(uid,page:0);return}
+        if text.hasPrefix("/apps "),let p=Int(text.dropFirst(6)),(0...999).contains(p) {showApps(uid,page:p);return}
+        if text.hasPrefix("/appopen ") {launchRemoteApp(uid,key:String(text.dropFirst(9)));return}
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
         if text == "/status" {
             let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
@@ -582,7 +680,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/apps · ứng dụng Mac\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }

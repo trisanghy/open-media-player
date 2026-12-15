@@ -9,7 +9,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.2",
+    "version": "1.2.4",
     "commands": [
         {
             "command": "update",
@@ -38,6 +38,10 @@ DEFAULT_LAUNCHER = {
         {
             "command": "files",
             "description": "Duyệt thư mục chia sẻ trên Mac"
+        },
+        {
+            "command": "apps",
+            "description": "Xem và mở ứng dụng Mac đã cho phép"
         },
         {
             "command": "menu",
@@ -122,6 +126,10 @@ DEFAULT_LAUNCHER = {
                 [
                     "Quản lý file",
                     "files"
+                ],
+                [
+                    "Ứng dụng Mac",
+                    "apps"
                 ]
             ],
             [
@@ -435,7 +443,7 @@ def callback_action(u,owner,launcher):
     if action not in actions|{group,'main'} and not (group=='main' and action=='launcher'):return None
     return qid,mid,group,action
 # Single routing contract used by production callbacks and regression tests.
-SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet'))
+SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps'))
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
     if action=='launcher':return 'launcher','/launcher'
@@ -445,6 +453,19 @@ def menu_route(group,action,launcher):
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
+def app_callback(u,owner):
+    q=u.get('callback_query',{})
+    if not isinstance(q,dict):return None
+    sender=q.get('from',{});m=q.get('message',{});chat=m.get('chat',{})
+    if type(owner) is not int or sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
+    data=q.get('data','')
+    if not isinstance(data,str) or not isinstance(q.get('id'),str):return None
+    match=re.fullmatch(r'a2app:(p|o):([0-9]{1,3}|[a-f0-9]{32})',data)
+    if not match:return None
+    kind,value=match.groups()
+    if kind=='p' and re.fullmatch(r'[0-9]{1,3}',value):return '/apps '+value
+    if kind=='o' and re.fullmatch(r'[a-f0-9]{32}',value):return '/appopen '+value
+    return None
 def update_priority(u,owner,launcher,name):
     if type(owner) is not int:return 1
     if 'callback_query' in u:
@@ -636,6 +657,16 @@ def run(root,folder):
                             if not (update_seen or (folder/'update-pending').exists() or update_worker_running(root)):
                                 files.callback(u,owner)
                             continue
+                        if isinstance(data,str) and data.startswith('a2app:'):
+                            command=app_callback(u,owner)
+                            if command:
+                                busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                                with contextlib.suppress(BotError):
+                                    api('answerCallbackQuery',{'callback_query_id':u['callback_query']['id'],'text':'Đang cập nhật.' if busy else 'Đã nhận yêu cầu.'})
+                                if not busy and len(list((folder/'in').glob('*.json')))<128:
+                                    event=normalize({'update_id':u['update_id'],'message':{'chat':{'type':'private','id':owner},'from':{'id':owner},'date':int(time.time()),'text':command}},name)
+                                    if event:write(folder/'in'/('%020d.json'%u['update_id']),event)
+                            continue
                         cb=callback_action(u,owner,launcher)
                         if not cb:
                             q=u.get('callback_query',{})
@@ -732,7 +763,7 @@ def selftest():
     files_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
-    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==56
+    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==57
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     tested=0
@@ -769,6 +800,14 @@ def selftest():
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
     assert {'update','menu','s','rtmp','rtmpoff','files','launcher'} <= {c['command'] for c in commands}
     assert menu_route('main','files',d)==('files','/files')
+    assert menu_route('main','apps',d)==('swift','/apps')
+    cb['callback_query']['data']='a2app:p:2'
+    assert app_callback(cb,8)=='/apps 2' and app_callback(cb,9) is None
+    cb['callback_query']['data']='a2app:o:'+('a'*32)
+    assert app_callback(cb,8)=='/appopen '+('a'*32)
+    cb['callback_query']['data']='a2app:o:/Applications/Other.app'
+    assert app_callback(cb,8) is None
+    print('ASO2_APP_CALLBACK_SCOPE_PASS',flush=True)
     assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()['x509_ca']>0
     assert connection_reason(urllib.error.URLError(ssl.SSLCertVerificationError(1,'secret'))) == 'TLS: không xác minh được chứng chỉ Telegram'
     assert connection_reason(urllib.error.URLError(socket.gaierror(-2,'secret'))).startswith('DNS:')
