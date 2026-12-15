@@ -4,6 +4,10 @@ set -euo pipefail
 umask 077
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 fail(){ printf 'ASO2: %s\n' "$*" >&2; exit 1; }
+progress(){
+    printf '[Tổng %3d%%] %s\n' "$1" "$2"
+}
+
 [[ "$(uname -s)" == Darwin ]] || fail 'Chỉ hỗ trợ macOS.'
 [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ]] || fail 'Cần macOS 13 trở lên.'
 arch="$(uname -m)"
@@ -62,7 +66,8 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r5 · sửa nhận diện bản cũ)'
+echo 'ASO2 installer r6 — % tải thực tế + % tổng theo các bước hoàn thành'
+progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
 download_base=""
@@ -125,14 +130,15 @@ if [[ -d "$target" ]]; then
         IFS=. read -r a b c <<<"$installed"
         IFS=. read -r x y z <<<"$version"
         if (( 10#$a > 10#$x || (10#$a == 10#$x && 10#$b > 10#$y) || (10#$a == 10#$x && 10#$b == 10#$y && 10#$c >= 10#$z) )); then
-            if checkapp "$target"; then echo "ASO2 $installed đã là bản mới nhất (hoặc mới hơn)."; open "$target"; exit 0; fi
+            if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; exit 0; fi
             [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
         fi
     fi
 fi
 name="ASO2-$version-$arch.dmg"
 base="https://github.com/$repo/releases/download/aso2-v$version"
-echo "[2/5] Tải DMG $version ($arch)..."
+progress 10 "Đã chọn ASO2 $version ($arch). Đang tải DMG — xem cột % Received bên dưới:"
+
 if [[ "$source" == download ]]; then
     curl_get "$download_base/SHA256SUMS" "$work/SHA256SUMS"
     curl_download "$download_base/$name" "$work/$name"
@@ -172,24 +178,23 @@ else
         unzip -p "$work/artifact.zip" "$name" > "$work/$name"
     fi
 fi
-echo "    Tải xong — đang kiểm tra SHA-256..."
+progress 65 'Tải hoàn tất. Đang kiểm tra SHA-256...'
 expected="$(awk -v n="$name" '$2==n {print $1}' "$work/SHA256SUMS")"
 [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Thiếu checksum hợp lệ.'
 actual="$(shasum -a 256 "$work/$name" | awk '{print $1}')"
 [[ "$actual" == "$expected" ]] || fail 'Checksum không khớp; giữ nguyên app cũ.'
-echo '[3/5] Kiểm tra ứng dụng tải về...'
-echo "    Đang mở DMG..."
+progress 70 'SHA-256 hợp lệ. Đang mở DMG...'
 mountpoint="$work/mount"; mkdir "$mountpoint"
 hdiutil attach "$work/$name" -nobrowse -readonly -mountpoint "$mountpoint" -quiet
 mounted=1
 stage="$(mktemp -d "$parent/.aso2-stage.XXXXXXXX")"
-echo "    Đang sao chép ứng dụng vào vùng cài đặt..."
+progress 75 'Đã mở DMG. Đang sao chép ứng dụng...'
 ditto "$mountpoint/ASO2.app" "$stage/ASO2.app"
-echo "    Đang xác minh chữ ký ứng dụng..."
+progress 85 'Đã sao chép. Đang xác minh chữ ký ứng dụng...'
 checkapp "$stage/ASO2.app" || fail 'Chữ ký hoặc định danh không hợp lệ.'
 [[ "$(plist "$stage/ASO2.app" CFBundleShortVersionString)" == "$version" ]] || fail 'Phiên bản DMG không khớp.'
 file "$stage/ASO2.app/Contents/MacOS/ASO2" | grep -q "$arch" || fail 'DMG không đúng kiến trúc.'
-echo '[4/5] Cài đặt hoặc thay thế ASO2...'
+progress 90 'Ứng dụng hợp lệ. Đang cài đặt hoặc thay thế ASO2...'
 if [[ -d "$target" ]]; then
     # Match the installed executable path exactly, not an app registration or a name.
     running_pids(){
@@ -226,11 +231,12 @@ else
     echo '    Cài lần đầu; không cần thoát ứng dụng cũ.'
 fi
 mv "$stage/ASO2.app" "$target"
-echo '[5/5] Mở ASO2 mới...'
+progress 95 'Đã cài ứng dụng. Đang mở ASO2 mới...'
 if ! open "$target"; then
     if [[ -z "$backup" ]]; then mv "$target" "$stage/failed.app"; fi
     fail 'Không mở được bản mới; khôi phục bản cũ nếu có.'
 fi
 committed=1
 if [[ -n "$backup" && -d "$backup" ]]; then rm -rf "$backup"; fi
-echo "Đã cài ASO2 $version tại $target. Cấu hình được giữ nguyên."
+progress 100 "Đã cài ASO2 $version và gửi lệnh mở. Cấu hình được giữ nguyên."
+echo "Vị trí: $target"
