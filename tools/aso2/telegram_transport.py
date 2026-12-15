@@ -1,6 +1,7 @@
 """ASO2 Telegram transport: extracted from All Self module 1.0.36 (65c18e4ebb2ba6c000e9be529d7b32be7b331cd1).
 Only private bot transport and RTMP command parsing; no browser or AI dispatcher."""
-import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal
+import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal, ssl, socket, errno
+import certifi
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 class BotError(Exception): pass
@@ -24,7 +25,25 @@ def http_reason529(error):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
-OPENER=urllib.request.build_opener(NoRedirect())
+# The frozen macOS Python runtime cannot rely on a system Python CA path.
+# Use the same bundled verified CA store as the RTMP TLS engine.
+def make_opener():
+    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(
+        context=ssl.create_default_context(cafile=certifi.where())))
+
+OPENER=make_opener()
+
+def connection_reason(error):
+    # Do not display raw exception strings: URLs can contain the bot token.
+    if isinstance(error,urllib.error.URLError):error=error.reason
+    if isinstance(error,ssl.SSLCertVerificationError):return 'TLS: không xác minh được chứng chỉ Telegram'
+    if isinstance(error,ssl.SSLError):return 'TLS: lỗi bắt tay kết nối Telegram'
+    if isinstance(error,socket.gaierror):return 'DNS: không phân giải được api.telegram.org'
+    if isinstance(error,TimeoutError):return 'Telegram: kết nối quá thời gian chờ'
+    if isinstance(error,ConnectionRefusedError):return 'Telegram: kết nối bị từ chối'
+    if isinstance(error,OSError) and error.errno in (errno.ENETUNREACH,errno.EHOSTUNREACH):return 'Telegram: không có đường kết nối mạng'
+    if isinstance(error,ValueError):return 'Telegram: phản hồi không đúng định dạng'
+    return 'Telegram: lỗi kết nối mạng (kiểm tra Internet hoặc proxy)'
 def rtmp_command497(text):
     m=re.fullmatch(r'/rtmp(off|status|480|720|1080|fps15|fps30|fps60|test|hw|sw|auto|diag|view|open)?',text)
     if m:return m[1] or 'start'
@@ -43,8 +62,12 @@ class Transport:
         try:
             with OPENER.open(request,timeout=18) as r:obj=json.loads(r.read(2000000))
         except urllib.error.HTTPError as e:
-            raise BotHTTP529(method,e.code,http_reason529(e)) from None
-        except (OSError,ValueError):raise BotError('Không kết nối được Telegram') from None
+            reason=http_reason529(e)
+            if e.code in (401,404):reason='Token không hợp lệ hoặc đã bị thu hồi'
+            elif e.code==409:reason='Bot đang được ứng dụng khác sử dụng hoặc còn webhook'
+            elif e.code==429:reason='Telegram giới hạn yêu cầu; đang thử lại'
+            raise BotHTTP529(method,e.code,reason) from None
+        except (OSError,ValueError) as e:raise BotError(connection_reason(e)) from None
         if not obj.get('ok'):raise BotError('Telegram từ chối yêu cầu')
         return obj.get('result')
 
@@ -120,6 +143,10 @@ def run(root,folder):
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
+    assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()['x509_ca']>0
+    assert connection_reason(urllib.error.URLError(ssl.SSLCertVerificationError(1,'secret'))) == 'TLS: không xác minh được chứng chỉ Telegram'
+    assert connection_reason(urllib.error.URLError(socket.gaierror(-2,'secret'))).startswith('DNS:')
+    assert connection_reason(TimeoutError('secret')).startswith('Telegram: kết nối quá')
     assert rtmp_command497('/rtmp1')=='minutes:1'
     assert rtmp_command497('/rtmp 1441')=='minutes:invalid'
     assert rtmp_command497('/rtmpfps60')=='fps60'
