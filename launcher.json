@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "commands": [
     {
       "command": "start",
@@ -237,6 +237,10 @@
     {
       "command": "rtmp120",
       "description": "Phát RTMP 120 phút"
+    },
+    {
+      "command": "stoplive",
+      "description": "Dừng toàn bộ Live ASO2"
     }
   ],
   "groups": {
@@ -248,7 +252,7 @@
         ],
         [
           "⏹ Tắt Live",
-          "rtmpoff"
+          "stoplive"
         ]
       ],
       [
@@ -269,10 +273,6 @@
         [
           "RTMP",
           "rtmpmenu"
-        ],
-        [
-          "WebRTC",
-          "streammenu"
         ]
       ],
       [
@@ -301,24 +301,14 @@
           "run"
         ],
         [
-          "Cập nhật ASO",
+          "Cập nhật ASO2",
           "updateaso"
         ]
       ],
       [
         [
-          "Cài đặt ASO",
+          "Cài đặt ASO2",
           "settingsmenu"
-        ]
-      ],
-      [
-        [
-          "✨ Control Center",
-          "control"
-        ],
-        [
-          "Đóng Center",
-          "controloff"
         ]
       ]
     ],
@@ -512,56 +502,6 @@
         ]
       ]
     ],
-    "streammenu": [
-      [
-        [
-          "Bật WebRTC",
-          "st"
-        ],
-        [
-          "Trạng thái",
-          "ststatus"
-        ],
-        [
-          "Tắt",
-          "stoff"
-        ]
-      ],
-      [
-        [
-          "480p",
-          "st480"
-        ],
-        [
-          "720p",
-          "st720"
-        ],
-        [
-          "1080p",
-          "st1080"
-        ]
-      ],
-      [
-        [
-          "15 FPS",
-          "stfps15"
-        ],
-        [
-          "30 FPS",
-          "stfps30"
-        ]
-      ],
-      [
-        [
-          "localhost.run",
-          "stlhr"
-        ],
-        [
-          "Cloudflare",
-          "stcf"
-        ]
-      ]
-    ],
     "runner": [
       [
         [
@@ -637,7 +577,7 @@
           "version"
         ],
         [
-          "Cập nhật",
+          "Cập nhật Launcher",
           "update"
         ]
       ],
@@ -653,7 +593,7 @@
       ],
       [
         [
-          "Cập nhật toàn bộ All Self",
+          "Cập nhật toàn bộ ASO2",
           "updateaso"
         ]
       ]
