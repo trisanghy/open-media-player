@@ -57,11 +57,16 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo '[1/5] Kiểm tra bản ASO2 mới nhất...'
+echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r3 · nguồn tải trực tiếp)'
 version=""
 source=release
 download_base=""
-if curl_get "https://api.github.com/repos/$repo/git/ref/heads/tools/aso2-downloads" "$work/download-ref.json"; then
+download_sha=""
+# Resolve current remote commit rather than a possibly cached branch URL.
+if command -v git >/dev/null 2>&1; then
+    download_sha="$(git ls-remote "https://github.com/$repo.git" refs/heads/tools/aso2-downloads 2>/dev/null | awk '$2=="refs/heads/tools/aso2-downloads" {print $1}')" || download_sha=""
+fi
+if [[ ! "$download_sha" =~ ^[0-9a-f]{40}$ ]] && curl_get "https://api.github.com/repos/$repo/git/ref/heads/tools/aso2-downloads?ts=$(date +%s)" "$work/download-ref.json"; then
     download_sha="$(/usr/bin/osascript -l JavaScript - "$work/download-ref.json" <<'JXA'
 ObjC.import('Foundation')
 function run(argv) {
@@ -71,12 +76,12 @@ function run(argv) {
 }
 JXA
 )" || download_sha=""
-    if [[ "$download_sha" =~ ^[0-9a-f]{40}$ ]]; then
-        download_base="https://raw.githubusercontent.com/$repo/$download_sha/downloads"
-        if curl_get "$download_base/version.txt" "$work/version.txt" 2>/dev/null; then
-            version="$(cat "$work/version.txt")"
-            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then source=download; else version=""; fi
-        fi
+fi
+if [[ "$download_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    download_base="https://raw.githubusercontent.com/$repo/$download_sha/downloads"
+    if curl_get "$download_base/version.txt" "$work/version.txt" 2>/dev/null; then
+        version="$(cat "$work/version.txt")"
+        if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then source=download; else version=""; fi
     fi
 fi
 if [[ "$source" != download ]]; then
