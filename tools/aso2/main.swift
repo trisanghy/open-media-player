@@ -24,6 +24,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
     private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
+    private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
     private var updateProcess: Process?
     private var pendingUpdateOwner: Int64?
@@ -121,6 +122,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         remote.target = self; remote.action = #selector(savePreferences)
         buildMainMenu(); buildWindow(); buildMenu()
         refreshScreenPermission()
+        refreshFileSharing()
         updatePairLabel()
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
         if remote.state == .on { startBot() }
@@ -128,7 +130,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 900), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 980), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -145,11 +147,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === fileStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -205,6 +207,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setStatus(SMAppService.mainApp.status == .requiresApproval ? "Cần cho phép ASO2 trong System Settings → Login Items." : "Đã cập nhật tùy chọn mở cùng hệ thống.")
         } catch { setStatus("Không thay đổi được Login Items. Kiểm tra System Settings.") }
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    private func refreshFileSharing() {
+        let d = read(root.appendingPathComponent("file-share.json"))
+        fileStatus.stringValue = d["enabled"] as? Bool == true ? "Chia sẻ file: "+(d["path"] as? String ?? "") : "Chia sẻ file: tắt"
+    }
+    @objc private func chooseFileFolder() {
+        guard !updateBusy else { setStatus("Đang cập nhật ASO2."); return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true; panel.message = "Chọn một thư mục riêng cho phép chủ bot duyệt, tải về và gửi file vào."
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+        let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        guard url.path.hasPrefix(home+"/") else { setStatus("Chọn thư mục con trong thư mục người dùng."); return }
+        let rel = String(url.path.dropFirst(home.count+1)).split(separator:"/")
+        guard !rel.isEmpty, rel.first != "Library", !rel.contains(where:{$0.hasPrefix(".")}) else { setStatus("Không chia sẻ thư mục hệ thống hoặc thư mục ẩn."); return }
+        do { try write(["enabled":true,"path":url.path],"file-share.json"); refreshFileSharing() }
+        catch { setStatus("Không lưu được thư mục chia sẻ.") }
+    }
+    @objc private func disableFileSharing() {
+        do { try write(["enabled":false],"file-share.json"); refreshFileSharing() }
+        catch { setStatus("Không tắt được chia sẻ file.") }
     }
     private func refreshScreenPermission() {
         let allowed = CGPreflightScreenCaptureAccess()
@@ -424,7 +447,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func updateFromUI() { requestUpdate(botOwner ?? 0) }
     private func tickUpdate() {
         if let uid = pendingUpdateOwner {
-            let sharing = botFolder.map { read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true } ?? false
+            let sharing = botFolder.map { read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true || read($0.appendingPathComponent("file-state.json"))["active"] as? Bool == true } ?? false
             if Date().timeIntervalSince(pendingUpdateSince) > 120 {
                 finishUpdateGate()
                 reportUpdate(uid,"Không thể cập nhật: phiên Live chưa dừng sau 120 giây. Giữ nguyên ứng dụng.")
@@ -545,7 +568,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }

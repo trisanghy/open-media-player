@@ -3,12 +3,13 @@ Only private bot transport and RTMP command parsing; no browser or AI dispatcher
 import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal, ssl, socket, errno
 import certifi
 from media import Media, MEDIA_COMMANDS, live_minutes
+from shared_files import SharedFiles, document_message
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.1",
+    "version": "1.2.2",
     "commands": [
         {
             "command": "update",
@@ -33,6 +34,10 @@ DEFAULT_LAUNCHER = {
         {
             "command": "s",
             "description": "Chụp màn hình Mac"
+        },
+        {
+            "command": "files",
+            "description": "Duyệt thư mục chia sẻ trên Mac"
         },
         {
             "command": "menu",
@@ -111,6 +116,12 @@ DEFAULT_LAUNCHER = {
                 [
                     "Trạng thái",
                     "status"
+                ]
+            ],
+            [
+                [
+                    "Quản lý file",
+                    "files"
                 ]
             ],
             [
@@ -428,6 +439,7 @@ SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff',
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
     if action=='launcher':return 'launcher','/launcher'
+    if action=='files':return 'files','/files'
     if action in MEDIA_COMMANDS or live_minutes(action) is not None:return 'media','/'+action
     if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None:return 'swift','/'+action
     return 'unsupported',action
@@ -586,6 +598,7 @@ def run(root,folder):
         token=read(root/'settings.json').get('token','')
         api=Transport(token).api
         media=Media(root,folder,token,api,OPENER,read,write,alive)
+        files=SharedFiles(root,folder,token,api,OPENER,read,write,alive)
         offset=None
         launcher=load_launcher(root)
         commands_ready=False; commands_retry=0.0
@@ -618,6 +631,11 @@ def run(root,folder):
                     offset=max(offset,u['update_id']+1)
                     owner=read(root/'settings.json').get('owner')
                     if 'callback_query' in u:
+                        data=u['callback_query'].get('data','')
+                        if isinstance(data,str) and data.startswith('f2:'):
+                            if not (update_seen or (folder/'update-pending').exists() or update_worker_running(root)):
+                                files.callback(u,owner)
+                            continue
                         cb=callback_action(u,owner,launcher)
                         if not cb:
                             q=u.get('callback_query',{})
@@ -643,6 +661,14 @@ def run(root,folder):
                             continue
                         text=value
                         u={'update_id':u['update_id'],'message':{'chat':{'type':'private','id':owner},'from':{'id':owner},'date':int(time.time()),'text':text}}
+                    doc=document_message(u,owner,name)
+                    if doc is not None:
+                        if update_seen or (folder/'update-pending').exists() or update_worker_running(root):
+                            files.reply(owner,'Đang cập nhật ASO2; chưa nhận file.')
+                        else:
+                            try:files.background(owner,'put',doc[1],files.selected(owner),doc[0])
+                            except (OSError,ValueError,TypeError):files.reply(owner,'Chọn thư mục chia sẻ file trên Mac trước.')
+                        continue
                     event=normalize(u,name)
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
@@ -663,6 +689,8 @@ def run(root,folder):
                                 continue
                         if type(owner) is int and uid==owner and m['text']=='/stoplive':
                             media.stop()
+                        if type(owner) is int and uid==owner and files.command(uid,m['text']):
+                            continue
                         if type(owner) is int and uid==owner and media.command(uid,m['text'][1:]):
                             continue
                         if type(owner) is int and uid==owner and m['text'] in ('/launcher','/reload'):
@@ -700,9 +728,11 @@ def run(root,folder):
 def selftest():
     from media import selftest as media_selftest
     media_selftest()
+    from shared_files import selftest as files_selftest
+    files_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
-    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==55
+    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==56
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     tested=0
@@ -714,7 +744,7 @@ def selftest():
                 parsed=callback_action(cb,8,d)
                 assert parsed is not None,button
                 route,value=menu_route(parsed[2],parsed[3],d)
-                assert route in ('group','launcher','media','swift'),button
+                assert route in ('group','launcher','media','swift','files'),button
                 assert callback_action(cb,9,d) is None
                 tested+=1
     assert menu_route('capture','s',d)==('media','/s')
@@ -737,7 +767,8 @@ def selftest():
     commands=command_payload(d)['commands']
     assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
-    assert {'menu','s','h','rtmp','rtmpoff','rtmptest','rtmpview'} <= {c['command'] for c in commands}
+    assert {'update','menu','s','rtmp','rtmpoff','files','launcher'} <= {c['command'] for c in commands}
+    assert menu_route('main','files',d)==('files','/files')
     assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()['x509_ca']>0
     assert connection_reason(urllib.error.URLError(ssl.SSLCertVerificationError(1,'secret'))) == 'TLS: không xác minh được chứng chỉ Telegram'
     assert connection_reason(urllib.error.URLError(socket.gaierror(-2,'secret'))).startswith('DNS:')
