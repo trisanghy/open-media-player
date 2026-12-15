@@ -158,7 +158,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshFileSharing()
         refreshAppSharing()
         updatePairLabel()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
+        let pollTimer = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
+        timer = pollTimer
+        RunLoop.main.add(pollTimer, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(macDidWake(_:)),name:NSWorkspace.didWakeNotification,object:nil)
         if remote.state == .on {
             queueLifecycleNotice("launch")
