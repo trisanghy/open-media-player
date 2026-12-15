@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.31. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.32. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.31.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.32.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.30')
+    return w.replace('4.57','5.32')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5854,13 +5854,34 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
+# 5.32: remove ASO's private local AI diagnostic and its packaged runtime client.
+# Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
+def remove_local_ai550(w):
+    w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
+    w=once(w,'    @objc func localAI(){runAux("local_ai.py",args:["diagnose"],input:String(output.string.suffix(5000)),seconds:160)}\n','')
+    if 'local_ai.py' in w or 'localAI' in w or 'AI Local' in w:
+        raise SystemExit('Còn tham chiếu AI Local trong app.')
+    return w
+edit('main.swift',remove_local_ai550)
+if 'local_ai.py' not in entries:raise SystemExit('Thiếu mục AI Local trong nguồn cũ.')
+del entries['local_ai.py']
+for name,(info,data) in entries.items():
+    if name.endswith(('.swift','.py','.command')) and (b'local_ai.py' in data or b'OLLAMA_MODELS' in data or b'qwen3.5:0.8b' in data or b'qwen3-vl:2b' in data):
+        raise SystemExit('Còn thành phần AI Local: '+name)
+# Remove both installer compilation and resource-copy references, plus archive roster.
+s=once(s,"'runner.command','local_ai.py','resend.py'","'runner.command','resend.py'")
+ai_resource='"$STAGE/local_ai.py" '
+if s.count(ai_resource)!=2:raise SystemExit('Danh sách đóng gói AI Local không khớp.')
+s=s.replace(ai_resource,'')
+if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.31').replace('allself-457.','allself-531.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_531_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_531_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'531'")
-fd,tmp=tempfile.mkstemp(prefix='.allself531-',dir=out.parent)
+s=s.replace('4.57','5.32').replace('allself-457.','allself-532.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_532_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_532_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'532'")
+fd,tmp=tempfile.mkstemp(prefix='.allself532-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
