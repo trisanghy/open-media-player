@@ -94,3 +94,5 @@ Windows 1.0.43-win.1: explicit local opt-in for a single screenshot after ASO2 l
 Windows 1.0.45-win.1: sync Mac 1.0.44–1.0.45; extend automatic screenshot delays through 60 minutes, adjust lifetime and show human-readable delays. Preselect enabled on first setup but require local confirmation before activating, add explicit disable button, persist OFF and cancel pending requests. Preserve prior local consent and visible countdown. Add delay/default regression assertions.
 
 Windows 1.0.46-win.1: merge Mac Telegram launcher changes and add paired-owner status and persistent disable controls to native Windows Telegram menu. Local authorization and delay editing remain on Windows. Add command regression coverage.
+
+Windows 1.0.46-win.2: assert and consume the earlier pairing event in the regression test before checking automatic screenshot disable event. No change to capture authorization.

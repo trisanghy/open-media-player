@@ -13,7 +13,7 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.46-win.1"
+VERSION = "1.0.46-win.2"
 MAC_CHECKPOINT = "f37cdba841fb38b4076acf41867825a49e41ab3c"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
@@ -964,6 +964,7 @@ def selftest():
     bot.dispatch(msg("/pair không-phải-số",2))
     assert bot.owner==1
     bot.dispatch(msg("/pair 123456",2))
+    assert bot.events.get_nowait()==("pair",2)
     assert bot.owner==2 and not bot.enabled and not bot.capture and not bot.incoming and not bot.drive_allowed
     assert not bot.permitted(1) and not bot.permitted(2) and not bot.permitted(None)
     bot.owner=1;bot.enabled=True;bot.incoming=True;bot.token="fake";bot.api=lambda *a:{"file_path":"docs/a.txt","file_size":3}
