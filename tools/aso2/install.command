@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-command ASO2 install/update; published releases or the pinned verified CI artifact, never OMP/ASO.
+# One-command ASO2 install/update; verified download branch, published releases or the pinned CI artifact, never OMP/ASO.
 set -euo pipefail
 umask 077
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
@@ -60,6 +60,26 @@ fi
 echo '[1/5] Kiểm tra bản ASO2 mới nhất...'
 version=""
 source=release
+download_base=""
+if curl_get "https://api.github.com/repos/$repo/git/ref/heads/tools/aso2-downloads" "$work/download-ref.json"; then
+    download_sha="$(/usr/bin/osascript -l JavaScript - "$work/download-ref.json" <<'JXA'
+ObjC.import('Foundation')
+function run(argv) {
+    var raw=$.NSString.stringWithContentsOfFileEncodingError(argv[0],$.NSUTF8StringEncoding,null)
+    var ref=JSON.parse(ObjC.unwrap(raw))
+    return ref.ref==='refs/heads/tools/aso2-downloads' && ref.object.type==='commit' ? ref.object.sha : ''
+}
+JXA
+)" || download_sha=""
+    if [[ "$download_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        download_base="https://raw.githubusercontent.com/$repo/$download_sha/downloads"
+        if curl_get "$download_base/version.txt" "$work/version.txt" 2>/dev/null; then
+            version="$(cat "$work/version.txt")"
+            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then source=download; else version=""; fi
+        fi
+    fi
+fi
+if [[ "$source" != download ]]; then
 for page in $(seq 1 10); do
     curl_get "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" "$work/releases.json" || break
     version="$(/usr/bin/osascript -l JavaScript - "$work/releases.json" <<'JXA'
@@ -83,6 +103,7 @@ JXA
 )"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && break
 done
+fi
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     version=1.0.1
     source=artifact
@@ -102,7 +123,10 @@ fi
 name="ASO2-$version-$arch.dmg"
 base="https://github.com/$repo/releases/download/aso2-v$version"
 echo "[2/5] Tải DMG $version ($arch)..."
-if [[ "$source" == release ]]; then
+if [[ "$source" == download ]]; then
+    curl_get "$download_base/SHA256SUMS" "$work/SHA256SUMS"
+    curl_get "$download_base/$name" "$work/$name"
+elif [[ "$source" == release ]]; then
     curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
     curl_get "$base/$name" "$work/$name"
 else
