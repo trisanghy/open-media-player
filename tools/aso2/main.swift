@@ -1069,6 +1069,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let folder = botFolder { try? fm.removeItem(at:folder.appendingPathComponent("update-pending")) }
     }
     private func requestUpdate(_ uid: Int64) {
+        if (Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "").hasPrefix("2000") {
+            reportUpdate(uid,"Bản Swift thử nghiệm chưa có kênh cập nhật riêng; không chuyển nhầm về bản ổn định.");return
+        }
         guard !updateBusy else { reportUpdate(uid,"ASO2 đang cập nhật. Dùng /status để kiểm tra."); return }
         if let folder = botFolder {
             do { try Data().write(to:folder.appendingPathComponent("update-pending"),options:.atomic) }

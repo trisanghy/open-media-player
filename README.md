@@ -41,3 +41,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 
 ## Native migration preview 2.0.0-dev.1
 Experimental branch only. Integrates native ScreenCaptureKit still capture (macOS 14+) and recording output (macOS 15+), ImageIO compression, and direct menu fix from 1.0.24. Older macOS retains existing capture commands. Python Telegram/file orchestration and Python/FFmpeg RTMP remain pending migration. CI builds isolated artifact and records exact DMG/ZIP/executable sizes; no stable publish. Do not treat this preview as the final pure Swift build.
+
+Preview dev.2: valid numeric bundle version, safe exclusive image write, guard the legacy updater from switching preview users onto stable. No stable installation or release.

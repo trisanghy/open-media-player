@@ -25,7 +25,7 @@ enum NativeCapture {
         let work=output.deletingLastPathComponent()
         let bot=work.deletingLastPathComponent()
         guard work.lastPathComponent.hasPrefix("aso2-media-"),bot.lastPathComponent.hasPrefix("bot-"),
-              bot.deletingLastPathComponent().resolvingSymlinksInPath()==root,
+              bot.deletingLastPathComponent().resolvingSymlinksInPath().path==root.path,
               work.resolvingSymlinksInPath().path==work.path,
               ["screen.png","screen.jpg","screen.mov"].contains(output.lastPathComponent),
               !fm.fileExists(atPath:bot.appendingPathComponent("update-pending").path),
@@ -72,7 +72,7 @@ enum NativeCapture {
         let image=try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)
         guard allowed(output) else {throw NativeCaptureError.stopped}
         let data=try encode(image,jpeg:output.pathExtension=="jpg",quality:quality)
-        try data.write(to:output,options:[.atomic,.withoutOverwriting])
+        try data.write(to:output,options:.withoutOverwriting)
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:output.path)
     }
     @available(macOS 15.0, *)
