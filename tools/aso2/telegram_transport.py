@@ -683,6 +683,16 @@ def send_lifecycle_notices(root,folder,token,launcher,api):
         except BotError:return False
         p.unlink(missing_ok=True)
     return True
+def direct_menu(event,settings,token,launcher,api,busy=False):
+    # Owner-only, read-only: no dependence on the GUI inbox or update gate.
+    m=event.get('message',{})
+    uid=m.get('from',{}).get('id')
+    if type(uid) is not int or settings.get('owner')!=uid or settings.get('remote') is not True or settings.get('token')!=token:return False
+    if m.get('text') not in ('/menu','/start'):return False
+    prefix='Đang cập nhật ASO2; lệnh điều khiển tạm khóa.' if busy else ''
+    api('sendMessage',launcher_menu(launcher,uid,prefix,settings=settings))
+    return True
+
 def run(root,folder):
     parent=os.getppid();stopped=False
     def stop(*_):
@@ -763,7 +773,7 @@ def run(root,folder):
                         try:api('answerCallbackQuery',{'callback_query_id':qid})
                         except BotError:pass
                         route,value=menu_route(group,action,launcher)
-                        if (update_seen or (folder/'update-pending').exists() or update_worker_running(root)) and value not in UPDATE_ALLOWED:
+                        if (update_seen or (folder/'update-pending').exists() or update_worker_running(root)) and value not in UPDATE_ALLOWED and route!='group':
                             api('sendMessage',{'chat_id':owner,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
                             continue
                         if route=='group':
@@ -793,6 +803,8 @@ def run(root,folder):
                         if type(owner) is int and uid==owner:
                             command=m['text']
                             busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                            if direct_menu(event,read(root/'settings.json'),token,launcher,api,busy):
+                                continue
                             if busy and command not in UPDATE_ALLOWED:
                                 api('sendMessage',{'chat_id':uid,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
                                 continue
@@ -901,6 +913,19 @@ def selftest():
     u={'update_id':2,'message':{'chat':{'type':'private','id':8},'from':{'id':8},'date':time.time(),'text':'/update'}}
     assert update_priority(u,8,d,'aso2bot')==0
     assert update_priority(dict(u,message=dict(u['message'],text='/live')),8,d,'aso2bot')==1
+    menu_event=normalize(dict(u,message=dict(u['message'],text='/menu')),'aso2bot')
+    sent=[]
+    def menu_api(method,params):sent.append((method,params))
+    assert direct_menu(menu_event,cfg,'test',d,menu_api)
+    assert direct_menu(menu_event,cfg,'test',d,menu_api,True)
+    assert len(sent)==2 and sent[0][0]=='sendMessage' and 'Launcher '+d['version'] in sent[0][1]['text']
+    assert 'Đang cập nhật' in sent[1][1]['text']
+    assert not direct_menu(menu_event,dict(cfg,owner=9),'test',d,menu_api)
+    assert not direct_menu(menu_event,dict(cfg,remote=False),'test',d,menu_api)
+    assert not direct_menu(menu_event,cfg,'wrong',d,menu_api)
+    assert not direct_menu(u,cfg,'test',d,menu_api)
+    assert len(sent)==2
+    print('ASO2_DIRECT_OWNER_MENU_PASS',flush=True)
     assert menu_route('rtmpmenu','rtmpoff',d)==('swift','/rtmpoff')
     assert menu_route('main','run',d)[0]=='unsupported'
     print('ASO2_ALL_MENU_ROUTES_PASS buttons='+str(tested),flush=True)

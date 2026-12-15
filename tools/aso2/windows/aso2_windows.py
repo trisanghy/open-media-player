@@ -9,7 +9,8 @@ import certifi
 from PIL import ImageGrab
 import keyring
 
-VERSION = "1.0.23-win.1"
+VERSION = "1.0.24-win.1"
+MAC_CHECKPOINT = "5159f660b7b63904df7b0c183d61f10128304ecc"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -60,6 +61,34 @@ class Bot:
         return result.get("result")
     def reply(self,uid,s):
         if not self.stop.is_set(): self.api("sendMessage",{"chat_id":uid,"text":s})
+    def menu_payload(self,uid,page="home"):
+        if not self.permitted(uid): return None
+        sections={
+            "home": ("ASO2 Windows · "+VERSION, [("Live","live"),("File","file"),("Trạng thái","status")]),
+            "live": ("Live ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt")+"\n/s · /live [phút] · /liveoff\nChỉ hoạt động khi đã cấp quyền trên máy.",[("Menu chính","home")]),
+            "file": ("Nhận tệp: "+("đã bật" if self.incoming else "đã tắt")+"\nGửi tệp sau khi bật nhận file trên máy.",[("Menu chính","home")]),
+            "status": ("ASO2 "+VERSION+"\nTelegram đã kết nối\nChia sẻ màn hình: "+("bật" if self.capture else "tắt"),[("Menu chính","home")]),
+        }
+        if page not in sections: return None
+        text,buttons=sections[page]
+        return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[[{"text":label,"callback_data":"wmenu:"+target} for label,target in buttons]]}}
+    def direct_menu(self,uid,cmd):
+        if cmd not in ("/start","/menu","/help"): return False
+        payload=self.menu_payload(uid)
+        if payload is None: return False
+        self.api("sendMessage",payload)
+        return True
+    def menu_callback(self,q):
+        if not isinstance(q,dict): return False
+        f=q.get("from",{}); m=q.get("message",{}); c=m.get("chat",{})
+        uid=f.get("id"); data=q.get("data","")
+        if type(uid) is not int or f.get("is_bot") or c.get("type")!="private" or c.get("id")!=uid or not self.permitted(uid): return False
+        if not isinstance(data,str) or not data.startswith("wmenu:") or not isinstance(q.get("id"),str) or type(m.get("message_id")) is not int: return False
+        payload=self.menu_payload(uid,data[6:])
+        if payload is None: return False
+        self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
+        self.api("editMessageText",dict(payload,message_id=m["message_id"]))
+        return True
     def pair(self):
         self.code=f"{secrets.randbelow(1000000):06d}"; self.expires=time.monotonic()+300; self.attempts=0
         return self.code
@@ -129,8 +158,7 @@ class Bot:
             if args and secrets.compare_digest(args[0],self.code):
                 self.owner=uid; self.code=None; self.events.put(("pair",uid)); self.reply(uid,"Đã ghép đôi ASO2 Windows."); return
         if not self.permitted(uid): return
-        if cmd in ("/start","/menu","/help"):
-            self.reply(uid,"ASO2 Windows\n/status · /version · /s · /live [phút] · /liveoff\nGửi tệp khi đã bật nhận file trên máy."); return
+        if self.direct_menu(uid,cmd): return
         if cmd in ("/status","/version"):
             self.reply(uid,f"ASO2 {VERSION}\nBot đã kết nối\nLive ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt")); return
         if cmd=="/s":
@@ -151,13 +179,15 @@ class Bot:
             try:
                 if offset is None:
                     self.name=self.api("getMe")["username"]
-                    old=self.api("getUpdates",{"offset":-1,"timeout":0,"allowed_updates":["message"]}) or []
+                    old=self.api("getUpdates",{"offset":-1,"timeout":0,"allowed_updates":["message","callback_query"]}) or []
                     offset=max([0]+[u["update_id"]+1 for u in old])
                 self.events.put(("status","Bot @"+self.name+" · đã kết nối"))
-                updates=self.api("getUpdates",{"offset":offset,"timeout":3,"allowed_updates":["message"]}) or []
+                updates=self.api("getUpdates",{"offset":offset,"timeout":3,"allowed_updates":["message","callback_query"]}) or []
                 for u in updates:
                     offset=max(offset,u["update_id"]+1)
-                    try: self.dispatch(u.get("message",{}))
+                    try:
+                        if "callback_query" in u: self.menu_callback(u["callback_query"])
+                        else: self.dispatch(u.get("message",{}))
                     except Exception: self.events.put(("status","Một yêu cầu không thực hiện được"))
             except Exception:
                 self.events.put(("status","Bot mất kết nối · đang thử lại"))
@@ -266,6 +296,20 @@ def selftest():
     assert valid_name("ảnh cưới.jpg") and not valid_name("../a") and not valid_name("CON.txt") and not valid_name("a:stream")
     assert not private_sender({"chat":{"type":"group","id":1},"from":{"id":1},"date":time.time()})
     assert private_sender({"chat":{"type":"private","id":1},"from":{"id":1},"date":time.time()})==1
+    bot=Bot.__new__(Bot); bot.owner=1; bot.enabled=True; bot.stop=threading.Event()
+    bot.capture=False; bot.incoming=False; bot.live_thread=None
+    sent=[]; bot.api=lambda method,params:sent.append((method,params))
+    assert bot.direct_menu(1,"/menu") and bot.direct_menu(1,"/start")
+    assert not bot.direct_menu(2,"/menu") and not bot.direct_menu(1,"/s")
+    q={"id":"test","from":{"id":1},"message":{"message_id":9,"chat":{"id":1,"type":"private"}},"data":"wmenu:live"}
+    assert bot.menu_callback(q)
+    assert sent[-1][0]=="editMessageText" and sent[-1][1]["message_id"]==9
+    assert not bot.menu_callback(dict(q,data="wmenu:unknown"))
+    assert not bot.menu_callback(dict(q,**{"from":{"id":2}}))
+    bot.enabled=False
+    assert not bot.direct_menu(1,"/menu") and not bot.menu_callback(q)
+    assert len(sent)==4
+    print("ASO2_WINDOWS_DIRECT_OWNER_MENU_PASS")
     print("ASO2_WINDOWS_SELFTEST_PASS")
 
 if __name__=="__main__":
