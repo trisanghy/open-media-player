@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "commands": [
     {
       "command": "update",
@@ -25,6 +25,10 @@
     {
       "command": "s",
       "description": "Chụp màn hình Mac"
+    },
+    {
+      "command": "files",
+      "description": "Duyệt thư mục chia sẻ trên Mac"
     },
     {
       "command": "menu",
@@ -103,6 +107,12 @@
         [
           "Trạng thái",
           "status"
+        ]
+      ],
+      [
+        [
+          "Quản lý file",
+          "files"
         ]
       ],
       [
