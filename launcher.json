@@ -1,7 +1,63 @@
 {
   "abi": 2,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "commands": [
+    {
+      "command": "update",
+      "description": "Ưu tiên cập nhật ASO2"
+    },
+    {
+      "command": "updateaso2",
+      "description": "Cập nhật toàn bộ ASO2"
+    },
+    {
+      "command": "stoplive",
+      "description": "Dừng toàn bộ Live ASO2"
+    },
+    {
+      "command": "live",
+      "description": "Live ảnh không giới hạn"
+    },
+    {
+      "command": "rtmp",
+      "description": "Phát RTMP không giới hạn"
+    },
+    {
+      "command": "s",
+      "description": "Chụp màn hình Mac"
+    },
+    {
+      "command": "menu",
+      "description": "Bảng điều khiển ASO"
+    },
+    {
+      "command": "status",
+      "description": "Trạng thái ASO2"
+    },
+    {
+      "command": "launcher",
+      "description": "Cập nhật menu Telegram riêng"
+    },
+    {
+      "command": "settings",
+      "description": "Xem cài đặt"
+    },
+    {
+      "command": "liveoff",
+      "description": "Tắt Live ảnh"
+    },
+    {
+      "command": "rtmpoff",
+      "description": "Dừng phát"
+    },
+    {
+      "command": "version",
+      "description": "Phiên bản ASO2"
+    },
+    {
+      "command": "help",
+      "description": "Hướng dẫn"
+    },
     {
       "command": "start",
       "description": "Mở ASO2"
@@ -11,322 +67,12 @@
       "description": "Ghép đôi với Mac"
     },
     {
-      "command": "menu",
-      "description": "Bảng điều khiển ASO"
-    },
-    {
-      "command": "launcher",
-      "description": "Cập nhật menu Telegram riêng"
-    },
-    {
-      "command": "help",
-      "description": "Hướng dẫn"
-    },
-    {
-      "command": "h",
-      "description": "Hướng dẫn nhanh"
-    },
-    {
-      "command": "status",
-      "description": "Trạng thái ASO2"
-    },
-    {
-      "command": "s",
-      "description": "Chụp màn hình Mac"
-    },
-    {
-      "command": "rtmp",
-      "description": "Phát RTMP không giới hạn"
-    },
-    {
-      "command": "rtmp5",
-      "description": "Phát 5 phút"
-    },
-    {
-      "command": "rtmp10",
-      "description": "Phát 10 phút"
-    },
-    {
-      "command": "rtmpoff",
-      "description": "Dừng phát"
-    },
-    {
-      "command": "rtmptest",
-      "description": "Test màu 60 giây"
-    },
-    {
-      "command": "rtmpstatus",
-      "description": "Trạng thái phát"
-    },
-    {
-      "command": "rtmpview",
-      "description": "Mở kênh LIVE"
-    },
-    {
-      "command": "rtmpp480",
-      "description": "Phát 480p"
-    },
-    {
-      "command": "rtmpp720",
-      "description": "Phát 720p"
-    },
-    {
-      "command": "rtmpp1080",
-      "description": "Phát 1080p"
-    },
-    {
-      "command": "rtmpfps15",
-      "description": "Phát 15 FPS"
-    },
-    {
-      "command": "rtmpfps30",
-      "description": "Phát 30 FPS"
-    },
-    {
-      "command": "rtmpfps60",
-      "description": "Phát 60 FPS"
-    },
-    {
-      "command": "rtmpsw",
-      "description": "Phát bằng CPU"
-    },
-    {
-      "command": "rtmphw",
-      "description": "Phát bằng GPU"
-    },
-    {
-      "command": "rtmpdiag",
-      "description": "Chẩn đoán RTMP"
-    },
-    {
-      "command": "version",
-      "description": "Phiên bản ASO2"
-    },
-    {
       "command": "hide",
       "description": "Ẩn bàn phím"
-    },
-    {
-      "command": "r5",
-      "description": "Quay màn hình 5 giây"
-    },
-    {
-      "command": "r15",
-      "description": "Quay màn hình 15 giây"
-    },
-    {
-      "command": "r30",
-      "description": "Quay màn hình 30 giây"
-    },
-    {
-      "command": "r60",
-      "description": "Quay màn hình 60 giây"
-    },
-    {
-      "command": "live",
-      "description": "Live ảnh không giới hạn"
-    },
-    {
-      "command": "liveoff",
-      "description": "Tắt Live ảnh"
-    },
-    {
-      "command": "livestatus",
-      "description": "Trạng thái Live ảnh"
-    },
-    {
-      "command": "livei1",
-      "description": "Live ảnh mỗi giây"
-    },
-    {
-      "command": "livei2",
-      "description": "Live ảnh mỗi 2 giây"
-    },
-    {
-      "command": "livei5",
-      "description": "Live ảnh mỗi 5 giây"
-    },
-    {
-      "command": "livep480",
-      "description": "Live ảnh 480p"
-    },
-    {
-      "command": "livep720",
-      "description": "Live ảnh 720p"
-    },
-    {
-      "command": "livep1080",
-      "description": "Live ảnh 1080p"
-    },
-    {
-      "command": "liveq45",
-      "description": "JPEG 45%"
-    },
-    {
-      "command": "liveq65",
-      "description": "JPEG 65%"
-    },
-    {
-      "command": "liveq85",
-      "description": "JPEG 85%"
-    },
-    {
-      "command": "liveinfo",
-      "description": "Bật tắt thông tin Live ảnh"
-    },
-    {
-      "command": "loginon",
-      "description": "Mở cùng hệ thống"
-    },
-    {
-      "command": "loginoff",
-      "description": "Tắt mở cùng hệ thống"
-    },
-    {
-      "command": "hiddenon",
-      "description": "Mở ẩn"
-    },
-    {
-      "command": "hiddenoff",
-      "description": "Hiện cửa sổ khi khởi động"
-    },
-    {
-      "command": "settings",
-      "description": "Xem cài đặt"
-    },
-    {
-      "command": "updateaso",
-      "description": "Cập nhật ASO2"
-    },
-    {
-      "command": "updateaso2",
-      "description": "Cập nhật toàn bộ ASO2"
-    },
-    {
-      "command": "reload",
-      "description": "Nạp lại menu Telegram"
-    },
-    {
-      "command": "log",
-      "description": "Xem chẩn đoán ASO2"
-    },
-    {
-      "command": "quiet",
-      "description": "Tắt thông báo tiến độ"
-    },
-    {
-      "command": "unquiet",
-      "description": "Bật thông báo tiến độ"
-    },
-    {
-      "command": "rtmpauto",
-      "description": "Encoder GPU tự động"
-    },
-    {
-      "command": "rtmp1",
-      "description": "Phát RTMP 1 phút"
-    },
-    {
-      "command": "rtmp30",
-      "description": "Phát RTMP 30 phút"
-    },
-    {
-      "command": "rtmp60",
-      "description": "Phát RTMP 60 phút"
-    },
-    {
-      "command": "rtmp120",
-      "description": "Phát RTMP 120 phút"
-    },
-    {
-      "command": "stoplive",
-      "description": "Dừng toàn bộ Live ASO2"
-    },
-    {
-      "command": "live1",
-      "description": "Live ảnh 1 phút"
-    },
-    {
-      "command": "live2",
-      "description": "Live ảnh 2 phút"
-    },
-    {
-      "command": "live5",
-      "description": "Live ảnh 5 phút"
-    },
-    {
-      "command": "live10",
-      "description": "Live ảnh 10 phút"
-    },
-    {
-      "command": "live30",
-      "description": "Live ảnh 30 phút"
-    },
-    {
-      "command": "live60",
-      "description": "Live ảnh 60 phút"
-    },
-    {
-      "command": "livem5",
-      "description": "Live ảnh 5 phút"
-    },
-    {
-      "command": "livem10",
-      "description": "Live ảnh 10 phút"
-    },
-    {
-      "command": "livem30",
-      "description": "Live ảnh 30 phút"
     }
   ],
   "groups": {
     "main": [
-      [
-        [
-          "▶ Bật / xem Live",
-          "rtmpopen"
-        ],
-        [
-          "⏹ Tắt Live",
-          "stoplive"
-        ]
-      ],
-      [
-        [
-          "Trạng thái",
-          "status"
-        ],
-        [
-          "Chụp / quay",
-          "capture"
-        ]
-      ],
-      [
-        [
-          "Live ảnh",
-          "photo"
-        ],
-        [
-          "RTMP",
-          "rtmpmenu"
-        ]
-      ],
-      [
-        [
-          "Nhật ký",
-          "logs"
-        ]
-      ],
-      [
-        [
-          "Module Telegram",
-          "modulemenu"
-        ],
-        [
-          "Hướng dẫn",
-          "h"
-        ]
-      ],
       [
         [
           "Cập nhật ASO2",
@@ -335,7 +81,33 @@
       ],
       [
         [
-          "Cài đặt ASO2",
+          "Dừng toàn bộ Live",
+          "stoplive"
+        ]
+      ],
+      [
+        [
+          "Live ảnh",
+          "live"
+        ],
+        [
+          "RTMP",
+          "rtmpmenu"
+        ]
+      ],
+      [
+        [
+          "Chụp / quay",
+          "capture"
+        ],
+        [
+          "Trạng thái",
+          "status"
+        ]
+      ],
+      [
+        [
+          "Cài đặt",
           "settingsmenu"
         ]
       ]
@@ -495,10 +267,6 @@
         [
           "GPU",
           "rtmphw"
-        ],
-        [
-          "Auto",
-          "rtmpauto"
         ]
       ],
       [
@@ -521,20 +289,6 @@
       ],
       [
         [
-          "60 phút",
-          "rtmp60"
-        ],
-        [
-          "120 phút",
-          "rtmp120"
-        ],
-        [
-          "Test màu",
-          "rtmptest"
-        ]
-      ],
-      [
-        [
           "Chẩn đoán lỗi",
           "rtmpdiag"
         ],
@@ -542,47 +296,11 @@
           "Mở kênh LIVE",
           "rtmpview"
         ]
-      ]
-    ],
-    "logs": [
-      [
-        [
-          "Xem log",
-          "log"
-        ]
       ],
       [
         [
-          "Im lặng tiến độ",
-          "quiet"
-        ],
-        [
-          "Bật tiến độ",
-          "unquiet"
-        ]
-      ]
-    ],
-    "modulemenu": [
-      [
-        [
-          "Phiên bản",
-          "version"
-        ],
-        [
-          "Cập nhật Launcher",
-          "update"
-        ]
-      ],
-      [
-        [
-          "Nạp lại menu",
-          "reload"
-        ]
-      ],
-      [
-        [
-          "Cập nhật toàn bộ ASO2",
-          "updateaso"
+          "Test màu",
+          "rtmptest"
         ]
       ]
     ],
@@ -611,6 +329,26 @@
         [
           "Xem trạng thái",
           "settings"
+        ]
+      ],
+      [
+        [
+          "Cập nhật Launcher",
+          "launcher"
+        ],
+        [
+          "Phiên bản",
+          "version"
+        ]
+      ],
+      [
+        [
+          "Chẩn đoán",
+          "log"
+        ],
+        [
+          "Hướng dẫn",
+          "h"
         ]
       ]
     ]
