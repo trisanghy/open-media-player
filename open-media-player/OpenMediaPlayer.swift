@@ -20761,7 +20761,7 @@ struct PlayerView: View {
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
                 Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
-            Text(strings.text("For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(strings.text("For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if coverExchangeBusy{ProgressView().controlSize(.small)}
             if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}

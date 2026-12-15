@@ -766,8 +766,8 @@
       "Short command copied. Paste it after attaching the package files.": "Short command copied. Paste it after attaching the package files.",
       "Copy prompt TXT only": "Copy prompt TXT only",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.",
-      "Show standalone prompt TXT": "Show standalone prompt TXT"
+      "Show standalone prompt TXT": "Show standalone prompt TXT",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1510,8 +1510,8 @@
       "Short command copied. Paste it after attaching the package files.": "Đã sao chép lệnh ngắn. Dán sau khi đính kèm các tệp của gói.",
       "Copy prompt TXT only": "Sao chép riêng prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Đã sao chép riêng tệp prompt TXT. Dán riêng tệp này; đính kèm ZIP ảnh bìa và manifest riêng nếu cần.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Để có kết quả tốt nhất, ưu tiên ChatGPT Go (Think) hoặc Plus (mức suy luận cao khi khả dụng), hoặc Antigravity. Chọn phiên có quyền đọc và công cụ xử lý ảnh; kết quả phụ thuộc công cụ và giới hạn thực tế.",
-      "Show standalone prompt TXT": "Hiện tệp prompt TXT riêng"
+      "Show standalone prompt TXT": "Hiện tệp prompt TXT riêng",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Để có kết quả tốt nhất, ưu tiên ChatGPT Work, ChatGPT Go (Think), Plus (mức suy luận cao khi khả dụng) hoặc Antigravity. Chọn phiên có quyền đọc và công cụ xử lý ảnh; kết quả phụ thuộc công cụ và giới hạn thực tế."
     },
     "es": {
       "Ready": "Listo",
@@ -1736,8 +1736,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "Lee OMP-Cover-Manifest.json y OMP-Cover-Prompt.txt. Busca primero portadas HD originales; restaura las existentes solo si no hay una original adecuada. Conserva IDs y nombres. Devuelve OMP-Covers-Sharpened.zip o imágenes reales o JSON con URLs HD verificadas y candidatos no verificados.",
       "Copy prompt TXT only": "Copiar solo el prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Se copió el prompt TXT como archivo individual. Pégalo por separado; adjunta el ZIP y el manifiesto por separado si es necesario.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Para mejores resultados, usa ChatGPT Go (Think), Plus (razonamiento alto si está disponible) o Antigravity. Elige una sesión con acceso a imágenes y herramientas de procesamiento; los resultados dependen de las herramientas y límites.",
-      "Show standalone prompt TXT": "Mostrar el prompt TXT individual"
+      "Show standalone prompt TXT": "Mostrar el prompt TXT individual",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Para mejores resultados, usa preferentemente ChatGPT Work, ChatGPT Go (Think), Plus (razonamiento alto si está disponible) o Antigravity. Elige una sesión con acceso a imágenes y herramientas de procesamiento; los resultados dependen de las herramientas y límites."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -2010,8 +2010,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "阅读 OMP-Cover-Manifest.json 和 OMP-Cover-Prompt.txt。先查找原始高清封面；找不到合适原图才修复现有图片。保留 ID 和文件名。返回 OMP-Covers-Sharpened.zip，若无法生成 ZIP，则返回实际图片或包含已验证高清链接及未验证候选项的 JSON。",
       "Copy prompt TXT only": "仅复制提示词 TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "已将提示词 TXT 作为单个文件复制。请单独粘贴，必要时分别添加封面 ZIP 和清单。",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "为获得更好的效果，优先使用 ChatGPT Go（Think）、Plus（如可用，选择高推理）或 Antigravity。请选择支持读取和处理图像的会话；结果取决于可用工具和限制。",
-      "Show standalone prompt TXT": "显示独立提示词 TXT"
+      "Show standalone prompt TXT": "显示独立提示词 TXT",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "为获得更好的效果，优先使用 ChatGPT Work、ChatGPT Go（Think）、Plus（如可用，选择高推理）或 Antigravity。请选择支持读取和处理图像的会话；结果取决于可用工具和限制。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -2367,8 +2367,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "OMP-Cover-Manifest.json と OMP-Cover-Prompt.txt を読み、まず元の HD カバーを探し、適切な原版がない場合のみ復元してください。ID とファイル名を保持し、OMP-Covers-Sharpened.zip、または実画像や検証済み HD URL と未検証候補の JSON を返してください。",
       "Copy prompt TXT only": "プロンプト TXT のみコピー",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "プロンプト TXT を単一ファイルとしてコピーしました。個別に貼り付け、必要に応じて ZIP とマニフェストも個別に添付してください。",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "より良い結果には ChatGPT Go（Think）、Plus（利用可能なら高い推論レベル）、または Antigravity を推奨します。画像アクセスと処理ツールが使えるセッションを選んでください。結果はツールと制限に依存します。",
-      "Show standalone prompt TXT": "単独のプロンプト TXT を表示"
+      "Show standalone prompt TXT": "単独のプロンプト TXT を表示",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "より良い結果には ChatGPT Work、ChatGPT Go（Think）、Plus（利用可能なら高い推論レベル）、または Antigravity を推奨します。画像アクセスと処理ツールが使えるセッションを選んでください。結果はツールと制限に依存します。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2580,8 +2580,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "OMP-Cover-Manifest.json과 OMP-Cover-Prompt.txt를 읽고 원본 HD 표지를 먼저 찾으세요. 적합한 원본이 없을 때만 복원하세요. ID와 파일 이름을 유지하고 OMP-Covers-Sharpened.zip 또는 실제 이미지나 검증된 HD URL 및 미검증 후보 JSON을 반환하세요.",
       "Copy prompt TXT only": "프롬프트 TXT만 복사",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "프롬프트 TXT를 단일 파일로 복사했습니다. 별도로 붙여넣고 필요하면 ZIP과 매니페스트도 개별 첨부하세요.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "더 좋은 결과를 위해 ChatGPT Go(Think), Plus(가능한 경우 높은 추론 수준) 또는 Antigravity를 권장합니다. 이미지 접근 및 처리 도구가 있는 세션을 선택하세요. 결과는 도구와 제한에 따라 달라집니다.",
-      "Show standalone prompt TXT": "개별 프롬프트 TXT 표시"
+      "Show standalone prompt TXT": "개별 프롬프트 TXT 표시",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "더 좋은 결과를 위해 ChatGPT Work, ChatGPT Go(Think), Plus(가능한 경우 높은 추론 수준) 또는 Antigravity를 권장합니다. 이미지 접근 및 처리 도구가 있는 세션을 선택하세요. 결과는 도구와 제한에 따라 달라집니다."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2793,8 +2793,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "Прочитайте OMP-Cover-Manifest.json и OMP-Cover-Prompt.txt. Сначала найдите оригиналы HD; восстанавливайте имеющиеся изображения только при отсутствии подходящего оригинала. Сохраните ID и имена файлов. Верните OMP-Covers-Sharpened.zip или изображения либо JSON с проверенными HD URL и непроверенными кандидатами.",
       "Copy prompt TXT only": "Копировать только TXT с промптом",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "TXT с промптом скопирован отдельным файлом. Вставьте его отдельно; при необходимости прикрепите ZIP и манифест отдельно.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Для лучших результатов предпочтительны ChatGPT Go (Think), Plus (высокий уровень рассуждения, если доступен) или Antigravity. Выбирайте сеанс с доступом к изображениям и инструментам обработки; результат зависит от инструментов и ограничений.",
-      "Show standalone prompt TXT": "Показать отдельный TXT с промптом"
+      "Show standalone prompt TXT": "Показать отдельный TXT с промптом",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Для лучших результатов предпочтительны ChatGPT Work, ChatGPT Go (Think), Plus (высокий уровень рассуждения, если доступен) или Antigravity. Выбирайте сеанс с доступом к изображениям и инструментам обработки; результат зависит от инструментов и ограничений."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -3006,8 +3006,8 @@
       "Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.": "Lisez OMP-Cover-Manifest.json et OMP-Cover-Prompt.txt. Cherchez d'abord les pochettes HD originales ; restaurez les images existantes uniquement faute d'original adapté. Gardez les identifiants et noms. Renvoyez OMP-Covers-Sharpened.zip ou des images réelles ou un JSON des URL HD vérifiées et candidats non vérifiés.",
       "Copy prompt TXT only": "Copier uniquement le prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Le prompt TXT a été copié comme fichier unique. Collez-le séparément ; joignez le ZIP et le manifeste séparément si nécessaire.",
-      "For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Pour de meilleurs résultats, privilégiez ChatGPT Go (Think), Plus (raisonnement élevé si disponible) ou Antigravity. Choisissez une session avec accès aux images et outils de traitement ; les résultats dépendent des outils et limites.",
-      "Show standalone prompt TXT": "Afficher le prompt TXT individuel"
+      "Show standalone prompt TXT": "Afficher le prompt TXT individuel",
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Pour de meilleurs résultats, privilégiez ChatGPT Work, ChatGPT Go (Think), Plus (raisonnement élevé si disponible) ou Antigravity. Choisissez une session avec accès aux images et outils de traitement ; les résultats dépendent des outils et limites."
     }
   },
   "preview": [
